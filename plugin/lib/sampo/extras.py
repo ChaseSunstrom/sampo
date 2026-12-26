@@ -58,7 +58,7 @@ def digest(events):
             d["files"] += [str(f) for f in e.get("files") or [] if str(f) not in d["files"]]
         elif k == "tokens":
             d["tokens"] = int(e.get("total_in") or 0) + int(e.get("total_out") or 0)
-    d["title"] = d["title"] or d["request"] or "An fm code run"
+    d["title"] = d["title"] or d["request"] or "A sampo code run"
     return d
 
 
@@ -82,7 +82,7 @@ def pages(d):
         cmd, code, out = v
         return [f"$ {cmd}", "passed" if code == 0 else f"failed (exit {code})"] + ([out] if out else [])
     return [
-        (d["title"], [d["kind"], d["task"], "", "a run of fm code, folded"]),
+        (d["title"], [d["kind"], d["task"], "", "a run of sampo code, folded"]),
         ("What was asked", [d["request"] or "(no request recorded)"] + [f"• {c}" for c in d["criteria"]]),
         ("The plan", [f"{i}. {s}" for i, s in enumerate(d["steps"], 1)] or ["(no steps recorded)"]),
         ("Before", verify(d["before"], "no check ran before the change")),
@@ -303,7 +303,7 @@ def cmd_extras(args):
             try:
                 events = load(args.events)
             except OSError as e:
-                raise cli.UsageError(f"can't read {args.events}: {e} (fm code … --json > FILE records a run)")
+                raise cli.UsageError(f"can't read {args.events}: {e} (sampo code … --json > FILE records a run)")
         else:
             from sampo import smithtui
             events = smithtui.SAMPLE_RUN
@@ -322,8 +322,9 @@ def cmd_extras(args):
         raise cli.UsageError("fm extras zine|vase [--events FILE] | cursor X,Y X,Y … [--out FILE]")
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    from sampo import core
+    with open(path, "w", encoding="utf-8") as f:  # T-6772: --out is a path the user gave, so the text is routed too
+        f.write(core.redact_local(core.redact(text)))
     note = {"zine": "print it on one letter sheet, landscape, and fold it as page 8 says",
             "vase": "a closed solid: print it in your slicer's vase mode", "cursor": "lay it over the demo"}[what]
     return cli.out(args, {"out": path, "kind": what}, f"wrote {path}: {note}")

@@ -15,7 +15,7 @@ Small related requests (the same type, nearby files) are faster as one: `sampo b
 - First focus prints a preflight: scope paths that don't exist, uncommitted files outside the scope, and whether the gates already ran green on this tree (T-0633). The same failing command a third time on a step gets a nudge and is logged as tried (T-0632). `sampo audit prep` maps each changed file to the steps that name it (T-0610). At the close, debug scaffolding in added lines warns (T-0650).
 - Stuck: from 2 failed runs on a step, `sampo next` climbs a ladder and names the stall. Environment means fix the setup first. The same error again means the fix isn't reaching the cause, so re-read the spec. Changing errors mean progress, so take the smallest next step (T-0593). Keep the case file in the brief with `sampo task note ID fact|question "…"`; checkpoint and resume print it (T-0630).
 - `sampo checkpoint --note "<exact resume point>"` before switching tasks, before risky or destructive-but-authorized steps, and at natural pauses. PreCompact does an automatic checkpoint; a note is better.
-- Commit in small conventional commits on the task branch. Before a destructive-but-authorized step, commit or stash (`git stash push -m foreman/T-NNNN`) so git and rewind both cover it.
+- Commit in small conventional commits on the task branch. Before a destructive-but-authorized step, commit or stash (`git stash push -m foreman/T-NNNN`) so git and rewind both cover it. In a linked worktree (a lane) the guard refuses stash, since every worktree shares one stash: commit there instead, or copy the tree with `git worktree add <scratch>/base HEAD` (T-13250).
 
 ## Loop cap
 3 failed verification attempts on the same step → stop. Write a diagnosis in the brief (what was tried, what was observed, hypotheses) with `sampo task set ID --section "Resume here" --text …`, `sampo task block ID "<reason>"`, move to the next unblocked task, and report.
@@ -26,7 +26,7 @@ Small related requests (the same type, nearby files) are faster as one: `sampo b
 
 ## End of task
 1. FINAL checks for this task: full test suite / build, not just the new test. Record evidence.
-2. Audit (`audit.md`): S = self checklist; M = intent + the riskiest other lens; L = all five lenses via `sampo:fm-reviewer`. Verify every finding, fix or capture it, `sampo task audit ID <lens> "<how>" "<result>"`.
+2. Audit (`audit.md`): S = self checklist; M = intent + the riskiest other lens; L = all five lenses via `sampo:reviewer`. Verify every finding, fix or capture it, `sampo task audit ID <lens> "<how>" "<result>"`.
 3. `sampo task done ID` (sampo lists anything missing, including audits older than the last edit).
 4. `/sampo:reflect` for M/L tasks or anything that caused back-and-forth. Anything you did by hand again (`sampo repeats` lists what recurs across tasks) → capture an S task to make it a project tool (below).
 5. Triage the inbox: expand captured items into briefs (intake §2), fold them into the queue.

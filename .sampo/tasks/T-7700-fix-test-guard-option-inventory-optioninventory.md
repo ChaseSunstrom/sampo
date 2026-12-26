@@ -29,6 +29,5 @@ batched_in: T-8395
 ## Verification evidence
 ## Log
 - 2026-11-28T13:55:52Z created
-- 2026-11-28T14:54:40Z fixed in T-7678's lane (it blocked that verify); close when T-7678 is on trunk
 - 2026-11-29T23:27:25Z batched into T-8395
 ## Follow-ups captured

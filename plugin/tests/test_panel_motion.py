@@ -3,6 +3,7 @@
 begin offsets as phase shifts. Anything outside the subset is refused by name."""
 import math
 import re
+import time
 import unittest
 from fractions import Fraction
 
@@ -91,13 +92,14 @@ class Forms(unittest.TestCase):
                 + anim("animateTransform", 'attributeName="transform" type="scale" values="1;3;1" dur="2s"') + "</g>")
         self.assertIn('transform="scale(2 2)"', at(body, .25, 2), "a quarter of the way from 1 to 3 is 2, on both axes")
 
-    def test_begin_is_a_phase_shift_not_a_delay(self):
+    def test_begin_holds_the_base_value_until_it_then_is_a_phase_shift(self):  # T-13892: as SVG plays a positive begin
         base = '<rect x="0" y="0" width="0" height="1">' + anim("animate", 'attributeName="width" values="0;10" dur="2s"') + "</rect>"
         late = '<rect x="0" y="0" width="0" height="1">' + anim("animate", 'attributeName="width" values="0;10" dur="2s" begin="1s"') + "</rect>"
         self.assertIn('width="0"', at(base, 0, 2))
-        self.assertIn('width="5"', at(late, 0, 2), "one second in is halfway through a 2 second value cycle")
-        self.assertEqual(at(late, 0, 2), at(late.replace('begin="1s"', 'begin="3s"'), 0, 2), "a whole cycle of begin changes nothing")
-        self.assertEqual(at(late, 0, 2), at(late.replace('begin="1s"', 'begin="-1s"'), 0, 2))
+        self.assertIn('width="0"', at(late, 0.5, 2), "before its begin an animation shows the element's base value")
+        self.assertIn('width="5"', at(late, 2, 2), "one second past its begin is halfway through a 2 second value cycle")
+        self.assertEqual(at(late, 2, 2), at(late.replace('begin="1s"', 'begin="3s"'), 4, 2), "a whole cycle of begin changes nothing")
+        self.assertEqual(at(late, 2, 2), at(late.replace('begin="1s"', 'begin="-1s"'), 2, 2))
 
     def test_phase_zero_and_one_are_the_same_frame_when_every_dur_divides_the_loop(self):
         body = ('<g transform="translate(4 6)"><rect x="0" y="0" width="10" height="5">'
@@ -195,6 +197,26 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "finite"):
             panelmotion.frame(svg(""), float("nan"))
 
+    def test_a_long_whitespace_transform_is_refused_in_bounded_time(self):
+        body = ('<g transform="' + " " * 30000 + 'x">'
+                + anim("animateTransform", 'attributeName="transform" type="scale" values="1;2" dur="1s" additive="sum"') + "</g>")
+        start = time.monotonic()
+        with self.assertRaisesRegex(ValueError, "outside the subset"):
+            at(body, 0)
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_base_scan_keeps_the_grammar(self):
+        def names(v):
+            return [name for name, _ in panelmotion._base(v)]
+        self.assertEqual(names("translate(1 2), rotate(30)"), ["translate", "rotate"])
+        self.assertEqual(names("translate(1 2),rotate(30),"), ["translate", "rotate"])
+        self.assertEqual(names("translate(1 2),,rotate(30)"), ["translate", "rotate"])
+        self.assertEqual(names("  translate(1 2)  "), ["translate"])
+        self.assertEqual(names(""), [])
+        for junk in ("translate(1 2) junk", "translate(1 2)x", ",", " , ,"):
+            with self.assertRaisesRegex(ValueError, "outside the subset"):
+                panelmotion._base(junk)
+
 
 class Kinds(unittest.TestCase):
     def test_every_kit_kind_draws_through_frame_at_any_phase(self):
@@ -206,9 +228,9 @@ class Kinds(unittest.TestCase):
             self.assertTrue(panelterm.raster(s, 60, 24, "#101010"), p.get("kind"))
 
     def test_every_kit_kind_is_periodic_over_the_lcm_of_its_durations(self):
-        # A kind whose durations share no loop under an hour is skipped and named. Its common period is past what float
-        # time keeps exact (a 3.7e10 s loop moves phases by ~5e-6), and the kit draws its durations from two-decimal
-        # values with no shared grid (constellation's twinkle is 2 + s*4). Kit follow-up: put durations on one grid.
+        # A kind whose durations share no loop under an hour would be skipped and named (T-5153: none is now; its common period was past what float
+        # time keeps exact: a 3.7e10 s loop moves phases by ~5e-6, with durations drawn from two-decimal
+        # values with no shared grid; the kit now puts every dur on the LOOP_S grid).
         spec = kit.sample_spec(names=list(kit.KINDS))
         skipped = []
         for i, p in enumerate(spec["panels"], 1):
@@ -224,8 +246,7 @@ class Kinds(unittest.TestCase):
                 continue
             self.assertEqual(panelmotion.frame(s, 0, float(loop)), panelmotion.frame(s, 1, float(loop)),
                              f"{p.get('kind')} loop={loop} durs={sorted(set(map(str, durs)))}")
-        self.assertEqual(skipped, ["constellation", "statemachine", "conveyor", "network", "chord", "metro", "treemap",
-                                   "rain", "dtree", "bloom"], "the kit kinds with no shared loop under an hour")
+        self.assertEqual(skipped, [], "T-5153: every dur divides panelkit.LOOP_S, so every kind shares one loop of 12 s")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/interaction.md "Liquid-glass refraction panel".
+     A glass panel over a busy backdrop. Baseline everywhere: backdrop-filter blur and saturate, a hairline edge, a soft inner
+     highlight. Where the browser accepts an SVG filter inside backdrop-filter, a second declaration adds refraction (a seeded
+     turbulence map bends what lies behind). A specular spot follows the pointer through two custom properties. Text sits
+     on a solid enough tint to stay readable either way; where backdrop-filter is missing the panel is an opaque tint. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liquid-glass refraction panel</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#ece7dc, #101319);
+    --ink: light-dark(#17191f, #f1efe9);
+    --muted: light-dark(#40454f, #c0c4cc);
+    --glass: light-dark(rgb(255 252 244 / .46), rgb(24 28 36 / .5));
+    --edge: light-dark(rgb(255 255 255 / .8), rgb(255 255 255 / .22));
+    --accent: light-dark(#a3391c, #ff9468);
+    --blob1: light-dark(#e07a4f, #c4572e);
+    --blob2: light-dark(#4f8f86, #2f7a72);
+    --blob3: light-dark(#e6b84d, #b48a2c);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  .scene { position: relative; min-height: 100vh; overflow: hidden; display: grid; place-items: center; padding: 1.25rem 1rem; isolation: isolate; }
+  .blob { position: absolute; border-radius: 50%; z-index: -1; }
+  .b1 { width: 14rem; height: 14rem; left: 6%; top: 8%; background: var(--blob1); }
+  .b2 { width: 11rem; height: 11rem; right: 8%; bottom: 10%; background: var(--blob2); }
+  .b3 { width: 8rem; height: 8rem; left: 44%; top: 56%; background: var(--blob3); border-radius: 38% 62% 55% 45%; }
+  .grid { position: absolute; inset: 0; z-index: -1; opacity: .5; background-image: repeating-linear-gradient(90deg, var(--ink) 0 1px, transparent 1px 2.2rem); mask: linear-gradient(transparent, #000 40%, transparent); }
+  .glass { --mx: 30%; --my: 20%; position: relative; width: min(24rem, 100%); padding: 1.4rem 1.5rem; border-radius: 26px; overflow: hidden;
+           background: var(--glass); border: 1px solid var(--edge);
+           -webkit-backdrop-filter: blur(10px) saturate(1.5); backdrop-filter: blur(10px) saturate(1.5);
+           box-shadow: inset 0 1px 0 var(--edge), 0 24px 40px -26px rgb(0 0 0 / .65); }
+  /* Refraction on top of the blur: ignored (the blur stays) where an SVG filter in backdrop-filter is not accepted. */
+  @supports (backdrop-filter: url(#bend)) { .glass { backdrop-filter: url(#bend) blur(6px) saturate(1.5); } }
+  .glass::before { content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit; opacity: .8; transition: opacity .3s ease-out;
+                   background: radial-gradient(180px circle at var(--mx) var(--my), rgb(255 255 255 / .55), transparent 65%); mix-blend-mode: soft-light; }
+  .glass:hover::before { opacity: 1; }
+  .glass > * { position: relative; }
+  h1 { margin: 0 0 .4rem; font-size: clamp(1.4rem, 6vw, 2rem); line-height: 1.1; }
+  p { margin: 0 0 1rem; color: var(--muted); }
+  .btn { padding: .5rem 1.1rem; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: var(--bg); font: inherit; font-weight: 600; cursor: pointer;
+         transition: background-color .2s ease-out, color .2s ease-out; }
+  .btn:hover { background: transparent; color: var(--accent); }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .glass { background: light-dark(#f4efe4, #1c2029); } }
+  @media (prefers-reduced-motion: reduce) { .glass::before, .btn { transition: none; } }
+  @media (prefers-reduced-transparency: reduce) { .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: light-dark(#f4efe4, #1c2029); } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <filter id="bend" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency="0.012 0.02" numOctaves="2" seed="7" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="38" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+<main class="scene" id="scene">
+  <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="grid"></div>
+  <section class="glass" id="glass">
+    <h1>Liquid-glass refraction panel</h1>
+    <p>The shapes and lines behind bend where they pass under the glass. Move across it and the light follows.</p>
+    <button class="btn" type="button">Open</button>
+  </section>
+</main>
+<script>
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const glass = document.getElementById("glass");
+// The spot is two custom properties; no loop, the CSS transition on opacity is the only motion.
+glass.addEventListener("pointermove", e => {
+  if (reduce.matches || e.pointerType === "touch") return;
+  const r = glass.getBoundingClientRect();
+  glass.style.setProperty("--mx", `${(e.clientX - r.left).toFixed(0)}px`); glass.style.setProperty("--my", `${(e.clientY - r.top).toFixed(0)}px`);
+});
+reduce.addEventListener("change", () => { if (reduce.matches) { glass.style.removeProperty("--mx"); glass.style.removeProperty("--my"); } });
+</script>
+</body>
+</html>

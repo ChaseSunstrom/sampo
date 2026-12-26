@@ -181,7 +181,6 @@ Reading 1: do T-4548, T-4619, T-4695, T-4698, T-4796, T-4883, T-4887 as one batc
 ## Approach (options → choice → why)
 1. use what exists: the same loader that T-6753 adds, so these hooks reuse it. Fails if: T-6753 has not landed, so this batch must sequence after it or share its change. 2. do less: patch only the four named hooks. Likely outcome: other hooks crash on the next mutant. 3. copy the parse into each hook. Fails if: the copies drift apart. Choice 1 (70%): reuse the loader and run this batch after T-6753 lands, so the fixes sit on one tested path.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [x] T-4548: Spar:222eb62cc0d0 SessionStart: json.decoder.JSONDecodeError: Expecting ',' delimiter:…

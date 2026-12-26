@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 
 from helpers import ForemanTestCase
 
@@ -79,6 +80,34 @@ class Long(ForemanTestCase):
         self.assertIn("--regressing", r.stderr)  # a capability number from 1 to 13
         self.fm("exam", "long", "run", run, "--agent", "empty")  # free arms run as before
 
+    def test_replica_rebuilds_the_trusted_base_and_cannot_replace_an_existing_answer(self):
+        from pathlib import Path
+        from unittest import mock
+        from sampo import core as c, long, rune
+        meta = json.loads(self.gen().stdout)
+        run = meta["run"]
+        goals = [r["id"] for r in meta["scenarios"]]
+        p = c.find_project(self.repo)
+        with self.assertRaisesRegex(ValueError, "source must be this project"):
+            with long.replica(p, run, goals):
+                self.fail("wrong source")
+        original = c.Project(p.slug, self.src, p.dir)
+        answer = Path(long._work(original, run, "oracle", goals[0]), "answer")
+        answer.parent.mkdir(parents=True)
+        answer.write_text("preserve me")
+        with self.assertRaisesRegex(ValueError, "goals changed"):
+            with long.replica(original, run, goals[:-1]):
+                self.fail("goal list changed")
+        with long.replica(original, run, goals) as private, mock.patch.object(rune, "exam_line") as publish:
+            scratch = Path(long._root(private))
+            self.assertEqual(private.dir, original.dir)
+            self.assertNotEqual(scratch, Path(long._root(original)))
+            long.run(private, run, "oracle")
+            self.assertEqual(long.grade(private, run, "oracle")["true_done"], len(goals))
+            publish.assert_not_called()
+        self.assertFalse(scratch.exists())
+        self.assertEqual(answer.read_text(), "preserve me")
+
     def test_oracle_scores_true_done_and_empty_does_not_and_the_line_is_tier_long(self):
         run = json.loads(self.gen().stdout)["run"]
         for agent, done in (("oracle", 2), ("empty", 0)):
@@ -144,7 +173,7 @@ class Long(ForemanTestCase):
         # T-2321: a subject alone left the checks' contract unsaid; the brief is the ticket a session had
         out = self.fm("task", "new", "Add q", "--type", "FEATURE", "--tier", "S", "--interpretation",
                       "Add q, which returns seven.", "--ac", "q returns 7 :: python3 -m unittest tests.test_app",
-                      "--json").stdout
+                      "--step", "write tests/test_app.py: q is seven", "--json").stdout
         tid = json.loads(out)["id"]
         write(self.repo, "app.py", APP)
         write(self.repo, "tests/test_app.py", TEST.format(extra=""))
@@ -309,6 +338,47 @@ class Long(ForemanTestCase):
                 self.go("plain")
             self.assertTrue(getattr(got.exception, "sampo_cools", False), repr(exc))
             exc.sampo_cools = False
+
+    def turns(self, *answers, usd, **kw):
+        """The caps that the turns of one goal were told, under a contract of `usd` on this project, run from another folder."""
+        from unittest import mock
+        from sampo import bench
+        self.fm("contract", "--usd", usd)
+        told, answers = [], list(answers)
+
+        def turn(wt, env, plugins, prompt, model, budget, *a, **k):
+            told.append(budget)
+            return answers.pop(0)
+        here = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, here)
+        from sampo import core as c
+        self.assertIsNone(c.find_project(self.tmp))
+        with mock.patch.object(bench, "_turn", side_effect=turn):
+            self.go("plain", limit=1, **kw)
+        return told
+
+    def booked(self):
+        from sampo import budget
+        return [(e["usd"], e.get("assumed_usd"), e["project"]) for e in budget.ledger(1) if e["feature"] == "exam-arm"]
+
+    def test_a_turn_is_told_only_what_the_turns_before_it_left_of_this_projects_contract(self):
+        self.stub()
+        cut = ({}, "timed out after 3 min")  # killed: nobody told its cost, so its whole cap counts
+        self.assertEqual(self.turns(cut, cut, usd="5", budget=3.0, faults=("kill",)), [3.0, 2.0], "the resume gets the rest, a fresh session none")
+        self.assertEqual(self.booked(), [(None, 3.0, self.p.slug), (None, 2.0, self.p.slug)])
+
+    def test_a_killed_turn_that_may_have_spent_the_contract_leaves_nothing_for_a_fresh_session(self):
+        self.stub()
+        self.assertEqual(self.turns(({}, "timed out after 3 min"), usd="5", budget=5.0, faults=("kill",)), [5.0])
+        self.assertEqual(self.booked(), [(None, 5.0, self.p.slug)])
+
+    def test_a_resumed_turn_books_only_what_it_added(self):
+        self.stub()
+        said = lambda usd, text: ({"total_cost_usd": usd, "result": text, "session_id": "s"}, None)  # noqa: E731
+        with_pause = self.turns(said(1.0, "PAUSED"), said(1.4, "done"), usd="5", budget=4.5, faults=("pause",))
+        self.assertEqual(with_pause, [4.5, 4.0])
+        self.assertEqual(self.booked(), [(1.0, None, self.p.slug), (0.4, None, self.p.slug)])
 
     def test_plain_gets_no_plugin_and_foreman_gets_it_and_both_get_the_goal_and_model(self):
         self.stub()
@@ -493,8 +563,8 @@ class Long(ForemanTestCase):
         self.stub()
         write(os.path.join(self.tmp, "bin"), "claude", SLOW)
         seen = []
-        with mock.patch.object(budget, "check", lambda f, est, hint="": seen.append(round(est, 2))), \
-                mock.patch.object(budget, "estimate", lambda f, n, fb=0.5: n * fb):
+        with mock.patch.object(budget, "check", lambda f, est, hint="", **kw: f == "exam-arm" and seen.append(round(est, 2))), \
+                mock.patch.object(budget, "estimate", lambda f, n, fb=0.5, **kw: n * fb):
             self.go("plain", limit=2, jobs=2)
         self.assertEqual(seen[0], 1.0)  # up front: both goals
         self.assertEqual(sorted(seen[1:]), [0.5, 1.0])  # the second goal to start sees the first still running
@@ -504,8 +574,8 @@ class Long(ForemanTestCase):
         self.stub()
         seen = []
         from unittest import mock
-        flat = lambda f, n, fb=0.5: n * fb  # no measured spend: the first run records some
-        with mock.patch.object(budget, "check", lambda f, est, hint="": seen.append(est)), \
+        flat = lambda f, n, fb=0.5, **kw: n * fb  # no measured spend: the first run records some
+        with mock.patch.object(budget, "check", lambda f, est, hint="", **kw: f == "exam-arm" and seen.append(est)), \
                 mock.patch.object(budget, "estimate", flat):
             self.go("plain")
             plain = list(seen)
@@ -941,7 +1011,7 @@ class DoorFault(Long):
             self.assertIn(word, h)
 
     def raw_repo(self, raw="FEATURE: add q, it should return seven\nMUST: keep old()", tier="S"):
-        out = self.fm("task", "new", "Add q", "--type", "FEATURE", "--tier", tier, "--ac", "q returns 7 :: python3 -m unittest tests.test_app",
+        out = self.fm("task", "new", "Add q", "--type", "FEATURE", "--tier", tier, "--ac", "q returns 7 :: python3 -m unittest tests.test_app", "--step", "write tests/test_app.py: q is seven",
                       *(["--raw", raw] if raw else []), "--json").stdout
         tid = json.loads(out)["id"]
         write(self.repo, "app.py", APP)
@@ -1005,7 +1075,7 @@ if n and {edit!r}:
 for e in json.loads({events!r}):
     print(json.dumps(e))
 '''
-SLOW ='''#!/usr/bin/env python3
+SLOW = "#!" + sys.executable + '''
 import json, os, time
 t0 = time.time()
 time.sleep(0.6)
@@ -1013,7 +1083,8 @@ with open(os.environ["STUB_LOG"] + ".t", "a") as f:
     f.write(json.dumps([t0, time.time()]) + "\\n")
 print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.1, "result": "done", "session_id": "s-1"}))
 '''
-STUB = r'''#!/usr/bin/env python3
+# This interpreter, not env's python3: below the write fence that one is fenced again and cannot write the test's own folders.
+STUB = "#!" + sys.executable + r'''
 import json, os, sys, time
 argv = sys.argv[1:]
 arg = lambda k: argv[argv.index(k) + 1] if k in argv else None

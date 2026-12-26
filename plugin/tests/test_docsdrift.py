@@ -35,6 +35,15 @@ class _Repo(ForemanTestCase):
     def kinds(self, findings):
         return sorted((f["file"], f["kind"], f["detail"]) for f in findings)
 
+    def append(self, rel, text):
+        with open(os.path.join(self.repo, rel), "a") as f:
+            f.write(text)
+
+    def commit_all(self, msg="base"):
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg],
+                       check=True)
+
 
 class DocsDrift(_Repo):
     def test_scan_reports_drift_only(self):
@@ -93,10 +102,6 @@ class TaskDocsDrift(_Repo):
         super().setUp()
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "docs with old drift"], check=True)
-
-    def append(self, rel, text):
-        with open(os.path.join(self.repo, rel), "a") as f:
-            f.write(text)
 
     def test_task_docs_old_drift_is_a_note_not_a_blocker(self):
         self.append("README.md", "The app entry point is `src/app.py`.\n")
@@ -158,11 +163,6 @@ class TaskDocsDrift(_Repo):
         self.assertEqual(blockers, ["docs impact names verification.md, which doesn't exist "
                                     "(one of docs/verification.md, ops/verification.md?)"])
 
-    def commit_all(self):
-        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
-        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
-                       check=True)
-
     def test_id_a_bare_name_of_a_doc_the_task_never_touched_stays_missing(self):
         # T-4155: vendor/x/CHANGELOG.md is tracked and unchanged: "CHANGELOG.md" named in a docs impact is not it
         write(self.repo, {"vendor/x/CHANGELOG.md": "# Vendored\n"})
@@ -200,6 +200,22 @@ class TaskDocsDrift(_Repo):
         self.assertFalse([d for d in details if "gen_x" in d], details)
         self.assertIn("src/other_gone.py::T::test_it", details)
 
+    def test_a_placeholder_and_a_run_time_file_are_unproven_and_an_ordinary_miss_fails(self):  # T-14127
+        self.append("README.md", "See `./towers/NAME/notes.md`, `./.sampo/automations.toml`, `./.sampo/team-rules.md` "
+                                 "and `./docs/ordinary-gone.md`.\n")
+        found, _ = docs.claims(self.repo)
+        verdict = {c["detail"]: c["verdict"] for c in found if c["file"] == "README.md" and c["kind"] == "path"}
+        self.assertEqual(verdict.get("./towers/NAME/notes.md"), "unproven", verdict)
+        self.assertEqual(verdict.get("./.sampo/automations.toml"), "unproven", verdict)
+        self.assertEqual(verdict.get("./.sampo/team-rules.md"), "unproven", verdict)  # T-14886
+        self.assertEqual(verdict.get("./docs/ordinary-gone.md"), "failed", verdict)
+
+    def test_a_real_file_name_with_an_extension_after_capitals_is_not_a_placeholder(self):  # T-14127 review
+        self.append("README.md", "See `docs/DESIGN.md`, which was deleted.\n")
+        found, _ = docs.claims(self.repo)
+        verdict = {c["detail"]: c["verdict"] for c in found if c["file"] == "README.md" and c["kind"] == "path"}
+        self.assertEqual(verdict.get("docs/DESIGN.md"), "failed", verdict)
+
     def test_task_docs_docs_proof_a_renamed_flag_blocks_and_prose_checks_nothing(self):
         # T-2381: the static rung of fm prove --docs runs on the lines the task added to the docs it names
         write(self.repo, {"bin/mycli": cli("/dev/null"), "CHANGELOG.md": "# Changes\n"})
@@ -223,6 +239,18 @@ class TaskDocsDrift(_Repo):
         self.assertTrue(any("src/missing.py" in b for b in blockers))
 
 
+class FixRoundDocs(ForemanTestCase):  # T-14126: a fix round's brief asks for the CHANGELOG and docs lines in that fix
+    def test_the_fix_round_brief_requires_the_docs_lines(self):
+        from sampo import core, pilotsig
+        self.fm("init")
+        tid = self.fm("task", "new", "Say hello", "--type", "FEATURE", "--tier", "S").stdout.split()[0].strip(":")
+        p = core.find_project(self.repo)
+        b = next(x for x in core.load_briefs(p) if x.title == "Say hello")
+        prompt = pilotsig._asked_prompt(p, b, self.repo)  # the prompt the fix round's builder is started with
+        self.assertIn("asked for changes", prompt)
+        self.assertIn("write the task's CHANGELOG line and any doc its Docs impact names", prompt, tid)
+
+
 class DocsImpactResolve(_Repo):
     """T-6026: a bare file name or path suffix that exactly one doc the task touched has is that doc: the close takes
     it, writes the path into the brief and goes on. Zero or several candidates still refuse, and name them."""
@@ -230,11 +258,6 @@ class DocsImpactResolve(_Repo):
     def setUp(self):
         super().setUp()
         self.commit_all("docs with old drift")
-
-    def commit_all(self, msg):
-        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
-        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg],
-                       check=True)
 
     def head(self):
         return subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True,
@@ -289,9 +312,9 @@ class DocsImpactResolve(_Repo):
         self.assertEqual(impact, "audit.md", "nothing resolved, so nothing is written")
 
     def test_zero_matches_refuse_without_a_candidate(self):
-        blockers, _, impact = docs.check_docs(self.repo, "fm-reproducer.md", self.head())
-        self.assertEqual(blockers, ["docs impact names fm-reproducer.md, which doesn't exist"])
-        self.assertEqual(impact, "fm-reproducer.md")
+        blockers, _, impact = docs.check_docs(self.repo, "reproducer.md", self.head())
+        self.assertEqual(blockers, ["docs impact names reproducer.md, which doesn't exist"])
+        self.assertEqual(impact, "reproducer.md")
 
     def test_a_folder_part_that_matches_no_path_suffix_refuses(self):
         # a typo in the folder part is no suffix of any tracked doc, so it is not taken for the one that has the name
@@ -316,12 +339,14 @@ class DocsImpactResolve(_Repo):
         self.fm("init")
         self.fm("task", "new", "Mid", "--type", "FEATURE", "--tier", "M", "--interpretation", "Reading 1: a. Reading 2: b.",
                 "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a",
-                "--ac", "works :: python3 -c 'print(1)'", "--step", "build", "--focus")
+                "--ac", "works :: python3 -c 'print(1)'", "--step", "build it in calc.py", "--focus")
         write(self.repo, {"docs/planning.md": "# Plan\n"})
         self.commit_all("the lane's commit")
         self.fm("task", "step", "T-0001", "done", "1", "--evidence", "python3 -c 'print(0)'", "ok")
+        # S tier: the M-tier hunk proof needs linked tests, which this docs-only lane has none of; this test is about docs impact
+        # T-10455: an M close proves its hunks; this fixture tests the docs-impact close, not the proof
         p = self.fm("task", "finish", "T-0001", "--audit", "self", "--lens", "intent: ok", "--lens", "edge: ok",
-                    "--docs", "planning.md", "--lesson", "the path is recorded", check=False)
+                    "--docs", "planning.md", "--lesson", "the path is recorded", "--skip-ablate", check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         from sampo import core as c
         b = next(b for b in c.load_briefs(c.find_project(self.repo)) if b.id == "T-0001")
@@ -346,14 +371,16 @@ class DocsImpactResolve(_Repo):
         self.fm("init")
         self.fm("task", "new", "Mid", "--type", "FEATURE", "--tier", "M", "--interpretation", "Reading 1: a. Reading 2: b.",
                 "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a",
-                "--ac", "works :: python3 -c 'print(1)'", "--step", "build", "--focus")
+                "--ac", "works :: python3 -c 'print(1)'", "--step", "build it in calc.py", "--focus")
         write(self.repo, {"docs/planning.md": "# Plan\n"})
         self.commit_all("planning doc")
         self.append("docs/planning.md", "See `src/never-written.py`.\n")
         self.commit_all("the lane's commit")
         self.fm("task", "step", "T-0001", "done", "1", "--evidence", "python3 -c 'print(0)'", "ok")
+        # S tier: the M-tier hunk proof needs linked tests, which this docs-only lane has none of; this test is about docs impact
+        # T-10455: an M close proves its hunks; this fixture tests the docs-impact close, not the proof
         p = self.fm("task", "finish", "T-0001", "--audit", "self", "--lens", "intent: ok", "--lens", "edge: ok",
-                    "--docs", "planning.md", "--lesson", "drift stays a note", check=False)
+                    "--docs", "planning.md", "--lesson", "drift stays a note", "--skip-ablate", check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("src/never-written.py", p.stdout + p.stderr, "the drift is printed as a note")
         from sampo import core as c
@@ -370,6 +397,17 @@ class DocsImpactResolve(_Repo):
         blockers, _, again = docs.check_docs(self.repo, impact, base)
         self.assertEqual((blockers, again), ([], "docs/planning.md"))
 
-    def append(self, rel, text):
-        with open(os.path.join(self.repo, rel), "a") as f:
-            f.write(text)
+    def test_a_touched_non_ascii_doc_resolves(self):  # T-14126: git quotes such a name in the plain listing
+        write(self.repo, {"docs/résumé.md": "# R\n"})
+        self.commit_all("non-ASCII doc")
+        base = self.lane_edit("docs/résumé.md")
+        blockers, _, impact = docs.check_docs(self.repo, "résumé.md", base)
+        self.assertEqual(blockers, [])
+        self.assertEqual(impact, "docs/résumé.md")
+
+    def test_x_md_old_does_not_name_x_md(self):  # T-14126: a longer token that merely starts with a doc name
+        write(self.repo, {"docs/x.md": "# X\n"})
+        self.commit_all("x doc")
+        base = self.lane_edit("docs/x.md")
+        blockers, _, impact = docs.check_docs(self.repo, "x.md-old", base)
+        self.assertEqual((blockers, impact), ([], "x.md-old"))

@@ -2,7 +2,7 @@
 
 Paths in this file are relative to the skill folder.
 
-SKILL.md is the stub for this skill and names this file; the seven steps under Procedure are the whole procedure, in order.
+SKILL.md is the stub for this skill and names this file; the eight steps under Procedure are the whole procedure, in order.
 
 One sentence about a product in; six distinct style directions out, each a card that fits on one screen; one is
 picked and saved as `DESIGN.md` with an audacity level. Start it with `/sampo:directions <sentence>` (in Claude
@@ -10,7 +10,7 @@ Code or a Smith (`sampo smith`) session), or start it yourself when the user ask
 UI exists. It is for web and app screens; a terminal UI or a Claude Code mod takes the playbooks' `terminal-ui.md`
 instead.
 
-It widens the UI playbook `../playbooks/references/ui/design-direction.md` from one direction to six to choose from:
+It widens the UI playbook `../../playbooks/references/ui/design-direction.md` from one direction to six to choose from:
 that file holds the taste words, the direction bank, the audacity dial, "Defaults to avoid" and the DESIGN.md
 template. Read it, then `references/cards.md` (the card format, the rules for the set, the generic defaults, the
 preview page recipe and a worked example) before drafting.
@@ -40,7 +40,12 @@ keeps or reverts one, run `sampo looks keep` or `sampo looks revert` yourself (s
    never be mistaken for) from the sentence, else from the repo (README, existing copy), marked *assumed*. Don't ask
    question 2: the six cards are its answers, one physical thing each. If the sentence names no product at all
    ("make it pretty"), ask one question, what it is and for whom; under full autonomy read that from the README.
-3. **Draft six cards** in the format of `references/cards.md`, then hold the whole set to its rules:
+3. **Gather references.** Collect two to four real references for this product and audience: the sites, apps or
+   screenshots the user names, else the repo's own screens, else the looks `sampo looks` ranks highest for the
+   sentence. Note in one line what each contributes (ground, type, density, motion). Each card in step 4 then names
+   the reference it takes its one physical thing from, or the one it departs from; no reference backs more than two
+   cards. Search the web only when the user asks for it.
+4. **Draft six cards** in the format of `references/cards.md`, then hold the whole set to its rules:
    - at least four from the bank or the looks, at most two `own`;
    - spread: a dark ground and a mid or tinted one, three type classes, a sparse and a dense card, a still and a
      lively one, and each audacity setting (safe, bold, wild) at least once;
@@ -51,7 +56,7 @@ keeps or reverts one, run `sampo looks keep` or `sampo looks revert` yourself (s
      this kind of product.
    Redraft a card that fails, at most twice per slot, then fill the slot with another bank row or look; keep one
    line on each card you dropped and why.
-4. **Show them.** All six cards in one message, then the comparison table (one row each: ground, type, density,
+5. **Show them.** All six cards in one message, then the comparison table (one row each: ground, type, density,
    motion, radius, audacity) so the spread shows, the dropped ones, and your recommendation and runner-up, each with
    its reason. Recommend at the playbook's default dial for the surface (safe for settings, admin and forms; bold for
    a product's home; wild for games, portfolios and events) unless the user's words move it. Preview pages only when
@@ -63,7 +68,7 @@ keeps or reverts one, run `sampo looks keep` or `sampo looks revert` yourself (s
    or four-look tournament the user answers (`/sampo:looks tournament`); opposite day (`sampo looks opposite LOOK`, the
    looks farthest from the current one); a lookbook page (`sampo looks book --out FILE`); or five historical idioms of
    one layout (`references/idioms.md`).
-5. **The pick.**
+6. **The pick.**
    - Standard autonomy: one AskUserQuestion with two questions. "Which direction?": four options, your
      recommendation first, then the next three; its free-text answer takes any number from 1 to 6, or a blend of two
      (one owns type, the other colour; never three). "How bold?": the picked card's audacity first, then the other
@@ -75,7 +80,7 @@ keeps or reverts one, run `sampo looks keep` or `sampo looks revert` yourself (s
      `sampo decide "Style direction: <name>, audacity <setting>" --task <ID> --why "<why it fits the sentence>"
      --rejected "<the other five, a reason each>"`. Name the pick and the runner-up in the final report, so the user
      can switch with one word. Record nothing in `sampo looks`: it holds the user's choices only.
-6. **Save DESIGN.md** at the repo root (or beside an existing design-system package), filling the playbook's DESIGN.md
+7. **Save DESIGN.md** at the repo root (or beside an existing design-system package), filling the playbook's DESIGN.md
    template with every heading in its order: Point of view, Interview, Direction, Knobs, Signature moves, Banned,
    Allowed exceptions. An existing Tokens section stays as it is (rerun `sampo design extract <ui root>` once the token
    file follows the pick); with none, Tokens waits for the token file and `sampo design extract` writes it.
@@ -93,7 +98,7 @@ keeps or reverts one, run `sampo looks keep` or `sampo looks revert` yourself (s
    Check it, and record the check as the step's evidence (`sampo task evidence <ID> --step N --run "<cmd>"`):
    `grep -cE '^## (Point of view|Interview|Direction|Knobs|Signature moves|Banned|Allowed exceptions)$' DESIGN.md`
    prints 7, and `grep -E 'audacity (safe|bold|wild)' DESIGN.md` finds the Direction line.
-7. **Hand on.** Building follows the playbook's step 7: build, then its Checks (the cover test included). Preview
+8. **Hand on.** Building follows the playbook's step 7: build, then its Checks (the cover test included). Preview
    pages stay out of the repo. Close the task through the Smith loop, or carry on when the look is one step of a
    larger task.
 

@@ -25,6 +25,7 @@ the checkout (no link anywhere under it), cut at OVERLAY_MAX, control characters
 alone, and shown as one blockquote under a provenance line, marked (uncommitted) when it differs from HEAD: text an
 injected session planted can't pass for Sampo's. A show counts as a read for reach() and fm usage, and the lint
 flags a {{name}} that is no fact."""
+import collections
 import contextlib
 import hashlib
 import math
@@ -33,7 +34,6 @@ import os
 import re
 import resource
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -191,8 +191,8 @@ def _limits():
 def _run(code, timeout, limits=(), argv=(sys.executable, "-I", "-c"), env=None, what="python block",
          stdout=subprocess.DEVNULL):
     """Why the block failed, or None: argv + [code] (python3 -I) in a new temporary folder, stdin closed, stdout to
-    `stdout`, PATH the only variable passed on (HOME is the folder, so ~ doesn't reach the real one) plus env(folder)
-    when given, under `limits`; then its process group is killed, so a hung block, or a server it started and forgot,
+    `stdout`, PATH the only variable passed on (HOME is the folder, so ~ doesn't reach the real one; T-3646: and the
+    test runner's RUNPY_COVER pair, when set) plus env(folder) when given, under `limits`; then its process group is killed, so a hung block, or a server it started and forgot,
     stops with it (one that setsid()s escapes: see the module). T-1519: fm release-check runs the docs' runnable fences
     through it, fm new check a panel."""
     def limit():
@@ -204,7 +204,9 @@ def _run(code, timeout, limits=(), argv=(sys.executable, "-I", "-c"), env=None, 
     with tempfile.TemporaryDirectory(prefix="fm-playbook-", ignore_cleanup_errors=True) as d, \
             tempfile.TemporaryFile() as err:
         d = os.path.realpath(d)  # T-1828: macOS /var is /private/var; a fence's $PWD is the real path
-        env = dict({"PATH": os.environ.get("PATH") or os.defpath, "HOME": d}, **(env(d) if env else {}))
+        # T-3646: the test runner's cover record reaches the block, so its python records the files it reads, not "*"
+        cover = {k: os.environ[k] for k in ("RUNPY_COVER", "RUNPY_COVER_ROOTS") if k in os.environ}
+        env = dict({"PATH": os.environ.get("PATH") or os.defpath, "HOME": d, **cover}, **(env(d) if env else {}))
         try:
             proc = subprocess.Popen([*argv, code], cwd=d, env=env, stdin=subprocess.DEVNULL,
                                     stdout=stdout, stderr=err, start_new_session=True, preexec_fn=limit)
@@ -229,7 +231,56 @@ def _run(code, timeout, limits=(), argv=(sys.executable, "-I", "-c"), env=None, 
             + (f": {c.fit(last.strip(), 160)}" if last.strip() else "")
 
 
-def problems(root=ROOT, card_names=None, timeout=TIMEOUT, run=True):
+_SQL_TAGS = {"sql", "sqlite", "sqlite3", "postgres", "postgresql", "pgsql", "psql"}
+_POSTGRES = re.compile(r"(?i)\b(?:row\s+level\s+security|(?:create|drop|alter)\s+policy|do\s+\$|language\s+plpgsql)\b|\$\w+\$")
+
+
+def _sql_check(info, body):
+    """Return (problem, incomplete reason). Compile with EXPLAIN only, never execute a snippet.
+    A missing schema or binding prevents validation and is not evidence of malformed SQL."""
+    import sqlite3
+    from sampo import migrate
+    if len(body) > 16384 or body.count(";") > 64:
+        return "", "SQL block exceeds the offline check limit"
+    if not body.strip() or "\0" in body:
+        return "empty SQL block or embedded NUL", ""
+    dialect = {word.lower() for word in info} - {"sql", "sqlite", "sqlite3", "no-run"}
+    if dialect & _SQL_TAGS or migrate.PG_ONLY.search(body) or _POSTGRES.search(body):
+        import shutil
+        reason = "psql is missing" if not shutil.which("psql") else "offline lint does not connect to a database"
+        return "", f"PostgreSQL skipped ({reason})"
+    if dialect:
+        return "", "unknown SQL dialect or fence options"
+    pending = ""
+    with contextlib.closing(sqlite3.connect(":memory:")) as db:
+        # Some pragmas act at prepare time. Deny those and external databases even in EXPLAIN.
+        denied = (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_PRAGMA)
+        db.set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action in denied else sqlite3.SQLITE_OK)
+        if hasattr(db, "setlimit"):
+            db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 256)
+            db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 128)
+            db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 256)
+        start = 0
+        text = body + "\n;"
+        for end in re.finditer(";", text):
+            stmt = text[start:end.end()]
+            if not sqlite3.complete_statement(stmt):  # semicolon in a string, comment or trigger
+                continue
+            start = end.end()
+            if not re.sub(r"--[^\n]*|/\*.*?\*/", "", stmt, flags=re.S).strip(" ;\t\n\r"):
+                continue
+            try:
+                db.execute("EXPLAIN " + stmt)
+            except sqlite3.Error as exc:
+                if any(word in str(exc).lower() for word in ("syntax error", "incomplete input", "unrecognized token")):
+                    return f"SQL syntax error in statement ending at block line {text.count(chr(10), 0, start) + 1}", ""
+                pending = "SQLite could not prepare the example without its schema, bindings or other required context"
+        if start < len(text):
+            return "incomplete SQL statement", ""
+    return "", pending
+
+
+def problems(root=ROOT, card_names=None, timeout=TIMEOUT, run=True, *, incomplete=None):
     """Every lint finding, as 'path[:line]: what'; [] when the library is clean."""
     from sampo import doctor
     out, files = [], _files(root)
@@ -238,8 +289,9 @@ def problems(root=ROOT, card_names=None, timeout=TIMEOUT, run=True):
     except OSError:
         skill = ""
         out.append("SKILL.md: missing, so nothing is indexed")
-    if len(skill) > doctor.SKILL_MAX:
-        out.append(f"SKILL.md: {len(skill):,} characters, over its {doctor.SKILL_MAX:,}-character budget: move a "
+    cap = doctor.skill_max()  # T-14124 made the cap a function reading the budget file; no SKILL_MAX constant is left
+    if len(skill) > cap:
+        out.append(f"SKILL.md: {len(skill):,} characters, over its {cap:,}-character budget: move a "
                    f"stage's lines into references/<stage>/INDEX.md")
     indexes = {"SKILL.md": skill}
     for f in files:
@@ -296,6 +348,12 @@ def problems(root=ROOT, card_names=None, timeout=TIMEOUT, run=True):
                     out.append(f"{rel}:{n}: fm lib show {name}: no such card")
         snippets += [(rel, n, body) for n, body in runnable(blocks)]
         for n, info, body in blocks:  # T-1587: a no-run block never runs, so a syntax slip would never show
+            if run and info and info[0].lower() in _SQL_TAGS and "no-run" not in info[1:]:
+                problem, note = _sql_check(info, body)
+                if problem:
+                    out.append(f"{rel}:{n}: {problem}")
+                if note and incomplete is not None:
+                    incomplete.append(f"{rel}:{n}: {note}")
             if info and info[0].lower() in _PY and "no-run" in info[1:]:
                 try:
                     compile(body, f"{rel}:{n}", "exec")
@@ -360,11 +418,11 @@ def _scan(root, days, routes=False):
     books, read, routed, stages, oldest = _playbooks(root), {}, {}, {}, None
     known = set(books)
     since = c.iso(time.time() - days * 86400)
-    for e in c.global_events(""):
-        ts = str(e.get("ts") or "")
-        oldest = ts if ts and (oldest is None or ts < oldest) else oldest
-        if ts < since:
-            continue
+    for e in c.global_events(""):  # T-15116: the logs are in time order, so the first dated row says how far they go back
+        if e.get("ts"):
+            oldest = str(e["ts"])
+            break
+    for e in c.global_events(since, ("tool", "playbook")):
         if e.get("kind") == "playbook" and e.get("action") == "route":  # T-1833: route TEXT named these, no read
             for hit in {x for x in e.get("paths") or () if isinstance(x, str) and x in known}:
                 routed[hit] = routed.get(hit, 0) + 1
@@ -426,7 +484,32 @@ def followed(p, b, root=ROOT):
     seen, out = _doc_freq(books, root), []
     for rel in loaded[:RECORD_MAX]:
         rows = score(_read(os.path.join(root, rel)), b, seen=seen, total=len(books))
-        out.append({"playbook": rel, "followed": sum(x["followed"] for x in rows), "steps": len(rows)})
+        out.append({"playbook": rel, "followed": sum(x["followed"] for x in rows), "steps": len(rows),
+                    "marks": [int(x["followed"]) for x in rows]})  # T-8640: which steps, in order
+    return out
+
+
+STEP_MIN_LOADS, STEP_FLOOR = 20, 0.2  # T-8640: a step followed in under a fifth of at least 20 loads is a candidate
+
+
+def step_score(p, root=ROOT):
+    """T-8640: each playbook step's follow rate over the tasks that loaded its book (the playbook_use events' marks).
+    A step is a candidate for a mechanical check or removal when its book has STEP_MIN_LOADS loads and the rate is
+    under STEP_FLOOR."""
+    loads, got = collections.Counter(), collections.Counter()
+    for e in c.ledger_tail(p, 50000, kinds=("playbook_use",)) if p else ():
+        for row in (e.get("data") or {}).get("books") or []:
+            book, marks = row.get("playbook"), row.get("marks")
+            if not book or not isinstance(marks, list):
+                continue  # a row from before the marks were kept names no step
+            for n, m in enumerate(marks, 1):
+                loads[(book, n)] += 1
+                got[(book, n)] += 1 if m else 0
+    out = []
+    for book, n in sorted(loads):
+        rate = round(got[(book, n)] / loads[(book, n)], 4)
+        out.append({"playbook": book, "step": n, "loads": loads[(book, n)], "followed": got[(book, n)], "rate": rate,
+                    "candidate": loads[(book, n)] >= STEP_MIN_LOADS and rate < STEP_FLOOR})
     return out
 
 
@@ -557,8 +640,8 @@ def _project_facts(p):
 def _uncommitted(root, where):
     """Whether the overlay differs from HEAD: new, changed, staged or ignored (or git can't say)."""
     try:
-        r = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", root, "status",
-                            "--porcelain", "--ignored", "--", where], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(c.git_argv(root, "--no-optional-locks", "-c", "core.fsmonitor=false", "status",
+                                      "--porcelain", "--ignored", "--", where), capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return True
     return r.returncode != 0 or bool(r.stdout.strip())
@@ -574,12 +657,10 @@ def _overlay(root, rel):
     if os.path.realpath(path) != path:  # a link, or a linked folder below the checkout: it could be any file
         return where, "", "(not read: it or a folder above it is a link; an overlay is a plain file in the repo)"
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        f = c.open_regular(path)  # a FIFO would hang the read
     except OSError as e:
         return where, "", f"(not read: {e.strerror or e.__class__.__name__})"
-    with os.fdopen(fd, "rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):  # a FIFO would hang the read
-            return where, "", "(not read: not a regular file)"
+    with f:
         data = f.read(OVERLAY_MAX + 1)
     text = c.plain_lines(data[:OVERLAY_MAX].decode("utf-8", "replace")).strip()
     return where, text, f"(cut at {OVERLAY_MAX:,} bytes)" if len(data) > OVERLAY_MAX else ""
@@ -717,7 +798,7 @@ def _index_file(root):
 
 
 def _drop_index(path):
-    for suffix in ("", "-journal", "-wal", "-shm"):
+    for suffix in c.DB_TAILS:
         with contextlib.suppress(OSError):
             os.remove(path + suffix)
 
@@ -861,11 +942,12 @@ def blame(path):
     """[{line, task, commit, summary, text}] per line of path from git blame: task is the first T-NNNN in the commit's
     whole message (None without one), commit None for a line not committed yet. ValueError when git can't blame it."""
     d, f = os.path.split(path)
-    # the repo's own config could name a command: no textconv, no signature check (gpg.program). ponytail: a clean
-    # filter in its .gitattributes still runs on an uncommitted file, so workers may not blame (fmcli._worker_may)
-    git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", d]
+    # the repo's own config could name a command: no textconv, no signature check (gpg.program), and in a lane no filter
+    # (T-15181). ponytail: in a main checkout a clean filter in its .gitattributes still runs on an uncommitted file, so
+    # workers may not blame (fmcli._worker_may)
+    quiet = ("--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
     try:
-        r = subprocess.run([*git, "blame", "--porcelain", "--no-textconv", "--", f], capture_output=True, timeout=30)
+        r = subprocess.run(c.git_argv(d, *quiet, "blame", "--porcelain", "--no-textconv", "--", f), capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
         raise ValueError(f"git blame failed: {e.__class__.__name__}")
     if r.returncode:
@@ -881,7 +963,7 @@ def blame(path):
     msgs = {}
     if shas:  # one git call for every commit's whole message: an id can sit below the summary line
         try:
-            log = subprocess.run([*git, "log", "--no-walk=unsorted", "--stdin", "--format=%H%x00%B%x1e"],
+            log = subprocess.run(c.git_argv(d, *quiet, "log", "--no-walk=unsorted", "--stdin", "--format=%H%x00%B%x1e"),
                                  input=("\n".join(shas) + "\n").encode(), capture_output=True,
                                  timeout=30).stdout.decode("utf-8", "replace")
         except (OSError, subprocess.SubprocessError):
@@ -937,8 +1019,14 @@ def mine(root, last=400, least=5, share=0.6):
     than 30 files is a sweep and says nothing about pairs."""
     from collections import Counter
     seen, beside = Counter(), {}
-    for chunk in c._git(root, "log", "--no-merges", f"-{last}", "--name-only", "--format=%x00", timeout=30).split("\0"):
-        files = set(filter(None, chunk.splitlines()))
+    # -z with a %x01 header per commit. A repo with no commit yet has no history (git's exit 128 says so).
+    r = c._git(root, "log", "--no-merges", f"-{last}", "-z", "--name-only", "--format=%x01%H", timeout=30, proc=True)
+    raw = r.stdout if r.returncode == 0 else "" if "does not have any commits" in r.stderr else None
+    commits = c.git_log_names(raw)
+    if commits is None:  # unreadable: refuse, or "no recipes" would be printed for a history that was never read
+        raise c.PolicyError("playbooks mine: git could not list the last commits. Retry.")
+    for _, names in commits:
+        files = set(names)
         for f in files if 1 < len(files) <= 30 else ():
             seen[f] += 1
             beside.setdefault(f, Counter()).update(files - {f})
@@ -1036,14 +1124,17 @@ def lesson(p, root, rng):
     if log is None:
         raise ValueError(f"git can't read {rng}")
     commits = [x.split("\t", 1) for x in log.splitlines() if "\t" in x]
-    files = [f for f in c._git(root, "diff", "--name-only", rng, "--", timeout=30).splitlines() if f]
+    files = c.git_paths(c._git(root, "diff", "-z", "--name-only", rng, "--", timeout=30, fail=None))
+    if files is None:  # unreadable: refuse, or the lesson would name no files and no checklist
+        raise ValueError(f"git can't read the files of {rng}")
     folders = {}
     for f in files:
         folders.setdefault(os.path.dirname(f) or ".", []).append(os.path.basename(f))
     learned = []
     for tid in dict.fromkeys(re.findall(r"\bT-\d{4,}\b", " ".join(s for _, s in commits))):
         b = c.find_brief(p, tid) if p else None
-        rows = [x[2:] for x in (b.section("Lessons").splitlines() if b else []) if x.startswith("- ")]
+        from sampo import lessonscore  # T-14996: a 'none:' placeholder is no lesson
+        rows = lessonscore.lesson_lines(b) if b else []
         learned += [f"{tid} {b.title}: {x}" for x in rows[:2]] if b else []
     names = ["review/code-reviewer"] + sorted({REVIEW_BY_EXT[e] for f in files
                                                if (e := os.path.splitext(f)[1].lower()) in REVIEW_BY_EXT})
@@ -1262,12 +1353,16 @@ def cmd(args, out):
         out(args, {"ratchet": changed}, f"ratchet.json: {len(changed)} playbook size(s) recorded"
             + "".join(f"\n  {k}: {o if o is not None else 'new'} → {n} tokens" for k, (o, n) in sorted(changed.items())))
         return 0
-    found, r = problems(), reach()
+    incomplete = []
+    found, r = problems(incomplete=incomplete), reach()
     n = len(r["read"]) + len(r["unread"])
     window = f"{r['days']} days" + (f" (the event log covers {r['covers']:g})" if r["covers"] < r["days"] else "")
     shown = [f"✗ {x}" for x in found[:SHOWN]] + ([f"✗ … and {len(found) - SHOWN} more (--json lists them all)"]
                                                  if len(found) > SHOWN else [])
-    out(args, {"problems": found, "reach": r},
+    if incomplete:
+        shown.append(f"SQL verification incomplete ({len(incomplete)} blocks, --json lists all)")
+        shown.extend(f"  {x}" for x in incomplete[:3])
+    out(args, {"problems": found, "reach": r, "incomplete": incomplete},
         "\n".join(shown) + ("\n" if shown else "")
         + f"{'✗' if found else '✓'} playbooks: {n} checked, {len(found)} problem(s)\n"
         + f"  unread in {window}: {len(r['unread'])} of {n}"
@@ -1363,36 +1458,47 @@ def literal(task, book):
 literal.name = "literal"
 
 
-def local_profile(name):
+def local_profile(name, *, project=None):
     """T-2917: the own or loopback generative profile called `name` (an own one only for a non-sensitive project), else
     None: a cloud model name keeps the claude -p path."""
     from sampo import models, moonscale
     try:
-        want = models.resolve(name).get("name")
-        p = c.find_project(os.getcwd())
-        return next((x for x in moonscale._generative(bool(p and c.read_meta(p).get("sensitive")))
-                     if x.get("name") == want), None)
-    except (models.ModelError, OSError, ValueError):
-        return None
+        profile = models.resolve(name)
+    except models.ModelError as exc:
+        if isinstance(exc, models.UnknownProfile) and name not in {n for n, _ in models.LOCAL}:
+            return None  # a name known only to the CLI
+        raise ValueError(str(exc)) from exc
+    want = profile.get("name")
+    if "text" in (profile.get("avoid") or ()):
+        # Returning None would turn an explicit local exclusion into a paid child.
+        raise ValueError(f"{want} avoids text jobs. Choose a different playbook profile.")
+    p = project if project is not None else c.find_project(os.getcwd())
+    eligible = models.route((x for x in moonscale._generative(bool(p and c.read_meta(p).get("sensitive")))
+                             if x.get("name") == want), "text")
+    if not eligible and (models.profile_local(profile) or profile.get("own")):
+        raise ValueError(f"Local playbook profile {want} is unavailable for text jobs")
+    return next(iter(eligible), None)
 
 
-def real_model(model):
+def real_model(model, *, project=None):
     """claude -p, tool-less, each call checked against and recorded in fm budget (fmideas.run_child); an own or
     loopback profile (T-2917) answers through models.complete instead, reasoning off so it can't eat the answer."""
     from sampo import ideas, models
-    prof = local_profile(model)
+    prof = local_profile(model, project=project)
 
     def ask(task, book):
         system = SYSTEM + (f"\n\nFollow this playbook:\n\n{book}" if book else "")
         if prof is None:
-            return ideas.run_child("playbook-eval", system, task, model, 300, detail="fm playbooks eval")
+            return ideas.run_child("playbook-eval", system, task, model, 300, detail="fm playbooks eval",
+                                   project=project.slug if project is not None else None, role="playbook-eval")
         try:
             r = models.complete(prof, [{"role": "system", "content": system}, {"role": "user", "content": task}],
-                                max_tokens=min(prof.get("max_out", 2048), 2048), timeout=300, think=False)
+                                max_tokens=min(prof.get("max_out", 2048), 2048), timeout=300, think=False, purpose="text")
         except (models.ModelError, *models._TRANSPORT) as e:
             raise ValueError(f"{prof['name']}: {e}")
         return r.get("text") or ""
     ask.name = prof["name"] if prof else model
+    ask.paid = prof is None
     return ask
 
 
@@ -1446,6 +1552,23 @@ def ablate(book, briefs, model, base=None):
 def cmd_eval(args):
     """fm playbooks eval NAME [--briefs FILE] [--real [--model M]] (T-1618)."""
     from sampo import cli
+    model = literal
+    if args.real:
+        from sampo import models
+        # Pin one project and one route before reading either a private draft or its briefs.
+        selector = getattr(args, "project", None)
+        if selector is not None and not selector.strip():
+            raise cli.UsageError("playbooks eval: expected a project name after -p")
+        project = cli.resolve(args, create=False) if selector is not None else None
+        try:
+            model = real_model(args.model or "haiku", project=project)
+        except ValueError as exc:
+            raise cli.UsageError(str(exc)) from exc
+        if model.paid:
+            if project is not None:
+                models.claude_gate(project, "playbooks eval --real")
+            else:
+                models.gate_here("playbooks eval --real")
     hits = resolve(args.name, listed())
     if not hits and args.name.endswith(".md") and os.path.isfile(args.name):  # a draft outside the library
         name, book = os.path.abspath(args.name), _read(args.name)
@@ -1455,19 +1578,14 @@ def cmd_eval(args):
         name = _one(args.name, listed())
         book = load(name)
         default = os.path.join(EVALS, name[len("references/"):-len(".md")] + ".json")
-    if args.real and not local_profile(args.model or "haiku"):  # T-5584: no local profile here, so the eval is a claude -p call
-        from sampo import models
-        models.gate_here("playbooks eval --real")  # refused before any brief file is read or any call is made
     path = args.briefs or default
     if not os.path.isfile(path):
         raise cli.UsageError(f"no held-out briefs for {name}: write {path} "
                                '({"briefs": [{"task": …, "checks": [{"has": …}]}]}) or pass --briefs FILE')
     try:
         briefs = load_briefs(path)
-        mname = args.model or "haiku"
-        if args.real and not local_profile(mname):  # a local profile costs no budget
+        if args.real and model.paid:
             preflight_real(briefs, 2 + (len(sections(book)) if args.ablate else 0))
-        model = real_model(mname) if args.real else literal
         r = evaluate(book, briefs, model)
         cuts = ablate(book, briefs, model, r) if args.ablate else None
     except ValueError as e:

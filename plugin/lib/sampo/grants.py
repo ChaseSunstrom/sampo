@@ -111,6 +111,27 @@ def settle(b, cats, pin, state="granted"):
     return hit
 
 
+def said_no(p, tid, cat):
+    """Whether the newest answer about this grant of the task is a no (the user's, or a --disallow), by the times of the ledger: then a grant a run
+    used and could not use up does not come back. A no in the same second as a yes counts, and so does a ledger that can't be
+    read. An ask that ran out unanswered is no answer."""
+    if not c.ledger_readable(p):
+        return True
+    yes, no = "", ""
+    try:
+        for e in c.ledger_events(p, ("approval_granted", "approval_declined", "grant_refused", "grant_withdrawn", "task_set"), task=tid):
+            d = e.get("data") if isinstance(e.get("data"), dict) else {}
+            if cat not in (d.get("allow") or []) or d.get("expired"):
+                continue
+            if e["event"] in ("approval_granted", "task_set"):
+                yes = max(yes, str(e.get("ts") or ""))
+            else:
+                no = max(no, str(e.get("ts") or "~"))  # at no time: after every other
+    except (OSError, ValueError, TypeError):
+        return True
+    return bool(no) and no >= yes
+
+
 def refuse(p, b, cats, pin, session=None):
     """The user answered no to a request that was queued on b: remembered (row and ledger). The caller holds the lock."""
     hit = settle(b, cats, pin, "refused")
@@ -231,8 +252,8 @@ def secret_gaps(p, b, path=None):
     return out
 
 
-def safe_secret_gaps(p, b):
-    """secret_gaps for the close gates: an unreadable transcript fails open, logged where hooks' errors go."""
+def safe_secret_gaps(p, b, *, strict=False):
+    """Log unreadable grants checks. A strict close also requires a verdict."""
     try:
         return secret_gaps(p, b)
     except Exception:
@@ -242,4 +263,4 @@ def safe_secret_gaps(p, b):
             hooks.log_error("fmgrants.secret_gaps", traceback.format_exc())
         except Exception:
             pass
-        return []
+        return c.close_reader_failure("grants", strict)

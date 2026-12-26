@@ -10,6 +10,7 @@ from helpers import ForemanTestCase
 
 from sampo import core as c
 from sampo import measure
+from sampo import rune
 from sampo import scorecard
 
 MIN = 60.0
@@ -79,6 +80,14 @@ class TickInputs(ForemanTestCase):
                 unittest.mock.patch.object(measure, "read", return_value=short):
             self.assertEqual(measure.cmd_measure(args), 1, "no tick found, and the read cannot say there was none")
 
+    def test_a_short_read_with_values_and_no_bound_is_not_a_verdict_so_exits_1(self):  # T-14946
+        import argparse
+        args = argparse.Namespace(name="accept-to-live", max=None, min=None, window=1.0)
+        short = ([60.0], "ledger read covers only back to 2026-01-01T00:00:00Z")
+        with unittest.mock.patch("sampo.cli.resolve", return_value=self.p), unittest.mock.patch("sampo.cli.out"), \
+                unittest.mock.patch.object(measure, "read", return_value=short):
+            self.assertEqual(measure.cmd_measure(args), 1, "the read stopped short: its verdict is no verdict")
+
     def test_ticks_older_than_the_window_are_not_counted(self):
         self.seed(self.now - 3 * 86400, ["asks", "lanes", "steers", "cpu"])
         self.seed(self.now - 3600, [])
@@ -96,3 +105,131 @@ class TickInputs(ForemanTestCase):
         past = measure.summary(self.p, "scorecard-past-bar", window_days=1, now=self.now)
         self.assertEqual(set(past), {"name", "value", "unit", "count", "note"})
         self.assertEqual((past["value"], past["unit"], past["count"]), (2, "measures past bar", 1))
+
+
+DAY = 86400.0
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+class LongInputs(ForemanTestCase):
+    """T-5323: `sampo measure long-horizon-graded` counts the graded long lines in the window; `long-horizon-lead` is the
+    foreman's true done minus plain's on the goals both answered, for the newest pair in the window (rune.long_row's
+    comparison). Each has no row when the window holds none, and exits 1 then."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.now = time.time()
+
+    def line(self, agent, at, done, ids=("T-1", "T-2", "T-3", "T-4"), model="claude-sonnet-5-5", tier="long"):
+        goals = [{"id": g, "answered": True, "true_done": k < done, "regressions": [], "checks": 2, "checks_passed": 1}
+                 for k, g in enumerate(ids)]
+        rune.exam_line(self.p, {"tier": tier, "agent": agent, "run": f"r{int(at)}-{agent}", "model": model, "at": iso(at),
+                                "goals": goals, "scenarios": len(goals), "true_done": done, "regressions": 0})
+
+    def got(self, name):
+        return measure.summary(self.p, name, window_days=1, now=self.now)
+
+    def test_graded_counts_the_graded_long_lines_whose_at_is_in_the_window(self):
+        self.line("foreman", self.now - 3600, 3)
+        self.line("plain", self.now - 3600, 1)
+        self.line("foreman", self.now - 3 * DAY, 2)  # older than the window
+        self.line("plain", self.now - 1800, 1, model="claude-haiku-5-5")  # a Haiku smoke line never counts
+        self.line("foreman", self.now - 900, 2, tier="short")  # not a long line
+        got = self.got("long-horizon-graded")
+        self.assertEqual((got["value"], got["count"], got["unit"]), (2, 1, "graded long lines"))
+
+    def test_lead_is_the_foreman_true_done_minus_plains_on_the_newest_pair_in_the_window(self):
+        self.line("foreman", self.now - 3 * DAY, 4)  # an older pair: out of the window
+        self.line("plain", self.now - 3 * DAY, 0)
+        self.line("plain", self.now - 7200, 2)
+        self.line("foreman", self.now - 3600, 3)
+        got = self.got("long-horizon-lead")
+        self.assertEqual((got["value"], got["count"]), (1, 1))
+
+    def test_lead_has_no_row_without_a_pair_in_the_window_or_a_goal_both_answered(self):
+        self.line("foreman", self.now - 3600, 3)  # no plain line in the window
+        self.assertEqual((self.got("long-horizon-lead")["value"], self.got("long-horizon-lead")["count"]), (None, 0))
+        self.line("plain", self.now - 1800, 1, ids=("X-1", "X-2"))  # no goal both answered
+        self.assertEqual((self.got("long-horizon-lead")["value"], self.got("long-horizon-lead")["count"]), (None, 0))
+
+    def test_no_row_in_the_window_is_a_miss_bound_or_not(self):
+        self.line("foreman", self.now - 3600, 3)
+        self.line("plain", self.now - 3600, 1)
+        for name in ("long-horizon-lead", "long-horizon-graded"):
+            self.assertEqual(self.fm("measure", name, "--window", "0.0001", check=False).returncode, 1, name)
+
+    def test_the_verbs_exit_1_past_max_under_min_and_with_no_row(self):
+        self.line("foreman", self.now - 3600, 3)
+        self.line("plain", self.now - 3600, 1)  # lead 2, graded 2
+        lead = json.loads(self.fm("measure", "long-horizon-lead", "--json").stdout)
+        self.assertEqual((lead["median"], lead["unit"], lead["count"]), (2, "true done (foreman minus plain)", 1))
+        self.assertEqual(self.fm("measure", "long-horizon-lead", "--max", "1", check=False).returncode, 1)
+        self.assertEqual(self.fm("measure", "long-horizon-lead", "--min", "2", check=False).returncode, 0)
+        self.assertEqual(self.fm("measure", "long-horizon-lead", "--min", "3", check=False).returncode, 1)
+        self.assertEqual(self.fm("measure", "long-horizon-graded", "--max", "1", check=False).returncode, 1)
+        self.assertEqual(self.fm("measure", "long-horizon-graded", "--max", "2", check=False).returncode, 0)
+        self.assertEqual(self.fm("measure", "long-horizon-graded", "--min", "3", check=False).returncode, 1)
+
+    def test_a_long_read_takes_a_tail_and_grows_it_for_a_missing_arm_or_an_older_window(self):  # T-6735 (T-6523)
+        for k in range(60):
+            self.line("foreman", self.now - 30 * DAY + k, 0, tier="short")
+        self.line("plain", self.now - 5 * DAY, 1)
+        self.line("foreman", self.now - 5 * DAY, 3)
+        for k in range(20):
+            self.line("foreman", self.now - 7200 + k, 2)
+        real, read = c._tail_rows, []
+
+        def tail(path, n, *a, **kw):
+            read.append(n)
+            return real(path, n, *a, **kw)
+        with unittest.mock.patch.object(rune, "EXAM_TAIL", 5, create=True), unittest.mock.patch.object(c, "_tail_rows", tail), \
+                unittest.mock.patch.object(rune, "_doc", side_effect=AssertionError("the whole file was read")):
+            self.assertEqual(rune.long_row(self.p)["state"], "ahead", "the only plain line is older than the first tail")
+            self.assertEqual(read, [5, 20, 80])
+            self.assertEqual(self.got("long-horizon-graded")["value"], 20, "a window older than the first tail is read whole")
+            self.line("plain", self.now - 60, 1)
+            self.line("foreman", self.now - 30, 2)
+            read.clear()
+            self.assertEqual(rune.long_row(self.p)["state"], "ahead")
+            self.assertEqual(read, [5], "both arms are in the first tail")
+
+    def test_summary_gives_the_verbs_numbers(self):
+        self.line("foreman", self.now - 3600, 3)
+        self.line("plain", self.now - 3600, 1)
+        verb = json.loads(self.fm("measure", "long-horizon-graded", "--json").stdout)
+        self.assertEqual((verb["median"], verb["count"]), (self.got("long-horizon-graded")["value"], 1))
+
+    def test_the_verbs_default_window_is_the_weekly_exam_cadence(self):
+        # the exam runs at most weekly (long.LONG_DAYS): a pair from three days ago is still the newest in the window
+        self.line("foreman", self.now - 3 * DAY, 3)
+        self.line("plain", self.now - 3 * DAY, 1)
+        self.assertEqual(self.fm("measure", "long-horizon-lead", check=False).returncode, 0)
+        self.assertEqual(self.fm("measure", "long-horizon-graded", check=False).returncode, 0)
+        lead = json.loads(self.fm("measure", "long-horizon-lead", "--json").stdout)
+        self.assertEqual((lead["median"], lead["count"], lead["window_days"]), (2, 1, 7))
+
+    def test_the_signed_lead_takes_a_negative_floor(self):
+        self.line("foreman", self.now - 3600, 1)
+        self.line("plain", self.now - 3600, 3)  # lead -2
+        self.assertEqual(self.fm("measure", "long-horizon-lead", "--min", "-1", check=False).returncode, 1)
+        self.assertEqual(self.fm("measure", "long-horizon-lead", "--max", "-1", check=False).returncode, 0)
+        self.assertEqual(self.fm("measure", "long-horizon-lead", "--min", "-3", check=False).returncode, 0)
+
+    def test_a_count_names_its_unit_not_a_median(self):
+        self.line("foreman", self.now - 3600, 3)
+        self.line("plain", self.now - 3600, 1)
+        text = self.fm("measure", "long-horizon-graded").stdout
+        self.assertIn("graded long lines", text)
+        self.assertNotIn("median", text)
+        self.assertNotIn("tick", text)
+
+    def test_summary_defaults_to_the_verbs_window(self):
+        self.line("foreman", self.now - 3 * DAY, 3)
+        self.line("plain", self.now - 3 * DAY, 1)
+        self.assertEqual(measure.summary(self.p, "long-horizon-graded", now=self.now)["count"], 1)
+        self.assertEqual(measure.summary(self.p, "long-horizon-lead", now=self.now)["value"], 2)

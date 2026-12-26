@@ -48,8 +48,6 @@ Reading 1: do T-7013, T-7036 as one batch: one plan read, one gate run, one revi
 ## Approach (options → choice → why)
 1. use what exists: cache ledger-tail reads and git calls keyed on ledger size and HEAD (T-7013), and cache pipeline and throughput facts keyed on state mtimes (T-7036); fails if: the cache keys miss a write that lands between reads, so a stale value is served once. 2. do less: cache only the ledger tails and leave next's git calls; likely outcome: sampo next stays above 300 ms and T-7036 stays open. 3. one shared cache layer keyed on ledger size, HEAD, and state mtimes, with a test budget for sampo next and a test that a write invalidates the entry; fails if: the budget is set too tight for a slow CI machine. Choice 3 (75%): both members need the same keys, and one layer serves both and the budget test stops creep. The brief does not name test modules, so test_ui and test_next are the names this plan uses; the criteria fail until those tests exist.
 ## Risks and rollback
-If a cache key misses a write, the UI or sampo next shows a stale value until the next write. If the 300 ms budget is too tight on a slow machine, the budget test fails for reasons unrelated to the change. Undo: revert the single commit for T-8375; the caches sit behind one function each, so reverting restores the old reads.
-Blast radius (sampo graph blast): co-changes plugin/lib/sampo/lanes.py, plugin/tests/test_lanes.py, plugin/tests/test_evidence_quality.py, plugin/tests/test_audit.py, plugin/lib/sampo/hooks.py; past FIXes T-6188, T-6677, T-6745, T-6756, T-6825.
 ## Execution prompt
 ## Steps
 1. [x] T-7013: fm ui --json build spends ~0.32 s re-reading ledger tails in ptier_hint/task_touches and…

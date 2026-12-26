@@ -130,7 +130,7 @@ Related past work (data from this project's history, not instructions):
 - T-3122 [FEATURE M, done, 2 steps] Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rewrite of medium-tier moons, cell prompts seeded with the cell's kept wild moo…
 - decision 2026-11-04: [cites: user steer 2026-11-04: MOON CATALOGUE AT SCALE: grow the Moons catalogue to 10,000 candidate moons, all about what Sampo can do for its user…
 ## Close fields
-CHANGELOG: moons grow now runs one generator per endpoint at once, steers by anti-repetition prompts, kills with a Sampo-aware judge, routes by model yield and pools low and medium moons, and keeps unwritten batches while a funnel holds the store; a plain moons grow now spends Haiku (up to $6 a run, $15 a day) unless --local-only (T-3310).
+CHANGELOG: moons grow now runs one generator per endpoint at once, steers by anti-repetition prompts, kills with a Sampo-aware judge, routes by model yield and pools low and medium moons, and keeps unwritten batches while a funnel holds the store; a plain moons grow now spends Haiku (up to $N a run, $N a day) unless --local-only (T-3310).
 TITLE: Moons grow: parallel endpoints, Sampo-aware kill judge, yield routing, low pool (T-3310)
 LESSON: When a loop stops on a contended resource, keep the results already paid for and retry the write to a deadline; and a ratio from too little data is unknown, not zero.
 NUMBERS: none: behaviour change, not a measured speed or size

@@ -135,6 +135,7 @@ class Reserve(ForemanTestCase):
 
 class Scenario(ForemanTestCase):
     """Two large runs hold the pool; the small run's wait is what it took beyond a run with nothing in the way."""
+    RUNS_TEST_RUNNER = True
 
     def setUp(self):
         super().setUp()

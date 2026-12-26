@@ -76,6 +76,13 @@ class PriorRed(unittest.TestCase):
         self.m["run"].assert_called_once()
         self.assertIn("  failed class: plugin.tests.test_a.ClassA", why)  # carried into the ship_done record
 
+    def test_t6707_review_a_known_red_that_cannot_answer_runs_the_suite_without_a_type_error(self):
+        # T-6707 review: train._known_red returns None when run.py can't answer: no TypeError, no refusal, the suite runs
+        self.ledger(ship_done(1, PRIOR))
+        self.m["known"].return_value = None
+        self.assertIsNone(release._red_first(self.p, self.wt, "python3 plugin/tests/run.py", {}))
+        self.m["run"].assert_not_called()
+
     def test_moved_inputs_all_green_goes_on_to_the_suite(self):
         self.ledger(ship_done(1, PRIOR))
         self.m["run"].return_value = (0, "OK\n")

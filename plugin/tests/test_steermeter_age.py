@@ -41,6 +41,20 @@ class Stamped(tsm.Meter):
                           ("first words", "second words", "third words", "fourth words")],
                          [(0, 0), (4 * H, 0), (6 * H, 1), (13 * H, 2)])
 
+    def test_list_summary_counts_once_and_never_becomes_a_request(self):
+        block = {"type": "text", "text": self.SUMMARY}
+        rows = sm._scan("sid", [
+            self.user([block, block], isSidechain=True),
+            self.said(self.SUMMARY),
+            self.user([{"type": "tool_result", "content": self.SUMMARY}]),
+            self.user("before"),
+            self.user([block, block]),
+            self.user([block], isCompactSummary=True),
+            self.user("after"),
+        ], set(), "")
+        self.assertEqual([(r["text"], r["compactions"]) for r in rows], [("before", 0), ("after", 2)])
+        self.assertEqual(rows[-1]["earlier"], ["before"])
+
     def test_a_junk_first_timestamp_or_a_missing_one_never_gives_a_negative_or_absent_age(self):
         self.session([dict(self.said("hi"), timestamp="not a time"), self.user("one", timestamp=tsm.stamp(hours=2)),
                       dict(self.said("hm"), timestamp="2999-01-01T00:00:00Z"), self.user("two", timestamp=tsm.stamp(hours=1))])

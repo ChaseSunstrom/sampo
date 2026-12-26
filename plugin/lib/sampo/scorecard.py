@@ -53,16 +53,22 @@ def _num(v):
 
 def asks(p, briefs, now):
     # T-5473: an archived task is done work: a concern whose tasks are archived is landed, not one with no task
-    held, rows = selfcheck.open_asks(p, c.load_briefs(p, include_archive=True), max_days=None)
+    held, rows = selfcheck.open_asks(p, briefs, max_days=None)
     if held:
-        rows = [(made, x) for made, x in selfcheck.concern_rows(held, max_days=None)]
-    if not rows:
+        rows = selfcheck.concern_rows(held, max_days=None)
+    joined = selfcheck.joined_asks(briefs)
+    if not rows and not joined:
         return {"value": 0, "count": 0, "detail": "none open"}
-    made, first = rows[0]
-    fid = first["id"] if held else first.id
+    linked = {tid for _, concern in rows for tid in concern.get("tasks", ())} if held else set()
+    if joined and (not rows or joined[0]["age_days"] >= rows[0][0]):
+        made, fid, held = joined[0]["age_days"], joined[0]["id"], False
+    else:
+        made, first = rows[0]
+        fid = first["id"] if held else first.id
+    count = len(rows) + sum(row["id"] not in linked for row in joined)
     act = f"`sampo concerns answer {fid} \"<text>\"`" if held else f"`sampo task show {fid}`"
-    return {"value": round(made * 24, 1), "count": len(rows), "action": act,
-            "detail": f"{len(rows)} ask(s), the oldest {selfcheck._age(made * 86400)} ({fid})"}
+    return {"value": round(made * 24, 1), "count": count, "action": act, "joined_asks": joined,
+            "detail": f"{count} ask(s), the oldest {selfcheck._age(made * 86400)} ({fid})"}
 
 
 def shipped(p, briefs, now):
@@ -76,7 +82,8 @@ def shipped(p, briefs, now):
 
 def lanes(p, briefs, now):
     from sampo import lanes as slanes
-    waiting = slanes.awaiting_merge(p, list(briefs))
+    tdir = os.path.join(p.dir, "tasks")
+    waiting = slanes.awaiting_merge(p, [b for b in briefs if os.path.dirname(b.path) == tdir])
     return {"value": len(waiting), "detail": f"{len(waiting)} finished lane(s) wait on a merge"
             + (f": {', '.join(waiting[:3])}{' …' if waiting[3:] else ''}" if waiting else "")}
 
@@ -114,7 +121,7 @@ def _spent(p, now, fresh):
 
 def tokens(p, briefs, now, fresh=False):
     since = c.iso(now - TOKENS_DAYS * 86400)[:19]  # the digest's own count of done tasks, archived ones too (cost._week)
-    closed = sum(1 for b in c.load_briefs(p, include_archive=True)
+    closed = sum(1 for b in briefs
                  if b.status == "done" and str(b.meta.get("updated", ""))[:19] >= since)
     if not closed:
         return {"value": None, "detail": f"no task closed in the last {TOKENS_DAYS} days"}
@@ -165,7 +172,8 @@ def compute(p, now=None, fresh=False):
     """[{name, label, value, bar, op, unit, ok, detail[, count]}], one per measure in the direction's order. ok is True or
     False against the bar, None when the measure cannot be read (value None): a read that raises is n/a, with its error."""
     now = time.time() if now is None else now
-    briefs = c.load_briefs(p)
+    # One snapshot for asks and tokens, including completed work. Lanes filters it to the current tasks directory.
+    briefs = c.load_briefs(p, include_archive=True)
     out = []
     for name, read, bar, op, unit in MEASURES:
         try:
@@ -190,6 +198,53 @@ def line(r):
     return f"{mark} {r['label']}: {r['detail']} ({bar}" + (")" if r["ok"] is not None else "; n/a)") + act
 
 
+def fix_round(p, now=None):
+    """T-5514: distinct tasks with an audit or pilot review this week, including open lanes. Count a task
+    once per blocking lens even when the same finding is read again. This report never files drift tasks."""
+    now = time.time() if now is None else now
+    start, end = c.iso(now - 7 * 86400), c.iso(now)
+    from sampo import lanepilot
+    reviewed, asked, by_lens, by_class = set(), set(), {}, {}
+
+    def remember(tid, label):
+        if isinstance(label, str) and lanepilot._CLASS_NAME.fullmatch(label):
+            by_class.setdefault(label, set()).add(tid)
+
+    def top(groups):
+        counts = [(key, len(tasks & reviewed)) for key, tasks in groups.items()]
+        counts.sort(key=lambda row: (-row[1], row[0]))
+        return {key: n for key, n in counts[:3] if n}
+
+    kinds = ("audit", "pilot_review", "finding", "changes_asked", "pilot_fix", "pilot_changes")
+    for e in c.ledger_events(p, kinds, since=start):
+        tid, kind = e.get("task"), e.get("event")
+        if not isinstance(tid, str) or not tid or not start <= c.utc_iso(str(e.get("ts"))) <= end:
+            continue
+        if kind in ("audit", "pilot_review"):
+            reviewed.add(tid)
+        elif kind == "finding":
+            d = e.get("data")
+            if not isinstance(d, dict) or d.get("verdict") not in ("confirmed", "reported"):
+                continue
+            sev = str(d.get("severity") or "").upper() or c.finding_severity(d.get("text"))
+            if c.SEVERITY_ALIAS.get(sev, sev) not in c.BLOCKING_SEVERITIES:
+                continue
+            asked.add(tid)
+            remember(tid, d.get("class"))
+            lens = d.get("lens")
+            by_lens.setdefault(lens if lens in c.AUDIT_LENSES else "other", set()).add(tid)
+        elif kind in ("changes_asked", "pilot_changes", "pilot_fix"):
+            asked.add(tid)
+            d = e.get("data")
+            if kind == "pilot_fix" and isinstance(d, dict) and isinstance(d.get("classes"), list):
+                for label in d["classes"]:
+                    remember(tid, label)
+    count = len(reviewed & asked)
+    return {"reviewed": len(reviewed), "asked": count,
+            "pct": round(100 * count / len(reviewed), 1) if reviewed else None,
+            "top_lenses": top(by_lens), "top_classes": top(by_class)}
+
+
 def cmd_scorecard(args):
     from sampo import cli
     p = cli.resolve(args)
@@ -197,7 +252,20 @@ def cmd_scorecard(args):
     failing = [r["name"] for r in rows if r["ok"] is False]
     head = (f"scorecard: {len(failing)} of {len(rows)} measures past their bar" if failing
             else "scorecard: every measure that can be read is within its bar")
-    cli.out(args, {"measures": rows, "failing": failing}, "\n".join([head] + [line(r) for r in rows]))
+    try:
+        fixes = fix_round(p)
+    except (OSError, ValueError):
+        fixes = None
+    note = "Review fix rounds unavailable."
+    if fixes is not None:
+        note = "No reviewed tasks in the past 7 days."
+        if fixes["reviewed"]:
+            note = f"{fixes['asked']} of {fixes['reviewed']} reviewed tasks needed changes in the past 7 days ({fixes['pct']}%)."
+            for key, label in (("top_classes", "finding classes"), ("top_lenses", "lenses")):
+                if fixes[key]:
+                    note += f" Leading {label} include " + ", ".join(f"{k} ({v})" for k, v in fixes[key].items()) + "."
+    cli.out(args, {"measures": rows, "failing": failing, "fix_round": fixes},
+            "\n".join([head] + [line(r) for r in rows] + [note]))
 
 
 # ---------------------------------------------------------------- the tick's drift pass
@@ -261,6 +329,10 @@ def drift(p, rows, now=None):
             continue
         n = misses[name] = st["misses"].get(name, 0) + 1
         if n < DRIFT_TICKS or (n - DRIFT_TICKS) % REFILE_TICKS:
+            continue
+        # A downstream repo can land its lanes and ship its commits. Changes to
+        # Sampo's efficiency and coaching belong in Sampo. Keep measuring both.
+        if name not in ("shipped", "lanes") and not c.sampo_shape_checkout(p.root):
             continue
         b, new = eco.capture_once(p, _text(r, n), "FIX", "self", trigger="scorecard")
         if new:

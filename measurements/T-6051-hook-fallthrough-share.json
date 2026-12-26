@@ -1,0 +1,102 @@
+{
+  "by_tool": {
+    "Agent": {
+      "calls": 532,
+      "fast": 0,
+      "ms": 15107.8
+    },
+    "Artifact": {
+      "calls": 13,
+      "fast": 0,
+      "ms": 166.4
+    },
+    "Bash": {
+      "calls": 43946,
+      "fast": 0,
+      "ms": 5171999.2
+    },
+    "CronCreate": {
+      "calls": 1,
+      "fast": 0,
+      "ms": 3.1
+    },
+    "Edit": {
+      "calls": 10865,
+      "fast": 0,
+      "ms": 1856048.5
+    },
+    "Glob": {
+      "calls": 242,
+      "fast": 0,
+      "ms": 4565.1
+    },
+    "Grep": {
+      "calls": 7828,
+      "fast": 0,
+      "ms": 129310.4
+    },
+    "Monitor": {
+      "calls": 947,
+      "fast": 0,
+      "ms": 79532.1
+    },
+    "PushNotification": {
+      "calls": 27,
+      "fast": 0,
+      "ms": 330.6
+    },
+    "Read": {
+      "calls": 15714,
+      "fast": 0,
+      "ms": 355572.6
+    },
+    "ScheduleWakeup": {
+      "calls": 329,
+      "fast": 0,
+      "ms": 1051.8
+    },
+    "SendMessage": {
+      "calls": 53,
+      "fast": 0,
+      "ms": 376.3
+    },
+    "Write": {
+      "calls": 2441,
+      "fast": 0,
+      "ms": 503368.5
+    },
+    "mcp__plugin_sampo_sampo__find": {
+      "calls": 7,
+      "fast": 0,
+      "ms": 62.0
+    },
+    "mcp__plugin_sampo_sampo__research_list": {
+      "calls": 1,
+      "fast": 0,
+      "ms": 1.1
+    },
+    "mcp__plugin_sampo_sampo__research_read": {
+      "calls": 1,
+      "fast": 0,
+      "ms": 2.8
+    },
+    "mcp__plugin_sampo_sampo__state": {
+      "calls": 23,
+      "fast": 0,
+      "ms": 70.7
+    }
+  },
+  "cpu_s": null,
+  "eligible": 16339,
+  "eligible_fast": 0,
+  "eligible_fell_through": 16339,
+  "fast": 0,
+  "fast_ms": 0,
+  "fell_through_share": 1.0,
+  "install_caveat": "a row without fast true may be a call sampo-fast declined (stale build, knobs set, or a watched file differs from its build), not only a call it cannot answer; the share is unverified until a live probe (T-8065)",
+  "ms_note": "ms is the hook's wall time per call (events.jsonl holds no CPU)",
+  "pre_tool_use": 82970,
+  "python": 82970,
+  "python_ms": 8117569.0,
+  "python_ms_eligible": 371553.7
+}

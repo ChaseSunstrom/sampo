@@ -29,14 +29,16 @@ class Clashes(ForemanTestCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "base")
 
-    def lane(self, name, edits):
+    def lane(self, name, edits, *, second=0):
         """A lane: a worktree on foreman/<name> from main's HEAD, with one commit of the edits {file: text}."""
         path = os.path.join(self.tmp, "lanes", name)
         git(self.repo, "worktree", "add", "-q", "-b", f"foreman/{name}", path)
         for rel, text in edits.items():
             write(path, rel, text)
         git(path, "add", "-A")
-        git(path, "commit", "-qm", name)
+        # The preview orders branches by committer time, with input order as the tie-breaker.
+        with mock.patch.dict(os.environ, GIT_COMMITTER_DATE=f"@{1700000000 + second} +0000"):
+            git(path, "commit", "-qm", name)
         return f"foreman/{name}"
 
     def main_moves(self, edits):
@@ -116,8 +118,9 @@ class Clashes(ForemanTestCase):
     def test_a_conflicted_name_with_a_space_or_non_ascii_comes_through_whole(self):
         name = "sp ace é.txt"
         a = self.lane("T-A", {name: "a\n"})  # both lanes add the same new file: an add/add clash
-        b = self.lane("T-B", {name: "b\n"})
-        self.assertEqual(lp.clashes(self.repo, [a, b]), {(a, b): [name]})
+        b = self.lane("T-B", {name: "b\n"}, second=1)
+        self.assertEqual(lp.clashes(self.repo, [a, b]), {(b, a): [name]})
+        self.assertEqual(lp.clashes(self.repo, [b, a]), {(b, a): [name]})
 
     def test_main_is_labelled_with_the_main_checkouts_branch(self):
         d = self.lane("T-D", {"f.txt": "1\n2\n3\n4\nD5\n"})

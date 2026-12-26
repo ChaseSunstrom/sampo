@@ -264,7 +264,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path not in self.PATHS:
             return self._send(404, "not found")
         size = self.headers.get("Content-Length") or ""
-        if self.headers.get("Transfer-Encoding") or not (size.isascii() and size.isdigit()):
+        if self.headers.get_all("Transfer-Encoding") or not (size.isascii() and size.isdigit()):  # any one, even empty: get() sees the first only
             return self._send(411, "a Content-Length is required")
         if int(size) > BODY_MAX:
             return self._send(413, f"over {BODY_MAX} bytes")

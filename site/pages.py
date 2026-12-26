@@ -80,8 +80,69 @@ def _gallery(s):
         f'<span><code>ui/{esc(name)}.md</code></span></a>' for name, title, use, _ in books) + "</div>"
 
 
+_EFFECT = re.compile(r"(?ms)^### Effect: (.+?)\n(.*?)(?=^#{2,3} |\Z)")
+_EFFECT_TEMPLATE = re.compile(r"(?m)^Template: `references/ui/templates/effect-([\w-]+)\.html`$")
+
+
+def effects():
+    """T-7902: every '### Effect: TITLE' card in the UI playbooks, from its own text:
+    [(slug, title, technique, playbook name, source path)], in playbook and card order. A card with no Template line,
+    or whose template file doesn't exist, stops the build; the slug is what the gallery names the file."""
+    out = []
+    for name, _, _, text in _books("ui"):
+        for title, body in _EFFECT.findall(text):
+            m = _EFFECT_TEMPLATE.search(body)
+            if not m:
+                raise SystemExit(f"pages.py: ui/{name}.md's card '{title}' has no `Template: \\`references/ui/templates/"
+                                 "effect-SLUG.html\\`` line")
+            src = os.path.join(os.path.dirname(LIBRARY), "references", "ui", "templates", f"effect-{m.group(1)}.html")
+            if not os.path.isfile(src):
+                raise SystemExit(f"pages.py: ui/{name}.md's card '{title}' names a template that doesn't exist: {src}")
+            tech = re.search(r"(?m)^Technique: (.+)$", body)
+            out.append((m.group(1), title.strip(), tech.group(1).strip() if tech else "", name, src))
+    return out
+
+
+# T-7902: the effects page's own script. A tile's frame loads only while its tile is on screen, at most MAX_LIVE at
+# once (a WebGL template holds a context, and browsers cap them); under reduced motion nothing loads, the tile's still
+# and its link stay. Without script each tile is its poster and a link.
+_EFFECTS_JS = """(() => {
+  const MAX_LIVE = 4, reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const tiles = [...document.querySelectorAll(".etile")], seen = new Set(), live = [];
+  const unload = t => { const f = t.querySelector("iframe"); f.src = "about:blank"; t.removeAttribute("data-live");
+    const i = live.indexOf(t); if (i >= 0) live.splice(i, 1); };
+  const load = t => { if (live.includes(t)) return; while (live.length >= MAX_LIVE) unload(live[0]);
+    const f = t.querySelector("iframe"); f.src = f.dataset.src; t.setAttribute("data-live", ""); live.push(t); };
+  const sync = () => { if (reduce.matches) { [...live].forEach(unload); return; } seen.forEach(load); };
+  const io = new IntersectionObserver(entries => { for (const e of entries) { const t = e.target;
+      if (e.isIntersecting) seen.add(t); else { seen.delete(t); if (live.includes(t)) unload(t); } }
+    sync(); }, { rootMargin: "80px 0px" });
+  tiles.forEach(t => io.observe(t));
+  reduce.addEventListener("change", sync);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) [...live].forEach(unload); else sync(); });
+})();"""
+
+
+def _effects(s):
+    """T-7902: one tile per effect card: a poster still, the frame (loaded only while in view), the technique in
+    the card's words, the playbook it lives in and a plain link to the template that stands by itself."""
+    cards = effects()
+    tiles_ = []
+    for slug, title, tech, book, _ in cards:
+        hue = sum(ord(c) * (i + 3) for i, c in enumerate(slug)) % 360
+        href = f"../gallery/effects/{esc(slug)}.html"
+        tiles_.append(
+            f'<article class="etile" data-effect="{esc(slug)}" style="--h:{hue}"><div class="stage">'
+            f'<div class="poster"><b>{esc(title)}</b><noscript><a href="{href}">Open it</a></noscript></div>'
+            f'<iframe data-src="{href}" loading="lazy" sandbox="allow-scripts" title="{esc(title)}, running" '
+            f'tabindex="-1"></iframe></div><div class="meta"><h3>{esc(title)}</h3><p>{esc(tech)}</p>'
+            f'<p><code>ui/{esc(book)}.md</code> <a class="open" href="{href}">Open it on its own</a></p></div></article>')
+    return (tiles([("effects", len(cards)), ("playbooks", len({c[3] for c in cards}))])
+            + '<div class="egrid">' + "".join(tiles_) + "</div>" + f"<script>{_EFFECTS_JS}</script>")
+
+
 WORKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "works")  # `sampo works export site/works`, committed
-WORK_TYPES = ("icon", "spot", "card", "scene", "figure")  # the store's types (works.TYPES), in the page's order
+WORK_TYPES = ("icon", "logo", "emblem", "spot", "card", "scene", "pattern", "map", "diagram", "screen", "figure")  # the store's types (works.TYPES), in the page's order
 WORKS_SHOWN, WORK_SVG_MAX = 200, 200_000
 
 
@@ -215,7 +276,7 @@ def _decisions(s):
     """T-2348: fm decide's rows newest first on one scrollable tape (site/stats.py's decisions block), each with its
     kind (a door when costly or outward), its stated confidence and the later row that reversed or revisited it."""
     tape = s.get("decisions") or []
-    row = tiles([("decisions", len(tape)), ("doors (costly or outward)", sum(x["kind"] != "reversible" for x in tape)),
+    row = tiles([("costly", sum(x["kind"] == "costly" for x in tape)), ("outward", sum(x["kind"] == "outward" for x in tape)),
                  ("reversed or revisited later", sum(bool(x.get("later")) for x in tape))])
     items = "".join(
         f'<li><time>{esc(x["date"])}</time> <b>{esc(x["kind"])}</b>'
@@ -309,15 +370,20 @@ def _model_history(series):
                    f'<text class="tick" x="{left - 8}" y="{y(t / 100) + 4:.1f}" text-anchor="end">{t}%</text>')
     legend, step = [], -(-len(gens) // 12)
     for i, name in enumerate(names):
-        label, cls = base.get(name, name), f"s{i % 4 + 1}" if name not in base else f"s{5 + list(base).index(name)}"
+        label = base.get(name, name)
+        # T-13118: the fifth and later backends reuse the four colours, so each round of four adds a mark: a dash in the line, a square dot
+        marked = name not in base and i >= 4
+        cls = f"s{i % 4 + 1}" + (f" m{i // 4 + 1}" if marked else "") if name not in base else f"s{5 + list(base).index(name)}"
         pts = series[name]
         if len(pts) > 1:
             dash = ' stroke-dasharray="5 4"' if name in base else ""
             line_pts = " ".join(f"{x(p['gen']):.1f},{y(p['accuracy']):.1f}" for p in pts)
             svg.append(f'<polyline class="ln {cls}" points="{line_pts}" fill="none"{dash}/>')
         for p in pts:
-            svg.append(f'<circle class="dot {cls}" cx="{x(p["gen"]):.1f}" cy="{y(p["accuracy"]):.1f}" r="4"><title>{esc(label)}'
-                       f' · gen {p["gen"]}: {pct(p["accuracy"])} ({p.get("n", 0)} rows)</title></circle>')
+            cx, cy = x(p["gen"]), y(p["accuracy"])
+            title = (f'<title>{esc(label)} · gen {p["gen"]}: {pct(p["accuracy"])} ({p.get("n", 0)} rows)</title>')
+            svg.append(f'<rect class="dot {cls}" x="{cx - 4:.1f}" y="{cy - 4:.1f}" width="8" height="8">{title}</rect>' if marked
+                       else f'<circle class="dot {cls}" cx="{cx:.1f}" cy="{cy:.1f}" r="4">{title}</circle>')
         legend.append(f'<li><i class="sw {cls}"></i>{esc(label)}</li>')
     for i, g in enumerate(gens):
         if i % step == 0:
@@ -327,7 +393,8 @@ def _model_history(series):
     rows = [[f"gen {g}"] + [at[n].get(g, "-") for n in names] for g in gens]
     trend = [f"<li>{esc(n)}: {len(series[n])} generations, first {pct(series[n][0]['accuracy'])} to latest "
              f"{pct(series[n][-1]['accuracy'])}</li>" for n in names if n not in base and len(series[n]) > 1]
-    note = "<ul>" + "".join(trend) + "</ul>" if trend else "" if len(gens) > 1 else "<p>One generation measured so far: a line needs two.</p>"
+    note = ("<ul>" + "".join(trend) + "</ul>" if trend else "<p>No backend was measured in two of these generations, so no trend shows yet.</p>"
+            if len(gens) > 1 else "<p>One generation measured so far: a line needs two.</p>")
     return (figure("By generation", "Accuracy on each Rune generation's bench run; dashed lines are the baselines",
                    '<ul class="legend">' + "".join(legend) + "</ul>" + "".join(svg), table(["generation"] + [base.get(n, n) for n in names], rows))
             + note)
@@ -585,6 +652,17 @@ def _duel(s, name):
 LOSS = 1.25  # T-1261: Sampo loses a row when Claude Code passes and it doesn't, or it costs or takes 25% more
 
 
+def _first(s):
+    """T-7531: how the replaced six-task run came out, from its own saved result; nothing when that isn't kept."""
+    cs = (s.get("first_duel") or {}).get("cases") or []
+    if not cs:
+        return ""
+    won, lost = (sum(bool(c[arm]["pass"]) for c in cs) for arm in ("foreman", "bare"))
+    more = round((sum(c["foreman"]["cost"] for c in cs) / sum(c["bare"]["cost"] for c in cs) - 1) * 100)
+    return (f" and came out at {won} of {len(cs)} for Sampo, {lost} of {len(cs)} for Claude Code, with Sampo costing "
+            f"{abs(more)}% {'more' if more >= 0 else 'less'}")
+
+
 def _loses(s):
     """T-1261: every duel row where Sampo did worse than Claude Code, generated from the same results as the charts,
     each with the command that reruns it on both sides (fm bench repro LABEL CASE)."""
@@ -598,16 +676,18 @@ def _loses(s):
                     why.append(f"{what} {round((f[k] / b[k] - 1) * 100)}% higher")
             if why:
                 cmd = f"sampo bench repro {d['label']} {c['id']}" if d.get("label") and c.get("id") else ""
-                rows.append(f"<tr><td>{esc(d.get('name') or '')}</td><td>{esc(c.get('case') or '')}</td>"
-                            f"<td>{esc('; '.join(why))}</td><td>"
-                            + (f"<code>{esc(cmd)}</code>" if cmd else "not recorded with this run") + "</td></tr>")
+                rows.append((f"<tr><td>{esc(d.get('name') or '')}</td><td>{esc(c.get('case') or '')}</td>"
+                             f"<td>{esc('; '.join(why))}</td>", cmd))
     if not rows:
         return ("<p><strong>Sampo lost no row in these runs</strong>: no task Claude Code passed and Sampo failed, "
                 "and none cost or took 25% more.<!-- source: site/stats.json --></p>")
-    return (f"<p><strong>{len(rows)} row(s) where Sampo did worse.</strong> Each command reruns that row on both "
-            "sides with its run's model and settings.</p><div class=\"verdicts\"><table><thead><tr><th>Run</th>"
-            "<th>Task</th><th>Where it lost</th><th>Rerun it</th></tr></thead><tbody>" + "".join(rows)
-            + "</tbody></table></div>")
+    rerun = any(cmd for _, cmd in rows)  # a run that kept its label can be run again, on the machine that ran it
+    return (f"<p><strong>{len(rows)} row{'s' if len(rows) != 1 else ''} where Sampo did worse.</strong>"
+            + (" A command here reruns its row on the machine that ran it." if rerun else "")
+            + "</p><div class=\"verdicts\"><table><thead><tr><th>Run</th><th>Task</th><th>Where it lost</th>"
+            + ("<th>Rerun it</th>" if rerun else "") + "</tr></thead><tbody>"
+            + "".join(row + ("" if not rerun else f"<td><code>{esc(cmd)}</code></td>" if cmd else "<td>not recorded with this run</td>")
+                      + "</tr>" for row, cmd in rows) + "</tbody></table></div>")
 
 
 def _why(s):
@@ -637,8 +717,12 @@ def _why(s):
         cost = " and ".join(f"{more(g[0])} with {m}" for g, m in ((q, "Sonnet"), (h, "Haiku")) if g)
         time_ = " and ".join(("about the same time" if abs(g[1]) < 5 else f"{more(g[1])} time") + f" with {m}"
                              for g, m in ((q, "Sonnet"), (h, "Haiku")) if g)
+        cs = [c for name in ("quality", "hard-haiku") for c in (duel(name) or {}).get("cases") or []]
+        won, lost = (sum(bool(c[arm]["pass"]) for c in cs) for arm in ("foreman", "bare"))
+        both = ("both sides pass everything" if won == lost == len(cs) else  # the words follow the data
+                f"Sampo passed {won} of {len(cs)} and Claude Code {lost}")
         out.append("<p><strong>What the quality runs show.</strong> On small tasks where the request spells out every "
-                   f"rule, both sides pass everything. There Sampo costs {cost}, and takes {time_}, so for a short, "
+                   f"rule, {both}. There Sampo costs {cost}, and takes {time_}, so for a short, "
                    "fully specified task you're watching, Claude Code alone is cheaper.</p>")
     hist = (duel("long") or {}).get("history") or []
     if hist:
@@ -695,15 +779,17 @@ def _native_honesty(s):
         head = f"Sampo won on quality in {sam} of {n} tasks, mean judge score {sm} against {nm} for plain Claude Code."
     else:
         head = f"Quality split evenly, {nat} of {n} tasks each, mean judge score {sm} for Sampo and {nm} for plain Claude Code."
+    sm_models, nm_models = _native_models(d, "sampo"), _native_models(d, "native")
     mine = [c["task"] for c in d["cases"] if c["judge"]["winner"] == "sampo"]
     lost = [c["task"] for c in d["cases"] if c["judge"]["winner"] == "native"]
     body = [f"<p><strong>{esc(head)}</strong> A blind judge picked the better diff for each task"
             + (f"; Sampo won {esc(', '.join(mine))}" if mine and nat > sam else "")
             + (f"; plain Claude Code won {esc(', '.join(lost))}" if lost and sam >= nat else "") + ".</p>",
             f"<p>Sampo's arm cost ${t['sampo_usd']:.4f} in all against ${t['native_usd']:.4f} for plain Claude Code: "
-            f"{t['ratio']:g} times as much. The arms ran different models (Sampo: {esc(_native_models(d, 'sampo'))}; plain Claude "
-            f"Code: {esc(_native_models(d, 'native'))}), so the cost gap is not Sampo's alone, and the quality gap is not the "
-            "model's alone either.</p>"]
+            f"{t['ratio']:g} times as much."
+            + (f" The arms ran different models (Sampo: {esc(sm_models)}; plain Claude Code: {esc(nm_models)}), so the cost "
+               "gap is not Sampo's alone, and the quality gap is not the model's alone either."
+               if sm_models != nm_models else "") + "</p>"]
     return "".join(body)
 
 
@@ -759,10 +845,15 @@ def _native_method(s):
 
 def _ran_on(d):
     """T-1255: the Claude Code a duel ran on, so results from different releases aren't compared unawares."""
-    v = d.get("claude")
-    return (f'<p class="src">Ran on Claude Code {esc(v)}' if v else
-            '<p class="src">Its Claude Code version wasn\'t recorded (a run from before results named it)') + (
-        f", {esc(d['at'])}." if d.get("at") else ".") + "</p>"
+    version, bare = d.get("claude"), d.get("bare_claude")
+    if version == bare:
+        text = f"Both runs used Claude Code {esc(version)}." if version else "The Claude Code version wasn't recorded."
+    else:
+        def release(side, value):
+            return f"The run {side} Sampo used Claude Code {esc(value)}." if value else (
+                f"The run {side} Sampo has no recorded Claude Code version.")
+        text = release("with", version) + " " + release("without", bare)
+    return '<p class="src">' + text + (f" Run on {esc(d['at'])}." if d.get("at") else "") + "</p>"
 
 
 def _per_correct(f_total, f_pass, b_total, b_pass, pct, more):
@@ -821,7 +912,7 @@ def _long(s, name):
     return head + f"<p><strong>{said}</strong></p>" + _ran_on(d) + table + work
 
 
-FLOW_CODE = """<div class="flow"><svg viewBox="0 0 760 210" role="img" aria-label="sampo code: the harness runs every station; the model fills one slot at a time">
+FLOW_CODE = """<div class="flow"><svg viewBox="0 0 760 210" role="img" aria-label="sampo smith: the harness runs every station; the model fills one slot at a time">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <rect class="box" x="10" y="20" width="130" height="64" rx="10"/><text class="t" x="24" y="46">Your request</text><text class="s" x="24" y="66">one line is enough</text>
 <rect class="box hot" x="170" y="20" width="150" height="64" rx="10"/><text class="t" x="184" y="46">Plan slot</text><text class="s" x="184" y="66">type, size, checks, steps</text>
@@ -872,7 +963,9 @@ PAGES = [
                   "DONE-WHEN: all tests pass and the CSV opens in Excel"),
          ("text", "One task at a time", "<p>One task is active. New ideas land in the inbox instead of being chased "
           "halfway, and the queue orders itself: baseline, cleanups, performance, security, fixes, then features, "
-          "dependencies first. <code>sampo queue</code> shows that order; <code>NOW:</code> switches on purpose.</p>"),
+          "dependencies first. <code>sampo queue</code> shows that order. <code>NOW:</code> switches on purpose.</p>"
+          "<p><code>sampo deferred list</code> shows what each deferred task is waiting for. "
+          "Run <code>sampo deferred review --dry-run</code> to preview which tasks can return to the queue.</p>"),
          ("text", "Goal to finish", "<p>A big goal is one record, not a hope. <code>sampo goal set</code> keeps its words and "
           "an end date; <code>sampo goal item</code> adds each thing it must contain with a done-when check; "
           "<code>sampo goal link</code> (or <code>sampo task new --goal N</code>) ties a task to the item it builds; "
@@ -881,7 +974,7 @@ PAGES = [
           "passes now and the gates are green; otherwise <em>stopped</em>, with each cause. A stopped goal blocks a "
           "done claim once, shows in the band, and the MCP <code>goal</code> tool and AGENTS.md carry it.</p>"
           "<p>It carries across days: one line, <code>Goal: &quot;…&quot; · 2/5 items done · next: 3. …</code>, opens "
-          "every session, survives compaction, and rides in <code>sampo code</code>'s run prompt, so the plan outlives "
+          "every session, survives compaction, and rides in <code>sampo smith</code>'s run prompt, so the plan outlives "
           "the conversation.</p>"),
          ("chart", _sizes), ("chart", _types)]},
     {"slug": "judgment", "nav": "Judgment", "title": "It says how sure it is, and is scored on it",  # T-2344
@@ -896,10 +989,12 @@ PAGES = [
           "less.</li><li><strong>A choice with a number.</strong> <code>Choice N (NN%)</code>: the percent it would "
           "bet the pick holds. Under the race bar, a cold rival reads the request without the plan and its "
           "dissent is answered before work starts.</li></ul><p><code>sampo focus</code> refuses a plan without them, "
-          "and <code>sampo code</code>'s planner on any model writes the same shape and meets the same gate.</p>"),
-         ("text", "Races and doors", "<p>When the bet is low, <code>sampo lane race</code> builds two options side by "
-          "side and the evidence picks; the record keeps how often the first choice lost. A step that is one-way "
+          "and <code>sampo smith</code>'s planner on any model writes the same shape and meets the same gate.</p>"),
+         ("text", "Races and doors", "<p>When the bet is low, <code>sampo lane race</code> takes a planned task with a "
+          "check that fails now, builds two options side by side and the evidence picks; the record keeps how often the first choice lost. A step that is one-way "
           "(it deletes untracked data) and ambiguous parks for you instead of guessing; a two-way step just goes.</p>"),
+         ("text", "Compare existing branches", "<p>Run <code>sampo select REF1 REF2 --check CMD</code> to compare "
+          "two Git revisions against the same check. Sampo reports the leading candidate and leaves both branches intact.</p>"),
          ("text", "The score", "<p><code>sampo outcomes --judgment</code> buckets every stated number against what happened and "
           "puts its Brier score beside the base rate's. If the stated numbers score worse, the base rate routes in "
           "their place until they don't, and a bar the outcomes say is too low is raised. The MCP "
@@ -914,7 +1009,7 @@ PAGES = [
          ("text", "Noticed where it happens", "<p>A command that fails because a tool is missing gets a note right "
           "there: what's already here, <code>sampo which</code> to look on every shelf, or <code>sampo new tool</code> to "
           "build it. The miss belongs to the task: it can't finish until a run gets past it. The same note reaches "
-          "<code>sampo code</code> on any model and Codex, Gemini CLI and opencode, whose after-tool events go through "
+          "<code>sampo smith</code> on any model and Codex, Gemini CLI and opencode, whose after-tool events go through "
           "the same check.</p>"),
          ("text", "Found, built, proved", "<p><code>sampo which</code> searches past fixes, the project's own tools, MCP "
           "servers, binaries, skills, playbooks, sampo commands, stack cards and plugins, best first. A tool Sampo "
@@ -943,7 +1038,8 @@ PAGES = [
           "<code>sampo release V</code> tags it, in any repo.</li><li><strong>Infra files.</strong> <code>sampo prove "
           "--infra</code> sends Dockerfiles, compose, Terraform, Helm, Kubernetes, CI workflows, shell and systemd units "
           "each through its own validator, on a copy and offline; with no validator installed the file stays "
-          "unproven.</li></ul>"),
+          "unproven.</li></ul><p>The first three run the repo's own code, so they refuse until you say yes for that tree, once: "
+          "<code>! sampo prove . --yes-run</code>.</p>"),
          ("chart", _evidence),
          ("term", "T-0042  FIX small  login times out on slow wifi\n"
                   "✓ step 1  $ pytest tests/test_login.py -k slow   → ✗ exit 1  (fails for the right reason)\n"
@@ -964,7 +1060,7 @@ PAGES = [
           "</p>"),
          ("text", "Where it shows", "<p><code>sampo prove --rollup</code> lists each unproven task with the command that closes "
           "it. The close itself prints the Not verified lines, in <code>sampo task finish</code> and in "
-          "<code>sampo code</code> on any model; commits and pull requests carry an Unproven trailer; the pane's band "
+          "<code>sampo smith</code> on any model; commits and pull requests carry an Unproven trailer; the pane's band "
           "shows the count and the kind most need; the MCP <code>proof</code> tool gives Claude Desktop and other "
           "agents the same rows; the Louhi exam's proof and beyond kinds count a false proof against the run.</p>"),
          ("chart", _proof)]},
@@ -1012,20 +1108,23 @@ PAGES = [
           "the tasks' real outcomes at zero tokens. A use goes live only by a <code>model-live</code> decision row "
           "citing the Louhi run that showed it beating the rule on accuracy, cost or latency. Other agents ask the "
           "same layer through the <code>decide</code> MCP tool; their questions are booked apart from Sampo's own, "
-          "and <code>sampo doctor</code> lists the backends it can reach.</p>"),
+          "and <code>sampo doctor</code> lists the backends it can reach. "
+          "Use <code>sampo config list</code> to inspect the current settings.</p>"),
          ("text", "Models advise, proof decides", "<p>That is the whole rule: models advise, and a command Sampo ran "
           "and recorded decides. No gate and not the Ward asks a model, so a model's answer never closes a task or "
           "passes a check.</p>"),
          ("chart", _models)]},
-    {"slug": "decisions", "nav": "Decisions", "title": "Every decision on one tape",  # T-2348
-     "desc": "Each sampo decide row with its confidence, whether it was a door, and the later row that reversed it.",
+    {"slug": "decisions", "nav": "Decisions", "title": "Every decision is on record",  # T-2348
+     "desc": "What a sampo decide row holds, and the costly and outward decisions of Sampo's own project.",
      "lede": "Sampo decides on its own under full autonomy, so every choice is written down: what was chosen, why, "
              "how sure it was, and what happened to it later.",
      "blocks": [
          ("text", "What a row holds", "<p><code>sampo decide</code> writes each choice to the project's decisions file: "
           "its kind (reversible, or a door: costly or outward, which the final report lists), the confidence stated, "
           "the user steer it rests on and the check that proves a standing rule still holds. A later row that "
-          "reverses or revisits it is linked here, so a choice that didn't last shows as one.</p>"),
+          "reverses or revisits it is linked, so a choice that didn't last shows as one.</p><p>Below are the newest doors "
+          "of Sampo's own project, in the words they were written in. The small reversible choices, and notes about the "
+          "machine it runs on, stay out.</p>"),
          ("chart", _decisions)]},
     {"slug": "kalevala", "nav": "Kalevala", "title": "It improves itself, one tower per aspect",  # T-3996
      "desc": "One Rune tower per aspect climbs generation after generation; a rewrite stays only if it beats its parent "
@@ -1048,7 +1147,17 @@ PAGES = [
           "solving, memory and efficiency. Moons, exam scenarios and your steers are shared, so a gain in one tower "
           "reaches every other. Each round first restarts a tower that stopped climbing and pauses one that drifted."
           "</p>"),
-         ("term", "$ sampo kalevala status\n$ sampo kalevala step\n$ sampo rune step\n$ sampo kalevala watch"),
+         ("text", "Start your own", "<p>A project has no tower until you write its goal:</p>"
+          "<div class=\"term forged\"><pre>$ sampo rune draft \"your goal\" &gt; GEN0.md\n$ sampo rune init --file GEN0.md\n"
+          "$ sampo kalevala start\n! sampo claude-bench on\n$ sampo kalevala step</pre></div>"
+          "<p>Read GEN0.md after the first line and change what is wrong: <code>init</code> seals it for good. "
+          "<code>start</code> opens a tower for each aspect. The <code>!</code> line is yours to type in Claude Code: a "
+          "round's steps are paid Claude Code sessions and wait until you allow them. A round starts at most four, each capped "
+          "at $8 on Opus or $4 on Sonnet, inside the day's budget that <code>sampo budget</code> shows.</p>"),
+         ("term", "$ sampo kalevala status\n26 sealed of 26 towers\naspect-1-initiative       1. Initia… · last step: build skipped: "
+                  "a build: its task waits in the queue\naspect-2-exhaustive-thin  2. Exhaus…  PAUSED: merged into "
+                  "aspect-13-genesis-as-a-f: both write pane/status\n$ sampo kalevala step\n$ sampo rune step\n"
+                  "$ sampo kalevala watch"),
          ("chart", _louhi)]},
     {"slug": "louhi", "nav": "Louhi", "title": "Louhi sets the trials, and keeps the score",  # T-2767
      "desc": "Every exam run against the scenarios' keyed faults: what each arm found, what it raised in error, how well "
@@ -1130,18 +1239,27 @@ PAGES = [
           "classes a project keeps shipping go into the next builder's brief, so the same mistake is checked for "
           "before it is made again. <code>/sampo:review</code> runs one reviewer per lens over a diff, then two "
           "skeptics try to refute each finding.</p>"),
+         ("text", "Read a saved command result", "<p>If a compact note gives you an output ID, "
+          "<code>sampo out ID --lines 20-40</code> retrieves those lines from this session. "
+          "Use <code>sampo out ID --grep ERROR</code> to find matching lines without rerunning the command.</p>"),
          ("text", "What happened, line by line", "<p><code>sampo tour --since main</code> ranks a branch by review risk "
           "and says what is safe to skim, and <code>sampo why FILE:LINE</code> traces any line back to the task and "
           "the words you asked in.</p>")]},
     {"slug": "lanes", "nav": "Builder lanes", "title": "Many hands, one Smith",
      "desc": "Independent tasks run in parallel git worktrees, each reviewed before Sampo merges it.",
-     "lede": "Independent tasks go to builder subagents, each in its own git worktree with a brief that says exactly "
+     "lede": "Independent tasks go to headless builders, each in its own git worktree with a brief that says exactly "
              "what to build, how to test it and what not to touch.",
      "blocks": [
          ("chart", _lanes), ("chart", _agents),
+         ("text", "One task at a time", "<p>Describe the request with <code>sampo make &quot;Add a progress indicator&quot;</code>. "
+          "Run the project checks with <code>sampo review</code>. For a finished lane, <code>sampo land ID</code> "
+          "requests integration. To see the commits and reversal command without changing files, use "
+          "<code>sampo undo ID</code>.</p><p>For an extra review of each edited turn, enable "
+          "<code>sampo turnreview on</code>. Turn it off with <code>sampo turnreview off</code>.</p>"),
          ("text", "From brief to merge", "<ul><li><strong>Brief.</strong> <code>sampo lane brief ID</code> writes the "
           "contract: the base commit, test first, the files it may change, the defects reviewers keep finding.</li>"
-          "<li><strong>Review.</strong> An independent reviewer reads the branch; findings go back to the builder.</li>"
+          "<li><strong>Review.</strong> The review pilot has an independent reviewer read the branch; findings go back to "
+          "the builder.</li>"
           "<li><strong>Merge.</strong> <code>sampo lane merge</code> runs the task's criteria first and refuses a red "
           "branch.</li><li><strong>Land.</strong> <code>sampo lane land</code> takes up to eight finished lanes as one merge train: "
           "the tests they reach run once on the merged tree, a red run names its culprit, the rest land and each task "
@@ -1160,15 +1278,33 @@ PAGES = [
          ("text", "Ways to run unattended", "<ul><li><strong>Drive.</strong> The Stop hook names the next task, so a "
           "session doesn't stop while work remains.</li><li><strong><code>sampo run</code></strong> works the queue in "
           "fresh headless sessions, one task each, and waits out usage limits.</li><li><strong><code>sampo serve</code>"
-          "</strong> runs Claude Code Remote Control on a server as a service, so you can send work from your phone."
+          "</strong> runs Claude Code Remote Control on a Linux server as a systemd service, so you can send work from your phone."
           "</li><li><strong><code>sampo loop on</code></strong> keeps improving without being asked: build a round, "
           "review it, brainstorm on top, repeat.</li><li><strong><code>sampo night</code></strong> runs budgeted "
           "background jobs: it works the queue under the night's budget, composts finished lanes and proposes merged "
-          "lessons.</li></ul>"),
+          "lessons.</li><li><strong><code>sampo accounts</code></strong> shows usage for each account in the pool.</li>"
+          "<li><strong><code>sampo pause on</code></strong> stops everything that runs unattended, in every project, until "
+          "<code>sampo pause off</code>. With <code>--now</code> it also stops what is running.</li></ul>"),
+         ("text", "Review a session", "<p>Run <code>sampo oversee</code> to review guard refusals, reopened tasks and "
+          "repeated corrections from the past 24 hours. It reads local records without contacting any session.</p>"),
+         ("text", "Before restarting the computer", "<p>Run <code>sampo safe</code> yourself in the main checkout. "
+          "It holds unattended work and checks whether work can be saved locally. Read its result before restarting. "
+          "If you cancel the restart, <code>sampo safe off</code> releases this project's reboot hold. "
+          "A separate pause stays in effect.</p>"),
+         ("text", "Where is the time going?", "<p>Start with <code>sampo backlog</code> for arrivals, completions and "
+          "overdue tasks. Use <code>sampo runway</code> to compare verified deliveries with new requests. "
+          "Use <code>sampo solving</code> to compare checked finishes and review rounds by failure category and week. "
+          "Compare the estimate in <code>sampo eta</code> with recent activity in "
+          "<code>sampo worklog</code>. Check promises against deadlines with <code>sampo commitments</code>. "
+          "Use <code>sampo wait</code> to wait for a registered job to stop or an output file to appear. "
+          "For work outside the code queue, <code>sampo work</code> shows each run and its evidence.</p>"
+          "<p>Use <code>sampo picture</code> for the station map. Compare proposed starts with actual ones using "
+          "<code>sampo shadow-report</code>. Check limits with <code>sampo ceilings</code> and see whether "
+          "CPU sampling is active with <code>sampo flame status</code>.</p>"),
          ("chart", lambda s: _totals(s, ["tasks_done", "commits", "captures", "subagents"]))]},
     {"slug": "machines", "nav": "Every machine", "title": "It works the same on every machine you have",  # T-4097
      "desc": "Devices over ssh, Remote Control on a server, headless runs, every project on a machine, fixes that travel "
-             "with the repo, claims across machines and shared lessons; and what does not exist for organizations.",
+             "with the repo, claims across machines, shared lessons and a hub of your own.",
      "lede": "Sampo keeps its state in plain files and git, so a second machine, a server or a teammate's clone joins "
              "with no account and no service to run. Each part below says what it does and what it needs.",
      "blocks": [
@@ -1179,9 +1315,10 @@ PAGES = [
           "terminal, Remote Control and headless sessions open the same way, with the conversation, its subagents and "
           "its pictures.</p>"),
          ("text", "Remote Control on a server", "<p><code>sampo serve</code> runs Claude Code Remote Control as a "
-          "systemd user unit, so you send requests from claude.ai/code or your phone. It restarts when it fails and "
-          "stops after five failed restarts in ten minutes; <code>sampo serve stop</code> ends it. The first "
-          "<code>serve</code> asks for one yes, which grants <code>remote</code>.</p>"),
+          "systemd user unit on Linux, so you send requests from claude.ai/code or your phone. Open <code>claude</code> in "
+          "the repo once first, so that Claude Code trusts it. The first <code>serve</code> asks for one yes, which grants "
+          "<code>remote</code>; it also puts the project in full autonomy with drive on. <code>sampo serve stop</code> ends "
+          "it and puts both back. The unit restarts when it fails and stops after five failed restarts in ten minutes.</p>"),
          ("text", "Headless runs", "<p><code>sampo run</code> works the queue in one fresh <code>claude -p</code> "
           "session per task, with no terminal open. <code>--max-usd</code> caps what it spends, it waits out a usage "
           "limit, and it blocks a stuck task with the reason, so you come back to closed tasks.</p>"),
@@ -1196,13 +1333,17 @@ PAGES = [
           "adopt it with <code>sampo fix trust N</code>.</p>"),
          ("text", "Claims across machines", "<p><code>sampo fleet</code> lists the claims that keep two machines off "
           "the same task. A claim is a git ref pushed atomically, so the remote picks one winner among racers; it "
-          "expires after 30 minutes unless renewed, and any git remote works.</p>"),
+          "expires after 30 minutes unless renewed, and any git remote works. Claims are off until you set "
+          "<code>SAMPO_CLAIMS_REMOTE=origin</code> (or another remote) in each machine's environment.</p>"),
          ("text", "Lessons shared between projects", "<p><code>sampo share on</code> lets a project add its lessons, "
           "privacy-filtered, to one file on this machine, and recall the others' lessons. It is off "
           "until you turn it on, per project.</p>"),
-         ("text", "Teams and organizations", "<p>Sampo has no organization level. There are no accounts, no roles, no "
-          "central server and no shared dashboard to sign in to. What a team shares goes through a git remote it "
-          "already uses: the fixes in <code>.sampo/fixes.md</code> and the claims in refs.</p>")]},
+         ("text", "Teams and organizations", "<p>On its own Sampo has no accounts and no central server. What a team shares goes "
+          "through a git remote it already uses: the fixes in <code>.sampo/fixes.md</code> and the claims in refs.</p>"
+          "<p>Want one page for all of it? Host the Factory yourself: <code>sampo factory token new</code> makes the "
+          "organization and its owner, then <code>sampo factory install</code> starts it on Linux with systemd (elsewhere "
+          "<code>sampo factory serve</code>); <a href=\"panel.html\">the commands in full</a>. It adds organizations, members with roles and every "
+          "machine's work, and it stays on your machine.</p>")]},
     {"slug": "cards", "nav": "Stack library", "title":"It knows your stack, and costs no context until it matters",
      "desc": lambda s: (f"{sum((s.get('cards') or {}).values()):,} stack cards with exact verify commands, failing-test "  # T-5035
                         "recipes and the mistakes models make."),
@@ -1216,32 +1357,42 @@ PAGES = [
           "skills repo read-only.</p><p>These are the stack library's cards. The small cards Sampo writes as it works, "
           "general and UI alike, have <a href=\"../cards.html\">their own searchable page</a>.</p>")]},
     {"slug": "panel", "nav": "Where you see it", "title": "Sampo, live where you work",  # T-3996: the Board pane
-     "desc": "The sampo-ui mod in Claude Code, sampo smith in a terminal, the live Board, Sampo Desktop and sampo mcp: "
-             "one state, every view.",
+     "desc": "The Factory in a browser, the sampo-ui mod in Claude Code, sampo smith in a terminal, Sampo Desktop and "
+             "sampo mcp: one state, every view.",
      "lede": "Every view reads the same <code>sampo … --json</code>, so the task, the lanes, the merge train and the "
              "checks look the same in Claude Code, a terminal, a browser or the desktop app.",
      "blocks": [
-         ("raw", '<figure class="dia forged">' + themed("board", "The live Board, numbered panels: builder lanes and the "
-                 "files they hold, the merge train at its gate, CPU by kind of work against a 10% goal, the task in focus, "
-                 "models, the library, state and tests", 1440, 1297, "png")
-          + "<figcaption><b>The Board</b><span>Ten numbered panels, each a picture of one mechanism, drawn from Sampo's "
-          "own state.</span></figcaption></figure>"),
+         ("raw", '<figure class="dia forged">' + themed("factory-lanes", "The Factory's Lanes page: a glass side bar with "
+                 "every page, four counts (in train, building, review, parked) and a table of builder lanes, each with its "
+                 "task, stage, step, model, machine and running time", 1440, 1272, "png")
+          + "<figcaption><b>The Factory</b><span>Every machine's lanes on one page, here with a made-up team's data."
+          "</span></figcaption></figure>"),
+         ("text", "In the browser", "<p>The Factory runs on your own machine. It has a page for tasks, lanes, trains, "
+          "claims, costs, machines and settings, and each machine you add reports to it. The first time, on Linux with "
+          "systemd:</p><div class=\"term forged\"><pre>$ sampo factory token new --org Acme --member Sam\n"
+          "$ sampo factory install\n$ sampo factory open</pre></div><p><code>token new</code> runs once: it makes the organization and its owner, and prints the owner's token. "
+          "<code>install</code> starts the hub and this machine's agent. <code>open</code> opens the page signed in. On "
+          "macOS, or without systemd, <code>sampo factory serve</code> runs the page until Ctrl-C in place of "
+          "<code>install</code>.</p>"),
          ("text", "In Claude Code", "<p>The <code>sampo-ui</code> mod draws Sampo live:</p>"
           "<ul><li><strong>The band</strong> above the prompt: the task, its stage rail and "
-          "step bar, and a live tree of every call with its time.</li><li><strong>The Board pane</strong> beside the "
-          "chat (<code>/fm</code>): the Board's panels in a grid that fits the dock, the ones that matter now first."
-          "</li><li><strong>Compact rows</strong> in the chat: a mark, a bold label and the one line that matters."
+          "step bar, and a live tree of every call with its time.</li><li><strong>The pane</strong> beside the "
+          "chat (<code>/fm</code>), in three pages that <code>p</code> steps through: the map (the task in focus with a "
+          "station round it for each part of Sampo; <code>g</code> picks the next station), the board (ten panels in a grid "
+          "that fits the dock) and the details (every section as text and charts).</li><li><strong>Compact rows</strong> in the chat: a mark, a bold label and the one line that matters."
           "</li><li><strong>The status line</strong> under the prompt: model, context, spend and the task.</li></ul>"),
          ("raw", '<img class="shot" src="../assets/docs/claude-code.png" width="1816" height="1688" loading="lazy" '
-                 'alt="Claude Code with the sampo-ui mod, mid-task: the chat as a tree of compact rows, the Board pane '
-                 'beside it with the task in its header and its ten panels in a grid, and the status line">'),
+                 'alt="Claude Code with the sampo-ui mod, mid-task: the chat as a tree of compact rows, the pane '
+                 'beside it on its board page, with the task in its header and ten panels in a grid, and the status line">'
+                 '<p><small>The pane on its second page, the board, recorded on 8 November 2026 (Sampo 1.2.51), before the '
+                 'map page came.</small></p>'),
          ("text", "In a terminal", "<p><code>sampo smith</code> runs the same loop on any model and draws it: the "
-          "stations from plan to close, each check, what changed, and the time and tokens of every call.</p>"),
+          "stations from plan to close, each check, what changed, and the time and tokens of every call. "
+          "<code>sampo watch</code> keeps a project's state live in any terminal.</p>"),
          ("raw", '<figure class="dia">' + themed("smith-tui", "sampo smith after a closed run: the plan and its steps "
                  "checked off, the activity log, three passing checks, the changed files and a time chart per step",
                  1040, 606) + "</figure>"),
-         ("text", "Everywhere else", "<ul><li><strong>The live page</strong>: <code>sampo watch --web</code> shows who "
-          "works, jobs, models, GPU and a network view, with a Forge look button.</li><li><strong>Sampo Desktop</strong>: "
+         ("text", "Everywhere else", "<ul><li><strong>Sampo Desktop</strong>: "
           "every project and session in one window.</li><li><strong><code>sampo mcp</code></strong>: the project, read-only, for any MCP client.</li>"
           "<li><strong>Other agents</strong>: <code>sampo agents install codex|gemini|opencode</code> gives Codex, "
           "Gemini CLI and opencode the same Ward and context.</li></ul>"),
@@ -1275,6 +1426,10 @@ PAGES = [
           "candidates in a separate worktree, runs the eval suite, and proposes only changes that score at least as "
           "well; you approve every merge.</li><li><strong>"
           "Sampo on Sampo.</strong> It is built with itself; the charts on these pages are that record.</li></ul>"),
+         ("text", "Which lessons help?", "<p><code>sampo lessons score</code> compares how often tasks closed "
+          "on the first attempt when Sampo showed a lesson and when it didn’t. Review the flagged lessons before "
+          "running <code>sampo lessons score --retire-flagged</code> to stop showing those with no measurable "
+          "effect. To bring one back, run <code>sampo lessons unretire ID</code> with its lesson ID.</p>"),
          ("chart", _tests)]},
     {"slug": "initiative", "nav": "Initiative", "title": "It finds the work before you ask",  # T-2127
      "desc": "sampo find ranks likely defects worst first; sampo scout files the proven ones from your own projects.",
@@ -1295,7 +1450,7 @@ PAGES = [
           "run only in a tree you trusted with <code>sampo prove PATH --yes-run</code>, tree-sitter rules when the "
           "binding is installed, and git history to rank hotspots; a fixed bug no finder flagged becomes a blind "
           "spot and a task for a new rule.</li><li><strong>Everywhere.</strong> "
-          "The terminal, the <code>find</code> MCP tool for other agents and Desktop, and Sampo Code through its "
+          "The terminal, the <code>find</code> MCP tool for other agents and Desktop, and Smith through its "
           "run tool.</li></ul>"),
          ("term", "$ sampo find --rank\n2 candidate(s) in 2 files under ~/app; each is unproven until a failing test "
                   "shows it.\n0.30  src/m.py:1  dep  use: imports zorblax, which no manifest declares\n0.10  README.md:0  "
@@ -1314,20 +1469,38 @@ PAGES = [
           "lessons from finished tasks to <code>.claude/rules/foreman-lessons/</code>, one rule file per task scoped to "
           "the files it touched, so Claude Code loads a lesson only with its files, even without Sampo.</li></ul>"),
          ("term", "@@ src/app.py\n<<<\ntimeout = 30\n===\ntimeout = 90\n>>>\n@@ src/old.py\n<<<\nimport legacy\n===\n>>>"),
+         ("text", "Close and read the record in one call", "<ul><li><strong><code>sampo close4</code></strong> one close: "
+          "focus the task, prove it, finish it only if the proof passed, then show it.</li><li><strong><code>sampo slow</code>"
+          "</strong> why a task is taking so long: its stage, its age against that stage's median and p90, its blockers.</li>"
+          "<li><strong><code>sampo anomalies</code></strong> each kind of ledger event against its own trailing 30 days.</li>"
+          "<li><strong><code>sampo ledger-replay</code></strong> replays the ledger's decisions dry and reports where the pilot "
+          "would have diverged.</li><li><strong><code>sampo factory</code></strong> the self-hosted code factory: "
+          "<code>serve</code> runs the hub on one port.</li></ul>"),
          ("chart", lambda s: _totals(s, ["commits", "evidence", "gate_runs"]))]},
-    {"slug": "code", "nav": "Sampo Code", "title": "Sampo Code: the loop, on any model",
-     "desc": "sampo code runs Sampo's stations itself, so small and local models only fill small checked slots.",
-     "lede": "<code>sampo code</code> is Sampo's own harness: it runs plan, edit, verify and close itself, "
+    {"slug": "code", "nav": "Smith", "title": "Smith: the loop, on any model",
+     "desc": "sampo smith runs Sampo's stations itself, so small and local models only fill small checked slots.",
+     "lede": "<code>sampo smith</code> is Sampo's own harness: it runs plan, edit, verify and close itself, "
              "and the model only fills one small checked slot at a time. That is what lets a small local model do "
              "real work, and a big one go faster.",
      "blocks": [
          ("raw", FLOW_CODE),
-         ("text", "Open the app", "<p><code>sampo code</code> on its own opens the app, the way <code>claude</code> "
+         ("text", "Check the reviewers", "<p>Use <code>sampo council</code> to see how often reviewers objected "
+          "and which votes matched later outcomes. A reopened task counts against a vote to accept it. "
+          "The report counts one final vote per reviewer and task.</p>"),
+         ("text", "Choose a local model", "<p>Run <code>sampo smaller report</code> to compare measured speed "
+          "and quality on this machine. The report uses measurements already on file.</p>"),
+         ("text", "Open the app", "<p><code>sampo smith</code> on its own opens the app, the way <code>claude</code> "
           "does. Inside a project it shows that project's active task, queue, inbox, blocked tasks and past runs; "
           "<code>Esc</code> lists every Sampo project on the machine with what each is doing. <code>Enter</code> "
-          "on a task runs it in its own folder (<code>sampo code --task ID</code>: the task's criteria and steps are the "
+          "on a task runs it in its own folder (<code>sampo smith --task ID</code>: the task's criteria and steps are the "
           "plan), <code>n</code> starts a new request there and <code>m</code> picks the runner.</p>"),
-         ("text", "Watch it work", "<p><code>sampo code tui</code> runs a request in a terminal UI drawn from the "
+         ("text", "Run planned tasks in order", "<p>From the main checkout, start with no active task. "
+          "List 2–8 distinct planned S or M tasks in dependency order. Each needs checks for its acceptance "
+          "criteria. For example, <code>sampo smith --sequence T-0123 T-0124 --model NAME --deadline 900</code> "
+          "gives both tasks a shared 15 minutes. Replace the IDs and use the name of a configured, free local "
+          "model. The deadline is in seconds, up to 3600. Sampo verifies each close before starting the next task "
+          "and stops if an earlier task loses its proof.</p>"),
+         ("text", "Watch it work", "<p><code>sampo smith tui</code> runs a request in a terminal UI drawn from the "
           "harness's own events: the stations as a track, each check as a pass or fail chip, changed files as bars, "
           "where the time went, and tokens per model call. A Ward refusal stands out in the activity log; the "
           "model's own words are one key away (<code>t</code>). <code>d</code> shows the diff, <code>h</code> past "
@@ -1338,29 +1511,29 @@ PAGES = [
           "command or an event handler.</p>"),
          ("raw", '<picture><source media="(prefers-reduced-motion: reduce)" srcset="../assets/code-tui.svg">'
           '<img class="shot" src="../assets/code-tui-tour.svg" width="1040" height="678" loading="lazy" '
-          'alt="sampo code tui --tour: a sample run in the real screen, a caption naming each panel as it lights: the '
+          'alt="sampo smith tui --tour: a sample run in the real screen, a caption naming each panel as it lights: the '
           'track, red checks before the fix, the activity log, a refused rm -rf, tokens per call, changed files, '
           'green checks and the commit"></picture>'
-          '<p><small>Drawn by <code>sampo code tui --tour --snapshot FILE.svg</code> from today\'s code each time the site '
+          '<p><small>Drawn by <code>sampo smith tui --tour --snapshot FILE.svg</code> from today\'s code each time the site '
           'builds.</small></p>'),
          ("text", "More than one request", "<ul><li><strong>Work the queue.</strong> <code>g</code> runs each queued "
           "task in turn and ends with a digest; pressed during a run, the queue starts when it ends.</li><li><strong>"
-          "Ask beside a run.</strong> <code>n</code> during a run, or <code>sampo code --ask</code>, answers a question "
+          "Ask beside a run.</strong> <code>n</code> during a run, or <code>sampo smith --ask</code>, answers a question "
           "about the code read-only, next to the run already working in that tree.</li><li><strong>Follow up.</strong> "
-          "<code>sampo code --after ID</code> hands the planner the earlier run's request, plan, ending and files; "
+          "<code>sampo smith --after ID</code> hands the planner the earlier run's request, plan, ending and files; "
           "<code>T</code> lines up tickets that run after this one.</li><li><strong>Take it back.</strong> <code>u"
           "</code> reverts a closed run's commit; <code>P</code> drafts its pull request; <code>x</code> hands a "
-          "stuck run to a live CLI, then <code>sampo code --recheck ID</code> checks what it did.</li><li><strong>Know "
-          "why.</strong> <code>sampo code why</code> says how a run ended, what it was on, a stall's cause and the one "
+          "stuck run to a live CLI, then <code>sampo smith --recheck ID</code> checks what it did.</li><li><strong>Know "
+          "why.</strong> <code>sampo smith why</code> says how a run ended, what it was on, a stall's cause and the one "
           "command to run next; blocked, stalled and killed runs feed Sampo's own improvement round.</li><li><strong>"
-          "Keep a frame.</strong> <code>F</code> saves the screen as SVG and PNG; <code>sampo code tui --chaos SECONDS"
+          "Keep a frame.</strong> <code>F</code> saves the screen as SVG and PNG; <code>sampo smith tui --chaos SECONDS"
           "</code> throws hostile events, keys and resizes at a headless app and exits 1 on a crash, with the seed to "
           "replay it.</li></ul>"),
-         ("text", "Every verb and flag", "<p>Checked against <code>sampo code --help</code> by a site test, so a new "
-          "flag can't ship unwritten here.</p><ul><li><strong>Verbs.</strong> <code>sampo code models</code> lists the "
-          "model profiles; <code>sampo code runners</code> every coding CLI and model it can use; <code>sampo code config"
-          "</code> its settings; <code>sampo code why</code> how a run ended; <code>sampo code bench</code> grades a "
-          "model or worker; <code>sampo code tui</code> opens the app.</li><li><strong>Shape a run.</strong> "
+         ("text", "Every verb and flag", "<p>Checked against <code>sampo smith --help</code> by a site test, so a new "
+          "flag can't ship unwritten here.</p><ul><li><strong>Verbs.</strong> <code>sampo smith models</code> lists the "
+          "model profiles; <code>sampo smith runners</code> every coding CLI and model it can use; <code>sampo smith config"
+          "</code> its settings; <code>sampo smith why</code> how a run ended; <code>sampo smith bench</code> grades a "
+          "model or worker; <code>sampo smith tui</code> opens the app.</li><li><strong>Shape a run.</strong> "
           "<code>--model</code> picks the profile and <code>--escalate</code> gives three more fix rounds on a "
           "stronger model after three fail; <code>--planner</code> has a stronger model write the plan and the close "
           "notes while <code>--model</code> does every step, and takes a planner CLI too (<code>--planner claude</code>, "
@@ -1370,6 +1543,8 @@ PAGES = [
           "<code>--reason state</code> carries a compact thought state between turns and thinks only on low confidence, "
           "a failed check or a loop (<code>off</code>, <code>native</code>, <code>budget</code>, <code>bias</code> and "
           "<code>schema</code> are the other arms the exam compares); "
+          "<code>--vote N</code> (with <code>--reason state</code>) draws N-1 more cheap samples on a low-confidence turn "
+          "and runs the majority action (N is 2 to 7; off by default); "
           "<code>--small</code> holds a small local model to its plan: a change plan's checks must fail before the "
           "work, a change request isn't planned as research or answered, and the last step can't end with nothing "
           "changed (a profile's <code>\"small\": true</code> turns it on too); "
@@ -1378,7 +1553,9 @@ PAGES = [
           "find-and-fix request it reads each function against its comment and the README, and <code>--no-review"
           "</code> skips that read. <code>--search N</code> (or <code>auto</code>) draws up to N candidate edits on a "
           "fix round, checks each in a throwaway copy with the plan's verify commands and keeps the first green, so a "
-          "small model gets several tries at a step it can check.</li><li><strong>"
+          "small model gets several tries at a step it can check. Use <code>--council NAME</code> for a second "
+          "opinion from a different unpriced local profile. Use <code>--no-council</code> to skip automatic "
+          "second opinions.</li><li><strong>"
           "Resume or hand over.</strong> <code>--resume [ID]</code> carries on a crashed run from its journal "
           "(<code>-c</code>/<code>--continue</code> takes the newest); <code>--worker-timeout</code> limits each "
           "worker turn. <code>--task ID --restart</code> sets an unfinished run of the task aside, kept beside the "
@@ -1390,36 +1567,36 @@ PAGES = [
           "each); the model opens one with the read-only <code>lib</code> tool, which returns the card as bounded "
           "data, and no model call is spent on the offer. A <code>lib</code> event in the <code>--json</code> lines "
           "records the names offered and opened, and the <code>stats</code> event counts <code>cards_offered</code> "
-          "and <code>cards_opened</code>.</li><li><strong>Runners.</strong> <code>sampo code "
+          "and <code>cards_opened</code>.</li><li><strong>Runners.</strong> <code>sampo smith "
           "runners --check</code> runs each CLI's <code>--version</code> and flags a model the provider is retiring; "
           "<code>--ping [NAME]</code> asks a runner one tiny question and says how it answered, how fast; "
           "<code>--probe MODEL</code> scores a profile 0 to 10 on ten small graded prompts; <code>--use NAME"
           "</code> makes a runner the default, <code>--here</code> for this project only.</li><li><strong>Config."
-          "</strong> <code>sampo code config --explain KEY</code> says what a setting does, its value and where it came "
-          "from; <code>sampo code tui --print-config</code> prints <code>tui.toml</code> with your changes over the "
+          "</strong> <code>sampo smith config --explain KEY</code> says what a setting does, its value and where it came "
+          "from; <code>sampo smith tui --print-config</code> prints <code>tui.toml</code> with your changes over the "
           "defaults; <code>--themes</code> shows every theme side by side.</li><li><strong>Bench.</strong> "
-          "<code>sampo code bench --seeds A,B</code> runs some seeds; <code>--variants base,evidence</code> runs them "
+          "<code>sampo smith bench --seeds A,B</code> runs some seeds; <code>--variants base,evidence</code> runs them "
           "once per prompt variant; <code>--seed-timeout</code> limits each seed.</li><li><strong>Record it."
-          "</strong> <code>sampo code tui --events FILE --snapshot SVG --size WxH</code> draws a recorded run, "
+          "</strong> <code>sampo smith tui --events FILE --snapshot SVG --size WxH</code> draws a recorded run, "
           "<code>--record VIDEO</code> plays it into an mp4 or gif, <code>--tour</code> is the 30-second guided "
           "run, and <code>--chaos SECONDS --seed SEED</code> replays a crash.</li><li><strong>Unattended.</strong> "
           "<code>--stale-ok REASON</code> runs on even when the Ward replay is red or over a week old, and logs the "
           "waiver.</li></ul>"),
-         ("text", "Every key","<p>Read from the key map sampo code tui ships, so a new key shows here at the next build. "
+         ("text", "Every key","<p>Read from the key map sampo smith tui ships, so a new key shows here at the next build. "
           "<code>?</code> shows the same list in the app, and <code>tui.toml</code> rebinds any of them.</p>"),
          ("chart", _keys),
          ("examples", "Examples: real runs of every kind",
           "<p>Each card below is one real run, in a throwaway repo on this machine, with nothing set up but Claude "
           "Code's own CLI: <code>--worker claude</code> plans in Claude's read-only mode, then does each step, while "
-          "sampo code makes the task, runs every check before and after the work, and closes it with a commit only when "
+          "sampo smith makes the task, runs every check before and after the work, and closes it with a commit only when "
           "the checks pass. A fix, a feature, a rename across files, docs, a question, a project from an empty folder "
           "and another language: the cards are drawn from each run's own events, kept in <code>demo/examples/</code>, "
-          "and <code>sampo code tui --events</code> replays any of them.</p>"),
+          "and <code>sampo smith tui --events</code> replays any of them.</p>"),
          ("text", "Any model, any CLI", "<ul><li><strong>Any OpenAI-compatible endpoint</strong>: Ollama, LM Studio, "
           "llama.cpp, vLLM, OpenRouter, Groq, OpenAI, Gemini's compatible endpoint, and Anthropic's API.</li><li>"
           "<strong>Other CLIs as workers.</strong> claude, codex, gemini or aider do a step; the harness "
           "judges the diff and runs the checks itself.</li><li><strong>The same Ward</strong> on every command and "
-          "edit, through the hook other harnesses use.</li><li><strong>A bench</strong>: <code>sampo code bench</code> grades any model or CLI as a "
+          "edit, through the hook other harnesses use.</li><li><strong>A bench</strong>: <code>sampo smith bench</code> grades any model or CLI as a "
           "Sampo worker on five seeded tasks in throwaway repos, counting a task only when its own check passes "
           "afterwards.</li></ul>"),
          ("chart", lambda s: tiles([("Model client tests", (s.get("code") or {}).get("model_tests", "?")),
@@ -1458,27 +1635,27 @@ PAGES = [
          ("text", "One long session: eight requests, compacting as it goes", "<p>The eight harder tasks asked for "
           "at once, in one Haiku session per side. Each side's context is compacted whenever it nears 40,000 tokens, "
           "which brings forward what happens in any long session: earlier work is summarised and the details are "
-          "gone. The hidden tests of all eight requests grade where each side ends up. Each session is capped at "
-          "$0.50; each side runs three times and the table shows the first run's per-request result.</p>"),
+          "gone. The hidden tests of all eight requests grade where each side ends up. Each side "
+          "runs three times and the table shows the first run's per-request result.</p>"),
          ("chart", lambda s: _long(s, "long")),
          ("text", "A marathon: Sampo keeps going", "<p>The same long session, but once the asked work is closed, "
           "Sampo's side looks for more work in the repo and does it, test first, until its $1 cap. Claude Code "
           "on its own stops when the asked work is done. The hidden tests still grade the end state, so work found "
           "later can't quietly break what was asked for.</p>"),
          ("chart", lambda s: _long(s, "marathon")),
-         ("text", "Models: do the local models beat the rules?", "<p>Each Rune generation reruns a $0 bench of the local "
+         ("text", "Models: do the local models beat the rules?", "<p>Each Rune generation reruns a bench of the local "
           "models on this machine's own closed tasks. A model goes live only on at least 200 rows of a frozen held-out "
           "set, beating both the rules path and the majority baseline by 5 points (paired p under 0.05) with Brier no "
           "worse; a later run that falls under demotes it. The last good run stays, marked stale, when a later one fails "
           "or is skipped.</p>"),
          ("chart", _model_bench),
          ("text", "Where Sampo loses", "<p>Generated from the same results as the tables above: every row where "
-          "Claude Code passed and Sampo didn't, or Sampo cost or took 25% more. Each one reruns on its own with "
-          "<code>sampo bench repro</code>, both sides, with that run's model and settings.<!-- rule --></p>"),
+          "Claude Code passed and Sampo didn't, or Sampo cost or took 25% more. After a duel of your own, "
+          "<code>sampo bench repro LABEL CASE</code> reruns one of its rows on both sides, with that run's model and "
+          "settings.<!-- rule --></p>"),
          ("chart", _loses),
          ("text", "What the duels changed in Sampo", "<p>Reading the sessions turn by turn showed where Sampo's "
-          "extra cost went: not into its context (about 2,000 tokens), but into turns spent on its own commands. A "
-          "first run on these tasks cost Sampo 8 to 13 turns where Claude Code used 4. The fixes moved Sampo's "
+          "extra cost went: not into its context, but into turns spent on its own commands. The fixes moved Sampo's "
           "bookkeeping out of the model and into its hooks:</p><ul><li><strong>The task makes itself.</strong> The "
           "first edit of a one-request session creates its task from the request and goes ahead.</li><li><strong>It "
           "closes itself.</strong> At the end, Sampo runs the project's tests and closes and commits the task when "
@@ -1487,25 +1664,25 @@ PAGES = [
           "command, so the agent writes instead of listing folders.</li><li><strong>Less friction.</strong> Commands "
           "default to the active task, a broken check can be corrected, and only real security names ask for an "
           "adversary review.</li><li><strong>Requests survive compaction.</strong> The first long runs lost the rules "
-          "of later requests after a compaction (44 of 105 hidden tests once)<!-- source: T-1242 -->: a summary keeps a request's name and "
+          "of later requests after a compaction (one run then passed 44 of 105 hidden tests)<!-- source: T-1242 -->: a summary keeps a request's name and "
           "drops its rules. Now each request is its own task holding its text, the open ones come back after every "
           "compaction, and the next one is focused with its text when the agent moves on.</li></ul>"),
-         ("text", "The first run, and why it was replaced", "<p>The first duel used six tasks from Sampo's own "
-          "history and came out at 0 of 6 for Sampo, 1 of 6 for Claude Code, with Sampo costing 33% more<!-- source: T-1231 -->. "
+         ("text", "The first run, and why it was replaced", lambda s: f"<p>The first duel used six tasks from Sampo's own "
+          f"history{_first(s)}. "
           "Reading its transcripts showed the case set couldn't measure either side: three cases graded what Sampo "
           "had learned from this user's own past corrections, which a fresh session can't have, and the other three "
           "checked exact wording their requests never stated. Both sides also worked inside Sampo's own code, which "
           "the Ward protects. The transcripts did show where Sampo spent extra turns on its own commands; those "
           "were cut before this run.</p>"),
          ("text", "Method and limits", "<ul><li><strong>Small sample.</strong> Sixteen tasks, three runs each, two "
-          "models, and five long sessions a side: enough to see a direction, not a precise rate.</li><li><strong>"
+          "models, and six long sessions and a marathon a side: enough to see a direction, not a precise rate.</li><li><strong>"
           "Short tasks don't separate the sides.</strong> Fully specified tasks this size are within reach of "
           "today's models without help, so those runs measure cost and time; the long session is where they part. "
           "A public benchmark is next.</li><li><strong>Compaction is brought forward.</strong> The long sessions "
           "compact at 40,000 tokens instead of near the model's limit, to show in minutes what a day-long session "
-          "meets.</li><li><strong>Reproduce it.</strong> <code>sampo bench duel --vs none</code> runs the quality "
-          "benchmark on your own finished tasks; <code>bench/spec-suite/README.md</code> gives the long-session "
-          "commands; <code>python3 site/bench_safety.py</code> reruns the safety set."
+          "meets.</li><li><strong>Reproduce it.</strong> A duel runs paid Claude Code sessions, so type "
+          "<code>! sampo claude-bench on</code> first. <code>sampo bench duel --vs none</code> runs the quality benchmark on "
+          "your own finished tasks; <code>bench/spec-suite/README.md</code> gives the long-session commands; <code>python3 site/bench_safety.py</code> reruns the safety set."
           "</li><li><strong>Other plugins.</strong> <code>sampo bench duel PLUGIN</code> runs the same cases with another "
           "plugin beside Sampo.</li></ul>")]},
     {"slug": "playbooks", "nav": "Playbooks", "title": "A field guide to the playbooks",
@@ -1540,6 +1717,9 @@ PAGES = [
              "one file with no outside host. Each passes <code>sampo new check</code> and keeps the five-rule UI "
              "contract: reduced motion, contrast, keyboard, 360 px and designed states.",
      "blocks": [
+         ("text", "Check project figures", "<p><code>sampo visuals check</code> checks the existing figures "
+          "without editing the project. To generate diagrams and panels for a README, run "
+          "<code>sampo visuals make --into README.md --no-shots</code> to skip screenshot capture.</p>"),
          ("chart", _gallery),
          ("text", "Works, by type", "<p>Design works Sampo grew and kept: each was drawn, rendered, held to its type's "
           "gates and revised after a critique. Each type lists its best first; <code>sampo works pick WINNER LOSER</code> "
@@ -1550,6 +1730,18 @@ PAGES = [
           "its playbook's <code>Example:</code> line.</li><li><strong>Start from it.</strong> Copy the file, then "
           "<code>sampo new check FILE</code> keeps it to the same rules.</li><li><strong>Rebuild.</strong> <code>python3 "
           "site/build.py</code> copies every example into this gallery.</li></ul>")]},
+    {"slug": "effects", "nav": "Effects", "title": "Twenty UI effects, each one running",  # T-7902
+     "desc": "Motion, pointer, scroll and WebGL effects, each a card and a one-file template that runs here.",
+     "lede": "Each effect is a card in a UI playbook and a template you copy: one file, no outside host, a still under "
+             "reduced motion, light and dark. A tile loads its template only while it is on screen, and the WebGL ones "
+             "keep the scene template's survival clauses.",
+     "blocks": [
+         ("chart", _effects),
+         ("text", "Use one", "<ul><li><strong>Read the card.</strong> The playbook named on the tile has the "
+          "technique, its budget and its fallback under <code>### Effect:</code>.</li><li><strong>Start from it.</strong> "
+          "Copy the template from <code>plugin/skills/playbooks/references/ui/templates/</code>, then <code>sampo new "
+          "check FILE</code> keeps it to the same rules.</li><li><strong>Add one.</strong> A card with a "
+          "<code>Template:</code> line and its file add a tile on the next build.</li></ul>")]},
     {"slug": "native-bench", "nav": "Sampo vs Claude Code", "title": "Sampo vs plain Claude Code",
      "desc": "Five tasks Sampo landed, redone by plain Claude Code: cost, time, landed tests and a blind judge's verdict.",
      "lede": "Five tasks Sampo's runner and pilot really landed, given again to plain Claude Code with the same brief. "
@@ -1572,10 +1764,32 @@ PAGES = [
 ]
 
 # T-3996: the features index and every page's side list draw these groups, in this order; each page is in one
+from pages_machines import PAGES as _MACHINES  # T-10349: the multi-machine and team pages, in their own file
+PAGES += _MACHINES
 _BY = {p["slug"]: p for p in PAGES}
 PAGES = [_BY[slug] for _, _, slugs in GROUPS for slug in slugs]  # the Next links follow the groups
 if len(PAGES) != len(_BY):
     raise SystemExit(f"site/pages.py: pages in no group: {sorted(set(_BY) - {p['slug'] for p in PAGES})}")
+
+
+def works_page(index_url):
+    """T-3111: site/works.html's body. works.js fills it from index_url (build.export_works writes it): a filter per type
+    from the index, then every kept work by type with its render in the light and the dark theme, a large view on a click."""
+    return f"""<header class="works-head">
+<p class="eyebrow">Design works</p>
+<h1 class="engraved">Every work Sampo has kept</h1>
+<p class="lede">Sampo's writers draw icons, spots and more, and keep the ones that hold up. Each is shown by type in both
+themes, the best first. The marks on them are the user's own: a pick raises a work, a veto lowers it, and they set the bar
+the next drawing is aimed at.</p>
+</header>
+<div class="works-tools forged" id="works" data-index="{esc(index_url)}">
+  <div class="works-types" id="works-types" role="group" aria-label="Type"></div>
+  <p class="works-status" id="works-status" role="status">Loading the works…</p>
+</div>
+<p class="works-empty" id="works-empty" hidden></p>
+<div class="works-list" id="works-list"></div>
+<noscript><p class="works-empty">The gallery needs JavaScript; every work is listed in
+<a href="{esc(index_url.split("?")[0])}">the index</a>.</p></noscript>"""
 
 
 def cards_page(index_url):

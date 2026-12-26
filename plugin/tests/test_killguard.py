@@ -128,6 +128,29 @@ class TheRunnerInstallsIt(unittest.TestCase):
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertIn("OK", got.stderr)
 
+    def test_a_failed_killguard_import_beside_the_runner_is_raised_not_swallowed(self):
+        """T-7560: BOOT's ModuleNotFoundError for killguard is swallowed only when killguard.py is not beside the tests.
+        With the file present the failure must stop the run; in a scratch folder without it, toy classes still run."""
+        import run
+        boot = "import sys\nsys.modules['killguard'] = None  # the import fails as a missing module would\n" + run.BOOT
+
+        def boot_in(folder):
+            with open(os.path.join(folder, "plainmod.py"), "w") as f:
+                f.write("import unittest\nclass Plain(unittest.TestCase):\n    def test_ok(self):\n        pass\n")
+            env = {k: v for k, v in os.environ.items() if k != "RUNPY_CPU"}
+            env["RUNPY_TESTS"] = folder
+            return subprocess.run([sys.executable, "-c", boot, "0", "-q", "plainmod.Plain"], cwd=folder, env=env,
+                                  capture_output=True, text=True, timeout=100)
+
+        with tempfile.TemporaryDirectory(prefix="killguard-") as scratch:
+            self.assertEqual(boot_in(scratch).returncode, 0)  # run.py copied alone: no killguard.py, toy classes run
+        with tempfile.TemporaryDirectory(prefix="killguard-") as beside:
+            with open(os.path.join(beside, "killguard.py"), "w") as f:
+                f.write("install = None\n")
+            got = boot_in(beside)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("ModuleNotFoundError", got.stderr)
+
     def test_helpers_installs_it_for_a_plain_unittest_run(self):
         got = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import helpers, os; "
                               "print(getattr(os.kill, 'killguard', False), getattr(os.killpg, 'killguard', False))",
@@ -210,24 +233,59 @@ def _chain(n):
     return None
 
 
-def kill_sites(src, filename="<src>"):
+def _os_module(n):
+    """T-14990: an expression that is the os module with no name bound to it: importlib.import_module('os'),
+    __import__('os'), sys.modules['os']."""
+    if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value in MODS:
+        return _chain(n.func) in (["importlib", "import_module"], ["__import__"])
+    if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant) and n.slice.value in MODS:
+        return _chain(n.value) == ["sys", "modules"]
+    return False
+
+
+def _at_call_time(tree):
+    """The ids of the nodes that run when a function is called: not a default, a decorator or a line of the module."""
+    return {id(n) for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+            for part in (fn.body if isinstance(fn.body, list) else [fn.body]) for n in ast.walk(part)}
+
+
+def kill_sites(src, filename="<src>", guarded=False):
     """[(line, why)] of every os.kill/os.killpg use in `src` that is not a call with the constant signal 0 (an existence
     check). A call with any other signal, a reference that is not a call (an alias, `(os.killpg if g else os.kill)(...)`,
-    a getattr) and `from os import kill` are all sites."""
+    a getattr) and `from os import kill` are all sites, and so is a Popen subclass that sets its own pid: the send_signal,
+    kill and terminate it inherits signal that number. guarded (T-14990): the file runs under killguard.install(), which
+    swaps os.kill and os.killpg, so a use of those two inside a function is covered; what was bound before the swap (an
+    import, a default, a line of the module) or goes round it (posix, signal, a Popen's own pid) stays a site."""
     tree = ast.parse(src, filename)
     oss, found, calls = _os_names(tree), [], set()
+    later = _at_call_time(tree) if guarded else ()
+    swapped = {"os", *(a.asname for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names if a.name == "os" and a.asname)}
+
+    def covered(n):
+        return id(n) in later and (_chain(n) or [""])[-2:-1] in [[name] for name in swapped]
+    star = any(isinstance(n, ast.ImportFrom) and n.module in MODS and any(a.name == "*" for a in n.names)
+               for n in ast.walk(tree))  # T-14990: `from os import *` binds a bare kill() to os.kill
 
     def is_kill(n):
-        c = _chain(n.value) if isinstance(n, ast.Attribute) and n.attr in KILLS else None
+        if not isinstance(n, ast.Attribute) or n.attr not in KILLS:
+            return False
+        if _os_module(n.value):  # T-14990: the module reached with no name bound to it
+            return True
+        c = _chain(n.value)
         return bool(c) and any(p in oss for p in c)
 
     for n in ast.walk(tree):
-        if isinstance(n, ast.Call) and is_kill(n.func):
+        if isinstance(n, ast.ClassDef) and any((_chain(b) or [""])[-1] == "Popen" for b in n.bases):
+            found += [(m.lineno, "a Popen subclass that sets its own pid") for m in ast.walk(n)
+                      if isinstance(m, ast.Attribute) and m.attr == "pid" and isinstance(m.ctx, ast.Store)]
+        bare = star and isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in KILLS
+        if isinstance(n, ast.Call) and (bare or is_kill(n.func)):
             calls.add(id(n.func))
             zero = len(n.args) == 2 and isinstance(n.args[1], ast.Constant) and n.args[1].value == 0 \
                 and not isinstance(n.args[1].value, bool) and not n.keywords
-            if not zero:
-                found.append((n.lineno, f"{n.func.attr} with a signal that is not the constant 0"))
+            if not zero and not covered(n.func):
+                name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id
+                found.append((n.lineno, f"{name} with a signal that is not the constant 0"))
         elif isinstance(n, ast.ImportFrom) and n.module in MODS and any(a.name in KILLS for a in n.names):
             found.append((n.lineno, "from os import kill/killpg"))
         elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "getattr" and len(n.args) >= 2
@@ -235,7 +293,7 @@ def kill_sites(src, filename="<src>"):
               and isinstance(n.args[1], ast.Constant) and n.args[1].value in KILLS):
             found.append((n.lineno, "getattr(.., 'kill')"))
     for n in ast.walk(tree):
-        if is_kill(n) and id(n) not in calls:
+        if is_kill(n) and id(n) not in calls and not covered(n):
             found.append((n.lineno, f"os.{n.attr} used without being called"))
     return sorted(found)
 
@@ -271,6 +329,11 @@ def installs_guard(src):
     return any(isinstance(n, ast.Call) and _chain(n.func) == ["killguard", "install"] for n in ast.walk(ast.parse(src)))
 
 
+# T-6237: the headless hook's watch ends the child it forked itself, and must answer when an import stalls, so it can load
+# no module of ours for the kill. These exact lines only: _pid is os.fork's own result there, never 0 or a read value.
+REVIEWED = {"hooks/hook": ("os.killpg(_pid, signal.SIGKILL)", "os.kill(_pid, signal.SIGKILL)")}
+
+
 class TheShape(unittest.TestCase):
     """The next new kill site that signals with a nonzero signal must go through sampo.killsafe, or this fails."""
 
@@ -283,18 +346,52 @@ class TheShape(unittest.TestCase):
                 src = f.read()
             if "kill" not in src:
                 continue
-            if os.sep + "tests" + os.sep in path and installs_guard(src):
-                continue  # a test helper under the runner's own guard (the next test pins which)
             try:
-                sites = kill_sites(src, path)
+                # a test helper under the runner's own guard (a test below pins which) answers for what goes round it
+                sites = kill_sites(src, path, guarded=os.sep + "tests" + os.sep in path and installs_guard(src))
             except SyntaxError:
                 if path.endswith(".py"):
                     raise
                 continue  # a script whose first line says python but is not
+            rel, text = os.path.relpath(path, os.path.dirname(HERE)), src.splitlines()
+            sites = [(line, why) for line, why in sites if text[line - 1].strip() not in REVIEWED.get(rel, ())]
             for line, why in sites:
                 bad.append(f"{os.path.relpath(path, os.path.dirname(HERE))}:{line}: {why}")
         self.assertFalse(bad, "route these through sampo.killsafe.kill/killpg (T-5900: killpg(1) kills every process):\n"
                          + "\n".join(bad))
+
+    def test_the_hooks_reviewed_kill_is_only_the_child_it_forked(self):
+        with open(os.path.join(os.path.dirname(HERE), "hooks", "hook"), encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        given = [n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                 for t in n.targets if isinstance(t, ast.Name) and t.id == "_pid"]
+        self.assertEqual(sorted(ast.unparse(v) for v in given), ["None", "os.fork()"])
+        self.assertEqual(len(kill_sites(ast.unparse(tree))), 2, "one group kill and its fallback")
+
+    def test_a_kill_reached_without_a_bound_os_name_is_a_site(self):  # T-14990
+        for src in ("import importlib\nimportlib.import_module('os').kill(1, 9)\n",
+                    "__import__('os').killpg(5, 9)\n",
+                    "import sys\nsys.modules['os'].kill(7, 9)\n",
+                    "from os import *\nkill(3, 9)\n"):
+            self.assertTrue(kill_sites(src), src)
+        self.assertEqual(kill_sites("import importlib\nimportlib.import_module('os').kill(1, 0)\n"), [])  # a check
+
+    def test_a_popen_subclass_that_sets_its_pid_is_a_site(self):  # T-14990
+        own = "class P(subprocess.Popen):\n    def __init__(self, pid):\n        self.pid = pid\nP(1).send_signal(9)\n"
+        self.assertEqual(kill_sites(own), [(3, "a Popen subclass that sets its own pid")])
+        self.assertEqual(kill_sites("class P(subprocess.Popen):\n    pass\nP(['x']).send_signal(9)\n"), [])
+
+    def test_a_guarded_helper_answers_for_what_goes_round_the_guard(self):  # T-14990
+        for src, n in {"import os\ndef f(p):\n    os.killpg(p, 9)\n": 0,
+                       "import os as _o\ndef f(p):\n    _o.kill(p, 9)\n": 0,
+                       "import os\ndef f(kill=None):\n    kill = kill or os.kill\n": 0,
+                       "import os\ndef f(p, kill=os.kill):\n    kill(p, 9)\n": 1,
+                       "import os\nk = os.killpg\n": 1,
+                       "from os import killpg\n": 1,
+                       "import posix\ndef f(p):\n    posix.kill(p, 9)\n": 1,
+                       "import signal\ndef f(t):\n    signal.pthread_kill(t, 9)\n": 1}.items():
+            with self.subTest(src=src):
+                self.assertEqual(len(kill_sites(src, guarded=True)), n, kill_sites(src, guarded=True))
 
     def test_the_scan_reaches_the_test_helpers_and_the_hooks(self):
         names = {os.path.relpath(p, os.path.dirname(HERE)) for p in lib_files()}
@@ -313,8 +410,9 @@ class TheShape(unittest.TestCase):
     def test_the_helper_is_the_only_file_that_calls_them(self):
         with open(os.path.join(LIB, "sampo", "killsafe.py"), encoding="utf-8") as f:
             sites = kill_sites(f.read())
-        self.assertEqual(len(sites), 4, sites)  # killpg, kill (T-6095: the started check), kill_other (a recorded pid) and
+        self.assertEqual(len(sites), 6, sites)  # interrupt_main (T-12482: SIGINT to our own main thread, no pid), killpg, kill (T-6095: the started check), kill_other (a recorded pid),
         # killpg_other (T-6184: a runner's group, named by its checked start-time record, as session.stop and smith name it)
+        # and killpg_self (T-1821: exactly our own group, the one pid killpg_other refuses; fm pause --now's own session)
 
     def test_the_scan_sees_each_form(self):
         cases = {
@@ -344,6 +442,80 @@ class TheShape(unittest.TestCase):
         for src, n in cases.items():
             with self.subTest(src=src):
                 self.assertEqual(len(kill_sites(src)), n, kill_sites(src))
+
+
+class PidValues(unittest.TestCase):
+    def test_every_signal_entry_refuses_invalid_ids_before_inspection(self):
+        with mock.patch("os.kill") as one, mock.patch("os.killpg") as group, mock.patch("builtins.open") as read:
+            for sink in (killsafe.kill, killsafe.killpg, killsafe.kill_other, killsafe.killpg_other, killsafe.killpg_self):
+                for pid in (0, 1, -1, None, True, "1234", mock.Mock()):
+                    with self.subTest(sink=sink, pid=pid):
+                        self.assertIs(sink(pid, signal.SIGTERM), False)
+            read.assert_not_called()
+            one.assert_not_called()
+            group.assert_not_called()
+
+
+class ReusedPid(unittest.TestCase):
+    def test_mismatched_ticks_override_even_a_matching_parent(self):
+        record = b"4243 (new child) S 202 " + b"0 " * 17 + b"101"
+        with mock.patch.dict(killsafe._STARTED, {4243: 100}), mock.patch("os.getpid", return_value=202), \
+                mock.patch("builtins.open", mock.mock_open(read_data=record)), \
+                mock.patch("os.kill") as one, mock.patch("os.killpg") as group:
+            self.assertFalse(killsafe.ours(4243))
+            self.assertFalse(killsafe.kill(4243, signal.SIGTERM))
+            self.assertFalse(killsafe.killpg(4243, signal.SIGTERM))
+            one.assert_not_called()
+            group.assert_not_called()
+
+    def test_matching_command_at_reused_pid_does_not_hold_a_lane(self):
+        from sampo import pilotsig
+        claim = mock.Mock(meta={})
+        with mock.patch.object(pilotsig.c, "_proc_info", return_value=(42, 4243, "100")) as info, \
+                mock.patch.object(pilotsig, "alive", side_effect=lambda pid, *args: bool(pid)):
+            pilotsig._claim_pilot(claim, 4243)
+            self.assertTrue(pilotsig.held(claim))
+            info.return_value = (42, 4243, "101")
+            self.assertFalse(pilotsig.held(claim))
+            claim.meta.update(claude_pid="4245", claude_start="101")
+            self.assertTrue(pilotsig.held(claim))
+            info.return_value = (42, 4245, "102")
+            self.assertFalse(pilotsig.held(claim))
+            del claim.meta["claude_start"]
+            self.assertTrue(pilotsig.held(claim), "a legacy record should not start a duplicate")
+
+    def test_invalid_claim_never_inspected_or_persisted(self):
+        from sampo import pilotsig
+        with mock.patch("os.kill") as check, mock.patch.object(pilotsig, "_locked") as write:
+            for pid in (1, 0, -1, True):
+                self.assertFalse(pilotsig._note_claude(None, "T-0001", pid))
+                self.assertFalse(pilotsig.alive(pid))
+            check.assert_not_called()
+            write.assert_not_called()
+
+
+class OtherUser(unittest.TestCase):
+    def test_uid_checks_at_all_process_and_group_sinks(self):
+        uid = os.geteuid()
+        for owner in (uid + 1, uid, None):
+            status = ("Uid:\t" + "\t".join([str(owner)] * 4) + "\n").encode()
+            read = mock.mock_open(read_data=status) if owner is not None else mock.Mock(side_effect=PermissionError)
+            with self.subTest(owner=owner), mock.patch("builtins.open", read), \
+                    mock.patch.dict(killsafe._STARTED, {4243: 100}), mock.patch.object(killsafe, "_start_ticks", return_value=100), \
+                    mock.patch("os.kill") as one, mock.patch("os.killpg") as group:
+                for sink in (killsafe.kill, killsafe.killpg, killsafe.kill_other, killsafe.killpg_other):
+                    self.assertIs(sink(4243, signal.SIGTERM), owner == uid)
+                self.assertEqual(one.call_count, 2 if owner == uid else 0)
+                self.assertEqual(group.call_count, one.call_count)
+
+    def test_only_a_recorded_reaped_leader_allows_group_cleanup(self):
+        with mock.patch("builtins.open", side_effect=FileNotFoundError), mock.patch("os.path.isdir", return_value=True), \
+                mock.patch.dict(killsafe._STARTED, {4243: 100}), mock.patch("os.kill") as one, mock.patch("os.killpg") as group:
+            self.assertFalse(killsafe.kill(4243, signal.SIGTERM))
+            self.assertFalse(killsafe.killpg_other(4243, signal.SIGTERM))
+            self.assertTrue(killsafe.killpg(4243, signal.SIGTERM))
+            one.assert_not_called()
+            group.assert_called_once_with(4243, signal.SIGTERM)
 
 
 if __name__ == "__main__":

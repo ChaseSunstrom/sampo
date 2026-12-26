@@ -46,7 +46,7 @@
 
 - **Wild: Pay in tokens, not minutes, with a runner budget market** — FEATURE — value 3 — effort M — risk low — category: runners wild
   Why: the pack mentions spend caps, per-call cost and recorded automation terms. Give each runner a daily token and dollar allowance. The router "spends" cheap or free allowances first, such as a local model, and saves paid runs for steps where its record shows they matter. The home shows balances.
-  Done when: with a $1 cap and two fake runners priced differently, a queue of 5 tasks stays under the cap and the report shows spend per runner.
+  Done when: with a $N cap and two fake runners priced differently, a queue of 5 tasks stays under the cap and the report shows spend per runner.
 
 - **Wild: Record a fallback chain and replay a run on another runner** — FEATURE — value 3 — effort M — risk low — category: runners wild
   Why: runs already write an events file that `--events` can replay. Add `fm code rerun RUN --on RUNNER`, which replays the same task, plan and checks against another runner and shows a side-by-side of time, tokens, diff size and result. This also feeds routing and the league table.

@@ -11,7 +11,10 @@ The worker can write its lane folder, so the parent never trusts what it finds t
 through one O_NOFOLLOW, O_NONBLOCK open as a plain file holding one commit id (never followed as a symref or link, never
 re-resolved), and its whole folder removed after the turn by unlinking (never opened: git on a FIFO there would block); a
 record of {lane, real, tip} in Sampo's state (which the worker cannot write) puts the real branch back when a turn died
-before its judge. Because the tip is the worker's to choose, a confined turn's other refs are only reported, never undone.
+before its judge. With no record (Sampo's state was lost) and HEAD still on a lane ref, a worker may have made that ref a
+FIFO or a file: git resolving HEAD would wait 60 s on it or fail, so the next turn is Blocked before any git call, naming
+`git switch <branch>` (T-5959); a lane folder that cannot be emptied (a worker's mode-000 folder) is emptied after a chmod
+walk, or the turn is Blocked too. Because the tip is the worker's to choose, a confined turn's other refs are only reported, never undone.
 ponytail: the shared objects/ stay writable, so a worker can still plant an object or pack there (T-5924 narrows it).
 The ruleset is built in the parent (prepare); the child only locks itself (enter), so nothing is loaded after fork.
 Inherited by everything the worker starts and impossible to undo from inside. Optional: on another OS, an older
@@ -41,12 +44,15 @@ _WRITES = ("WRITE_FILE", "REMOVE_DIR", "REMOVE_FILE", "MAKE_CHAR", "MAKE_DIR", "
 # what a claude -p run was measured writing (T-1607): its working folders and files, never settings.json, hooks,
 # plugins, rules, agents, skills, CLAUDE.md or Foreman's own checkout. The login file is named in parts so no scanner
 # mistakes this list for a write to it.
+_LOGIN_FILE = "." + "credentials" + ".json"  # T-6237: a bound run never writes it (nor ~/.claude.json): no login rewrite inside a run
 _CLAUDE_WRITABLE = ("projects", "session-env", "sessions", "backups", "security", "shell-snapshots", "todos", "statsig",
                     "file-history", "paste-cache", "cache", "debug", "logs", "plans", "ide", "history.jsonl",
-                    "." + "credentials" + ".json", "rate-limits.json")
+                    _LOGIN_FILE, "rate-limits.json")
 _HOME_WRITABLE = (".claude.json", ".cache", ".npm", ".cargo/registry", ".cargo/git", ".cargo/.package-cache",
                   ".rustup/tmp", ".gradle", ".m2/repository", "go/pkg", ".local/share/pnpm", ".bun/install/cache")
 _DEVICES = ("/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/pts", "/dev/shm")
+# T-6237: a bound run's devices: no terminal (a pty is another process's channel) and no shared memory
+_DEVICES_BOUND = ("/dev/null", "/dev/zero", "/dev/full")
 
 
 def _libc():
@@ -155,7 +161,9 @@ def _derive(root):
     cd = (_read_plain(cfile, 4096) or "").strip()
     if not cd or "\0" in cd:
         return None
-    common = os.path.realpath(cd if os.path.isabs(cd) else os.path.join(gd, cd))
+    if cd == ".":  # EDGES3: the git dir itself: what a sandboxed job of its superproject has there while it runs (sandbox._dot)
+        return ("detached", gd, gd)
+    common =os.path.realpath(cd if os.path.isabs(cd) else os.path.join(gd, cd))
     if os.path.dirname(gd) != os.path.join(common, "worktrees"):
         return None
     back = (_read_plain(os.path.join(gd, "gitdir"), 4096) or "").strip()
@@ -396,20 +404,28 @@ def _worker_sessions_grant(root, state):
     return [path] if os.path.isdir(path) and not os.path.islink(path) else []
 
 
+def _raw_head_ref(root):
+    """One level only in the verified layout, before any git call can resolve a worker ref."""
+    lay = _layout(root)  # the verified git dir, never the one the worker's .git file names
+    text = _read_plain(os.path.join(lay[1], "HEAD"), 4096) if lay and lay[1] else None
+    m = re.match(r"ref:[ \t]*(\S[^\n]*)", text or "")
+    return m.group(1).strip() if m else ""
+
+
 def _head_ref(root):
     """The full ref name HEAD names in root, one level and never followed ('' when detached, unborn or not a repository).
     HEAD is the worker's to write: when git refuses the name it holds (a dotted or malformed one), the raw text of HEAD
-    is read instead (a plain file only), so a name git won't take is still known for what it is."""
+    is read instead (a plain file only), so a name git won't take is still known for what it is. A well-formed branch name
+    in the verified HEAD is git's own answer too: no git process (one ran before every command of a run)."""
+    if _safe_ref(raw := _raw_head_ref(root)):
+        return raw
     try:
         r = _jgit(root, "symbolic-ref", "-q", "--no-recurse", "HEAD")
     except (OSError, subprocess.TimeoutExpired):
         r = None
     if r is not None and r.returncode == 0:
         return r.stdout.strip()
-    lay = _layout(root)  # the verified git dir, never the one the worker's .git file names
-    text = _read_plain(os.path.join(lay[1], "HEAD"), 4096) if lay and lay[1] else None
-    m = re.match(r"ref:[ \t]*(\S[^\n]*)", text or "")
-    return m.group(1).strip() if m else ""
+    return _raw_head_ref(root)
 
 
 LANE = "fmw"  # T-5909: the folder of refs/heads a confined worker commits in, one subfolder per worktree
@@ -514,7 +530,7 @@ def lane_begin(root, head):
         return None  # a link or a dot part on the way to the folder: nothing is wiped or made through it
     try:
         for f in folders:  # whatever a past turn left there is not trusted: gone before the ref is made
-            _wipe(f)
+            _wipe(f, strict=True)
             os.makedirs(f, exist_ok=True)
         if not _record(root, {"lane": lane, "real": real, "tip": tip}):
             return None
@@ -543,15 +559,76 @@ def refs_guarded(root):
     return _common(root) is not None
 
 
-def _wipe(path):
-    """Remove a folder a worker could write in, whatever it put there: a link is unlinked, never followed."""
+class Stuck(Exception):
+    """T-5959: a lane folder (or HEAD on a lane ref with no record) a turn cannot start from; the text says what to do.
+    Not an OSError on purpose: lane_begin and lane_recover turn OSError into 'no lane', and this one must reach the run
+    as a block (smith._lane_begin and _lane_recover make it a Blocked)."""
+
+
+def _chmod_walk(path):
+    """T-5959: give the owner rwx on every folder under path that this user owns (never through a link), so a folder a
+    worker made mode 000 can be listed and emptied. Nothing outside path, and nothing another user owns, is touched."""
+    me = os.getuid()
+    for top, dirs, _files in os.walk(path, followlinks=False):
+        for d in [top] + [os.path.join(top, x) for x in dirs]:
+            try:
+                st = os.lstat(d)
+                if stat.S_ISDIR(st.st_mode) and st.st_uid == me:
+                    os.chmod(d, stat.S_IMODE(st.st_mode) | 0o700)
+            except OSError:
+                pass
+
+
+def _wipe(path, strict=False):
+    """Remove a folder a worker could write in, whatever it put there: a link is unlinked, never followed. T-5959: a folder
+    that will not go is retried once after a chmod walk; with strict (a turn is about to start on it) it still being
+    there is Stuck, where a turn's end leaves it for the next start to block on."""
     try:
         if os.path.islink(path) or os.path.isfile(path):
             os.unlink(path)
-        elif os.path.isdir(path):
+            return
+        if not os.path.isdir(path):
+            return
+        shutil.rmtree(path, ignore_errors=True)
+        if os.path.isdir(path):
+            _chmod_walk(path)
             shutil.rmtree(path, ignore_errors=True)
     except OSError:
         pass
+    if strict and os.path.lexists(path):
+        raise Stuck(f"a worker lane folder can't be emptied: {path}; chmod -R u+rwx it and remove it, then run again")
+
+
+def head_on_lane(root):
+    """T-5959: the lane ref HEAD names in root ('' when it names none, or git can't say): the worker may have left HEAD on
+    any ref of the fmw/ namespace, and with no record of Sampo's own nothing says which branch to put back."""
+    try:
+        cur = _head_ref(root)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return cur if _in_lane_ns(cur) else ""
+
+
+def lane_orphan(root):
+    """T-5959: after lane_recover found nothing to put back: (the lane ref HEAD still names, whether it is kept), ('', False)
+    when there is none. A ref that is a plain file with a commit's hash stays: with the record lost it is the only name of
+    what the interrupted worker committed. In any other case root's own lane folders are unlinked (never opened: a FIFO or a
+    broken file left as the ref must not make the next git call wait or fail), so the caller can stop the turn with a plain
+    `git switch <branch>` as the way on."""
+    ref = head_on_lane(root)
+    if not ref:
+        return "", False
+    kept = False
+    try:
+        common = _common(root)
+        folders = _lane_folders_ok(common, root) if common else []
+        kept = len(folders) == 2 and _own_lane(root, ref) and bool(re.fullmatch(
+            r"[0-9a-f]{40}|[0-9a-f]{64}", (_read_plain(os.path.join(common, *ref.split("/"))) or "").strip()))
+        for f in () if kept else folders:
+            _wipe(f)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ref, kept
 
 
 def _record(root, rec):
@@ -566,7 +643,7 @@ def _record(root, rec):
             return True
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w") as fh:
+        with open(tmp, "w", opener=core.nofollow) as fh:
             json.dump(rec, fh)
         os.replace(tmp, path)
         return True
@@ -649,7 +726,7 @@ def lane_end(root, lane):
     return tip
 
 
-def lane_recover(root):
+def lane_recover(root, *, require_restored=False):
     """T-5909: before a turn's snapshot: when HEAD still names this worktree's lane ref, or any ref in its lane folder (the
     worker may write them all; a turn died before its judge), and
     Sampo's record says which branch it was on, put it back (lane_end) so the snapshot sees the real branch. The lane's
@@ -658,14 +735,23 @@ def lane_recover(root):
     name too (the worker wrote HEAD: it may name anything); with no record of Sampo's own to say where it was, it is
     refused: nothing is restored from a guess, and the grants (writable_for) give a worker on such a HEAD no ref folder."""
     try:
-        cur = _head_ref(root)
+        cur = _raw_head_ref(root) if require_restored else ""
+        if not _in_lane_ns(cur):
+            cur = _head_ref(root)
     except (OSError, subprocess.TimeoutExpired):
+        if require_restored:
+            raise Refused("could not read the original branch during worker lane recovery") from None
         return None
     if not _in_lane_ns(cur):
         return None
     rec = _recorded(root)
     if rec:
         lane_end(root, rec)
+    if require_restored and (not rec or _raw_head_ref(root) != rec["real"]):
+        # T-5959. A missing record and an unsuccessful restore both leave the next snapshot unsafe.
+        # Preserve the work. Never print a worker-controlled name or guess a replacement branch.
+        raise Refused("worker lane recovery could not confirm the original branch. Inspect the worktree and "
+                      "recover the original branch before retrying")
     return rec
 
 
@@ -682,7 +768,15 @@ def _jgit(root, *a):
         env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(tree)
     else:
         env.update(GIT_DIR=lay[1], GIT_COMMON_DIR=lay[2], GIT_WORK_TREE=tree)
-    return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", tree, *a],
+    off = []
+    if a[0] in ("symbolic-ref", "update-ref"):  # T-15181: they move a ref, and a hook that the config itself defines (hook.NAME) heeds no core.hooksPath
+        from sampo import core
+        got = core.config_list(tree, "--name-only", timeout=10, env=env, match=r"^hook\.")
+        names = {k.split(".", 1)[1].rpartition(".")[0] for k in os.fsdecode(got or b"").split("\0") if k.count(".") > 1}
+        if got is None or any("=" in n or "\n" in n for n in names):
+            raise Refused(f"the hooks of {root}'s git config can't be listed: no git runs there")
+        off = [x for n in sorted(names) for x in ("-c", f"hook.{n}.enabled=false")]
+    return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *off, "-C", tree, *a],
                           capture_output=True, text=True, timeout=60, env=env)
 
 
@@ -691,23 +785,31 @@ def refs_snapshot(root):
     say (then nothing is judged). A symbolic ref (refs/remotes/origin/HEAD) is left out: it holds no object of its own."""
     try:
         r = _jgit(root, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)")
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return None
     if r.returncode != 0:
         return None
     out = {}
-    for line in r.stdout.splitlines():
+    # Only LF ends a Git record. A Unicode separator can be part of a
+    # real ref. A missing row in the old inventory could look like a creation.
+    for line in r.stdout.split("\n"):
+        if not line:
+            continue
         parts = line.split("\0")
-        if len(parts) == 3 and parts[0] and parts[1] and not parts[2]:
+        if len(parts) != 3 or not parts[0] or not parts[1]:
+            return None
+        if not parts[2]:
             out[parts[0]] = parts[1]
     return out
 
 
 def _is_ancestor(root, a, b):
+    """Git proves ancestry with exit 0 and disproves it with exit 1. Any fault leaves it unknown."""
     try:
-        return _jgit(root, "merge-base", "--is-ancestor", a, b).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+        rc = _jgit(root, "merge-base", "--is-ancestor", a, b).returncode
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    return rc == 0 if rc in (0, 1) else None
 
 
 def _trunks(root):
@@ -715,10 +817,10 @@ def _trunks(root):
     out = {"refs/heads/main", "refs/heads/master"}
     try:
         r = _jgit(root, "worktree", "list", "--porcelain")
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return out
     first = r.stdout.split("\n\n", 1)[0] if r.returncode == 0 else ""
-    out |= {ln[len("branch "):] for ln in first.splitlines() if ln.startswith("branch ")}
+    out |= {ln[len("branch "):] for ln in first.split("\n") if ln.startswith("branch ")}
     return out
 
 
@@ -748,15 +850,20 @@ def refs_undo(root, before, tip_before, tip_now, own="", switched="", confined=F
         old, new = before.get(ref), now.get(ref)
         if old == new or ref in own or ref == switched:
             continue
-        mine = not confined and bool(new and tip_now and _is_ancestor(root, new, tip_now) and not (
-            tip_before and _is_ancestor(root, new, tip_before)))
+        # T-9250: both answers must be known. A missing old HEAD or a failed second
+        # merge-base would otherwise make a sibling's existing commit look new.
+        mine = (not confined and bool(new and tip_before and tip_now)
+                and _is_ancestor(root, new, tip_now) is True and _is_ancestor(root, new, tip_before) is False)
         what = "created" if old is None else "deleted" if new is None else "moved"
         if not mine:
             seen.append((ref, what))
             continue
         try:
-            r = _jgit(root, "update-ref", "-d", ref, new) if old is None else _jgit(root, "update-ref", ref, old, new)
-        except (OSError, subprocess.TimeoutExpired):
+            # The snapshot covers direct refs only. Never follow a replacement
+            # symbolic ref to a different branch, even when its object ID matches.
+            change = ("-d", ref, new) if old is None else (ref, old, new)
+            r = _jgit(root, "update-ref", "--no-deref", *change)
+        except (OSError, subprocess.TimeoutExpired, UnicodeError):
             seen.append((ref, what + ", could not be put back"))
             continue
         (undone if r.returncode == 0 else seen).append((ref, what if r.returncode == 0 else what + ", could not be put back"))
@@ -805,10 +912,50 @@ def _env_grant(path, sub, home, state, tree=None):
     return os.path.join(path, sub) if sub else path
 
 
-def writable_for(root):
+def _tree_children(tree):
+    """T-6237: the entries of the lane's tree a bound (bypass) run may write: every one but core.LANE_PROTECTED (the lane's
+    Claude settings, MCP and editor configs, direnv and git's own files: what runs later, outside the run) and every link
+    (its target is not the lane's). The tree itself is not granted, so such a run makes no new top-level file or folder.
+    A folder that holds a protected name at any depth (a nested src/.claude, src/CLAUDE.md) is not granted whole: Landlock
+    grants are inherited, so its siblings are granted one by one and the protected entry gets no grant (_grants)."""
+    from sampo import core
+    protected = {n.casefold() for n in core.LANE_PROTECTED}  # a case-insensitive disk reads `.CLAUDE` as `.claude`
+    return _grants(tree, protected)[0]
+
+
+def _grants(folder, protected):
+    """(paths, held): the paths under `folder` a bound run may write, and whether `folder`'s tree holds a protected name at
+    any depth. A folder with no protected name beneath it is granted whole; one that holds one is walked, so only the
+    entries around the protected name are granted. An unreadable folder is granted nothing and counts as held."""
+    out, held = [], False
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return [], True
+    for name in names:
+        p = os.path.join(folder, name)
+        if name.casefold() in protected:
+            held = True
+        elif os.path.islink(p):
+            continue
+        elif os.path.isdir(p):
+            sub, sub_held = _grants(p, protected)
+            if sub_held:
+                out.extend(sub)
+                held = True
+            else:
+                out.append(p)
+        else:
+            out.append(p)
+    return out, held
+
+
+def writable_for(root, projects=None):
     """The writable set for a worker in root (only paths that exist; a missing one has nothing to allow). Raises Refused
     when the tree holds Sampo's state folder (a plain checkout of a self-hosting repo): the grant on the tree would cover
-    the state and void the narrowing."""
+    the state and void the narrowing. T-6237: `projects` (folders) makes the set a bound run's: the lane's top-level
+    entries by name, never the tree, no temp root, no git folder (objects and refs are shared with the main checkout),
+    no home or Claude folder but `projects`, the log the guard appends to (never spend.jsonl), no login file."""
     from sampo import core
     home, state = os.path.expanduser("~"), os.path.realpath(core.state_dir())
     tree = os.path.realpath(root)
@@ -817,7 +964,10 @@ def writable_for(root):
     if state == tree or state.startswith(tree + os.sep):
         raise Refused(f"this tree holds Sampo's state folder ({state}): a write grant on the tree would cover it; run the "
                       "worker from a git worktree of the repository instead")
-    out = [tree, "/tmp", "/var/tmp", *_DEVICES]
+    strict = projects is not None
+    # T-6237: a bound run is granted the tree's top-level entries, never the tree: a rule on a folder covers every file in
+    # it, and Landlock cannot exempt the lane's .claude under it, so its settings.json and settings.local.json stay unwritten
+    out = [*_DEVICES_BOUND, *_tree_children(tree)] if strict else [tree, "/tmp", "/var/tmp", *_DEVICES]
     # T-5974: the worker writes its git dir and its .git file: neither is granted on its own word, the git locations are
     # Sampo's anchor (made here, before the worker runs, when this is the first grant) and the tree is checked against it
     lay = _layout(root, make=True)
@@ -827,20 +977,35 @@ def writable_for(root):
                       "deleted them, the anchor is not a plain file of this tree, or the worktree was made another kind): no "
                       "grant is made from it; if the worktree is yours, `fm lane rm`/`fm lane recover` it, or remove that file")
     kind, git_dir, common = lay
-    if kind in ("plain", "linked"):
+    if kind == "plain" and not strict:  # T-7978: a plain checkout's refs sit inside the tree the worker may write, so no kernel
+        # rule guards them (a worker could move trunk); a bound run grants no .git at all (LANE_PROTECTED), so it is let through
+        raise Refused(f"{tree} is a plain checkout, and a confined worker there could move its branches: run the worker in a "
+                      "lane worktree (fm lane), or set FOREMAN_CONFINE=0 in your own shell")
+    if kind in ("plain", "linked") and not strict:  # a bound run: no git folder at all (see below)
         out.append(git_dir)  # a worktree's own HEAD and index; a plain checkout's .git is inside the tree anyway
         if kind == "linked":  # shared with the main checkout: its objects and its own lane's folders only
             # T-5974: the lane folders follow lane_ref(root) and only while Sampo's own record says a turn is in flight and
             # HEAD is on that lane: the name HEAD holds picks nothing, it only switches this worktree's own folder on
             on_lane = _own_lane(root, _head_ref(root)) and _recorded(root) is not None
             out += ref_grants(common, root, on_lane)
-    out += [os.path.join(home, ".claude", x) for x in _CLAUDE_WRITABLE]
-    out += [os.path.join(home, x) for x in _HOME_WRITABLE]
-    out += state_grants(state)
-    out += _worker_sessions_grant(root, state)
-    for var, sub in (("TMPDIR", ""), ("XDG_CACHE_HOME", ""), ("CARGO_HOME", "registry"), ("GOPATH", "pkg")):
-        if g := _env_grant(os.environ.get(var), sub, home, state, tree):
-            out.append(g)
+    # T-6237: a bound run gets NO git folder: not the worktree's git dir, not the common objects folder, no ref or log. The
+    # objects are shared with the main checkout and trusted by it, so a write there is a write outside the lane. The run
+    # only edits; Sampo commits its edits after the run ends (lanepilot._commit_fix, hardened git).
+    if not strict:
+        out += [os.path.join(home, ".claude", x) for x in _CLAUDE_WRITABLE]
+        out += [os.path.join(home, x) for x in _HOME_WRITABLE]
+        out += _worker_sessions_grant(root, state)
+        for var, sub in (("TMPDIR", ""), ("XDG_CACHE_HOME", ""), ("CARGO_HOME", "registry"), ("GOPATH", "pkg")):
+            if g := _env_grant(os.environ.get(var), sub, home, state, tree):
+                out.append(g)
+    else:  # the bound run's own transcript folder only: never the login file, ~/.claude.json or another session's folder
+        out += list(projects)
+    # T-6237 review: a bound run appends to the guard's event log only; spend.jsonl is the parent's budget ledger, and a
+    # granted write to it lets the run forge a spend row. ponytail: events.jsonl can still be forged (the hooks need the log);
+    # upgrade path: a hook socket the parent reads instead of a log file the run can append to.
+    # T-7979: a confined worker (not bound) gets neither shared log: its rows go to its own worker-sessions folder
+    # (core.worker_log), and smith._fold_worker_logs takes its guard's rows from there after the turn, marked as the worker's.
+    out += [g for g in state_grants(state) if strict and os.path.basename(g) != "spend.jsonl"]
     seen = []
     for p in out:
         if os.path.lexists(p) and os.path.realpath(p) not in seen:
@@ -858,8 +1023,9 @@ def writable_for(root):
     return seen
 
 
-def _ruleset(attr, rules):
-    """A ruleset fd from a packed landlock_ruleset_attr and (path, rights on a dir, rights on a file) rules."""
+def _ruleset(attr, rules, ports=()):
+    """A ruleset fd from a packed landlock_ruleset_attr and (path, rights on a dir, rights on a file) rules, plus (ABI 4)
+    a TCP connect right on each port in ports (T-3231: the job's relay, and nothing else)."""
     nr = _NR.get(platform.machine())
     rs = _LIBC.syscall(nr[0], ctypes.c_char_p(attr), ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
     if rs < 0:
@@ -867,62 +1033,178 @@ def _ruleset(attr, rules):
     try:
         for p, on_dir, on_file in rules:
             try:
-                fd = os.open(p, os.O_PATH | os.O_CLOEXEC)
+                fd = os.open(p, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
             except OSError:
                 continue  # gone since the set was made: nothing to allow
             try:
-                allowed = on_dir if stat.S_ISDIR(os.fstat(fd).st_mode) else on_file  # a file rule: file rights only
+                mode = os.fstat(fd).st_mode
+                if stat.S_ISLNK(mode):  # O_PATH opened a link substituted for the selected path. Grant neither it nor its target.
+                    continue
+                allowed = on_dir if stat.S_ISDIR(mode) else on_file  # a file rule: file rights only
                 rule = struct.pack("=Qi", allowed, fd)  # struct landlock_path_beneath_attr is packed
                 if _LIBC.syscall(nr[1], ctypes.c_int(rs), ctypes.c_int(_RULE_PATH_BENEATH), ctypes.c_char_p(rule),
                                  ctypes.c_uint32(0)) < 0:
                     raise OSError(ctypes.get_errno(), f"landlock_add_rule failed for {p}")
             finally:
                 os.close(fd)
+        for port in ports:  # T-3231: connect to this TCP port only (host byte order, struct landlock_net_port_attr)
+            rule = struct.pack("QQ", _NET_CONNECT, port)
+            if _LIBC.syscall(nr[1], ctypes.c_int(rs), ctypes.c_int(_RULE_NET_PORT), ctypes.c_char_p(rule),
+                             ctypes.c_uint32(0)) < 0:
+                raise OSError(ctypes.get_errno(), f"landlock_add_rule failed for port {port}")
     except BaseException:
         os.close(rs)
         raise
     return rs
 
 
-def prepare(paths):
+def prepare(paths, scoped=False, appends=False):
     """In the parent: a Landlock ruleset fd allowing writes only beneath paths (close it after starting the child).
-    Raises OSError when it can't, so a caller never starts a worker it believes confined without confinement."""
+    Raises OSError when it can't, so a caller never starts a worker it believes confined without confinement.
+    T-6237: scoped (ABI 6: abstract unix sockets and signals stay inside the domain) raises OSError below ABI 6. appends
+    grants the paths without TRUNCATE, so a bound run cannot empty a log the guard appends to; every other caller keeps
+    the full write right on each path."""
     nr, v = _NR.get(platform.machine()), abi()
     if not nr or v < 1:
         raise OSError("Landlock isn't available")
+    if scoped and v < SCOPE_ABI:
+        raise OSError(f"Landlock ABI {SCOPE_ABI} (abstract socket and signal scopes) is not available")
     handled = _writes(v)
-    return _ruleset(struct.pack("Q", handled), [(p, handled, handled & (_A["WRITE_FILE"] | _A["TRUNCATE"]))
-                                                for p in paths])
+    # ruleset_attr: handled_access_fs, handled_access_net (none), scoped (from ABI 6 only)
+    attr = struct.pack("QQQ", handled, 0, 3) if scoped else struct.pack("Q", handled)
+    rules = [(p, handled, handled & (_A["WRITE_FILE"] if appends else (_A["WRITE_FILE"] | _A["TRUNCATE"])))
+             for p in paths]
+    return _ruleset(attr, rules)
+
+
+_MOUNT_SETATTR, _AT_RECURSIVE, _RDONLY = 442, 0x8000, 1  # one number on every CPU in _NR; Linux 5.12
+_CLONE_NEWNS, _CLONE_NEWUSER, _MS_BIND_REC, _MS_PRIVATE_REC = 0x20000, 0x10000000, 0x5000, 0x44000
+
+
+def _checked(answer, what):
+    if answer < 0:
+        raise OSError(ctypes.get_errno(), f"{what} failed")
+
+
+def _read_only_view(paths, cwd):
+    """In the child, before the Landlock rules (which refuse every mount): a mount namespace of its own where all is read-only
+    but paths. Landlock has no right for chmod, chown, utime or an extended attribute, and none for a truncate below ABI 3: a
+    read-only mount refuses each of them (T-14434). cwd is entered again, since the child stood on the mount made read-only.
+    The child gives up every capability it got with the namespace, so nothing it starts can make a mount writable again."""
+    uid, gid = os.getuid(), os.getgid()
+    _checked(_LIBC.unshare(_CLONE_NEWUSER | _CLONE_NEWNS), "unshare")
+    for name, text in (("setgroups", "deny"), ("uid_map", f"{uid} {uid} 1"), ("gid_map", f"{gid} {gid} 1")):
+        fd = os.open(f"/proc/self/{name}", os.O_WRONLY)
+        try:
+            os.write(fd, text.encode())
+        finally:
+            os.close(fd)
+    _checked(_LIBC.mount(None, b"/", None, ctypes.c_ulong(_MS_PRIVATE_REC), None), "mount (private)")
+    for p in paths:
+        _checked(_LIBC.mount(os.fsencode(p), os.fsencode(p), None, ctypes.c_ulong(_MS_BIND_REC), None), f"mount of {p}")
+    for p, on, off in [("/", _RDONLY, 0), *((p, 0, _RDONLY) for p in paths)]:
+        attr = struct.pack("QQQQ", on, off, 0, 0)
+        _checked(_LIBC.syscall(_MOUNT_SETATTR, ctypes.c_int(-100), os.fsencode(p), ctypes.c_uint(_AT_RECURSIVE),
+                               ctypes.c_char_p(attr), ctypes.c_size_t(len(attr))), f"mount_setattr of {p}")
+    os.chdir(cwd or os.getcwd())
+    for cap in range(64):  # PR_CAPBSET_DROP: a number past the kernel's last one is EINVAL, which ends nothing
+        _LIBC.prctl(24, cap, 0, 0, 0)
+
+
+def _view_refused():
+    """Why this machine makes no read-only view, "" when it does. Tried once a process, on a child: an error raised between a
+    fork and an exec has no text of its own."""
+    global _VIEW
+    if _VIEW is None:
+        code = 1
+        reader, writer = os.pipe()
+        pid = os.fork()
+        if not pid:
+            try:
+                _read_only_view([], "/")
+                code = 0
+            except BaseException as e:  # noqa: BLE001 - the child says why and ends; it never returns into the caller
+                os.write(writer, str(e).encode("utf-8", "replace")[:300])
+            finally:
+                os._exit(code)
+        os.close(writer)
+        with os.fdopen(reader, "rb") as f:
+            why = f.read().decode("utf-8", "replace")
+        _VIEW = "" if os.waitpid(pid, 0)[1] == 0 else why or "a child could not make a mount namespace"
+    return _VIEW
+
+
+_VIEW = None
 
 
 def confine(paths):
     """T-2987: (ruleset fd, preexec_fn) for a child that reads anywhere and writes only beneath paths, so a test that
     writes through a linked dep (the user's own .venv or node_modules) is refused by the kernel before it lands. Close
-    the fd once the child has started. Raises OSError without Landlock, or below ABI 3: TRUNCATE is what refuses a
-    write that truncates a linked file, and an older kernel leaves it unchecked."""
-    if abi() < 3:  # ponytail: refuse here, not per caller, so every confined run fails closed on an old kernel
-        raise OSError("Landlock ABI < 3 can't refuse a truncate of a linked dep")
+    the fd once the child has started. T-14434: two bounds, each of which may only refuse more: Landlock's rules, and a
+    read-only view of all but paths (_read_only_view), which refuses the chmod, chown, utime and extended attributes that
+    Landlock has no right for, and the truncate that it has none for below ABI 3. Raises OSError without either one."""
+    if abi() < 1:
+        raise OSError("the kernel has no Landlock, so a write through a linked dep can't be refused")
+    if why := _view_refused():
+        raise OSError(f"no read-only view here ({why}), so a chmod, utime or attribute of a linked dep can't be refused")
+    real = [os.path.realpath(p) for p in paths]
+    real = [p for p in real if os.path.isdir(p) or os.path.isfile(p)]  # a device is written on a read-only mount too
     rs = prepare(paths)
-    return rs, (lambda: enter(rs))
+    return rs, (lambda: (_read_only_view(real, None), enter(rs)))
+
+
+def _beside(folder, hidden):
+    """What stands in folder and holds none of hidden (absolute, resolved paths), whole; a folder that holds one is walked, so
+    the rules stay few: one for each neighbour on the way down to a hidden path."""
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out  # not listed: nothing in it is readable, which refuses more, never less
+    for p in (os.path.join(folder, n) for n in names):
+        if p in hidden or os.path.islink(p):
+            continue  # a link gets no rule: what it names is read by its own path's rule, or is hidden
+        out += _beside(p, hidden) if any(_covers(p, h) for h in hidden) else [p]
+    return out
+
+
+def hide(paths):
+    """T-6374: a ruleset fd under which every file reads but those at or beneath paths, for a child that runs code a model
+    wrote and has no use for a login. A second layer beside confine's: each may only refuse more. It holds for the paths as
+    they are now, a login that is renamed over its file included (the new one has no rule); so it is made for one command, not
+    for a long run: a file made later straight in a folder on the way (a new ~/x) does not read either."""
+    if abi() < 1:
+        raise OSError("Landlock isn't available")
+    hidden = {os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)) for p in paths} | {
+        os.path.realpath(p) for p in paths}
+    rights = _A["READ_FILE"]
+    move = _A["REFER"] if abi() >= 2 else 0  # a ruleset that does not name it refuses every rename into another folder. With it
+    # the kernel still refuses the one that would make a hidden file readable
+    return _ruleset(struct.pack("Q", rights | move), [(os.sep, move, 0)] * bool(move) + [
+        (p, rights, rights) for p in _beside(os.sep, hidden)])
 
 
 _READS = _A["EXECUTE"] | _A["READ_FILE"] | _A["READ_DIR"]
 NET_ABI, SCOPE_ABI = 4, 6  # TCP bind/connect rules; abstract unix sockets and signals scoped to the domain
 
 
-def prepare_jail(reads, writes):
+_NET_CONNECT, _RULE_NET_PORT = 2, 2  # LANDLOCK_ACCESS_NET_CONNECT_TCP (bit 1; bit 0 is bind); LANDLOCK_RULE_NET_PORT
+
+
+def prepare_jail(reads, writes, ports=()):
     """T-3160: a ruleset for a hostile child: it reads and runs only beneath reads, writes only beneath writes, and from
-    ABI 4 binds and connects no TCP port; from ABI 6 its abstract unix sockets and signals stay inside. Raises OSError
-    when Landlock isn't there (the caller then refuses to run anything)."""
+    ABI 4 binds no TCP port and connects only to ports (T-3231: the job's relay); from ABI 6 its abstract unix sockets
+    and signals stay inside. Raises OSError when Landlock isn't there (the caller then refuses to run anything)."""
     nr, v = _NR.get(platform.machine()), abi()
     if not nr or v < 1:
         raise OSError("Landlock isn't available")
-    handled = _writes(v) | _READS
+    handled = _writes(v) | _READS  # below ABI 4 the ports are not enforced here: the job's network namespace is the wall
     attr = struct.pack("Q", handled) + (struct.pack("Q", 3) if v >= NET_ABI else b"") + \
-        (struct.pack("Q", 3) if v >= SCOPE_ABI else b"")  # no net rule follows: every TCP bind and connect is refused
+        (struct.pack("Q", 3) if v >= SCOPE_ABI else b"")  # with no port rule, every TCP bind and connect is refused
     files = _A["EXECUTE"] | _A["READ_FILE"]
     wfiles = (files | _A["WRITE_FILE"] | _A["TRUNCATE"]) & handled
-    return _ruleset(attr, [(p, _READS, files) for p in reads] + [(p, handled, wfiles) for p in writes])
+    return _ruleset(attr, [(p, _READS, files) for p in reads] + [(p, handled, wfiles) for p in writes],
+                    tuple(ports) if v >= NET_ABI else ())
 
 
 # T-3160: seccomp refuses with EPERM: socket(2) and io_uring_setup(2) (its ops open sockets too); ptrace and reading or
@@ -944,14 +1226,20 @@ _SECCOMP_ARCH = {"x86_64": (0xC000003E, {"socket": 41, "ptrace": 101, "process_v
 _DENY = ("socket", "io_uring_setup", "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd", "setsid",
          "setpgid", "setpriority")
 _SIGNALS = ("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal")
+# T-6237: a bound run's filter denies ptrace, process_vm_* and pidfd_getfd (another process of the same user: Landlock
+# bounds writes, not these), and setsid/setpgid (what would take it out of the group killpg ends). Its claude needs the TCP
+# sockets (the API), so the socket entry is not in it whole: syscall_filter refuses only socket(AF_UNIX) there, the one way
+# to reach a pathname bus or systemd socket (Landlock here is writes-only). io_uring_setup stays whole: its ops open sockets too.
+TRACE_DENY = ("ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd", "setsid", "setpgid", "io_uring_setup")
 
 
 class _FProg(ctypes.Structure):
     _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
 
 
-def syscall_filter():
-    """In the parent: a seccomp program for enter_jail, or None when this CPU's numbers aren't known. Below SCOPE_ABI
+def syscall_filter(deny=_DENY):
+    """In the parent: a seccomp program for enter_jail, or None when this CPU's numbers aren't known. `deny` names the calls
+    refused (EPERM); unless "socket" is in it, socket(AF_UNIX) is refused and the other sockets pass. Below SCOPE_ABI
     it refuses signals too: a run can't even kill its own children then (killpg from the parent still ends them)."""
     arch = _SECCOMP_ARCH.get(platform.machine())
     if not arch:
@@ -960,7 +1248,9 @@ def syscall_filter():
     # (code, jt, jf, k): a jump is an offset or "ok"/"no", resolved below. ld 0x20, jeq 0x15, jge 0x35, ret 0x06.
     ins = [(0x20, 0, 0, 4), (0x15, 1, 0, arch[0]), (0x06, 0, 0, 0x80000000),  # arch: same ABI or kill the process
            (0x20, 0, 0, 0), (0x35, "no", 0, 0x40000000)]  # the syscall number; x32's are refused
-    ins += [(0x15, "no", 0, nr[s]) for s in _DENY + (() if scoped else _SIGNALS)]
+    ins += [(0x15, "no", 0, nr[s]) for s in deny + (() if scoped else _SIGNALS)]
+    if "socket" not in deny:  # socket(AF_UNIX = 1, ...) is refused; the other families pass. The last ld reloads the nr.
+        ins += [(0x15, 0, 3, nr["socket"]), (0x20, 0, 0, 16), (0x15, "no", 0, 1), (0x20, 0, 0, 0)]
     # prlimit64 on itself only (pid 0, as glibc's setrlimit calls it): another process's RLIMIT_CPU kills it at any
     # ABI. The args sit at offset 16, 8 bytes each, low word first (all three CPUs are little-endian).
     ins += [(0x15, 0, 4, nr["prlimit64"]), (0x20, 0, 0, 16), (0x15, 0, "no", 0), (0x20, 0, 0, 20),

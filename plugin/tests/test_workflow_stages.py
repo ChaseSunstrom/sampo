@@ -1,4 +1,4 @@
-"""T-5680: a Workflow script's agent() stage names an agentType (a sampo:fm-* type, which carries a maxTurns) or a model
+"""T-5680: a Workflow script's agent() stage names an agentType (a sampo:* type, which carries a maxTurns) or a model
 (haiku or sonnet). A stage with neither inherits the session's Opus with no turn cap, so the PreToolUse hook refuses the
 Workflow call and names the fix. The check reads the script inline, from a file (scriptPath), or from a shipped workflow
 (name); comments and strings are not calls; a stage whose options are not an object literal is refused (fail closed)."""
@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import ForemanTestCase  # noqa: F401  (puts plugin/lib on sys.path)
+from helpers import ForemanTestCase
 
 from sampo import budget, hooks
 
@@ -32,7 +32,7 @@ class StageCheck(unittest.TestCase):
     def test_an_untyped_opus_stage_is_refused_by_its_label(self):
         found = probs(UNTYPED)
         self.assertEqual([label for label, _ in found], ["lens:intent"])
-        self.assertIn("sampo:fm-", found[0][1])  # the fix names a type
+        self.assertIn("sampo:scout", found[0][1])  # the fix names a type
         self.assertIn("haiku", found[0][1])  # and a model
 
     def test_a_stage_with_no_options_is_refused_by_its_line(self):
@@ -40,7 +40,7 @@ class StageCheck(unittest.TestCase):
         self.assertEqual([label for label, _ in found], ["line 2"])
 
     def test_an_sampo_fm_type_passes_and_the_old_foreman_name_too(self):
-        self.assertEqual(probs("await agent('p', { agentType: 'sampo:fm-scout' })"), [])
+        self.assertEqual(probs("await agent('p', { agentType: 'sampo:scout' })"), [])
         self.assertEqual(probs("await agent('p', { label: 'x', agentType: 'foreman:fm-reviewer', schema: S })"), [])
 
     def test_a_builtin_or_general_type_with_no_model_is_refused(self):
@@ -59,7 +59,7 @@ class StageCheck(unittest.TestCase):
     def test_a_spread_of_unknown_options_is_refused_even_beside_a_type(self):
         self.assertEqual(len(probs("await agent(p, { ...opts, label: 'x' })")), 1)
         self.assertEqual(len(probs("await agent(p, { agentType: 'sampo:fm-x', ...opts })")), 1)
-        self.assertEqual(len(probs("await agent(p, { ...opts, agentType: 'sampo:fm-reviewer' })")), 1)
+        self.assertEqual(len(probs("await agent(p, { ...opts, agentType: 'sampo:reviewer' })")), 1)
         self.assertEqual(len(probs("const reviewer = (p, opts) => agent(p, { ...opts, agentType: 'sampo:fm-x' })")), 1)
 
     def test_a_spread_of_an_object_literal_is_read_through(self):
@@ -216,27 +216,40 @@ class ShippedScripts(unittest.TestCase):
         for name in ("review.js", "ideas.js"):
             with self.subTest(name=name), open(os.path.join(SHIPPED, name), encoding="utf-8") as f:
                 text = f.read()
-            self.assertNotRegex(text, r"agentType: '(?!sampo:fm-|foreman:fm-)")
+            self.assertNotRegex(text, r"agentType: '(?!sampo:|foreman:fm-)")  # review.js tries the old names after the new one
 
 
 class AgentTypes(unittest.TestCase):
     def test_every_fm_agent_type_has_a_turn_cap(self):
-        paths = sorted(glob.glob(os.path.join(PLUGIN, "agents", "fm-*.md")))
+        paths = sorted(glob.glob(os.path.join(PLUGIN, "agents", "*.md")))
         self.assertGreaterEqual(len(paths), 6)
         for path in paths:
             with self.subTest(path=os.path.basename(path)), open(path, encoding="utf-8") as f:
                 self.assertRegex(f.read(), r"(?m)^maxTurns: [1-9][0-9]*$")
 
 
-class Hooks(unittest.TestCase):
+class Hooks(ForemanTestCase):
     def pre(self, tool_input, tool="Workflow", cwd=None):
-        payload = {"tool_name": tool, "tool_input": tool_input}
-        if cwd is not None:
-            payload["cwd"] = cwd
+        payload = {"tool_name": tool, "tool_input": tool_input, "cwd": self.repo if cwd is None else cwd}
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = hooks._pre_tool_use(json.dumps(payload))
         return code, out.getvalue()
+
+    def test_inline_workflow_denials_are_attributed_to_a_private_fixture_only(self):
+        # No fallback to the runner's own project when the test omits a script directory.
+        with mock.patch.object(hooks, "_pre_tool_use", return_value=0) as guard:
+            self.pre({"script": UNTYPED})
+        payload = json.loads(guard.call_args.args[0])
+        self.assertIn("cwd", payload)
+        self.assertEqual(payload["cwd"], self.repo)
+        self.assertNotEqual(os.path.realpath(payload["cwd"]), os.path.realpath(os.getcwd()))
+        self.fm("init")
+        p = hooks.c.find_project(self.repo)
+        self.assertEqual(os.path.commonpath([self.home, p.dir]), self.home)
+        self.pre({"script": UNTYPED})
+        events = list(hooks.c.ledger_events(p, ("guard_block",)))
+        self.assertEqual([e["data"]["category"] for e in events], ["workflow"])
 
     def test_a_relative_script_path_is_checked_against_the_payload_cwd(self):
         with tempfile.TemporaryDirectory() as d:
@@ -256,9 +269,12 @@ class Hooks(unittest.TestCase):
     def test_the_matcher_routes_workflow_to_the_guard(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
             cfg = json.load(f)
-        pre = [h for h in cfg["hooks"]["PreToolUse"] if "fast" in json.dumps(h)]
-        self.assertTrue(pre)
-        self.assertIn("Workflow", pre[0]["matcher"].split("|"))
+        # only Read takes the native fast path (3531d11364): every other matcher, Workflow's included, runs the Python guard
+        guard = [h for h in cfg["hooks"]["PreToolUse"] if h["hooks"] and h["hooks"][0]["command"].endswith("/hooks/guard")]
+        self.assertTrue(guard)
+        self.assertIn("Workflow", "|".join(h["matcher"] for h in guard).split("|"))
+        fast = [h for h in cfg["hooks"]["PreToolUse"] if h["hooks"] and h["hooks"][0]["command"].endswith("/hooks/fast")]
+        self.assertNotIn("Workflow", "|".join(h["matcher"] for h in fast).split("|"))
 
     def test_an_untyped_stage_is_denied_with_the_fix_named(self):
         code, out = self.pre({"script": UNTYPED})
@@ -267,10 +283,10 @@ class Hooks(unittest.TestCase):
         self.assertEqual(deny["permissionDecision"], "deny")
         self.assertEqual(deny["hookEventName"], "PreToolUse")
         self.assertIn("lens:intent", deny["permissionDecisionReason"])
-        self.assertIn("sampo:fm-", deny["permissionDecisionReason"])
+        self.assertIn("sampo:scout", deny["permissionDecisionReason"])
 
     def test_a_typed_workflow_passes_silently(self):
-        self.assertEqual(self.pre({"script": "await agent('p', { agentType: 'sampo:fm-scout' })"}), (0, ""))
+        self.assertEqual(self.pre({"script": "await agent('p', { agentType: 'sampo:scout' })"}), (0, ""))
         self.assertEqual(self.pre({"name": "review"}), (0, ""))
 
     def test_a_broken_check_fails_closed(self):
@@ -294,7 +310,7 @@ class AgentFiles(unittest.TestCase):
 
     def test_the_builder_turn_cap_covers_the_observed_maximum(self):
         # T-5680 review: builder turns reached 315 in the automation data (p90 161), so 150 cut real builds short
-        with open(os.path.join(PLUGIN, "agents", "fm-builder.md"), encoding="utf-8") as f:
+        with open(os.path.join(PLUGIN, "agents", "builder.md"), encoding="utf-8") as f:
             m = re.search(r"(?m)^maxTurns: ([1-9][0-9]*)$", f.read())
         self.assertIsNotNone(m)
         self.assertGreaterEqual(int(m.group(1)), 320)

@@ -73,6 +73,12 @@ class Todo(ForemanTestCase):
         self.assertIn("expired: ask again", out)
         self.assertNotIn("reply", out)
 
+    def test_a_refused_steer_never_settles_a_costly_decision_it_names(self):  # T-4917 review (maintainer)
+        self.fm("decide", "Keep the gate on every merge", "--kind", "costly")
+        self.fm("decide", "Gates may go", "--cites", "user steer 2026-11-20: gone", "--revisited", "gate on every merge")
+        out = json.loads(self.fm("todo", "--json").stdout)["todo"]  # the steer's quote is too short: it settles nothing
+        self.assertTrue(any("Keep the gate on every merge" in e["text"] for e in out), out)
+
     def test_user_words_and_no_false_matches(self):
         self.fm("capture", "Two")
         self.fm("capture", "Three")

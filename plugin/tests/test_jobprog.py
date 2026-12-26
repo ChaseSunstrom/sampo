@@ -137,6 +137,11 @@ class JobRows(ForemanTestCase):
         later = self.jobs([], log=log, ended=True, now=self.now + 90)[0]  # a second look changes nothing
         self.assertEqual((later["elapsed"], later["ended"], later["result"]), (120, r["ended"], "passed"))
 
+    def test_the_pages_own_collector_asks_for_ended_jobs(self):  # T-14810: none did, so the page never showed one
+        with mock.patch.object(live, "jobs", return_value=[]) as jobs:
+            live.COLLECTORS["jobs"](self.p)
+        jobs.assert_called_once_with(self.p, ended=True)
+
     def test_a_red_check_is_failed_and_a_job_the_ledger_cannot_judge_is_just_ended(self):
         self.jobs([(4242, CHECK), (4243, FUNNEL)])
         self.gates(5, exit=1, ago=0)

@@ -68,7 +68,7 @@ docs/map/files-lib-5.md
 - 2026-11-02T07:20:39Z created
 - 2026-11-02T07:30:39Z blocked: needs the user: actionlint is in no known marketplace (fm plugins find actionlint), and fm prove --infra by design installs and downloads nothing (fminfra docstring). Installing the binary (the distro package or go install) is the user's call; until then fm prove --infra leaves workflow files unproven and CI's own run plus test_ci_matrix prove .github/workflows/test.yml. Building a clone of actionlint is out of proportion to one workflow file.
 - 2026-11-13T16:28:43Z reopened: .github/workflows/test.yml changed since it was blocked
-- 2026-11-16T01:30:32Z planned 2026-11-15; not launched: two builders out (T-4758, T-1390), cap 2
+- 2026-11-16T01:30:32Z planned 2026-11-15; not launched: two builders out (T-4758, T-1390), cap N
 - 2026-11-16T02:29:48Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-2564.builder.md
 - 2026-11-16T02:30:02Z focused
 - 2026-11-16T02:30:02Z predicted from its closes: 52 min, 1 attempt(s)

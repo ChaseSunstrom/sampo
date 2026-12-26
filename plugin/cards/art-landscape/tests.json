@@ -1,6 +1,6 @@
 [
  {
-  "name": "in the card jail the pair is drawn, then reported unrendered: never applied without a render",
+  "name": "the parent renders both palettes and applies the checked pair",
   "inputs": {
    "out": "img/land",
    "title": "mountains at dusk",
@@ -8,10 +8,7 @@
    "terrain": "mountains",
    "layers": 5
   },
-  "expect": "environment",
-  "error_has": [
-   "not rendered"
-  ]
+  "expect": "applied"
  },
  {
   "name": "known-bad input: a terrain that isn't one is named",

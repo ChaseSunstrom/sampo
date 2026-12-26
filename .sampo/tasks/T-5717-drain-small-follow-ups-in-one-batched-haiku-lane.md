@@ -108,7 +108,7 @@ docs/map/files-lib-6.md (the follow-up drain bullet)
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):
 Readings:
-- Likeliest: add `drain_followups(...)` in `plugin/lib/sampo/triggers.py` that files each open follow-up in a T-5107 list as today, scores each via the process-tier function on paths named in its text, and bundles the small ones (cap 6) into one host task made with the existing batch maker (tier S, `…
+- Likeliest: add `drain_followups(...)` in `plugin/lib/sampo/triggers.py` that files each open follow-up in a T-5107 list as today, scores each via the process-tier function on paths named in its text, and bundles the small ones (cap N) into one host task made with the existing batch maker (tier S, `…
 - Drain is on-demand and per-list: `--drain` acts on the follow-ups of the given task ID only, while the land settle drains the landed task's lists. It does not scan all three T-5107 lists globally.
 - "Launched" means only printing or recording the lane-brief command for the user or orchestrator to run, not executing it. This is less likely, since the request says "launched with".
 - Less likely: "small" is decided by tier score alone (S vs higher) rather than by a path-count threshold. The request says "process tier from the paths its text names", so tier is the criterion. Follow-ups naming no paths are ambiguous.

@@ -9,7 +9,6 @@ depends_on: []
 source: discovered
 created: 2026-11-19T08:36:43Z
 updated: 2026-11-29T23:08:23Z
-done_in: T-6670
 ---
 # SECURITY: fmguard._fm_sandbox_cmd keeps a hand copy of sandbox run's valued options…
 ## Raw request
@@ -27,6 +26,4 @@ done_in: T-6670
 ## Verification evidence
 ## Log
 - 2026-11-19T08:36:43Z created
-- 2026-11-26T01:50:16Z batched into T-6670
-- 2026-11-29T23:08:23Z done in T-6670 (batch)
 ## Follow-ups captured

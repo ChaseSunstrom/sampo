@@ -4,6 +4,7 @@ Merge commit on the build branch (with the task's changelog line). A red stage c
 a re-run after a crash finishes the merge that was under way."""
 import argparse
 import os
+import subprocess
 import unittest.mock
 
 import test_big_run as tbr
@@ -53,6 +54,11 @@ class Base(tbr.Base):
 
 
 class Refuses(Base):
+    def test_help_names_saved_entry_before_title_and_how_to_omit_it(self):
+        help_text = " ".join(self.fm("big", "--help").stdout.split())
+        self.assertIn("saved CHANGELOG field, then the task title", help_text)
+        self.assertIn("none: REASON", help_text)
+
     def test_close_refuses_while_a_child_is_open_and_changes_nothing(self):
         tid, kids = self.parent()
         big.branch(self.p, c.find_brief(self.p, tid))
@@ -126,6 +132,147 @@ class Green(Base):
         self.assertEqual(self.git("show", "HEAD:CHANGELOG.md").count(f"({tid})"), 1)
 
 
+class Changelog(Base):
+    def ready(self, entry=None):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        if entry is not None:
+            cli.mutate(self.p, tid, lambda b: b.set_section(lanes.CLOSE_FIELDS, "CHANGELOG: " + entry), "test", {})
+        return tid
+
+    def test_invalid_explicit_entry_cannot_silently_disappear_from_a_green_close(self):
+        tid = self.ready()
+        before = self.snapshot(tid)
+        with unittest.mock.patch.dict(os.environ, GATES_OK), unittest.mock.patch.object(big, "_in_scratch", return_value=(0, "")) as ran:
+            for bad in ("Unrelated (T-9999)", "Read https://example.invalid", "   "):
+                args = argparse.Namespace(id=tid, changelog=bad)
+                with self.subTest(bad=bad), self.assertRaisesRegex(cli.UsageError, "changelog"):
+                    big.task_close(self.p, args)
+        ran.assert_not_called()
+        self.assertEqual(self.snapshot(tid), before)
+
+    def test_default_entry_is_the_title_once(self):
+        tid = self.ready()
+        for _ in range(2):
+            self.fm("big", "close", tid, env=GATES_OK)
+        text = self.git("show", "HEAD:CHANGELOG.md")
+        self.assertEqual(text.count(f"({tid})"), 1)
+        self.assertIn(f"- Rework everything ({tid}).", text)
+
+    def test_saved_entry_takes_precedence_over_the_title(self):
+        tid = self.ready("Apply the plan together")
+        self.fm("big", "close", tid, env=GATES_OK)
+        self.assertIn(f"- Apply the plan together ({tid}).", self.git("show", "HEAD:CHANGELOG.md"))
+
+    def test_saved_entry_withdrawn_during_checks_does_not_land(self):
+        tid = self.ready("Apply the plan together")
+        head = self.git("rev-parse", "HEAD")
+
+        def withdraw(*args):
+            cli.mutate(self.p, tid, lambda b: b.set_section(lanes.CLOSE_FIELDS, "CHANGELOG: none: internal"), "test", {})
+
+        with unittest.mock.patch.dict(os.environ, GATES_OK), unittest.mock.patch.object(lanes, "pm_wait", side_effect=withdraw):
+            with self.assertRaisesRegex(c.PolicyError, "changelog"):
+                big.task_close(self.p, argparse.Namespace(id=tid))
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertNotIn("big_closed", self.meta(tid))
+
+    def test_explicit_none_overrides_a_saved_entry(self):
+        tid = self.ready("Apply the plan together")
+        before = self.git("show", "HEAD:CHANGELOG.md")
+        self.close(tid, changelog="none: internal only", check=True)
+        self.assertEqual(self.git("show", "HEAD:CHANGELOG.md"), before)
+
+
+class CloseHolds(Base):
+    """T-6563: a big-task close runs the trunk holds (lanes.land_holds, as every trunk move does) before its merge, and
+    records the landing it made (lane_landed), which the push and the ship read. In process, so the hold can be faked."""
+
+    def in_process(self, tid):
+        args = argparse.Namespace(id=tid, changelog="Big tasks close as one merge commit on the build branch")
+        with unittest.mock.patch.dict(os.environ, GATES_OK), unittest.mock.patch.object(cli, "out", return_value=None):
+            return big.task_close(self.p, args)
+
+    def test_detached_head_is_refused_before_checks(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        self.git("checkout", "-q", "--detach")
+        before = self.snapshot(tid)
+        with unittest.mock.patch.object(big, "_in_scratch", return_value=(0, "")) as ran:
+            with self.assertRaisesRegex(c.PolicyError, "detached HEAD"):
+                self.in_process(tid)
+        ran.assert_not_called()
+        self.assertEqual(self.snapshot(tid), before)
+
+    def test_unregistered_linked_checkout_cannot_close_the_main_checkout(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        before = self.snapshot(tid)
+        linked = os.path.join(self.tmp, "linked")
+        self.git("worktree", "add", "-q", "--detach", linked)
+        p = c.Project(self.p.slug, linked, self.p.dir)
+        with unittest.mock.patch.object(self, "p", p), self.assertRaisesRegex(c.PolicyError, "main checkout"):
+            self.in_process(tid)
+        self.assertEqual(self.snapshot(tid), before)
+
+    def test_branch_switch_at_the_same_commit_during_a_gate_is_refused(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        before = self.snapshot(tid)
+
+        def switch(p, tip, cmd, timeout, b=None):
+            if cmd == GATES_OK["FM_POSTMERGE_CMD"]:
+                self.git("checkout", "-qb", "other")
+            return 0, ""
+
+        with unittest.mock.patch.object(big, "_in_scratch", side_effect=switch), \
+                unittest.mock.patch.object(lanes, "land_holds", return_value="") as holds:
+            with self.assertRaisesRegex(c.PolicyError, "moved"):
+                self.in_process(tid)
+        holds.assert_not_called()
+        self.assertEqual(self.git("symbolic-ref", "--short", "HEAD"), "other")
+        self.assertEqual(self.snapshot(tid), before)
+
+    def test_branch_switch_at_the_same_commit_during_postmerge_wait_is_refused(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        before = self.snapshot(tid)
+        with unittest.mock.patch.object(lanes, "pm_wait", side_effect=lambda *a: self.git("checkout", "-qb", "other")):
+            with self.assertRaisesRegex(c.PolicyError, "moved"):
+                self.in_process(tid)
+        self.assertEqual(self.git("symbolic-ref", "--short", "HEAD"), "other")
+        self.assertEqual(self.snapshot(tid), before)
+
+    def test_a_close_runs_the_trunk_holds_without_the_review_hold(self):  # T-6563: the hold a close is refused by
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        with unittest.mock.patch.object(lanes, "land_holds", return_value="") as lh:
+            self.in_process(tid)
+        self.assertEqual(lh.call_count, 1, "the close asks the holds once, before its merge")
+        self.assertIs(lh.call_args.kwargs.get("review"), False)
+
+    def test_a_hold_refuses_the_close_and_moves_nothing(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        before = self.snapshot(tid)
+        with unittest.mock.patch.object(lanes, "land_holds", return_value="held: a test hold"):
+            with self.assertRaises(c.PolicyError):
+                self.in_process(tid)
+        self.assertEqual(self.snapshot(tid), before, "a held landing makes no merge and records nothing")
+        self.assertEqual(c.ledger_events(self.p, ("lane_landed",)), [], "no landing is recorded for a refused close")
+
+    def test_a_green_close_records_the_landing_it_made(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        head = self.git("rev-parse", "HEAD")
+        with unittest.mock.patch.object(lanes, "land_holds", return_value=""):
+            self.in_process(tid)
+        new = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(new, head, "the close landed")
+        landed = [e.get("data") for e in c.ledger_events(self.p, ("lane_landed",))]
+        self.assertIn({"base": head, "tip": new, "tasks": [tid]}, landed, "the landing is recorded: what it moved, for what")
+
+
 class Resume(Base):
     def test_a_rerun_after_a_crash_finishes_the_merge_under_way(self):
         tid, kids = self.parent()
@@ -159,10 +306,231 @@ class Resume(Base):
         self.assertNotIn(big.CLOSE_MARK, self.meta(tid))
         self.assertIn(landed, lanes.pm_records(self.p), "the merge has a verify record again")
 
+    def test_recovered_close_checks_more_than_the_default_suite(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        self.fm("check", "add", "test -f README.md")
+        with unittest.mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": "true"}), \
+                unittest.mock.patch.object(lanes, "pm_spawn"), unittest.mock.patch.object(lanes, "log_merged"), \
+                unittest.mock.patch.object(cli, "mutate"), unittest.mock.patch.object(cli, "out"):
+            head = self.git("rev-parse", "HEAD")
+            big._record(self.p, None, c.find_brief(self.p, tid), head, head, gate="", resumed=True)
+        self.assertIn("test -f README.md", lanes.pm_records(self.p)[head]["behind"])
+        self.assertEqual(lanes.pm_records(self.p)[head]["state"], "pending")
+
+
+class PostmergeBookkeeping(Base):
+    """T-5083: a verifier can acquire the merge between registration and publication of a front pass."""
+    def setUp(self):
+        super().setUp()
+        self.task = c.find_brief(self.p, self.make())
+        self.sha = self.git("rev-parse", "HEAD")
+        self.extra = "test -f runner.py"
+        c.update_meta(self.p, checks=[self.extra])
+        env = unittest.mock.patch.dict(os.environ, GATES_OK)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def record(self, resumed=False):
+        with unittest.mock.patch.object(lanes, "pm_spawn") as spawn, unittest.mock.patch.object(lanes, "log_merged"), \
+                unittest.mock.patch.object(cli, "mutate"), unittest.mock.patch.object(cli, "out"):
+            gate = [] if resumed else big._gate_commands(self.p, self.repo, self.task)
+            big._record(self.p, None, self.task, self.sha, self.sha, gate, resumed=resumed)
+        return spawn
+
+    def test_T_5083_front_pass_cannot_sign_a_changed_or_claimed_postmerge_record(self):
+        register = lanes.pm_record
+        for change in ("running", "new check", "red"):
+            self.sha = self.commit("input", change)
+            saved = []
+
+            def race(*args, **kwargs):
+                result = register(*args, **kwargs)
+                if change == "running":
+                    updated = lanes._pm_claim(self.p, self.sha)
+                elif change == "red":
+                    updated = lanes.pm_set(self.p, self.sha, state="red", classes=["check: failed"])
+                else:
+                    more = "test -f CHANGELOG.md"
+                    c.update_meta(self.p, checks=[self.extra, more])
+                    updated = lanes.pm_set(self.p, self.sha, behind=[more])
+                self.assertIsNotNone(updated)
+                saved.append(updated)
+                return result
+
+            with self.subTest(change=change), unittest.mock.patch.object(lanes, "pm_record", side_effect=race):
+                self.record()
+                self.assertEqual([lanes.pm_records(self.p)[self.sha]], saved)
+
+    def test_T_5083_repeated_close_cannot_replace_a_claim_verdict_or_unpublished_receipt(self):
+        for state in ("running", "red", "conflict", "receipt"):
+            self.sha = self.commit("input", state)
+            lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=False, behind=[self.extra])
+            if state == "running":
+                self.assertIsNotNone(lanes._pm_claim(self.p, self.sha))
+            elif state == "receipt":
+                lanes._pm_green_record(self.p, self.sha)
+            else:
+                lanes.pm_set(self.p, self.sha, state=state, behind_red=self.extra)
+            before = lanes.pm_records(self.p)[self.sha]
+            for resumed in (True, False):
+                with self.subTest(state=state, resumed=resumed):
+                    self.record(resumed).assert_not_called()
+                    self.assertEqual(lanes.pm_records(self.p)[self.sha], before)
+
+    def test_T_5083_resuming_preserves_the_queue_and_extends_the_checks_still_owed(self):
+        other = "test -f CHANGELOG.md"
+        lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=False, behind=[other])
+        old = lanes.pm_set(self.p, self.sha, tries=1, after_reverts=["earlier"])
+        self.record(resumed=True).assert_called_once_with(self.p, self.repo)
+        self.assertEqual(lanes.pm_records(self.p)[self.sha], dict(old, behind=[self.extra, other]))
+        # Removing a command from the config does not authorize dropping it from a pending claim.
+        self.assertFalse(lanes._pm_authorized(self.p, lanes.pm_records(self.p)[self.sha]))
+
+    def test_T_5083_recovery_adds_new_checks_without_stealing_the_running_attempt(self):
+        lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=False)
+        claim = lanes._pm_claim(self.p, self.sha)
+        self.record(resumed=True).assert_not_called()
+        self.assertEqual(lanes.pm_records(self.p)[self.sha], dict(claim, behind=[self.extra]))
+        self.assertIsNone(lanes.pm_set(self.p, self.sha, claim=claim, state="green"))
+        self.assertEqual(lanes.pm_records(self.p)[self.sha]["state"], "pending")
+
+    def test_T_5083_a_resumed_settled_pass_still_gets_the_required_fresh_verification(self):
+        lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=False)
+        lanes.pm_set(self.p, self.sha, state="green")
+        self.record(resumed=True).assert_called_once_with(self.p, self.repo)
+        row = lanes.pm_records(self.p)[self.sha]
+        self.assertEqual((row["state"], row["behind"]), ("pending", [self.extra]))
+
+    def test_T_5083_a_resumed_queue_uses_the_current_check_order(self):
+        first = "test -f CHANGELOG.md"
+        lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=False, behind=[self.extra])
+        c.update_meta(self.p, checks=[first, self.extra])
+        self.record(resumed=True)
+        self.assertEqual(lanes.pm_records(self.p)[self.sha]["behind"], [first, self.extra])
+
+    def test_T_5083_recovery_never_replaces_another_tasks_record_or_malformed_checks(self):
+        lanes.pm_record(self.p, self.sha, "T-9999", self.repo, spawn=False)
+        before = lanes.pm_records(self.p)
+        with self.assertRaises(c.PolicyError):
+            self.record(resumed=True)
+        self.assertEqual(lanes.pm_records(self.p), before)
+        lanes.pm_set(self.p, self.sha, task=self.task.id, behind=[None])
+        before = lanes.pm_records(self.p)
+        with self.assertRaises(c.PolicyError):
+            self.record(resumed=True)
+        self.assertEqual(lanes.pm_records(self.p), before)
+
+    def test_T_5083_resuming_cannot_reconstruct_an_unrecorded_live_join_from_todays_settings(self):
+        lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=False)
+        before = lanes.pm_records(self.p)[self.sha]
+        self.assertNotIn("behind", before)
+        c.update_meta(self.p, train_mode="live")
+        with unittest.mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": ""}):
+            self.record(resumed=True)
+            self.assertEqual(lanes.pm_records(self.p)[self.sha], before)
+            with unittest.mock.patch.object(c, "run_command") as run:
+                self.assertFalse(lanes.pm_verify(self.p, self.repo, self.sha))
+            run.assert_not_called()
+        self.assertEqual(lanes.pm_records(self.p)[self.sha]["state"], "unverified")
+
+    def test_T_5083_recovery_never_silently_filters_bad_configuration(self):
+        with unittest.mock.patch.object(c, "read_meta", return_value={"checks": [self.extra, None]}):
+            with self.assertRaisesRegex(c.PolicyError, "full set of checks"):
+                self.record(resumed=True)
+        self.assertFalse(lanes.pm_records(self.p))
+
+    def test_T_5083_recovery_without_a_suite_preserves_pending_debt(self):
+        lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=False, behind=[self.extra])
+        before = lanes.pm_records(self.p)
+        with unittest.mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": ""}), unittest.mock.patch.object(big, "_in_scratch") as run:
+            with self.assertRaises(c.PolicyError):
+                self.record(resumed=True)
+        run.assert_not_called()
+        self.assertEqual(lanes.pm_records(self.p), before)
+
+    def test_T_5083_a_suite_disappearing_at_registration_cannot_finish_recovery(self):
+        with unittest.mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": ""}):
+            with self.assertRaisesRegex(c.PolicyError, "no post-merge suite"):
+                lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=True, behind=[self.extra], big_close=True)
+        self.assertFalse(lanes.pm_records(self.p))
+
+    def test_T_5083_missing_suite_never_grants_a_front_pass_to_an_old_record(self):
+        lanes.pm_record(self.p, self.sha, self.task.id, self.repo, spawn=False, behind=[self.extra])
+        before = lanes.pm_records(self.p)
+        with unittest.mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": ""}):
+            self.assertFalse(lanes.pm_cmd(self.repo, p=self.p))
+            self.record()
+        self.assertEqual(lanes.pm_records(self.p), before)
+
 
 class Gates(Base):
-    """What counts as the full gates: the suite command, else the project's own checks, never none when checks exist."""
+    """What counts as the full gates: the suite command and every distinct project check."""
     NO_SUITE = {"FM_POSTMERGE_CMD": ""}
+
+    def test_suite_success_cannot_cover_a_red_additional_check(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        self.fm("check", "add", "false")
+        before = self.snapshot(tid)
+        r = self.close(tid)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("gates are red", r.stdout + r.stderr)
+        self.assertEqual(self.snapshot(tid), before)
+        self.assertFalse(lanes.pm_records(self.p))
+
+    def test_suite_and_distinct_checks_each_run_once_at_the_candidate(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        note = os.path.join(self.tmp, "checks-ran")
+        suite = f"echo suite >> {note}"
+        self.fm("check", "add", suite)
+        self.fm("check", "add", f"git rev-parse HEAD >> {note}")
+        result = self.close(tid, env={"FM_POSTMERGE_CMD": suite})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(note) as f:
+            self.assertEqual(f.read().splitlines(), ["suite", self.git("rev-parse", f"big/{tid}")])
+
+    def test_app_cap_holds_the_cached_suite_before_building_a_close_candidate(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        before = self.snapshot(tid)
+        args = argparse.Namespace(id=tid, changelog="Ready for review")
+        with unittest.mock.patch.object(lanes, "pm_cmd", return_value="SAMPO_CACHE_FULL=1 python3 plugin/tests/run.py"), \
+                unittest.mock.patch("sampo.cpu.app_quota", return_value=0.25), \
+                unittest.mock.patch.object(big, "sync", return_value={"status": "conflict", "branch": "big",
+                                            "from": "main", "conflicts": []}) as sync:
+            with self.assertRaisesRegex(c.PolicyError, "app CPU cap") as err:
+                big.task_close(self.p, args)
+        self.assertTrue(err.exception.wait)
+        self.assertNotIn("--allow-app-cap", str(err.exception))
+        sync.assert_not_called()
+        self.assertEqual(self.snapshot(tid), before)
+
+    def test_a_new_cap_holds_the_next_full_check_before_creating_scratch(self):
+        with unittest.mock.patch("sampo.cpu.app_quota", return_value=0.25), \
+                unittest.mock.patch.object(c, "scratch_tree", side_effect=c.PolicyError("unexpected checkout")) as tree:
+            with self.assertRaisesRegex(c.PolicyError, "app CPU cap"):
+                big._in_scratch(self.p, "abc", "python3 plugin/tests/run.py --deadline=300", 600)
+        tree.assert_not_called()
+
+    def test_a_live_joined_suite_does_not_duplicate_the_checks(self):
+        checks = ["python3 lint.py", "python3 suite.py"]
+        joined = " && ".join(f"( {x} )" for x in checks)
+        with unittest.mock.patch.object(c, "read_meta", return_value={"checks": checks}), \
+                unittest.mock.patch.object(lanes, "pm_cmd", return_value=joined):
+            self.assertEqual(big._gate_commands(self.p, self.repo, None), checks)
+
+    def test_only_the_builtin_suite_can_drop_its_cache_prefix(self):
+        plain = "python3 plugin/tests/run.py"
+        with unittest.mock.patch.object(c, "read_meta", return_value={"checks": [plain]}), \
+                unittest.mock.patch.object(lanes, "pm_cmd", return_value="SAMPO_CACHE_FULL=1 " + plain), \
+                unittest.mock.patch.dict(os.environ, self.NO_SUITE):
+            self.assertEqual(big._gate_commands(self.p, self.repo, None), [plain])
+        custom = "MODE=extra " + plain
+        with unittest.mock.patch.object(c, "read_meta", return_value={"checks": [plain]}), \
+                unittest.mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": custom}):
+            self.assertEqual(big._gate_commands(self.p, self.repo, None), [custom, plain])
 
     def test_a_project_with_only_checks_runs_them_and_a_red_one_refuses(self):
         tid, kids = self.parent()
@@ -173,6 +541,33 @@ class Gates(Base):
         self.assertNotEqual(r.returncode, 0, "a red check refuses the close: " + r.stdout + r.stderr)
         self.assertIn("gates are red", r.stdout + r.stderr)
         self.assertEqual(self.snapshot(tid), before)
+
+    def test_T_5083_recovery_without_a_suite_rechecks_the_landed_tree_before_closing(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        note = os.path.join(self.tmp, "checked")
+        self.fm("check", "add", f"git rev-parse HEAD >> {note}")
+        self.assertEqual(self.close(tid, env=self.NO_SUITE).returncode, 0)
+        landed = self.git("rev-parse", "HEAD")
+        candidate = self.git("rev-parse", f"big/{tid}")
+        cli.mutate(self.p, tid, lambda x: (x.meta.pop("big_closed", None),
+                                           x.meta.__setitem__(big.CLOSE_MARK, {"stage": "merging"})), "test", {})
+        checks = c.read_meta(self.p)["checks"]
+        c.update_meta(self.p, checks=["false"])
+        red = self.close(tid, env=self.NO_SUITE)
+        self.assertNotEqual(red.returncode, 0)
+        self.assertIn("gates are red on the landed merge", red.stdout + red.stderr)
+        self.assertIn(big.CLOSE_MARK, self.meta(tid))
+        self.assertNotIn("big_closed", self.meta(tid))
+        c.update_meta(self.p, checks=checks)
+        green = self.close(tid, env=self.NO_SUITE)
+        self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), landed)
+        self.assertEqual(self.meta(tid).get("big_closed"), landed)
+        self.assertNotIn(big.CLOSE_MARK, self.meta(tid))
+        with open(note) as f:
+            self.assertEqual(f.read().splitlines(), [candidate, landed])
+        self.assertFalse(lanes.pm_records(self.p))
 
     def test_a_project_with_only_green_checks_lands(self):
         tid, kids = self.parent()
@@ -493,12 +888,27 @@ class Stages(Base):
         self.assertNotEqual(base, head)
         b = c.find_brief(self.p, tid)
         with self.assertRaises(c.PolicyError) as got:
-            big._merge(self.p, argparse.Namespace(changelog="x"), b, head, tip, "true")
+            big._merge(self.p, "x", b, head, tip)
         self.assertIn("conflicted", str(got.exception))
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False), "", "the merge was aborted")
         self.assertEqual(self.git("status", "--porcelain", "--untracked-files=no"), "")
         self.assertNotIn(big.CLOSE_MARK, c.find_brief(self.p, tid).meta)
+
+    def test_a_merge_git_could_not_make_at_the_last_stage_is_no_conflict(self):
+        tid, kids = self.parent()
+        self.finish(tid, kids)
+        head, real = self.git("rev-parse", "HEAD"), big._g
+        for unread in (False, True):  # with a listing of the unmerged files, and with none
+            def git(p, *args, unread=unread):
+                if unread and "--diff-filter=U" in args:
+                    return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: index file corrupt")
+                return real(p, *args)
+            with self.subTest(unread=unread), unittest.mock.patch.object(big, "_g", git), self.assertRaises(c.PolicyError) as got:
+                big._merge(self.p, "x", c.find_brief(self.p, tid), head, "0" * 40)
+            self.assertRegex(str(got.exception), r"git could not merge it \(000000000, exit \d+: .*not something we can merge.*\), nothing changed")
+            self.assertNotIn("conflict", str(got.exception))
+            self.assertEqual(self.git("rev-parse", "HEAD"), head)
 
     def test_a_task_already_done_is_refused(self):
         tid, kids = self.parent()

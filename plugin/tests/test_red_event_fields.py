@@ -5,6 +5,7 @@ keys are additive: an event written before them still parses, and the existing k
 # map-links: plugin/lib/sampo/train.py
 import os
 import textwrap
+import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -71,6 +72,15 @@ class Fields(ForemanTestCase):
             f.write(DEMO)
         os.symlink(os.path.join(out, "test_far.py"), os.path.join(self.root, "plugin", "tests", "test_far.py"))
         self.assertEqual(train._red_fields(self.root, [], ["test_far.Plain.test_one"])["sites"], [])
+
+    def test_T13312_a_red_no_pattern_indexes_is_named_unclassified_in_rules_and_is_not_dropped(self):
+        got = train._red_fields(self.root, [], ["test_demo.Plain.test_one", "test_demo.MapShards.test_budget"])
+        self.assertEqual(got["rules"], {"test_demo.MapShards.test_budget": "stale-hand-typed-list"})
+        self.assertEqual(got["unclassified"], ["test_demo.Plain.test_one"], "kept by name, not dropped")
+        self.assertEqual(got["rule"], "stale-hand-typed-list")
+        only = train._red_fields(self.root, [], ["test_demo.Plain.test_one"])
+        self.assertEqual((only["rules"], only["unclassified"]), ({}, ["test_demo.Plain.test_one"]))
+        self.assertNotIn("rule", only)
 
     def test_the_rule_id_is_the_gap_class_the_red_names_pattern_indexes_and_absent_otherwise(self):
         got = train._red_fields(self.root, [], ["test_demo.MapShards.test_budget"])
@@ -140,7 +150,7 @@ class Ledger(ForemanTestCase):
         d = row["data"]
         self.assertEqual(d["classes"], ["test_demo.MapShards"])
         self.assertEqual(d["left_out"], 0)
-        self.assertEqual(d["files"], [])
+        self.assertEqual(d["files"], ["(could not be read)"], "T-14145: no such commit: said, never shown as no file")
         self.assertEqual(d["sites"], ["plugin/tests/test_demo.py:12"])
         self.assertEqual(d["rule"], "stale-hand-typed-list")
 
@@ -156,3 +166,18 @@ class Ledger(ForemanTestCase):
         got = eg._red_rows(self.p, "")  # the escape pass reads the cull's classes and the red rows' failing list
         self.assertEqual([(r["kind"], r["task"], r["class"]) for r in got],
                          [("lane_train_shape_cull", self.lane, "test_demo.MapShards")])
+
+
+class ShapeCullLoad(unittest.TestCase):
+    """T-10646: the cull event carries the host's 1-minute load per CPU, so a cull under load can be told from one on a quiet host."""
+
+    def cull(self, host):
+        with mock.patch.dict(os.environ, {"FOREMAN_HOST": host}), mock.patch.object(c, "log_event") as log:
+            train._log_shape_cull(None, {"T-1": ["plugin/lib/sampo/x.py"]}, ["T-2"], ["test_x.Y"], 1, "/nonexistent")
+        return log.call_args.kwargs["data"]
+
+    def test_the_cull_event_carries_load_per_cpu(self):
+        self.assertEqual(self.cull("load=3,cpus=4")["load_per_cpu"], 0.75)
+
+    def test_a_host_with_no_cpus_gives_no_load_per_cpu(self):
+        self.assertIsNone(self.cull("load=3,cpus=0")["load_per_cpu"])

@@ -4,6 +4,7 @@ filed for (named as outside its scope); and a pilot fix round that made no commi
 changes_asked."""
 # map-links: plugin/lib/sampo/cli.py plugin/lib/sampo/lanepilot.py
 import os
+import subprocess
 import types
 from unittest import mock
 
@@ -102,12 +103,12 @@ class CloseForgivesBaseRed(ForemanTestCase):
         # the last full run: test_extra was red on the base as well (a clean run no open task made), a class this baseline
         # wasn't filed for
         c.log_event(self.p, "check_run", task=None,
-                    data={"code_tree": "c0de", "clean": True, "results": [{"failing": ["test_extra.Extra.test_x"]}]})
+                    data={"code_tree": "c0de", "clean": True, "head": c._git_head(self.repo), "results": [{"failing": ["test_extra.Extra.test_x"]}]})
 
     def test_a_run_of_an_open_task_is_never_the_base(self):
         """T-7667 review: another open task's in-flight red run (its own unmerged work) is no base."""
         c.log_event(self.p, "check_run", task="T-0002",
-                    data={"code_tree": "c2", "clean": True, "results": [{"failing": ["test_open.Open.test_x"]}]})
+                    data={"code_tree": "c2", "clean": True, "head": c._git_head(self.repo), "results": [{"failing": ["test_open.Open.test_x"]}]})
         self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_open.Open.test_x")), [],
                          "an open task's red is not the base, so it is not forgiven")
 
@@ -182,6 +183,55 @@ class CloseForgivesBaseRed(ForemanTestCase):
             self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x")), [],
                              "unknown filed classes: none is forgiven")
 
+    def test_a_clean_red_run_of_an_archived_done_task_is_the_base(self):  # T-7790
+        """an archived closed task settles its run (find_brief reads only live briefs); an unknown id still does not"""
+        c.log_event(self.p, "check_run", task="T-0003",
+                    data={"code_tree": "c3", "clean": True, "head": c._git_head(self.repo), "results": [{"failing": ["test_arch.Arch.test_x"]}]})
+        archived = {"T-0003": os.path.join(self.repo, "archive", "T-0003-done.md")}
+        with mock.patch.object(c, "archived_paths", return_value=archived), \
+                mock.patch.object(c, "_read_brief", return_value=types.SimpleNamespace(status="done")):
+            base, seen = cli._base_in(self.p, self.b, c.ledger_tail(self.p, 3000))
+        self.assertTrue(seen)
+        self.assertEqual(base, {"test_arch.Arch.test_x"})
+
+    def test_a_clean_red_run_of_an_unknown_task_is_no_base(self):  # T-7790
+        c.log_event(self.p, "check_run", task="T-9999",
+                    data={"code_tree": "c9", "clean": True, "head": c._git_head(self.repo), "results": [{"failing": ["test_ghost.Ghost.test_x"]}]})
+        base, _ = cli._base_in(self.p, self.b, c.ledger_tail(self.p, 3000))
+        self.assertNotIn("test_ghost.Ghost.test_x", base or set())
+
+    def test_a_clean_run_on_another_branch_or_with_no_commit_named_is_no_base(self):  # T-7790
+        git = lambda *a: subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@localhost", *a],
+                                        check=True, capture_output=True, text=True).stdout.strip()
+        trunk = git("rev-parse", "--abbrev-ref", "HEAD")
+        git("checkout", "-q", "-b", "feature")
+        git("commit", "-q", "--allow-empty", "-m", "feature work")
+        for head in (git("rev-parse", "HEAD"), None):
+            c.log_event(self.p, "check_run", task=None,
+                        data={"code_tree": "f1", "clean": True, "head": head, "results": [{"failing": ["test_feat.Feat.test_x"]}]})
+        git("checkout", "-q", trunk)
+        self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_feat.Feat.test_x")), [], "red on the feature only")
+        self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x")), ["test_extra.Extra"],
+                         "the older run on this branch is still the base")
+
+    def test_the_search_for_a_base_asks_git_once_a_commit_and_gives_up_after_a_bound(self):  # T-7790 review
+        rows = [{"event": "check_run", "task": None, "data": {"clean": True, "head": f"{n % 60:040x}", "results": [{"failing": ["test_a.A.x"]}]}}
+                for n in range(300)]
+        gone = subprocess.CompletedProcess([], 1, "", "")
+        with mock.patch.object(c, "_git", return_value=gone) as git:
+            self.assertEqual(cli._base_in(self.p, self.b, rows[:80]), (None, True), "unknown: nothing is forgiven")
+            self.assertEqual(git.call_count, cli.BASE_COMMITS)
+            git.reset_mock()
+            self.assertEqual(cli._base_in(self.p, self.b, rows[:20] * 5), (None, False))
+            self.assertEqual(git.call_count, 20)
+
+    def test_a_check_run_records_the_commit_it_judged(self):  # T-7790
+        self.fm("check", "rm", "1", check=False)
+        self.fm("check", "add", "true")
+        self.fm("check")
+        run = [e["data"] for e in c.ledger_tail(self.p, 200) if e.get("event") == "check_run"][-1]
+        self.assertEqual(run["head"], c._git_head(self.repo))
+
     def test_a_dirty_tree_run_of_another_task_is_no_base(self):
         """T-7667 fix: a run on a dirty tree is another task's in-flight work, so its red classes are not forgiven."""
         c.log_event(self.p, "check_run", task=None,
@@ -199,7 +249,7 @@ class CloseForgivesBaseRed(ForemanTestCase):
     def test_a_base_run_whose_failing_list_was_cut_forgives_nothing(self):
         """T-7667 review: the base run kept fewer names than it counted: the base is unknown, so none is forgiven."""
         c.log_event(self.p, "check_run", task=None,
-                    data={"code_tree": "c9", "clean": True, "results": [{"failing": ["test_extra.Extra.test_x"], "failing_n": 60}]})
+                    data={"code_tree": "c9", "clean": True, "head": c._git_head(self.repo), "results": [{"failing": ["test_extra.Extra.test_x"], "failing_n": 60}]})
         self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x")), [])
 
     def test_the_base_is_read_past_the_last_3000_events(self):
@@ -249,14 +299,14 @@ class CloseThroughFinish(ForemanTestCase):
         cli._baseline(self.p, [("python3 tests/run.py", 1, RED, None)])
         self.b = [b for b in c.load_briefs(self.p) if b.meta.get("baseline")][0]
         c.log_event(self.p, "check_run", task=None,
-                    data={"code_tree": "c0de", "clean": True, "results": [{"failing": ["test_extra.Extra.test_x"]}]})
+                    data={"code_tree": "c0de", "clean": True, "head": c._git_head(self.repo), "results": [{"failing": ["test_extra.Extra.test_x"]}]})
         os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)
         with open(os.path.join(self.repo, "tests", "run.py"), "w") as f:
             f.write(FAKE_GATE)
         interp, approach = valid_m_plan()  # T-8020: a baseline brief is an M fix; focus needs its plan
         self.fm("task", "set", self.b.id, "--section", "Interpretation", "--text", interp)
         self.fm("task", "set", self.b.id, "--section", "Approach (options → choice → why)", "--text", approach)
-        self.fm("task", "step", self.b.id, "add", "re-run the gate")
+        self.fm("task", "step", self.b.id, "add", "edit tests/reds.txt: repair the filed classes, re-run the gate")  # T-8920: names a file
         self.fm("task", "set", self.b.id, "--section", "Regression test", "--text", "none: the filed classes are its tests")
         self.fm("focus", self.b.id)
 
@@ -268,7 +318,8 @@ class CloseThroughFinish(ForemanTestCase):
         # T-8020: every other close field given, so only the baseline's own criteria decide the close
         return self.fm("task", "finish", self.b.id, "--audit", "self check", "--docs", "none: test only",
                        "--lesson", "none: test only", "--why-not-caught", "none: test only", "--run", "true",
-                       *LENS, check=False)
+                       "--cause", "none: test only", "--sites-checked", "none: test only",  # T-10710
+                       "--callers-tested", "none: test only", *LENS, check=False)
 
     def test_a_close_forgives_a_base_red_class_outside_the_filed_ones_and_names_it(self):
         self.reds("test_extra.Extra.test_x")
@@ -296,7 +347,7 @@ class BaselineCutsNever(ForemanTestCase):
         cli._baseline(self.p, [("python3 tests/run.py", 1, "".join(f"FAIL: t ({n})\n" for n in self.names), None)])
         self.b = [b for b in c.load_briefs(self.p) if b.meta.get("baseline")][0]
         c.log_event(self.p, "check_run", task=None,
-                    data={"code_tree": "t1", "clean": True, "results": [{"failing": self.names}]})
+                    data={"code_tree": "t1", "clean": True, "head": c._git_head(self.repo), "results": [{"failing": self.names}]})
 
     def test_a_class_past_the_twentieth_name_stays_filed(self):
         out = red_run("test_m249.M.test_x")
@@ -352,7 +403,11 @@ class EscalationLockTimeout(ForemanTestCase):
         self.fm("init")
         p = c.find_project(self.repo)
         b = types.SimpleNamespace(id="T-1", meta={})
-        done = lambda outcome, reason: (outcome, reason)  # noqa: E731
+
+        def done(outcome, reason, *, verdict):
+            self.assertFalse(verdict, "the busy lock prevented the escalation from being recorded")
+            return outcome, reason
+
         with mock.patch.object(lanepilot.lanes, "review_tree", return_value="t"), \
                 mock.patch.object(lanepilot, "_inputs", return_value="i"), \
                 mock.patch.object(lanepilot, "_stamp_aside"), \

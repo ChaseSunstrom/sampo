@@ -1,0 +1,25 @@
+# Triage ${log}
+
+Find the first error in ${log}, the lines before it, and how often each kind repeats, without reading the whole file.
+
+## Dry run
+
+Read only. Counts the error lines and finds the first one, and changes nothing:
+
+    grep -c -i -E 'error|fatal|exception|traceback' ${log}
+    grep -n -i -m 1 -E 'error|fatal|exception|traceback' ${log}
+
+## Steps
+
+1. Read the dry run: the total count and the line number of the first match.
+2. Read the 20 lines before that match: tail -n +N ${log} | head -n 40, with N the first line number minus 20.
+3. Group the repeats: grep -i -E 'error|fatal|exception' ${log} | sort | uniq -c | sort -rn | head -n 10
+4. Write the top cause, when it first appeared and its count into the incident note.
+
+## Verify
+
+Rerun the grep count. The top cause must still show its count, and after a fix it must drop on a fresh run.
+
+## Rollback
+
+Triage only reads, so there is nothing to undo. Copy the log before any cleanup.

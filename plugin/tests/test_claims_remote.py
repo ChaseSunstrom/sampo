@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import helpers  # noqa: F401  (puts plugin/lib on the path)
 from sampo import claims
@@ -22,6 +23,8 @@ class ClaimsCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        # Even file remotes take remote-cap slots outside run.py.
+        self.enterContext(mock.patch.dict(os.environ, FOREMAN_STATE=os.path.join(self.tmp.name, "state")))
         self.bare = os.path.join(self.tmp.name, "remote.git")
         git(self.tmp.name, "init", "--bare", self.bare)
         self.url = "file://" + self.bare
@@ -147,6 +150,73 @@ class Lifecycle(ClaimsCase):
         self.assertEqual(self.a.release("T-5")["result"], "released")
         self.assertEqual(self.a.list(now=T0), [])
         self.assertEqual(self.b.take("T-5", now=T0)["result"], "taken")
+
+    def test_list_leaves_no_local_refs_and_the_holders_show_on_every_call(self):  # T-14007
+        from sampo import eco
+        for key in ("T-1", "T-2"):
+            self.a.take(key, now=T0)
+        for _ in range(2):
+            rows = self.b.list(now=T0)
+            self.assertEqual(sorted((r["key"], r["machine"]) for r in rows),
+                             [("T-1", eco.machine()["id"]), ("T-2", eco.machine()["id"])])
+        self.assertEqual(git(self.b.root, "for-each-ref", "refs/sampo"), "")
+
+    def test_a_failed_batch_fetch_is_one_fetch_and_the_holders_still_show(self):  # T-14007
+        for key in ("T-1", "T-2", "T-3"):
+            self.a.take(key, now=T0)
+        real, fetches = self.b._git, []
+
+        def down(*a, input=None):
+            if a and a[0] == "fetch":
+                fetches.append(a)
+                return subprocess.CompletedProcess(a, 1, "", "remote down")
+            return real(*a, input=input)
+        with mock.patch.object(self.b, "_git", side_effect=down):
+            rows = self.b.list(now=T0)
+        self.assertEqual(len(fetches), 1)
+        self.assertEqual(sorted(r["key"] for r in rows), ["T-1", "T-2", "T-3"])
+
+    def drifted_trio(self):
+        """Two machines on parts v2 and one on v1, each its own machine id; none has read another's claim yet."""
+        out = []
+        for name, v in (("m1", "v2"), ("m2", "v2"), ("m3", "v1")):
+            cl = self.clone(name)
+            cl.parts, cl.me = {"rules": v}, dict(cl.me, id=name)
+            out.append(cl)
+        for cl in out[:2]:
+            self.assertEqual(cl.take(f"T-{cl.session}", now=T0)["result"], "taken")
+        self.assertEqual(self.a.take("T-9", now=T0)["result"], "taken")
+        return out
+
+    def test_a_claim_released_during_the_read_does_not_hide_a_drifted_machine(self):  # T-14007
+        _, _, old = self.drifted_trio()
+        real, fetches = old._git, []
+
+        def raced(*a, input=None):
+            if a and a[0] == "fetch":
+                if not fetches:  # between this machine's ls-remote and its fetch, one claim is released
+                    self.assertEqual(self.a.release("T-9")["result"], "released")
+                fetches.append(a)
+            return real(*a, input=input)
+        with mock.patch.object(old, "_git", side_effect=raced):
+            got = old.take("tower:x", now=T0)
+        self.assertEqual((got["result"], got.get("differs")), ("drift", ["rules"]))
+        self.assertEqual(len(fetches), 2, "one more try on the refs as they are now")
+
+    def test_a_tower_is_not_taken_while_the_fleets_claims_cannot_be_read(self):  # T-14007
+        _, _, old = self.drifted_trio()
+        real, fetches = old._git, []
+
+        def down(*a, input=None):
+            if a and a[0] == "fetch":
+                fetches.append(a)
+                return subprocess.CompletedProcess(a, 1, "", "remote down")
+            return real(*a, input=input)
+        with mock.patch.object(old, "_git", side_effect=down):
+            self.assertEqual(old.take("tower:x", now=T0)["result"], "offline")
+            self.assertEqual(len(fetches), 1, "the refs are unchanged, so a second fetch would fail the same")
+            self.assertEqual(old.take("T-5", now=T0)["result"], "taken", "an ordinary claim needs no drift check")
+        self.assertEqual(old.take("tower:x", now=T0)["result"], "drift")
 
     def test_renew_batches_every_claim_into_one_push_at_most_every_ten_minutes(self):
         for k in ("T-6", "T-7", "tower:x"):

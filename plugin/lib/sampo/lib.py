@@ -11,6 +11,7 @@ import functools
 import json
 import os
 import re
+import stat
 
 from sampo import core as c
 from sampo.core import shutil, subprocess  # T-3577: off the edit hook's path
@@ -69,17 +70,50 @@ def parse(text):
     return meta
 
 
+_CARDS = {}  # T-13806: root -> (stamp, cards), the parse kept for this process
+
+
+def _card_snapshot(root):
+    """One ordered walk for both caches. Folder mtimes miss edits and counts miss replacements."""
+    files = []
+    try:
+        with os.scandir(root) as areas:
+            for area in areas:
+                if area.name.startswith(".") or not area.is_dir():
+                    continue
+                with os.scandir(area.path) as entries:
+                    for entry in entries:
+                        if entry.name.startswith(".") or not entry.name.endswith(".md"):
+                            continue
+                        st = entry.stat()
+                        if stat.S_ISREG(st.st_mode):
+                            files.append((entry.path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    except OSError:  # An unreadable or changing tree cannot produce a reusable stamp.
+        return sorted(p for p in glob.glob(os.path.join(root, "*", "*.md")) if os.path.isfile(p)), None
+    files.sort()
+    stamp = c.hashlib.sha256(repr(files).encode("utf-8", "surrogatepass")).hexdigest()
+    return [row[0] for row in files], stamp
+
+
 def cards(root=CARDS):
+    """Every card's front matter with its path, dir and stem. T-13806: reuse the parse until a card changes."""
+    paths, stamp = _card_snapshot(root)
+    kept = _CARDS.get(root)
+    if stamp is not None and kept and kept[0] == stamp:
+        return [dict(x) for x in kept[1]]
     out = []
-    for path in sorted(glob.glob(os.path.join(root, "*", "*.md"))):
+    for path in paths:
         try:
             with open(path, encoding="utf-8") as f:
                 meta = parse(f.read())
         except OSError:
+            stamp = None
             continue
         if meta:
             out.append(dict(meta, path=path, dir=os.path.basename(os.path.dirname(path)),
                             stem=os.path.splitext(os.path.basename(path))[0]))
+    if stamp is not None:
+        _CARDS[root] = (stamp, [dict(x) for x in out])
     return out
 
 
@@ -95,26 +129,53 @@ def _names_path():
     return os.path.join(c.state_dir(), "lib-names.json")
 
 
+_FIRST_NAME = re.compile(rb"\A---\nname: ([a-z0-9_.+-]+)\n")
+
+
+def _card_name(path):
+    """The ordinary first field needs only a short read. Let parse decide every ambiguous header."""
+    with open(path, "rb", buffering=0) as f:
+        head = f.read(1024)
+        match = _FIRST_NAME.match(head)
+        if match:
+            end = head.find(b"\n---\n", match.end() - 1)
+            if end >= 0 and head.find(b"name", match.end(), end) < 0:
+                return match[1].decode("ascii")
+    # Long, reordered or duplicate fields, unusual names and universal newlines follow the full reader.
+    with open(path, encoding="utf-8") as f:
+        return (parse(f.read()) or {}).get("name")
+
+
 def _name_index():
-    """{phrase: card} for whole-word matching in a prompt, cached by the card count so a prompt never parses the
-    1,078 cards (hyphenated names also match with spaces: react-hook-form, "react hook form")."""
-    stamp = sum(len(os.listdir(os.path.join(CARDS, d))) for d in os.listdir(CARDS)) if os.path.isdir(CARDS) else 0
+    """Map phrases to cards, accepting a persisted index only for this exact snapshot."""
+    paths, stamp = _card_snapshot(CARDS)
+    if stamp is not None:
+        stamp = [stamp, sorted(_COMMON)]  # changing the exclusions also changes the prompt index
     try:
         with open(_names_path(), encoding="utf-8") as f:
             got = json.load(f)
-        if got.get("stamp") == stamp:
-            return got["names"]
-    except (OSError, ValueError, AttributeError, KeyError):
+        names = got.get("names")
+        if (stamp is not None and got.get("stamp") == stamp and isinstance(names, dict)
+                and all(isinstance(value, str) for value in names.values())):
+            return names
+    except (OSError, ValueError, AttributeError):
         pass
     names = {}
-    for x in cards():
-        if x["name"] not in _COMMON and len(x["name"]) > 2:
-            names[x["name"]] = x["name"]
-            names[x["name"].replace("-", " ")] = x["name"]
-    try:
-        c.write_atomic(_names_path(), json.dumps({"stamp": stamp, "names": names}))
-    except OSError:
-        pass
+    for path in paths:
+        try:
+            name = _card_name(path)
+        except (OSError, UnicodeError):
+            stamp = None
+            continue
+        if isinstance(name, str) and name not in _COMMON and len(name) > 2:
+            names[name] = name
+            names[name.replace("-", " ")] = name
+    if stamp is not None:
+        try:
+            # Losing this derived cache after a crash costs a rebuild. Keep atomic replacement off the fsync path.
+            c.write_atomic(_names_path(), json.dumps({"stamp": stamp, "names": names}), durable=False)
+        except OSError:
+            pass
     return names
 
 
@@ -390,6 +451,9 @@ def _toml_deps(data):
     return out
 
 
+_LOCAL_SPECS = ("file:", "link:", "workspace:", "portal:", "./", "../", "/")  # dependency values that are a local path
+
+
 def _deps_of(path):
     base = os.path.basename(path)
     try:
@@ -400,8 +464,12 @@ def _deps_of(path):
     try:
         if base in ("package.json", "composer.json", "deno.json"):
             d = json.loads(text)
+            # a local spec (file:, link:, workspace:, a path) names the project's own package or a build artifact, not
+            # a library a card could cover: left out, so the gap list never asks for a card for a path dependency
             return [k for sec in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies",
-                                  "require", "require-dev", "imports") for k in (d.get(sec) or {})]
+                                  "require", "require-dev", "imports")
+                    for k, v in (d.get(sec) or {}).items()
+                    if sec == "imports" or not (isinstance(v, str) and v.startswith(_LOCAL_SPECS))]
         if base in ("pyproject.toml", "Cargo.toml", "Pipfile"):
             return _toml_deps(tomllib.loads(text))
     except (ValueError, tomllib.TOMLDecodeError, AttributeError):
@@ -443,9 +511,9 @@ _MANIFEST = c.lazy(r"^(package\.json|composer\.json|deno\.json|pyproject\.toml|C
 
 
 def _files(root, limit=20000):
-    listed = c._git(root, "ls-files", "-co", "--exclude-standard", timeout=10)
-    if listed.strip():
-        return listed.splitlines()[:limit]
+    names = c.git_paths(c._git(root, "ls-files", "-z", "-co", "--exclude-standard", timeout=10, fail=None))
+    if names:  # display (library suggestions): None, a listing git couldn't read, takes the walk below as a failed git did
+        return names[:limit]
     files = []
     for d, dirs, names in os.walk(root):
         dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]  # dot dirs count: .claude-plugin, .github, .devcontainer
@@ -1079,7 +1147,7 @@ def imports_of(path, text=""):
         return None, set()
     head = ""
     try:
-        with open(path, "rb") as f:
+        with c.open_regular(path) as f:
             head = f.read(HEAD_BYTES).decode("utf-8", "replace")
     except OSError:
         pass
@@ -1155,23 +1223,179 @@ def card_review(name):
     return m.group(1).strip() if m and m.group(1).strip() else None
 
 
-def card_avoid(name):
-    """T-0949: the edit-time note for one card (its Avoid section), or None when there is no such card or section."""
+def card_note(name, *, test=False):
+    """The Verify or Avoid bullets for the first test or edit of a covered file."""
     paths = glob.glob(os.path.join(CARDS, "*", name + ".md")) if _NAME.fullmatch(name) else []
     if not paths:
         return None
     with open(paths[0], encoding="utf-8") as f:
-        return avoid_note(name, f.read())
+        text = f.read()
+    if test:
+        return _bullet_note(name, text, "Verify", "checks for this test run", AVOID_MAX)
+    return avoid_note(name, text)
+
+
+BRIEF_CARD_MAX = 900  # T-11379: a card's sections in a builder brief, per card, cut after the last whole line
+BRIEF_CARDS_MAX = 3
+
+
+def scope_files(p, b):
+    """Concrete project files, including a planned file whose extension can already select a card."""
+    from sampo import lanes
+    for spec in b.meta.get("scope") or ():
+        if not isinstance(spec, str):
+            continue
+        rel = spec.partition("::")[0]
+        if not rel or rel.endswith("/") or any(x in rel for x in "*?[\0") or ".." in rel.split(os.sep):
+            continue
+        path = os.path.normpath(os.path.join(p.root, rel))
+        if not path.startswith(p.root.rstrip(os.sep) + os.sep) or path != os.path.realpath(path):
+            continue
+        if lanes.is_credential(path) or lanes._SECRET_NAME.search(path):
+            continue
+        if os.path.isfile(path) or (not os.path.lexists(path) and os.path.splitext(path)[1]):
+            yield path
+
+
+def _brief_cards(p, files):
+    if os.environ.get("FOREMAN_NO_CARDS", "") not in ("", "0") or c.read_meta(p).get("lib_inject") is False:
+        return
+    for path in files:
+        yield from cards_for(p, path)
+
+
+def review_sections(p, b):
+    """Preserve used cards first, then fill the four checklist slots from the same scope as the builder."""
+    try:
+        with c.open_regular(os.path.join(p.dir, "cards.json")) as f:
+            markers = json.load(f)
+        used = markers.get(b.id) if isinstance(markers, dict) else None
+    except (OSError, ValueError, RecursionError):
+        used = None
+
+    def candidates():
+        if isinstance(used, list):
+            yield from used
+        yield from _brief_cards(p, scope_files(p, b))
+
+    checks, seen = [], set()
+    try:
+        for name in candidates():
+            if not isinstance(name, str) or not _NAME.fullmatch(name) or name in seen:
+                continue
+            seen.add(name)
+            review = card_review(name)
+            if review:
+                checks.append((name, review))
+                if len(checks) == 4:
+                    break
+    except Exception:  # A missing map or unreadable card cannot prevent an audit.
+        pass
+    return checks
+
+
+def _brief_excerpt(body):
+    """Keep the first complete item of each nonempty section, including its continuation lines."""
+    intro, *parts = re.split(r"(?m)^(?=## )", body)
+    groups = []
+    for part in parts:
+        heading, _, content = part.partition("\n")
+        if content.strip():
+            first, *more = re.split(r"\n(?=- )", content.strip())
+            groups.append([heading + "\n" + first, *more])
+    if not groups:
+        return ""
+
+    def render():
+        return "\n\n".join(filter(None, [intro.strip(), *("\n".join(g) for g in groups)]))
+
+    full = render()
+    if len(full) <= BRIEF_CARD_MAX:
+        return full
+    suffix = "\n…"
+    size = len(full) + len(suffix)
+    for group in reversed(groups):
+        while len(group) > 1 and size > BRIEF_CARD_MAX:
+            size -= len(group.pop()) + 1
+    if size > BRIEF_CARD_MAX:
+        intro = ""
+    cut = render() + suffix
+    return cut if len(cut) <= BRIEF_CARD_MAX else ""  # no partial command or empty heading
+
+
+def brief_sections(p, files, limit=BRIEF_CARDS_MAX):
+    """T-11379: the stack cards for the files a task's scope names (cards_for: what each imports, its extension and
+    name), with each card's Verify and Avoid sections, for a builder brief. A list of (name, text), at most limit cards;
+    [] for none. Never raises: a brief is never refused for its cards."""
+    out, seen = [], set()
+    try:
+        if limit <= 0:
+            return out
+        for name in _brief_cards(p, files):
+            if name in seen:
+                continue
+            seen.add(name)
+            paths = glob.glob(os.path.join(CARDS, "*", name + ".md")) if _NAME.fullmatch(name) else []
+            if not paths:
+                continue
+            with open(paths[0], encoding="utf-8") as fh:
+                body = _brief_excerpt(sections(fh.read(), ["verify", "avoid"]))
+            if body:
+                out.append((name, body))
+                if len(out) >= limit:
+                    break
+    except Exception:  # noqa: BLE001 — a card read is never a reason to lose a brief
+        return out
+    return out
+
+
+def brief_replay(p, briefs):
+    """T-12579: each of these tasks' builder brief, picked again as lane brief picks it: {"touched", "carried", "missed"}.
+    touched counts the tasks with a card for a file in their scope, carried those whose brief holds a section and no
+    section twice, missed lists the rest."""
+    touched, missed = 0, []
+    for b in briefs:
+        files = list(scope_files(p, b))
+        if not any(cards_for(p, f) for f in files):
+            continue
+        touched += 1
+        names = [n for n, _ in brief_sections(p, files)]
+        if not names or len(set(names)) != len(names):
+            missed.append(b.id)
+    return {"touched": touched, "carried": touched - len(missed), "missed": missed}
+
+
+REPLAY_MAX = 100  # T-12579: a replayed brief reads the map again (about 55 ms)
+
+
+def replay_line(p, days):
+    """brief_replay over the tasks a lane was made for in the last `days` days (each had a builder brief), the newest
+    REPLAY_MAX of them, as the line under lib stats --days; "" without days or when none has a card."""
+    if not days:
+        return ""
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    day = sorted((b for b in c.load_briefs(p) if str(b.meta.get("lane_born") or "") >= since),
+                 key=lambda b: str(b.meta["lane_born"]), reverse=True)
+    r = brief_replay(p, day[:REPLAY_MAX])
+    if not r["touched"]:
+        return ""
+    return (f"\nBuilder briefs of the last {days} day(s): {r['carried']} of {r['touched']} tasks on a carded file carry a "
+            f"card's section once ({round(100 * r['carried'] / r['touched'])}%)"
+            + (f"; without one: {c.joinmore(r['missed'], 5)}" if r["missed"] else ""))
 
 
 def avoid_note(name, text, limit=AVOID_MAX):
     """A card's Avoid bullets under a one-line head, at most limit chars: cut after the last whole bullet that fits,
     with '…'; None without an Avoid section or when not even one bullet fits."""
-    m = re.search(r"(?ms)^## Avoid\n(.*?)(?=^## |\Z)", text)
+    return _bullet_note(name, text, "Avoid", "what to avoid in this edit", limit)
+
+
+def _bullet_note(name, text, section, purpose, limit):
+    m = re.search(rf"(?ms)^## {section}\n(.*?)(?=^## |\Z)", text)
     items = [b.strip() for b in re.split(r"\n(?=- )", m.group(1).strip())] if m and m.group(1).strip() else []
     if not items:
         return None
-    out = f"Sampo: stack card {name}, what to avoid in this edit (fm lib show {name} for the rest):"
+    out = f"Sampo: stack card {name}, {purpose} (fm lib show {name} for the rest):"
     full = out + "".join("\n" + b for b in items)
     if len(full) <= limit:
         return full
@@ -1203,7 +1427,22 @@ def _log_use(args, names):
         from sampo import cli
         p = cli.resolve(args, create=False)
         if p:
-            c.log_event(p, "lib", data={"cards": names[:10], "section": (args.section or [])[:5]})
+            # An explicit project resolves to main even from a lane. Use the actual
+            # checkout's focus, and leave a read unassigned if the driver disagrees.
+            task = None
+            try:
+                explicit = getattr(args, "project", None) or os.environ.get("FOREMAN_PROJECT")
+                here = c.find_project(os.getcwd(), create=False) if explicit else p
+                if here and here.dir == p.dir:
+                    active = c.active_brief_fast(here, here.lane)
+                    driver = os.environ.get("FOREMAN_DRIVE_TASK")
+                    if active and (not driver or driver == active.id):
+                        task = active.id
+            except Exception:
+                pass  # an unreadable focus must not lose the card totals
+            for offset in range(0, len(names), c.LEDGER_LIST_CAP):
+                batch = names[offset:offset + c.LEDGER_LIST_CAP]
+                c.log_event(p, "lib", task=task, data={"cards": batch, "section": (args.section or [])[:5]})
     except Exception:  # a read is never refused for its log line
         pass
 
@@ -1218,33 +1457,56 @@ def cmd_lib(args):
         return cmd_source(args)
     if args.action == "stats":  # T-1036: which cards reach Claude, from the ledger's card_injected events
         p = c.find_project(os.getcwd(), create=False) if not getattr(args, "project", None) else cli.resolve(args)
-        counts, last = {}, {}
+        counts, last, per_task, tasks = {}, {}, {}, {}
+
+        def attribute(card, tid, kind):
+            if isinstance(tid, str) and re.fullmatch(r"T-[0-9]+", tid):
+                per_task[tid] = per_task.pop(tid, 0) + 1
+                usage = tasks.setdefault(card, {}).setdefault(tid, {"injected": 0, "reads": 0})
+                usage[kind] += 1
+
+        reads, read_last = {}, {}  # T-14523: the reads (lib events) beside the injections (card_injected events)
         days = getattr(args, "days", None)  # T-1035: the README demo's change
         since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime(
             "%Y-%m-%dT%H:%M:%SZ") if days is not None else ""
-        for e in c.ledger_tail(p, 20000) if p else []:
-            d = e.get("data") or {}
-            if str(e.get("ts") or "") < since:  # ts is ISO UTC, so the strings compare in time order
+        # A busy day can exceed the former 20,000-event tail before the next read.
+        for e in c.ledger_events(p, ("enforce", "lib"), since) if p else []:
+            d = e.get("data")
+            if not isinstance(d, dict):
                 continue
             if e.get("event") == "enforce" and d.get("kind") == "card_injected" and isinstance(d.get("card"), str):
                 counts[d["card"]] = counts.get(d["card"], 0) + 1
                 last[d["card"]] = e.get("ts")
-        rows = [{"card": k, "injected": n, "last": last[k]} for k, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+                attribute(d["card"], e.get("task"), "injected")
+            elif e.get("event") == "lib" and isinstance(d.get("cards"), list):  # T-14523: a `fm lib show` read, by card name
+                for n in d["cards"]:
+                    # A plugin:skill result points at a skill file; it is not a stack card read.
+                    if isinstance(n, str) and n and ":" not in n:
+                        attribute(n, e.get("task"), "reads")
+                        reads[n] = reads.get(n, 0) + 1
+                        read_last[n] = e.get("ts")
+        names = set(counts) | set(reads)
+        rows = [{"card": k, "injected": counts.get(k, 0), "reads": reads.get(k, 0), "tasks": tasks.get(k, {}),
+                 "last": max((x for x in (last.get(k), read_last.get(k)) if x), default=None)}
+                for k in sorted(names, key=lambda k: (-(counts.get(k, 0) + reads.get(k, 0)), k))]
         if getattr(args, "json", False):
             return cli.out(args, rows, None)
         if not rows:
-            return print("No card has reached Claude here yet (the first edit of a file a card covers, or that imports "
-                         "what a card covers, gets its Avoid section).")
-        return print("\n".join(f"{r['injected']:>4}  {r['card']}" for r in rows) + f"\n{len(rows)} card(s) used of "
-                     f"{len(cards())} in the library.")
+            return print("No card has reached Claude here yet. A covered file gets its card on the first edit "
+                         "or explicit test of that file." + (replay_line(p, days) if p else ""))
+        recent = list(per_task.items())[-20:]  # the 20 latest tasks that got a card
+        return print("\n".join(f"{r['injected']:>4} injected {r['reads']:>4} read  {r['card']}" for r in rows)
+                     + f"\n{len(rows)} card(s) used of "
+                     f"{len(cards())} in the library.\n" + f"{len(per_task)} task(s) got a card; the latest: "
+                     + ", ".join(f"{t} ({n})" for t, n in recent) + replay_line(p, days))
     if args.action == "inject":  # T-0949: the edit-time card, on unless turned off here
         if words not in ("", "on", "off"):
             raise cli.UsageError("fm lib inject takes on or off")
         p = cli.resolve(args) if words else c.find_project(os.getcwd(), create=False)  # a status never creates one
         on = c.update_meta(p, lib_inject=words == "on").get("lib_inject") if words else \
             not p or c.read_meta(p).get("lib_inject") is not False
-        return print(f"Edit-time stack cards: {'on' if on else 'off'} (the first edit of a file a card covers gets its "
-                     f"Avoid section, once per card per task; FOREMAN_NO_CARDS=1 turns it off for one session).")
+        return print(f"Edit-time stack cards: {'on' if on else 'off'}. Each card appears once per task. An edit gets "
+                     "Avoid and an explicit test gets Verify. FOREMAN_NO_CARDS=1 turns both off for one session.")
     if args.action == "gaps":  # T-1037: dependencies no card covers, across registered projects (or --root)
         gone = [r for r in args.root or [] if not os.path.isdir(r)]
         if gone:
@@ -1282,10 +1544,13 @@ def cmd_lib(args):
         if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", area) or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
             raise cli.UsageError("a staged card sits in AREA/NAME.md, both kebab-case")
         try:  # one read of the exact bytes: lint them, then write those same bytes
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            # T-8481: O_NONBLOCK so a FIFO swapped in for the draft is refused, never waited on; O_NOCTTY: no controlling tty
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0))
         except OSError as e:
             raise cli.UsageError(f"{path}: {'a symlink is never admitted' if e.errno == errno.ELOOP else e.strerror}")
         with os.fdopen(fd, encoding="utf-8") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise cli.UsageError(f"{path}: only a regular file is admitted")
             text = f.read()
         problems = admit_problems(text, into, area, name)
         if problems:
@@ -1323,6 +1588,7 @@ def cmd_lib(args):
         if unknown:  # a typo would otherwise print only the summary line
             raise cli.UsageError(f"no section {', '.join(unknown)}; sections: {', '.join(SECTIONS)}, Notes")
         by_name, out, missing = {x["name"]: x for x in cards()}, [], []
+        shown = []
         skills = None
         for name in args.words:  # several in one call: fm lib show fastapi pytest --section verify
             group, _, bare = name.rpartition("/")  # T-1521: web/three-js names the card three-js in cards/web/
@@ -1330,6 +1596,7 @@ def cmd_lib(args):
                     os.path.basename(os.path.dirname(by_name[bare]["path"])) == group:
                 name = bare
             if name in by_name:
+                shown.append(name)
                 with open(by_name[name]["path"], encoding="utf-8") as f:
                     out.append(sections(f.read(), args.section))
                 if _verified(by_name[name]):  # T-1519: how fresh it is, said where it is read
@@ -1337,6 +1604,7 @@ def cmd_lib(args):
                 continue
             skills = skills if skills is not None else {s["name"]: s for s in plugin_skills() + source_skills()}
             if name in skills:
+                shown.append(name)
                 s = skills[name]
                 if s.get("class") == "ideas-only":  # T-1389: no licence, no copy: the idea only, never a path to its text
                     out.append(f"{s['name']} (from source {s['source']}, ideas-only: no licence file, so its text is "
@@ -1353,7 +1621,7 @@ def cmd_lib(args):
             near = [r["name"] for r in search(" ".join(missing), 5)]
             raise cli.UsageError(f"no card or plugin skill named {', '.join(missing)}"
                                    + (f"; nearest: {', '.join(near)}" if near else ""))
-        _log_use(args, [n for n in args.words if n not in missing])
+        _log_use(args, shown)
         return print("\n\n".join(out) + (f"\n\n(no card named {', '.join(missing)})" if missing else ""))
     if args.action == "list":
         all_ = cards()

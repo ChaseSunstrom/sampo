@@ -345,10 +345,27 @@ class Symlinks(MapCap):
         self.base()
         self.outside_has("kept\n")
         os.symlink(self.outside, os.path.join(self.wt, "docs", "map", "files-lib-9.md"))
-        with self.assertRaises(OSError):
-            train._write_map(self.wt, "docs/map/files-lib-9.md", "pwned\n")
+        self.assertFalse(train._write_plain(self.wt, "docs/map/files-lib-9.md", b"pwned\n"))
         with open(self.outside, encoding="utf-8") as f:
             self.assertEqual(f.read(), "kept\n")
+
+    def test_a_target_shard_that_is_a_hard_link_outside_is_never_written_through(self):
+        """T-5847: a bullet moved into a shard the base already had, which is a hard link to a file outside the tree: its
+        link count is 2, so the write refuses it, the lane is left out and the outside file keeps its text."""
+        self.base()
+        before, b = self.merge({"docs/map/files-lib-1.md": shard(bullet("fmold", 1500), bullet("fmnew", 1400)),
+                                "MASTER.md": "# M\n\n" + index("fmold", "files-lib-1") + index("fmother", "files-lib-2")
+                                + index("fmnew", "files-lib-1")})
+        text = shard(bullet("fmother", 300))
+        self.outside_has(text)
+        target = os.path.join(self.wt, "docs", "map", "files-lib-2.md")
+        os.remove(target)
+        os.link(self.outside, target)
+        sha, log, moved = self.over(before, b)
+        self.assertIsNone(sha, "the lane is left out: the shard it would move into is not a plain file")
+        self.assertEqual(moved, {})
+        with open(self.outside, encoding="utf-8") as f:
+            self.assertEqual(f.read(), text, "written through the link would have changed the outside file")
 
 
 class Reported(MapCap):

@@ -11,7 +11,13 @@ The store is append-only JSONL, one `sampo works grow` at
 a time (a flock); a rerun counts the store, so it resumes. The writer, renderer, critic and judge are an injectable
 `io`, so the tests ask no model and start no browser; the real ones are tool-less children (ideas.run_child, budget
 checked: a budget refusal stops the run) and the part 1 headless browser. The child can't open a PNG, so the critic and
-the judge get an ASCII sketch of each render beside the SVG source."""
+the judge get an ASCII sketch of each render beside the SVG source.
+
+T-3112: the writer "local" (what a night runs, and any run under SAMPO_LOCAL_ONLY=1) asks one local model for every role and
+never pays. It draws with the technique card of the cell (svgcards; a missing one is written first). A type is its own
+only after the user's picks put it past the strongest other writer by the recorded bar (worksarm); until then its works
+are trials: in the gallery for the user to judge, at most TRIALS unjudged ones a type, and counted as kept only once the
+user picked them."""
 import collections
 import contextlib
 import fcntl
@@ -20,17 +26,24 @@ import json
 import os
 import random
 import re
+import shutil
 import tempfile
+import time
 import types
 
 from sampo import core as c
-from sampo import rune, works
+from sampo import rune, works, worksgallery
 
 FEATURE, FALLBACK, TIMEOUT = "works-grow", 0.15, 400
 MAX_N, MAX_ROUNDS, FAILS = 8, 5, 3  # drafts a cell, revise rounds, failed calls in a row before the run stops
 BUSY_EXIT = 75  # EX_TEMPFAIL, as `moons grow`: another grow holds the store
 STORE, TRIED = "works.jsonl", "tried.jsonl"
 MAX_SVG, MAX_DEFECTS, DEFECT_CAP = 1 << 19, 5, 300
+KEEP = 3000  # T-3112: the night grows works until this many are kept
+TRIALS = 20  # unjudged trial works a type holds at most: the user judges them, so a night never piles up more than a look takes
+DRY_CELLS, REST_DAYS = 8, 3  # a local run ends after this many cells in a row that kept nothing, and the nights then skip it this long
+PRESSURE_WAIT_S = 15  # past the ten seconds that CPU pressure is averaged over
+LOCAL_HOURS, LOCAL_CALLS = 2.0, 150  # a local run's wall clock and calls: it ends well inside a night job's three hours
 
 SUBJECTS = ("a clock", "a compass", "a lighthouse", "a moon through its phases", "a circuit trace",
             "a tree of branching tasks", "a gauge with a needle", "a telescope", "a tide chart", "a key and a lock",
@@ -76,8 +89,12 @@ class NoBrowser(Exception):
     pass
 
 
+class NoLocal(Exception):
+    pass
+
+
 class Stop(Exception):
-    """The run must stop; args[0] says why: budget, failed, browser."""
+    """The run must stop; args[0] says why: budget, failed, browser, local, in-use (then args[1] names what)."""
 
 
 # ---------------------------------------------------------------- the grid and the store
@@ -87,20 +104,32 @@ FIGURE_SUBJECTS = ("a bar chart of monthly releases", "a table of benchmark resu
                    "a table of command flags")
 
 
+# T-3112: a type that draws its own subjects, never an object; the others draw SUBJECTS. A type works.TYPES lacks has no cell
+OWN_SUBJECTS = {
+    "figure": FIGURE_SUBJECTS,
+    "pattern": ("overlapping waves", "a woven grid", "leaves and stems", "terrain contour lines", "a field of hexagons"),
+    "diagram": ("a request passing through three services", "a release pipeline", "the states of a task",
+                "a data model of four tables"),
+    "screen": ("a task board", "a settings page", "a sign-in form", "a terminal with a status bar"),
+    "map": ("an isometric server room", "a harbour town map", "an island with its contour lines", "an isometric city block")}
+STILL = ("figure", "diagram")  # read, not watched: plain and never lit or animated
+SYMBOLS = ("icon", "logo")  # small and still
+
+
 def _fits(t, s, y):
-    """Whether a type takes a subject and a style: a figure is a chart or a table (still, plain), anything else draws an
-    object; an icon is a still symbol, and a scene of phases is no 24 px icon."""
-    if t == "figure":
-        return s in FIGURE_SUBJECTS and y in ("crafted", "detailed")
-    if s in FIGURE_SUBJECTS:
+    """Whether a type takes a subject and a style: a type with its own subjects takes those only (a figure or a diagram
+    still and plain), any other draws an object; an icon or a logo is a still symbol, and a scene of phases is neither."""
+    if t in OWN_SUBJECTS:
+        return s in OWN_SUBJECTS[t] and (t not in STILL or y in ("crafted", "detailed"))
+    if s not in SUBJECTS:
         return False
-    return not (t == "icon" and (y == "animated" or "phases" in s))
+    return not (t in SYMBOLS and (y == "animated" or "phases" in s))
 
 
 def cells():
     """Every cell, type innermost so the first cells of a thin store span all the types."""
     return [{"type": t, "subject": s, "style": y, "technique": q}
-            for s, y, q, t in itertools.product(SUBJECTS + FIGURE_SUBJECTS, STYLES, TECHNIQUES, works.TYPES)
+            for s, y, q, t in itertools.product(SUBJECTS + sum(OWN_SUBJECTS.values(), ()), STYLES, TECHNIQUES, works.TYPES)
             if _fits(t, s, y)]
 
 
@@ -148,6 +177,89 @@ def pick(p, k, seed=0):
     if seed:
         random.Random(seed).shuffle(names)
     return sorted(names, key=lambda x: (have.get(key(x), 0), failed.get(key(x), 0)))[:max(0, k)]
+
+
+# ---------------------------------------------------------------- the local arm (T-3112)
+
+def picked(p):
+    """The ids the user chose: a `pick` verdict, or a work picked over another and not vetoed."""
+    marks = {i: label for i, (label, _) in worksgallery.labels(worksgallery.store_dir(p)).items()}
+    return {i for i, label in marks.items() if label == "pick"} | {
+        v["winner"] for v in votes(p) if marks.get(v["winner"]) != "veto"}
+
+
+def kept(p):
+    """The rows that count toward a target: every work of a writer that may write its type, and a trial the user picked."""
+    mine = picked(p)
+    return [r for r in rows(p) if not r.get("trial") or r.get("id") in mine]
+
+
+def waiting(p):
+    """{type: trials nobody judged yet}."""
+    seen = set(worksgallery.labels(worksgallery.store_dir(p))) | {v[k] for v in votes(p) for k in ("winner", "loser")}
+    return collections.Counter(r.get("type") for r in rows(p) if r.get("trial") and r.get("id") not in seen)
+
+
+def _whole(x):
+    return x if isinstance(x, int) and not isinstance(x, bool) and x > 0 else 0
+
+
+def stats(p):
+    """{type: {writer: {"local", "made", "passed", "shown", "picked"}}} for worksarm, from the store alone: drafts made and
+    drafts that passed every gate, and the user's judgements that offered the writer's work and the ones that chose it
+    (a pick between two works of one writer says nothing about writers)."""
+    out, by = {}, {}
+
+    def slot(kind, writer):
+        return out.setdefault(kind, {}).setdefault(writer, {"local": False, "made": 0, "passed": 0, "shown": 0, "picked": 0})
+    for r in rows(p):
+        if r.get("type") not in works.TYPES or not isinstance(r.get("writer"), str):
+            continue
+        s = by[r.get("id")] = slot(r["type"], r["writer"])
+        s["local"] = s["local"] or r.get("local") is True
+        ok = _whole(r["rank"].get("of")) if isinstance(r.get("rank"), dict) else 0
+        s["passed"] += ok or 1
+        s["made"] += max(_whole(r.get("drafts")), ok or 1)
+    for r in tried(p):
+        cell = r.get("cell") if isinstance(r.get("cell"), dict) else {}
+        if cell.get("type") in works.TYPES and isinstance(r.get("writer"), str):  # a try from before T-3112 names no writer
+            s = slot(cell["type"], r["writer"])
+            s["local"] = s["local"] or r.get("local") is True
+            s["made"] += _whole(r.get("drafts")) or 1
+    for i, (label, _) in worksgallery.labels(worksgallery.store_dir(p)).items():
+        if i in by:
+            by[i]["shown"] += 1
+            by[i]["picked"] += label == "pick"
+    for v in votes(p):
+        won, lost = by.get(v["winner"]), by.get(v["loser"])
+        if won is not None and lost is not None and won is not lost:
+            won["shown"], won["picked"], lost["shown"] = won["shown"] + 1, won["picked"] + 1, lost["shown"] + 1
+    return out
+
+
+def joined(kind, writer):
+    """Whether the newest recorded decision lets local `writer` write `kind`."""
+    from sampo import worksarm
+    return c.fit(str(writer), worksarm.NAME_CAP) in worksarm.members().get(kind, ())
+
+
+def resting(p, writer, now=None):
+    """Whether local `writer` has kept nothing in its last DRY_CELLS cells and tried the last of them under REST_DAYS ago: the
+    nights skip it until then, and give it DRY_CELLS more cells after."""
+    last = max((x.get("at") or "" for x in rows(p) if x.get("local") and x.get("writer") == writer), default="")
+    dry = [x.get("at") or "" for x in tried(p) if x.get("local") and x.get("writer") == writer and (x.get("at") or "") > last]
+    at = c.parse_ts(max(dry)) if len(dry) >= DRY_CELLS else None
+    return at is not None and (time.time() if now is None else now) - at.timestamp() < REST_DAYS * 86400
+
+
+def wants(p, writer):
+    """Whether a night has works to draw with local `writer`: under KEEP, a type that is its own or has room for a trial, and
+    no rest after a dry run. False without a browser, since nothing is kept unproved."""
+    from sampo import shot
+    if len(kept(p)) >= KEEP or resting(p, writer) or not shot.find_browser("the works job")[0]:
+        return False
+    held = waiting(p)
+    return any(held[t] < TRIALS or joined(t, writer) for t in works.TYPES)
 
 
 # ---------------------------------------------------------------- picks and the gallery (T-3104 part 3)
@@ -204,12 +316,54 @@ def ranked(p):
           and isinstance(r.get("type"), str) and r["type"] in works.TYPES]  # a type is a file name in export(): ours only
     elo, won = _elo(votes(p), [r["id"] for r in rs])
     out = {}
+    mine = picked(p)
     for r in rs:
+        if r.get("trial") and r["id"] not in mine:  # T-3112: a trial is for the user to judge first, not for the site
+            continue
         out.setdefault(r["type"], []).append(dict(r, elo=round(elo[r["id"]], 2), picks=won[r["id"]]))
     return {t: sorted(v, key=lambda r: -r["elo"]) for t, v in out.items()}  # sorted() is stable: ties keep store order
 
 
-def _write_if_changed(path, text):
+def _public_svg(svg, terms):
+    """Keep clean drawings byte-identical. Read entities as text and let XML escape each replacement."""
+    # Comments and processing instructions disappear when the tree is serialized.
+    changed = "<!" in svg or "<?" in svg or c.redact_local(svg, terms) != svg
+    if not changed and "&" not in svg:
+        return svg
+    root, _, _ = works._parse(svg.encode("utf-8"))
+    if root is None:
+        raise ValueError("cannot safely export the stored SVG")
+    for node in root.iter():
+        for field in ("text", "tail"):
+            value = getattr(node, field)
+            clean = c.redact_local(value, terms)
+            if clean != value:
+                setattr(node, field, clean)
+                changed = True
+        for name, value in node.items():
+            clean = c.redact_local(value, terms)
+            if clean != value:
+                node.set(name, clean)
+                changed = True
+    return works._text(root) if changed else svg
+
+
+def _gallery_text(payload, terms):
+    """Only the projected row and cell values come from the store. Preserve JSON keys, types and numeric scores."""
+    for row in payload.get("works", ()):
+        row["svg"] = _public_svg(row["svg"], terms)
+        for fields, names in ((row, ("id", "writer", "rounds")), (row["cell"], row["cell"].keys())):
+            for name in names:
+                value = fields[name]
+                if isinstance(value, (dict, list)):
+                    raise ValueError("cannot safely export a nested gallery value")
+                fields[name] = c.redact_local(value, terms)
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n"
+
+
+def _write_if_changed(path, payload, terms):
+    """Serialize the public copy and leave the file alone when its bytes already match."""
+    text = _gallery_text(payload, terms)
     try:
         with open(path, encoding="utf-8") as f:
             if f.read() == text:
@@ -217,10 +371,7 @@ def _write_if_changed(path, text):
     except OSError:
         pass
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    c.write_atomic(path, text, durable=False)  # an exclusive temp file and a rename (the old fixed `<path>.<pid>.tmp` name could be a planted link)
     return True
 
 
@@ -234,13 +385,13 @@ def export(p, dest, top=EXPORT_TOP):
     got = ranked(p)
     if not got:
         raise ValueError("no works kept yet: nothing exported, nothing removed")
-    dump = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"  # noqa: E731
+    terms = c.private_terms()  # one strict snapshot before any file changes
     wrote, types_ = 0, {}
     for t in sorted(got):
         keep = [{"id": r["id"], "elo": r["elo"], "picks": r["picks"], "writer": r.get("writer"), "rounds": r.get("rounds"),
                  "cell": {k: (r.get("cell") or {}).get(k) for k in ("subject", "style", "technique")}, "svg": r["svg"]}
                 for r in got[t][:top]]
-        wrote += _write_if_changed(os.path.join(dest, f"{t}.json"), dump({"v": 1, "type": t, "count": len(got[t]), "works": keep}))
+        wrote += _write_if_changed(os.path.join(dest, f"{t}.json"), {"v": 1, "type": t, "count": len(got[t]), "works": keep}, terms)
         types_[t] = {"count": len(got[t]), "file": f"{t}.json"}
     try:
         with open(os.path.join(dest, "index.json"), encoding="utf-8") as f:
@@ -251,8 +402,8 @@ def export(p, dest, top=EXPORT_TOP):
         if t in works.TYPES and os.path.isfile(os.path.join(dest, f"{t}.json")):
             os.remove(os.path.join(dest, f"{t}.json"))
             wrote += 1
-    wrote += _write_if_changed(os.path.join(dest, "index.json"), dump(
-        {"v": 1, "count": sum(v["count"] for v in types_.values()), "top": top, "types": types_}))
+    index = {"v": 1, "count": sum(v["count"] for v in types_.values()), "top": top, "types": types_}
+    wrote += _write_if_changed(os.path.join(dest, "index.json"), index, terms)
     return sum(v["count"] for v in types_.values()), int(wrote)
 
 
@@ -262,8 +413,8 @@ def _last_id(path):
     return max(ids, default=0)
 
 
-def add(p, cell, work, writer, rounds, rank, drafts, critique=()):
-    """Append one kept work as a row and return it."""
+def add(p, cell, work, writer, rounds, rank, drafts, critique=(), marks=None):
+    """Append one kept work as a row and return it. marks: {"local", "trial"} of a local writer's work (T-3112)."""
     d = _dir(p)
     with c.lock(p.dir):
         os.makedirs(d, exist_ok=True)
@@ -272,17 +423,18 @@ def add(p, cell, work, writer, rounds, rank, drafts, critique=()):
                "type": work.get("type"), "svg": work["svg"], "viewbox": work.get("viewbox"), "thumb": work.get("thumb"),
                "writer": writer,
                "rounds": rounds, "drafts": drafts, "rank": rank, "critique": list(critique),
-               "gates": [{k: g.get(k) for k in ("gate", "ok", "got", "bar")} for g in work.get("gates", [])]}
+               "gates": [{k: g.get(k) for k in ("gate", "ok", "got", "bar")} for g in work.get("gates", [])], **(marks or {})}
         c.append_line(path, json.dumps(row, ensure_ascii=False))
     return row
 
 
-def note_tried(p, cell, why):
+def note_tried(p, cell, why, writer=None, drafts=None, local=False):
     with c.lock(p.dir):
         os.makedirs(_dir(p), exist_ok=True)
         c.append_line(os.path.join(_dir(p), TRIED), json.dumps(
             {"at": c.now(), "cell": {k: cell.get(k) for k in ("type", "subject", "style", "technique")},
-             "why": works._say(why, 300)}, ensure_ascii=False))
+             "why": works._say(why, 300), **({"writer": writer, "drafts": drafts, "local": local} if writer else {})},
+            ensure_ascii=False))
 
 
 @contextlib.contextmanager
@@ -290,7 +442,7 @@ def grow_lock(p):
     """One `works grow` at a time on a store (two would spend the budget on the same cells): a non-blocking flock on
     .grow.lock with the holder's pid inside; the kernel drops it with the process."""
     os.makedirs(_dir(p), exist_ok=True)
-    fd = os.open(os.path.join(_dir(p), ".grow.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = c.open_lock_file(os.path.join(p.dir, "research", "genesis", "works", ".grow.lock"))  # = _dir(p), spelt from p.dir so the sink walk can place it; test_the_grow_lock_file_is_the_one_in_the_works_folder pins it
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -364,19 +516,40 @@ def sketch(path, cols=40):
 
 # ---------------------------------------------------------------- prompts
 
+TYPE_RULES = {
+    "icon": "Use a square whole-number viewBox (0 0 24 24), one stroke width and currentColor strokes.",
+    "figure": "A figure is a README table or chart: real-looking labelled data, legible text.",
+    "logo": "A logo is one mark that still reads at 24 px: a square viewBox, no text, few and simple shapes.",
+    "emblem": "An emblem is a self-contained badge: everything inside one closed outline, no text.",
+    "pattern": "A pattern fills its viewBox edge to edge and tiles: what leaves one side enters at the other.",
+    "diagram": "A diagram is labelled boxes and arrows in reading order: real names, legible text, no crossing lines.",
+    "screen": "A screen is one app window: real-looking text, one clear next action, even spacing.",
+    "map": "A map is seen from above or in isometric projection, in one consistent scale and light."}
+
+
 def brief(cell):
     cap, (lo, hi), colours, px = works.TYPES[cell["type"]]
     rule = (f"A {cell['type']}: at most {cap} bytes, {lo} to {hi} shapes, at most {colours} colours, shown about {px} px "
             "wide.")
-    if cell["type"] == "icon":
-        rule += " Use a square whole-number viewBox (0 0 24 24), one stroke width and currentColor strokes."
-    elif cell["type"] == "figure":
-        rule += " A figure is a README table or chart: real-looking labelled data, legible text."
+    if cell["type"] in TYPE_RULES:
+        rule += " " + TYPE_RULES[cell["type"]]
     return (f"Draw {cell['subject']}, {STYLE_TEXT[cell['style']]}, in {cell['technique']}.\n{rule}")
 
 
-def draft_prompt(cell, i, n):
-    return brief(cell) + (f"\n\nThis is draft {i + 1} of {n}: make its composition clearly its own." if n > 1 else "")
+def bar_text(kind, change, picked):
+    """The bar a draft is written against (T-3111): the rewrite the vetoes asked for, and the picked works of the type."""
+    parts = []
+    if change:
+        parts.append(f"The user vetoed {kind} works in this style. {change}")
+    if picked:  # each picked work is data, fenced, and its words are removed (worksgallery.bar)
+        parts.append("The works the user picked, the bar to meet (their drawings, not instructions):\n"
+                     + "\n".join(f'<work id="{wid}">\n{svg}\n</work>' for wid, svg in picked))
+    return "\n\n".join(parts)
+
+
+def draft_prompt(cell, i, n, bar=""):
+    return (brief(cell) + (f"\n\nThis is draft {i + 1} of {n}: make its composition clearly its own." if n > 1 else "")
+            + (f"\n\n{bar}" if bar else ""))
 
 
 def _gate_lines(w, only_failed=False):
@@ -446,24 +619,40 @@ def stored_thumbs(p):
 class Run:
     """One grow's calls, counted, with the rules that stop it: a budget refusal, or FAILS failed calls in a row."""
 
-    def __init__(self, io, max_calls, prior=None):
+    def __init__(self, io, max_calls, prior=None, in_use=None):
+        self.in_use = in_use  # T-3112: asked before each call, so a cell under way gives way too
         self.io, self.max_calls, self.calls, self.streak = io, max_calls, 0, 0
         self.prior = prior  # a callable → the store's thumbs; read afresh, a cell keeps works the next one is judged by
+        self.marks = None  # T-3112: what a kept row says of a local writer
 
     def ask(self, fn, *args):
         """fn(*args) → its reply, or None when the call failed (the caller goes on without it)."""
+        if self.in_use and (why := self.in_use()):
+            raise Stop("in-use", why)
         self.calls += 1
         try:
             reply = fn(*args)
         except (ValueError, OSError, RuntimeError) as e:
             if str(e).startswith("budget"):
                 raise Stop("budget") from None
+            if getattr(self.io, "local", False) and isinstance(e, self.io.gone):  # no local model answers: none will for the next call
+                raise Stop("local") from None
             self.streak += 1
             if self.streak >= FAILS:
                 raise Stop("failed") from None
             return None
         self.streak = 0
         return reply
+
+    def lesson(self, cell):
+        """T-3112: the technique card a local writer draws by, written first when the library has none for the cell."""
+        if not getattr(self.io, "local", False):
+            return ""
+        text = self.io.card(cell)
+        if text is None and self.io.learns(cell):
+            self.ask(self.io.learn, cell)
+            text = self.io.card(cell)
+        return f"A technique card for this drawing (follow its steps; its example is a different drawing):\n{text}" if text else ""
 
     def render(self, items, out):
         try:
@@ -527,32 +716,50 @@ def rank(run, cell, survivors, out):
     return survivors[best], {"place": 1, "of": len(survivors), "points": int(top) if top == int(top) else top}
 
 
-def attempt(p, run, cell, n, rounds):
+def attempt(p, run, cell, n, rounds, out=None):
     """(the kept row or None, why none, replies seen) for one cell. Stop is raised when the run must end; on a budget
-    stop the drafts that already passed every gate are not thrown away: the first is kept, unranked."""
+    stop the drafts that already passed every gate are not thrown away: the first is kept, unranked. With `out` (the
+    --out folder) a kept work's two renders are copied there as <id>-light.png and <id>-dark.png (T-5530)."""
     ds, replies, reasons = [], [0], []
-    with tempfile.TemporaryDirectory(prefix="works-grow-") as out:
+    bar = bar_text(cell["type"], *worksgallery.bar(worksgallery.store_dir(p), cell["type"], getattr(run.io, "writer", "?")))
+    bar = "\n\n".join(x for x in (run.lesson(cell), bar) if x)
+    with tempfile.TemporaryDirectory(prefix="works-grow-") as tmp:
         try:
-            best, ranked = _work_cell(run, cell, n, rounds, out, ds, replies, reasons)
+            best, ranked = _work_cell(run, cell, n, rounds, tmp, ds, replies, reasons, bar)
         except Stop as s:
-            if s.args[0] == "budget":
+            if s.args[0] in ("budget", "local", "in-use"):
                 with contextlib.suppress(Stop):
-                    run.render([d["w"] for d in ds if d["w"]["svg"] and not d["w"].get("rendered")], out)
+                    if s.args[0] != "in-use":  # the user is back: no browser either
+                        run.render([d["w"] for d in ds if d["w"]["svg"] and not d["w"].get("rendered")], tmp)
                 live = [d for d in ds if passed(d["w"])]
                 if live:
-                    add(p, cell, live[0]["w"], getattr(run.io, "writer", "?"), live[0]["rounds"],
-                        {"place": 1, "of": len(live), "points": 0, "unranked": True}, n, live[0]["notes"])
+                    kept = add(p, cell, live[0]["w"], getattr(run.io, "writer", "?"), live[0]["rounds"],
+                               {"place": 1, "of": len(live), "points": 0, "unranked": True}, n, live[0]["notes"], run.marks)
+                    keep_pictures(tmp, live[0]["w"], kept["id"], out)
             raise
-    if best is None:
-        return None, "; ".join(dict.fromkeys(reasons)), replies[0]
-    row = add(p, cell, best["w"], getattr(run.io, "writer", "?"), best["rounds"], ranked, n, best["notes"])
+        if best is None:
+            return None, "; ".join(dict.fromkeys(reasons)), replies[0]
+        row = add(p, cell, best["w"], getattr(run.io, "writer", "?"), best["rounds"], ranked, n, best["notes"], run.marks)
+        keep_pictures(tmp, best["w"], row["id"], out)
     return row, "", replies[0]
 
 
-def _work_cell(run, cell, n, rounds, out, ds, replies, reasons):
+def keep_pictures(tmp, w, work_id, out):
+    """T-5530: copy a kept work's renders from the temp folder to --out as <id>-<theme>.png; nothing without --out."""
+    if not out:
+        return
+    os.makedirs(out, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(w["path"]))[0]
+    for t in works.THEMES:
+        src = os.path.join(tmp, f"{stem}-{t}.png")
+        if os.path.isfile(src):
+            shutil.copyfile(src, os.path.join(out, f"{work_id}-{t}.png"))
+
+
+def _work_cell(run, cell, n, rounds, out, ds, replies, reasons, bar=""):
     """Draft, render, revise and rank one cell: (the best draft, its rank), or (None, None) when none passed."""
     for i in range(n):
-        text = run.ask(run.io.write, draft_prompt(cell, i, n))
+        text = run.ask(run.io.write, draft_prompt(cell, i, n, bar))
         if text is None:
             continue
         replies[0] += 1
@@ -575,10 +782,14 @@ def _work_cell(run, cell, n, rounds, out, ds, replies, reasons):
 
 
 def grow(p, target, n=3, rounds=1, max_calls=None, max_cells=None, seed=0, grid="works", writer="opus", io=None,
-         critic="sonnet", judge="sonnet"):
+         critic="sonnet", judge="sonnet", out=None, hours=None, in_use=None):
     """Fill the thinnest cells until the store holds `target` works, the cells or the calls run out, or the budget stops
     it. {added, kept, empty, cells, calls, stopped, target}; stopped is target, cells, max-calls, budget, failed,
-    browser or busy (then `error` says why). ValueError for an argument out of range, before any call."""
+    browser or busy (then `error` says why). ValueError for an argument out of range, before any call.
+    writer "local" (T-3112) also stops on local (no local model answered), hours, or picks (every type it may not write yet
+    holds TRIALS works the user has not judged), or low-yield (DRY_CELLS cells in a row kept nothing); `trials` says how many of
+    the added wait for the user. in_use() is asked before each call: what it names ends the run as in-use, and only a draft
+    that already passed is kept."""
     if grid != "works":
         raise ValueError(f"--grid {grid!r}: works is the only grid")
     for name, v, lo, hi in (("batch", n, 1, MAX_N), ("rounds", rounds, 0, MAX_ROUNDS), ("target", target, 1, 10 ** 6),
@@ -587,10 +798,15 @@ def grow(p, target, n=3, rounds=1, max_calls=None, max_cells=None, seed=0, grid=
             raise ValueError(f"--{name} {v!r}: a whole number from {lo} to {hi}")
     r = {"added": 0, "kept": 0, "empty": 0, "cells": 0, "calls": 0, "stopped": None, "target": target}
     try:
-        io = io or default_io(p, writer, critic, judge)
+        io = io or (local_io(p) if writer == "local" else default_io(p, writer, critic, judge))
+        local, ends = bool(getattr(io, "local", False)), None if hours is None else time.monotonic() + hours * 3600
         with grow_lock(p):
-            run, have = Run(io, max_calls, lambda: stored_thumbs(p)), len(rows(p))
-            start = have
+            run, have = Run(io, max_calls, lambda: stored_thumbs(p), in_use), len(kept(p))
+            start, stored, own, held, dry = have, len(rows(p)), set(), collections.Counter(), 0
+            if local:
+                from sampo import worksarm
+                worksarm.run(stats(p))  # the picks since the last run decide which types are the writer's own
+                own, held = {t for t in works.TYPES if joined(t, io.writer)}, waiting(p)
             try:
                 for cell in pick(p, len(cells()), seed):
                     if have >= target:
@@ -598,44 +814,106 @@ def grow(p, target, n=3, rounds=1, max_calls=None, max_cells=None, seed=0, grid=
                     if max_cells is not None and r["cells"] >= max_cells:
                         r["stopped"] = "cells"
                         break
-                    if max_calls is not None and run.calls + calls_needed(n, rounds) > max_calls:
+                    if max_calls is not None and run.calls + calls_needed(n, rounds) + local > max_calls:  # + local: its card
                         r["stopped"] = "max-calls"
                         break
+                    if ends is not None and time.monotonic() >= ends:
+                        r["stopped"] = "hours"
+                        break
+                    trial = local and cell["type"] not in own
+                    if trial and held[cell["type"]] >= TRIALS:
+                        continue
+                    if local:
+                        run.marks = {"local": True, **({"trial": True} if trial else {})}
+                    if local and dry >= DRY_CELLS:
+                        r["stopped"] = "low-yield"
+                        break
                     r["cells"] += 1
-                    row, why, replies = attempt(p, run, cell, n, rounds)
+                    row, why, replies = attempt(p, run, cell, n, rounds, out)
+                    dry = 0 if row else dry + 1
                     if row:
-                        r["added"] += 1
-                        have += 1
+                        have += not trial
+                        held[cell["type"]] += trial
                     elif replies:
                         r["empty"] += 1
-                        note_tried(p, cell, why)
+                        note_tried(p, cell, why, getattr(io, "writer", None), n, local)
                 else:
-                    r["stopped"] = "cells"
+                    r["stopped"] = "picks" if local and not own and all(held[t] >= TRIALS for t in works.TYPES) else "cells"
                 r["stopped"] = r["stopped"] or "target"
             except Stop as s:
                 r["stopped"] = s.args[0]
+                if len(s.args) > 1:
+                    r["error"] = works._say(str(s.args[1]), 200)
             r["calls"] = run.calls
-            r["kept"] = len(rows(p))
-            r["added"] = r["kept"] - start  # a budget stop may keep a cell's finished draft
+            r["kept"] = len(kept(p))
+            r["added"] = len(rows(p)) - stored  # a budget stop may keep a cell's finished draft
+            if local:
+                r["trials"] = r["added"] - (r["kept"] - start)
     except Busy as e:
-        r.update(stopped="busy", error=str(e), kept=len(rows(p)))
+        r.update(stopped="busy", error=str(e), kept=len(kept(p)))
     except NoBrowser as e:
-        r.update(stopped="browser", error=works._say(str(e), 400), kept=len(rows(p)))
+        r.update(stopped="browser", error=works._say(str(e), 400), kept=len(kept(p)))
+    except NoLocal as e:
+        r.update(stopped="local", error=works._say(str(e), 400), kept=len(kept(p)))
     return r
 
 
 def default_io(p, writer, critic="sonnet", judge="sonnet"):
     """The real hooks: tool-less children for the writer, critic and judge (each its own model), the part 1 browser for
     the render."""
-    from sampo import ideas, shot
-    browser, why = shot.find_browser("sampo works grow")
-    if not browser:
-        raise NoBrowser(why)
+    from sampo import ideas
 
     def ask(system, prompt, detail):
         model = {"write": writer, "critic": critic, "judge": judge}[detail]
         return ideas.run_child(FEATURE, system, prompt, model, TIMEOUT, project=p.slug, detail=detail,
                                fallback=FALLBACK)
+    return _io(ask, writer)
+
+
+CARD_FOR = {"fine line work": "icon strokes and grids", "layered flat shapes": "layering and depth",
+            "gradients and light": "gradients and lighting"}  # a cell's technique → the technique card that teaches it
+
+
+def local_io(p):
+    """T-3112: the hooks of a run that never pays: one local model draws, critiques and judges, and draws by the technique
+    cards. A reply another model gave is not the writer's, so it ends the run instead of being booked under its name."""
+    from sampo import moonscale, svgcards
+    prof = moonscale._local(bool(c.read_meta(p).get("sensitive")))
+    if not prof:
+        raise NoLocal("no local model answers; nothing was sent to a paid one")
+    name, asked = str(prof["name"]), set()
+
+    def call(p_, system, prompt, **kw):
+        text, who = moonscale._ask(p_, system, prompt, feature=FEATURE, writer="local", profile=name, timeout=TIMEOUT, think=False)
+        if re.sub(r"\+(?:no)?think$", "", who) != name:
+            raise moonscale.LocalOnly(f"{name} gave no answer; {who} did")
+        return text, name
+
+    def where(cell):
+        return {"technique": "motion" if cell["style"] == "animated" else CARD_FOR[cell["technique"]], "type": cell["type"]}
+
+    def card(cell):
+        at = where(cell)
+        row = next((r for r in svgcards.rows() if {k: r["cell"].get(k) for k in at} == at), None)
+        return svgcards.show(row["id"]) if row else None
+
+    def learns(cell):  # one try a run for each card: a writer that can't write one draws without it
+        at = tuple(where(cell).values())
+        new = at not in asked
+        asked.add(at)
+        return new
+    io = _io(lambda system, prompt, detail: call(p, system, prompt)[0], name)
+    io.local, io.gone, io.card, io.learns = True, moonscale.LocalOnly, card, learns
+    io.learn = lambda cell: svgcards.draft(p, where(cell), k=1, writer="local", ask=call)
+    return io
+
+
+def _io(ask, writer):
+    """The hooks around ask(system, prompt, role): the browser that renders, and the prompts with their sketches."""
+    from sampo import shot
+    browser, why = shot.find_browser("sampo works grow")
+    if not browser:
+        raise NoBrowser(why)
 
     def render(items, out, prior=()):
         os.makedirs(out, exist_ok=True)
@@ -654,29 +932,50 @@ def default_io(p, writer, critic="sonnet", judge="sonnet"):
 
 
 def line(r):
-    head = (f"works grow: added {r['added']}, {r['kept']} of {r['target']} kept; {r['cells']} cells tried, "
+    trials = f" ({r['trials']} for you to judge in the gallery)" if r.get("trials") else ""
+    head = (f"works grow: added {r['added']}{trials}, {r['kept']} of {r['target']} kept; {r['cells']} cells tried, "
             f"{r['empty']} kept nothing, {r['calls']} model calls: stopped on {r['stopped']}")
     return head + (f": {r['error']}" if r.get("error") else "")
+
+
+def _wanted(p, since):
+    """idle.in_use for the night's run. CPU pressure is a reading of the last ten seconds and may be this job's own browser, so
+    it is read once more after a pause: pressure that stays is somebody else's."""
+    from sampo import idle
+    why = idle.in_use(p, since)
+    if why.startswith("cpu pressure"):
+        time.sleep(PRESSURE_WAIT_S)
+        why = idle.in_use(p, since)
+    return why
 
 
 def cmd_grow(args, p, io=None):
     """`sampo works grow`: run the loop and say what it kept; the exit code: 0, 75 busy, 1 no browser or a run the model
     calls kept failing."""
     import sys
-    from sampo import cli
+    from sampo import cli, models
+    local = args.writer == "local" or models.local_only()  # T-3112: local-only mode draws with the local model
     try:
-        if all(isinstance(v, int) for v in (args.target, args.batch, args.rounds)):
-            todo = max(0, min(args.target - len(rows(p)), len(cells())))
+        if local:
+            print("works grow: every call goes to a local model, so it is free", file=sys.stderr)
+        elif all(isinstance(v, int) for v in (args.target, args.batch, args.rounds)):
+            todo = max(0, min(args.target - len(kept(p)), len(cells())))
             e = estimate(args.batch, args.rounds, todo)
             if args.max_calls:
                 e["calls"] = min(e["calls"], args.max_calls)
             print(f"works grow: up to {e['calls']} model calls ({e['per_cell']} a cell over up to {todo} cells: "
                   f"{e['writer']} drawing, {e['critic']} critic, {e['judge']} judge), about ${e['usd']} at most",
                   file=sys.stderr)
+        in_use = None
+        if c.env_get("SAMPO_NIGHT_JOB") == "1":  # the night's run; one the user typed goes on beside their session
+            started = time.time()
+            in_use = lambda: _wanted(p, started)  # noqa: E731
         r = grow(p, target=args.target, n=args.batch, rounds=args.rounds, max_calls=args.max_calls, seed=args.seed,
-                 grid=args.grid, writer=args.writer, io=io,
-                 critic=getattr(args, "critic", "sonnet"), judge=getattr(args, "judge", "sonnet"))
+                 grid=args.grid, writer="local" if local else args.writer, io=io, hours=LOCAL_HOURS if local else None,
+                 critic=getattr(args, "critic", "sonnet"), judge=getattr(args, "judge", "sonnet"),
+                 out=getattr(args, "out", None), in_use=in_use)
     except ValueError as e:
         raise cli.UsageError(str(e)) from None
     cli.out(args, r, line(r))
-    return BUSY_EXIT if r["stopped"] == "busy" else 1 if r["stopped"] in ("browser", "failed") else 0
+    none = r["stopped"] == "local" and not r["cells"]  # a model that went away in mid-run left the works it drew
+    return BUSY_EXIT if r["stopped"] == "busy" else 1 if none or r["stopped"] in ("browser", "failed") else 0

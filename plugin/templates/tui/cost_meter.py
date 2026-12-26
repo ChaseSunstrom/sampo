@@ -1,7 +1,7 @@
 """A sample fm code tui extension: what the run's tokens would cost at a per-token price.
 
-Copy it into the tui folder in Sampo's home (~/.claude/foreman/tui/), then name its panel in a [layout] column of
-~/.claude/foreman/tui.toml, for example:  columns = [["log"], ["checks", "files", "cost"]]. The c key cycles the prices.
+Copy it into the tui folder in Sampo's home (~/.claude/sampo/tui/), then name its panel in a [layout] column of
+~/.claude/sampo/tui.toml, for example:  columns = [["log"], ["checks", "files", "cost"]]. The c key cycles the prices.
 
 An extension is a Python file with setup(api). The API is three calls (fmcodetui.API):
   api.panel(name, title, fn)              fn(state, width, height, app) -> lines, each a list of (text, style)

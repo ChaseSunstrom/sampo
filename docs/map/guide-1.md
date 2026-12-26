@@ -1,6 +1,6 @@
 # Sampo map: guide (part guide-1)
 
-Full text of [MASTER.md](../../MASTER.md) sections 1 (what Sampo is), 2 (how to prompt it), 5 (lifecycle walkthrough) and 10 (known limitations). MASTER.md keeps each heading and links here, so the index stays under its cap with room for new entries (T-4562).
+Full text of [MASTER.md](../../MASTER.md) sections 1 (what Sampo is), 2 (how to prompt it), 4 (interaction diagram), 5 (lifecycle walkthrough), 6 (source of truth), 7 (integrations), 8 (relationship to BUILD_PROMPT.md and the repo), 10 (known limitations) and 11 (deviations from BUILD_PROMPT.md). MASTER.md keeps each heading and links here, so the index stays under its cap with room for new entries (T-4562).
 
 ### 1. What Sampo is
 
@@ -9,6 +9,8 @@ Sampo is a local discipline layer for coding agents: a small state CLI `sampo` a
 **capture → expand → ground → plan → execute → verify → reflect → record**
 
 It keeps one central, current record per project (what's active, what's queued, what was decided, what was learned), refuses "done" without recorded evidence, captures new ideas instead of chasing them, resumes at the exact step after `/compact`, `/clear` or a new session, blocks dangerous commands in bypass mode, audits finished work through independent lenses before it counts as done, asks for consent in plain chat (never by making you run a command), brainstorms open-ended requests, and keeps working through the queue ("drive", optionally in full autonomy) until it's empty or it needs you. It's cheap: ~62 always-on instruction lines and ~1.3k tokens of skill/agent descriptions; hooks run at p50 ≈ 29 ms, p95 ≤ 33 ms (no `traceback` or `dataclasses` on the hook path: `fmcore.record` stands in for `@dataclass`, tracebacks load only on errors; `tests/test_core.py` keeps it that way).
+
+**Rune towers.** Several Rune towers can share a project: `sampo genesis --tower NAME <verb>` works on `research/genesis/towers/NAME` (own gen-0, docs, steers.md, exam lines); moons, exam scenarios and the user's steers stay shared at the root; `sampo genesis towers` lists them; publish, export and live stay root-only (T-3053).
 
 ### 2. How to prompt it
 
@@ -41,6 +43,26 @@ CLI (on the Bash tool PATH): `sampo init|state|queue|next|resume|watch|ui [--jso
 
 The procedure is enforced by the harness, not recalled: each task's stage (captured → planning → ready → executing → verifying → auditing → closing) is derived from its brief; `sampo next` and every prompt, session start and Stop note name the one next required action and its procedure (`fmcore.SKILL_FOR`: the skill or playbook that fits, named once a session per hint, T-1697); `sampo focus` refuses a brief that isn't planned for its tier; file edits inside a Sampo project are refused while no task is active (`sampo task new … --ac … --step … --focus` starts a small one in one command).
 
+### 4. Interaction diagram
+
+```mermaid
+flowchart TD
+    U[Your prompt] --> UPS[UserPromptSubmit hook<br/>intake tags, override words,<br/>PAUSE/RESUME → meta]
+    UPS -->|factual note ≤ 400 chars| C[Claude + rules/sampo.md + skills]
+    C -->|sampo intake / capture / task / focus / evidence| FM[sampo CLI<br/>atomic writes + lock + ledger]
+    FM --> ST[(state/projects/slug<br/>briefs · STATE · INBOX · ledger)]
+    C -->|Bash / Write / Edit| PTU[PreToolUse hook<br/>guard: deny + how to authorize<br/>scope note]
+    PTU -->|allowed| T[Tool runs]
+    T --> POST[PostToolUse: sync for writes, async otherwise<br/>write validators block<br/>touched files → ledger<br/>timeline → events.jsonl]
+    C -->|turn ends| STOP[Stop hook<br/>evidence gate: block once per step<br/>drive: continue while work remains that the lead can do now,<br/>while only background waits are open (agents, a train or land, monitors): the turn ends, a builder's notification or the wait timer wakes it (a train or land sends no notification: the timer sees its lock end),<br/>a queued item the lead can start or plan still blocks once: work on it, then wait,<br/>end the turn once when this session's dev-mods changed]
+    STOP -->|block reason| C
+    TC[TaskCompleted hook] -->|refuse step without evidence| C
+    PC[PreCompact hook] -->|sampo checkpoint --auto| ST
+    SS[SessionStart hook<br/>startup · resume · clear · compact] -->|reads| ST
+    SS -->|state summary ≤ 2000 chars| C
+    ST --> SL[statusline · foreman-ui band/pane · sampo watch]
+```
+
 ### 5. Lifecycle walkthrough (a `FIX:` line to an archived task)
 
 1. You type `FIX: login times out on slow wifi`. **UserPromptSubmit** (`plugin/hooks/hook` → `fmhooks.user_prompt_submit`) injects "Message has 1 intake item (FIX). No active task." and updates `meta.json` (session heartbeat).
@@ -50,8 +72,86 @@ The procedure is enforced by the harness, not recalled: each task's stage (captu
 5. Each step: `sampo task step T-0012 done N --evidence "<cmd>" "<result>"` (refused without evidence). Steers go in with `sampo task log`. If Claude claims "done" without evidence, the **Stop** hook blocks once (`gate.json`); if work remains, **drive** continues it.
 5b. Resuming: `claude --continue` with drive on, full autonomy and open work starts its own first turn (SessionStart `initialUserMessage`). A driven turn that changed this session's hot-reloaded mods (`~/.claude/dev-mods/<session>/`) ends on purpose, since Claude Code reloads a mod only when a turn really ends; the Stop hook records `resume_after_reload` in meta and the reloaded foreman-ui submits "Continue the Foreman drive" once (`sampo ui --json` carries the record for 10 minutes; the next prompt clears it).
 6. `/compact` mid-task: **PreCompact** writes the auto resume block into the brief; **SessionStart(compact)** re-injects the focus and resume notes.
-7. Audits (`references/audit.md`): tier M → `intent` plus the riskiest other lens, each a `sampo:fm-reviewer` run with its own context slice; findings are reproduced, fixed test-first or captured, then `sampo task audit T-0012 <lens> …`. `sampo task ac T-0012 check N --evidence …`, `sampo task done T-0012` (refused unless every step and criterion has evidence and the tier's audits postdate the last edit). `/sampo:reflect`: `sampo decide …` → `decisions.md`; learnings → auto memory; Sampo ideas → `sampo capture --self`.
+7. Audits (`references/audit.md`): tier M → `intent` plus the riskiest other lens, each a `sampo:reviewer` run with its own context slice; findings are reproduced, fixed test-first or captured, then `sampo task audit T-0012 <lens> …`. `sampo task ac T-0012 check N --evidence …`, `sampo task done T-0012` (refused unless every step and criterion has evidence and the tier's audits postdate the last edit). `/sampo:reflect`: `sampo decide …` → `decisions.md`; learnings → auto memory; Sampo ideas → `sampo capture --self`.
 8. 14 days later `sampo tidy --apply` moves the brief to `archive/YYYY-MM/`, rolls old ledger months into `archive/ledger-YYYY-MM.jsonl`, and records `last_tidy`.
+
+### 6. Source of truth and precedence
+
+| Information | Lives in | Loaded into context |
+|---|---|---|
+| Sampo operating rules | `~/.claude/rules/foreman.md` (symlink) | every session |
+| Your stable preferences | `~/.claude/CLAUDE.md` | every session |
+| Project conventions and commands | project `CLAUDE.md` | every session in that project |
+| Path/topic-specific rules | `.claude/rules/*.md` with `paths:` | when matching files are read |
+| Procedures | skills (`plugin/skills/`) | on demand |
+| Current focus and next step | `STATE.md` (generated from briefs) | injected at startup/resume/clear/compact |
+| Task specs, progress, evidence | `tasks/T-*.md` | on demand |
+| Unplanned requests | briefs with status `captured` (`INBOX.md` is a view) | count + titles injected |
+| Why things were decided | `decisions.md` | on demand |
+| Durable learnings and gotchas | native auto memory (`MEMORY.md` + topic files) | startup window, then on demand |
+| History | `ledger.jsonl` | never wholesale; via `sampo` |
+| Pending consent | `meta.json` `pending_approvals` (written by `sampo ask`, decided only by your next prompt typed at an interactive Claude Code; T-1226: a prompt from a `-p`/`--print`/stream-json/SDK process, or a CronCreate/ScheduleWakeup/RemoteTrigger prompt starting with a yes, never decides it) | reported by the prompt hook |
+| In-session checklist | the brief's Steps (built-in task tools are off on current models; the TaskCompleted gate is ready if enabled) | via `sampo resume` |
+| Knowledge graph | none installed | — |
+
+### 7. Integrations
+
+| Plugin / tool | Stage | How |
+|---|---|---|
+| context7 (MCP) | GROUND | library/API docs during R2 |
+| clangd-lsp, rust-analyzer-lsp | GROUND, VERIFY | diagnostics |
+| ponytail | CLEAN, all | minimal-code discipline; `/ponytail:ponytail-audit`, `-debt`, `-review` for CLEAN (injects ~5.7k chars at SessionStart and into every subagent) |
+| security-guidance | SECURITY | continuous edit warnings + async Stop/commit reviews (non-blocking; coexists with the Stop gate) |
+| code-review | FINAL VERIFY (L) | `/code-review`; `sampo:reviewer` for an independent read-only review |
+| skill-creator, `claude plugin eval` | REFLECT / improve | author and evaluate skills; eval referee |
+| claude-md-management | REFLECT | content revision on demand; mechanical CLAUDE.md lint is owned by `sampo tidy` |
+| frontend-design | FEATURE (UI) | on demand |
+| claude-hud | visibility | rendered inside the Sampo statusline wrapper |
+| plugin-dev | build only | disabled after the build |
+| ECC | disabled | ~41k always-on tokens, sync hooks on every tool call, competing memory/planning, transcript sent to a model at compaction; useful procedures ported to `/sampo:playbooks` |
+| superpowers | disabled | competing orchestrator; debugging, TDD and verification ported into intake references |
+| pyright-lsp, typescript-lsp | disabled | language servers not installed (re-enable after installing them) |
+| playwright, chrome-devtools-mcp | disabled at user scope | enable per web repo: `claude plugin enable <id> --scope local` |
+| design, figma (synced) | turned off locally | not doing design work |
+| Grafana/InfluxDB/telegraf | history | `plugin/observability/`; enable once the collector endpoint is known |
+
+`sampo next` also names up to three installed skills that fit a task's stage (T-0205); the rules are in [ops-1](ops-1.md).
+
+#### General-purpose agents and integration platforms
+
+Research for T-10490 (2026-12-10). The product the user calls "grokbot" is most likely xAI's Grok Bot (docs.grok.com/grok-bot), a persistent named agent with its own cloud computer, connectors, and an approval model. A separate MindStudio "Grokbot" app also exists; the identity is unverified. The full survey with sources is the research note `general-agent-platforms` (2026-12-03), which read the official Grok Bot and OpenClaw pages and also covers n8n and Zapier. The statuses below are against the connector layer as it stands now (built since that note, T-10529 to T-10533), so they supersede the note where they differ. The sources marked here are the note's sources, not a fresh read.
+
+Status is against Sampo as built today: **built** = in the tree and working, **partial** = a piece exists or is in flight, **new** = nothing in the tree. Each row names the file or task that grounds it, and the Configure column names the command that sets the feature up (`none yet` when there is no setting).
+
+| Area | Feature | Seen in | Sampo | Configure | Grounded in |
+|---|---|---|---|---|---|
+| Research, writing | general tasks beyond code (research, drafting, documents) | Grok Bot, OpenClaw skills | partial | none; skills are picked by stage (`sampo next`) | plugin skills (`sampo:write-docs`, `sampo:research`); no general writing workflow outside the repo |
+| Scheduling | recurring run every period (30m, 6h, 1d, 1w) | Grok Bot routines, OpenClaw cron | built | `sampo orders add --every PERIOD` | `plugin/lib/sampo/orders.py` (`--every`) |
+| Scheduling | calendar or cron schedules with time zones | OpenClaw cron and calendar skills | new | none yet | `orders.py` takes periods only |
+| Triggers | act when a file changes | OpenClaw workflows | built | `sampo orders add --on-change PATH TEXT` | `orders.py` (`--on-change PATH`) |
+| Agents | persistent named agent with its own workspace | Grok Bot (own cloud computer) | new | none yet | `sampo serve` and the Factory hub run work remotely (T-6407); no per-agent workspace |
+| Agents | bot-to-bot handoff | Grok Bot | partial | none yet | `plugin/lib/sampo/factory/collab.py` (threads, inbox); wiring not in the tree yet |
+| Connectors | generic service call with a host allowlist | Grok Bot custom MCP, OpenClaw | built | `sampo connect add` with kind `http`, token by secret ref | `plugin/lib/sampo/connectors/http.py` (`get`, `post`, allowlist, private addresses refused) |
+| Connectors | named apps (mail, chat, calendar, shop, ads) | Grok Bot connectors (Shopify, Google Ads) | new | none yet | only `fake`, `cmd` and `http` kinds; T-10540 (docs, storage, CI) is active |
+| Connectors | data queries across services | Grok Bot | new | none yet | no data connector kind registered |
+| Connectors | 10,000+ apps and a visual workflow builder | n8n, Zapier | new | none yet | none in the tree; sources in the research note |
+| Connectors | MCP servers as connectors | Grok Bot, OpenClaw | partial | none yet | `connectors/cmd.py` names `sampo.connectors.mcpclient` (c7), module not in the tree; T-10535 active |
+| Connectors | sign-in with OAuth; tokens kept by the platform | Grok Bot connectors | partial | secret refs by name only: `sampo connect add`; no sign-in flow | secret refs by name only (`connectors/registry.py`); no OAuth flow |
+| Permissions | allow, ask or deny per action and per actor | Grok Bot per-command allow, ask, never | built | `sampo connect allow|deny NAME ACTION --for ACTOR`; `sampo connect who` shows them | `connectors/perms.py` (`sampo connect allow`, `deny`, `who`) |
+| Approvals | call held for a person; yes or no per call, plus allow rules per action | Grok Bot approval card | built | `sampo connect add NAME --kind KIND --set mode.ACTION=MODE` (off, ask, notify or auto; reads default to auto; acts and sends to ask) | `connectors/gateway.py` (modes off, ask, notify, auto; `pending.json`) |
+| Approvals | held request expires into pause, deny or proceed (stages only; a held connector call waits until a person answers) | Grok Bot (about 10 min, third-party) | partial | `sampo gate set STAGE MODE --timeout S --on-timeout pause, deny or proceed`; connector calls take no timeout | `plugin/lib/sampo/hitl.py` (`ON_TIMEOUT`, default 1800 s) covers stage holds; `connectors/gateway.py` keeps a held call in `pending.json` with no expiry |
+| Approvals | human in the loop at each stage | OpenClaw approvals; co-planning in open UIs | built | `sampo gate set STAGE auto, ask, notify or off` | `hitl.py` stages intake, plan, build, review, land, ship, outward; modes auto, ask, notify, off |
+| Approvals | independent reviewer allows, blocks or escalates a risky action before it runs | Grok Bot Auto Review | partial | none yet | the `reviewer` agent runs lenses after work, not before connector `act` or `send` calls |
+| Audit | every call logged, secrets redacted | Grok Bot (plan details) | built | none; one ledger event per call, always on | one ledger event per call; redaction in `gateway.py` |
+| Spend | cap on what runs | Grok Bot plan tiers | built | `sampo budget` | `sampo budget` |
+| Messaging | tell a person when a stage finishes | OpenClaw, Grok Bot notifications | partial | the `channels` field of a stage in `sampo gate show` | `hitl.py` stores a `channels` field per stage; the delivery path was not traced here |
+| Computer | the bot operates a desktop or browser | Grok Bot computer, OpenClaw | new | none yet | none in `plugin/lib` |
+
+Gaps filed from this survey: calendar and cron schedules went to T-10548's follow-ups (the capture names `orders.py`, so it folded in); T-12630 named service connectors (under T-10492); T-12631 OAuth sign-in (under T-10492); T-12632 a pre-action reviewer for connector calls (under T-10494); T-12633 a persistent per-agent workspace with handoff and computer use (under T-6407, L). The four task files (T-12630 to T-12633) are in Sampo's state, not this repo: `sampo show T-12630` and so on.
+
+### 8. Relationship to BUILD_PROMPT.md and the repo
+
+`BUILD_PROMPT.md` is the origin spec; this repo is how Sampo travels between machines (`install.sh` one-liner). Changes to Sampo itself go through intake as tasks against `~/.claude/foreman/plugin` (Sampo's own project), and MASTER.md is updated in the same commit; `sampo doctor` fails if the file map drifts from disk. Self-improvements are bounded and eval-gated (`/sampo:improve`): built in an `improve/<date>` worktree, compared with `claude plugin eval`, and merged only with your approval. The guard blocks agent writes to protected core (all Sampo code in `plugin/lib`, `bin` and `hooks`, the rules, evals, BUILD_PROMPT.md, settings), including writes from interpreter code, and agents can't grant themselves `core`: Claude runs `sampo ask <ID> core` and your yes grants it. The same holds for `remote` (starting `sampo serve`) and `plugin` (installing, enabling or changing plugins, MCP servers or Claude Code config, writes under `~/.claude/plugins`, and new skill, agent or command files; the guard's list: docs/map/ops-2.md), and `~/.claude.json` (workspace trust, MCP servers) counts as core; user systemd unit files count as `system`. `confine` (T-0234) is never grantable: in a builder's worktree (its task carries `builder`), every write outside the worktree is refused but scratch, and the project's main checkout never counts as scratch. `confirm` (T-0289) is user-only too: a request `sampo second session` found in an old transcript is worked only after `sampo ask ID confirm` and the user's yes — not `approved=true`, `explore=false`, batching or full autonomy.
 
 ### 10. Known limitations
 
@@ -71,3 +171,28 @@ The procedure is enforced by the harness, not recalled: each task's stage (captu
 - Konsole may ignore OSC 777 notifications and OSC 9;4 progress; titles work.
 - Telemetry needs the collector endpoint before it can be enabled.
 - A per-repo opt-out must use `defaultMode: "default"` (Claude Code ignores `auto` and `bypassPermissions` in project/local settings).
+
+### 11. Deviations from BUILD_PROMPT.md
+
+| Deviation | Why |
+|---|---|
+| Python stdlib `sampo` (jq absent) | jq isn't installed |
+| captures are briefs with status `captured`; INBOX.md, STATE.md and registry.md are generated views | one record per item; the views are rebuilt from the briefs |
+| `sampo intake`, `sampo task log`, `sampo decide`, `sampo research add`, `sampo sensitive`, `sampo drive`, `sampo install-user` and `sampo uninstall-user` added | the loop needed them and the prompt had none |
+| per-repo opt-out uses `default` | see `local/PLAN.md` §1 |
+| task-tool mirroring dormant | see `local/PLAN.md` §1 |
+| statusLine wraps your original line plus claude-hud | see `local/PLAN.md` §1 |
+| footerLinksRegexes skipped | only http(s) and editor URLs are allowed; T-ids can't reach brief files (section 10) |
+| RESEARCH ordered right after BASELINE | see `local/PLAN.md` §1 |
+| one Stop handler (evidence gate + drive + terminal sequences) | see `local/PLAN.md` §1 |
+| drive mode (your request) with `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=60` | your request |
+| ECC procedures ported (your request) into one on-demand playbooks skill | your request |
+| eval cases embed the rules | see `local/PLAN.md` §1 |
+| guard category `self-authorize` (found by live verification) | found by live verification |
+| 1.1: chat approvals (`sampo ask`), tiered audits gating done, full autonomy, brainstorm with tool-less children, all Sampo code protected. | the 1.1 release; see `local/PLAN.md` §1 |
+
+Details and reasons: `local/PLAN.md` §1 (D1–D22).
+
+## Rewrite decision (T-10997)
+
+No one-shot Rust rewrite: hot paths move to `plugin/native` one slice at a time behind Python parity oracles. The options, measurements and rollback: [docs/rewrite-decision.md](docs/rewrite-decision.md).

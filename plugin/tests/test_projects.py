@@ -42,7 +42,8 @@ class Usage(ForemanTestCase):
             json.dump({"rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": time.time() + 3600},
                                        "seven_day": {"used_percentage": 31, "resets_at": time.time() + 3 * 86400}}}, f)
         u = json.loads(self.fm("projects", "--json").stdout)["usage"]
-        self.assertEqual((u["five_hour"], u["seven_day"]), (42, 31))
+        self.assertEqual(u["seven_day"], 31)
+        self.assertNotIn("five_hour", u, "T-14913: the 5-hour window is gone")
         self.assertAlmostEqual(u["week_gone"], 4 / 7, places=2)
 
 

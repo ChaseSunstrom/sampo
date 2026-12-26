@@ -1,6 +1,7 @@
 """T-3411: a criterion verify written `python3 -m unittest test_X.Class` only imports from plugin/tests; wherever fm runs a
 stored verify (lane merge, finish, re-verify) it runs from the repo root, so run_command rewrites the bare form."""
-# map-links: plugin/lib/sampo/core.py plugin/lib/sampo/cli.py plugin/lib/sampo/lanes.py
+# map-links: plugin/lib/sampo/core.py plugin/lib/sampo/cli.py plugin/lib/sampo/lanes.py plugin/lib/sampo/migrate.py
+import json
 import os
 import subprocess
 import unittest
@@ -78,6 +79,8 @@ class AcNote(ForemanTestCase):
         self.fm("init")
         for f in ("run", "test_a", "test_b"):
             _touch(self.repo, f"plugin/tests/{f}.py")
+        with open(os.path.join(self.repo, "plugin", "tests", "test_a.py"), "w") as f:  # T-8612: the criterion names this test
+            f.write("import unittest\n\n\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n")
         tid = self.fm_json("task", "new", "T", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s")["id"]
         add = self.fm("task", "ac", tid, "add", "x", "--verify", "python3 -m unittest test_a.A", check=False)
         self.assertIn("plugin/tests/run.py", add.stderr)
@@ -126,6 +129,84 @@ class MainPathInALane(ForemanTestCase):
             self.assertEqual(c.normalize_verify(self.lane, cmd)[1], want, cmd)
         cmd = f"grep -q x {self.repo}/CHANGELOG.md"
         self.assertEqual(c.normalize_verify(self.repo, cmd), (self.repo, cmd, None))  # main runs it as written
+
+
+class CriterionSkips(ForemanTestCase):
+    """T-14742. Only the selected tests matter. Inspecting them must never import them."""
+
+    def test_ac_add_reports_a_partial_run_risk_without_running_or_changing_the_check(self):
+        self.fm("init")
+        _touch(self.repo, "plugin/tests/run.py")
+        marker = os.path.join(self.tmp, "imported")
+        _touch(self.repo, "plugin/tests/test_local.py",
+               f"import unittest\nopen({marker!r}, 'w').close()\n"
+               "class Ready(unittest.TestCase):\n    def test_ok(self): pass\n"
+               "class Offline(unittest.TestCase):\n    @unittest.skip('optional')\n    def test_real(self): pass\n")
+        tid = self.fm_json("task", "new", "Check the runner", "--type", "FIX", "--tier", "S",
+                           "--ac", "ok :: true", "--step", "write a check")["id"]
+        cmd = "python3 plugin/tests/run.py test_local"
+        result = self.fm("task", "ac", tid, "add", "check both", "--verify", cmd, "--json")
+        self.assertIn("test_local.Offline.test_real", result.stderr)
+        self.assertIn("partial", result.stderr)
+        self.assertNotIn("test_local.Ready", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["id"], tid)
+        ac = c.find_brief(c.find_project(self.repo), tid).acceptance()[-1]
+        self.assertEqual(c.verify_of(ac.text), cmd)
+        self.assertFalse(ac.checked)
+        self.assertIn("partial tests", c.run_result(0, "Ran 2 tests in 0.1s\nOK (skipped=1)", cmd))
+        narrow = self.fm("task", "ac", tid, "add", f"ready only :: {cmd}.Ready")
+        self.assertNotIn("Offline", narrow.stdout + narrow.stderr)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_real_postgres_guard_respects_these_tests_and_the_effective_tool_path(self):
+        from helpers import PLUGIN
+        from sampo import cli, migrate
+        root = os.path.dirname(PLUGIN)
+        name = "test_prove.MigrationDialect"
+        method = "test_migration_dialect_a_real_postgres_cycles_the_fixture_where_one_is_installed"
+        cmd = "python3 plugin/tests/run.py "
+        absent, present = os.path.join(self.tmp, "absent"), os.path.join(self.tmp, "tools")
+        for tool in ("initdb", "pg_ctl", "psql"):
+            _touch(present, tool, "#!/bin/sh\nexit 77\n")
+            os.chmod(os.path.join(present, tool), 0o700)
+        with mock.patch.object(migrate, "PG_DIRS", absent), mock.patch.object(os, "geteuid", return_value=1000), \
+                mock.patch.dict(os.environ, PATH=present, FM_REAL_PATH=absent, FOREMAN_PG_DIRS=present):
+            for verify in (cmd + "test_prove", cmd + name, cmd + name + "." + method, cmd + "test_prove -k real_postgres",
+                           cmd + "test_prove -k unrelated -k MigrationDialect", "python3 -m unittest " + name,
+                           cmd + "test_prove::MigrationDialect", cmd + "plugin/tests/test_prove.py::MigrationDialect",
+                           cmd + "test_prove -k 'real_postgres'"):
+                with self.subTest(verify=verify):
+                    note = cli._criterion_skip_note(root, verify)
+                    self.assertIn(name + "." + method, note)
+                    self.assertIn("initdb", note)
+            for other in ("test_prove.MigrationDialectX", "test_prove::ToolCase",
+                          name + ".test_migration_dialect_foreman_pg_dirs_hides_the_postgres_folders",
+                          "test_prove -k schema_query", "test_prove -k absent", "test_prove.ToolCase"):
+                self.assertFalse(cli._criterion_skip_note(root, cmd + other), other)
+            os.environ.pop("FM_REAL_PATH")
+            self.assertFalse(cli._criterion_skip_note(root, cmd + name), "an alternative PATH is available")
+            os.environ["PATH"] = absent
+            with mock.patch.object(migrate, "PG_DIRS", present):
+                self.assertFalse(cli._criterion_skip_note(root, cmd + name), "system Postgres directory is available")
+
+    def test_guarded_skip_only_warns_for_a_missing_tool_and_opaque_conditions_are_left_alone(self):
+        from sampo import cli
+        _touch(self.repo, "plugin/tests/test_local.py",
+               "import unittest, shutil\nclass Local(unittest.TestCase):\n"
+               "    def test_bin(self):\n        if not shutil.which('exampletool'):\n            self.skipTest('absent')\n"
+               "    @unittest.skipUnless(shutil.which('exampletool'), 'local tool')\n"
+               "    def test_guard(self): pass\n"
+               "    def test_opaque(self):\n        if not settings():\n            self.skipTest('maybe')\n"
+               "    def test_text(self):\n        print(\"self.skipTest('text')\")\n")
+        cmd = "python3 plugin/tests/run.py test_local"
+        with mock.patch.dict(os.environ, PATH=self.tmp):
+            self.assertIn("exampletool", cli._criterion_skip_note(self.repo, cmd))
+            self.assertIn("exampletool", cli._criterion_skip_note(self.repo, cmd + ".Local.test_guard"))
+            for verify in (cmd + " -k opaque", cmd + ".Local.test_text", "echo " + cmd, "typed: " + cmd, cmd + " --shard 1/2"):
+                self.assertFalse(cli._criterion_skip_note(self.repo, verify), verify)
+            _touch(self.tmp, "exampletool", "#!/bin/sh\nexit 77\n")
+            os.chmod(os.path.join(self.tmp, "exampletool"), 0o700)
+            self.assertFalse(cli._criterion_skip_note(self.repo, cmd))
 
 
 if __name__ == "__main__":

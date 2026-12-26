@@ -10,12 +10,9 @@ import html
 import json
 import os
 import re
-import subprocess
-import sys
-import tempfile
 import unittest
 
-from helpers import PLUGIN, ForemanTestCase, read_text
+from helpers import PLUGIN, ForemanTestCase, built_site, read_text
 from test_site_build import site
 
 ROOT = os.path.dirname(PLUGIN)
@@ -46,12 +43,7 @@ class SiteClaims(ForemanTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.tmp = tempfile.TemporaryDirectory()
-        out = os.path.join(cls.tmp.name, "o")
-        p = subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), out], capture_output=True, text=True,
-                           timeout=300)
-        if p.returncode != 0:  # not an assert: python -O would strip it and let a failed build pass
-            raise AssertionError(p.stderr)
+        out = built_site()  # T-14897: the one shared build, read only
         cls.pages = {}
         for dp, _, names in os.walk(out):
             for n in names:
@@ -66,11 +58,6 @@ class SiteClaims(ForemanTestCase):
         cls.lenses = core.DEFAULT_LENSES  # the lenses an M/L review runs by default
         cls.npages = len(site("pages").PAGES)
         cls.ngroups = len(site("build").GROUPS)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-        super().tearDownClass()
 
     def claims(self):
         """(name, pattern, expected numbers, pages it must appear on): the pattern's groups are the numbers it reads."""

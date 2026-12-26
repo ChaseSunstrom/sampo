@@ -1,0 +1,13 @@
+[
+  {"name": "writes ADR 0007 with the sections in order, status Proposed by default",
+   "files": {"README.md": "x\n"},
+   "inputs": {"number": "0007", "slug": "use-postgres", "title": "Use Postgres for orders", "context": "Orders need transactions.", "decision": "Use Postgres 16."},
+   "expect": "applied"},
+  {"name": "known-bad input: a slug with a space is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"number": "0007", "slug": "use postgres", "title": "t", "context": "c", "decision": "d"}, "expect": "bad_input"},
+  {"name": "known-bad input: an ADR number that is not four digits is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"number": "7", "slug": "use-postgres", "title": "t", "context": "c", "decision": "d"}, "expect": "bad_input"},
+  {"name": "a value with a shell variable and a price is kept, not refused as a placeholder", "files": {"README.md": "x\n"}, "inputs": {"number": "0008", "slug": "cache-home", "title": "Keep the cache under $HOME", "context": "The cache lives under $HOME and costs $20 a month.", "decision": "Move it to a volume."}, "expect": "applied"}
+]

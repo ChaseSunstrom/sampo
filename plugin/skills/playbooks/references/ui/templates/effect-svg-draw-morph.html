@@ -1,0 +1,92 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/motion.md "SVG path draw and morph".
+     Draw: pathLength="1" lets stroke-dasharray 1 and a stroke-dashoffset from 1 to 0 trace any path, whatever its real length.
+     Morph: two shapes written with the same commands in the same order, one CSS `d: path()` transition between them
+     (where the browser supports it; elsewhere the swap is instant). Both end in a finished, readable drawing without script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SVG path draw and morph</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f2eee5, #13161a);
+    --ink: light-dark(#1b1f24, #ece9e1);
+    --muted: light-dark(#565b64, #a2a7b0);
+    --line: light-dark(#d6cfc0, #313640);
+    --accent: light-dark(#a2381b, #ff9468);
+    --wash: light-dark(#a2381b22, #ff946830);
+    --ease: cubic-bezier(.6, 0, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 42rem; margin: 0 auto; padding: 1.25rem 1rem; }
+  h1 { margin: 0 0 .75rem; font-size: clamp(1.4rem, 6vw, 2.2rem); line-height: 1.1; }
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
+  figure { margin: 0; padding: .75rem; border: 1px solid var(--line); border-radius: 18px; }
+  figure:nth-child(2) { border-radius: 4px 26px 4px 26px; }
+  figcaption { margin-top: .4rem; color: var(--muted); font-size: .85rem; }
+  svg { display: block; width: 100%; height: auto; max-height: 9rem; }
+  .ink { fill: none; stroke: var(--accent); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+  .dot { fill: var(--accent); }
+
+  /* Draw: dasharray 1 against pathLength 1. With the animation off the offset is 0, so the line is simply there. */
+  .draw { stroke-dasharray: 1; stroke-dashoffset: 0; }
+  .a .draw { animation: trace 1.6s var(--ease) both; }
+  .b .draw { animation: trace-again 1.6s var(--ease) both; }  /* the same frames under a second name: a swap restarts it */
+  @keyframes trace { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+  @keyframes trace-again { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+
+  /* Morph: same command list, same order. Unsupported browsers keep the d attribute and swap without a tween. */
+  .shape { fill: var(--wash); d: path("M50 10 C72.09 10 90 27.91 90 50 C90 72.09 72.09 90 50 90 C27.91 90 10 72.09 10 50 C10 27.91 27.91 10 50 10 Z");
+           transition: d .8s var(--ease); }
+  .is-star .shape { d: path("M50 6 C52 38 62 48 94 50 C62 52 52 62 50 94 C48 62 38 52 6 50 C38 48 48 38 50 6 Z"); }
+
+  .bar { display: flex; gap: .6rem; margin: 0 0 .75rem; }
+  .btn { padding: .45rem .95rem; border: 1px solid var(--accent); border-radius: 999px; background: transparent; color: var(--accent);
+         font: inherit; font-weight: 600; cursor: pointer; transition: background-color .2s ease-out, color .2s ease-out; }
+  .btn:hover, .btn[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  @media (prefers-reduced-motion: reduce) {
+    .a .draw, .b .draw { animation: none; }
+    .shape, .btn { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main class="a" id="page">
+  <h1>SVG path draw and morph</h1>
+  <div class="bar">
+    <button class="btn" id="redraw" type="button">Redraw</button>
+    <button class="btn" id="morph" type="button" aria-pressed="false">Morph</button>
+  </div>
+  <div class="pair" id="pair">
+    <figure>
+      <svg viewBox="0 0 200 110" role="img" aria-label="A looping line drawn in one stroke">
+        <path class="ink draw" pathLength="1" d="M12 88 C40 10 72 10 92 62 S142 112 188 22"/>
+        <circle class="dot" cx="188" cy="22" r="5"/>
+      </svg>
+      <figcaption>Draw: dashoffset 1 to 0</figcaption>
+    </figure>
+    <figure>
+      <svg viewBox="0 0 100 100" role="img" aria-label="A circle that morphs into a four-point star">
+        <path class="ink shape" d="M50 10 C72.09 10 90 27.91 90 50 C90 72.09 72.09 90 50 90 C27.91 90 10 72.09 10 50 C10 27.91 27.91 10 50 10 Z"/>
+      </svg>
+      <figcaption>Morph: one d, two shapes</figcaption>
+    </figure>
+  </div>
+</main>
+<script>
+const page = document.getElementById("page"), morph = document.getElementById("morph"), pair = document.getElementById("pair");
+// Redraw: swap which keyframe name the draw uses; the browser restarts a different animation-name with no reflow.
+document.getElementById("redraw").addEventListener("click", () => { page.classList.toggle("a"); page.classList.toggle("b"); });
+morph.addEventListener("click", () => {
+  const on = morph.getAttribute("aria-pressed") !== "true";
+  morph.setAttribute("aria-pressed", String(on));
+  pair.classList.toggle("is-star", on);
+});
+</script>
+</body>
+</html>

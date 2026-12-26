@@ -25,6 +25,10 @@ QUICK = "import unittest\nclass Q(unittest.TestCase):\n    def test_q(self):\n  
 STUBBORN = "import signal\n" + SLEEPER.replace(
     "        kid = subprocess.Popen",
     "        signal.signal(signal.SIGUSR2, signal.SIG_IGN)\n        kid = subprocess.Popen")
+RED = "import unittest\nclass R(unittest.TestCase):\n    def test_r(self):\n        self.fail('always')\n"
+ONCE = ("import os, unittest\nclass O(unittest.TestCase):\n    def test_o(self):\n"
+        "        seen = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'once')\n"
+        "        if not os.path.exists(seen):\n            open(seen, 'w').close()\n            self.fail('the first time only')\n")
 # a red class whose failure message quotes the deadline's kill line: a real failure, not a stop (T-4399)
 QUOTES = ("import unittest\nclass R(unittest.TestCase):\n    def test_r(self):\n        self.fail(\"run.py: test_c_quotes.R "
           "still running at the run's deadline (5s in): killed (T-1809)\")\n")
@@ -48,9 +52,9 @@ def _run(d, *args):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
 
 
-def _sleeping(d, timeout=120):
+def _sleeping(d, timeout=120, *, runner=None):
     """waits until the sleeping class runs (kid.pid is its last line before the sleep); a run under load can be slow"""
-    end = time.time() + timeout
+    end = time.monotonic() + timeout
     while True:  # T-4828: a file seen between its creation and its write reads empty: wait for the number
         try:
             with open(os.path.join(d, "kid.pid")) as f:
@@ -59,24 +63,137 @@ def _sleeping(d, timeout=120):
             text = ""
         if text.isdigit():
             return int(text)
-        if time.time() > end:
+        if runner is not None and (code := runner.poll()) is not None:
+            # The runner refused before starting the sleeper. Preserve that reason instead of waiting two minutes.
+            try:
+                _, err = runner.communicate(timeout=1)
+            except subprocess.TimeoutExpired:  # another child still has one of the pipes
+                err = ""
+            raise AssertionError(f"runner exited {code} before the sleeping class started: {(err or '').strip()[:600]}")
+        if time.monotonic() > end:
             raise AssertionError("the sleeping class never started")
         time.sleep(0.1)
 
 
 class PidFile(unittest.TestCase):
+    def test_a_runner_that_already_refused_does_not_wait_for_a_child(self):
+        cmd = [sys.executable, "-c", "import sys; print('scratch full', file=sys.stderr); raise SystemExit(75)"]
+        with tempfile.TemporaryDirectory() as d, subprocess.Popen(cmd, stderr=subprocess.PIPE, text=True) as p:
+            self.assertEqual(p.wait(timeout=10), 75)
+            with self.assertRaisesRegex(AssertionError, "runner exited 75.*scratch full"):
+                _sleeping(d, timeout=0, runner=p)
+
     def test_an_empty_pid_file_is_waited_on_not_read_as_a_number(self):
         # T-4828: under load the reader met kid.pid between its creation and its write, and int('') failed the class
         import tempfile
         import threading
         with tempfile.TemporaryDirectory() as d:
-            open(os.path.join(d, "kid.pid"), "w").close()
-            later = threading.Timer(0.3, lambda: open(os.path.join(d, "kid.pid"), "w").write("4242"))
+            pid = os.path.join(d, "kid.pid")
+            open(pid, "w").close()
+
+            def publish():
+                with open(pid, "w") as out:
+                    out.write("4242")
+
+            later = threading.Timer(0.3, publish)
             later.start()
             try:
                 self.assertEqual(_sleeping(d, timeout=10), 4242)
             finally:
                 later.join()
+
+
+class StopOnRed(unittest.TestCase):
+    """T-14728: a close's proof needs one failing test, not all of them: with FM_RUN_STOP_ON_RED=1 the run ends at the first
+    class that is red twice."""
+    RUNS_TEST_RUNNER = True
+
+    def run_on(self, **modules):
+        with tempfile.TemporaryDirectory() as d:
+            _folder(d, quick_only=True)
+            for name, text in modules.items():
+                with open(os.path.join(d, f"{name}.py"), "w") as f:
+                    f.write(text)
+            # This fixture tests interruption while two jobs overlap. A
+            # one-slot host queues the red job behind the 60-second sleeper.
+            # Use the fixture's own pair of slots, even on a single CPU.
+            env = dict(os.environ, FM_RUN_STOP_ON_RED="1", XDG_CACHE_HOME=os.path.join(d, "cache"),
+                       FOREMAN_NO_TEST_CACHE="1", XDG_RUNTIME_DIR=d, SAMPO_SLOTS="2")
+            t0 = time.time()
+            p = subprocess.run([sys.executable, os.path.join(d, "run.py"), "-j", "2"], cwd=d, env=env, capture_output=True,
+                               text=True, timeout=120)
+            return p.returncode, p.stderr, time.time() - t0
+
+    def test_a_green_reversal_still_runs_every_job_after_the_named_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            _folder(d, quick_only=True)
+            order = os.path.join(d, "order")
+            for name, methods in (("test_b_quick", ("a", "b")), ("test_z_guest", ("guest",))):
+                with open(os.path.join(d, name + ".py"), "w") as f:
+                    f.write("import unittest\nclass C(unittest.TestCase):\n")
+                    for method in methods:
+                        f.write(f"    def test_{method}(self):\n        with open({order!r}, 'a') as out:\n"
+                                f"            out.write({method!r})\n")
+            for flag, expected in (("0", "abguest"), ("1", "guestab")):
+                env = dict(os.environ, FM_RUN_STOP_ON_RED=flag, FM_RUN_PROOF_FIRST="test_z_guest:test_guest",
+                           FOREMAN_NO_TEST_CACHE="1", FM_TEST_TIMES=os.path.join(d, "times" + flag),
+                           XDG_CACHE_HOME=os.path.join(d, "cache"), XDG_RUNTIME_DIR=d, SAMPO_SLOTS="1")
+                p = subprocess.run([sys.executable, os.path.join(d, "run.py"), "-j", "1"], cwd=d,
+                                   env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                with open(order) as f:
+                    self.assertEqual(f.read(), expected)
+                os.unlink(order)
+
+    def test_the_first_class_red_twice_ends_the_run_and_is_named(self):
+        code, err, took = self.run_on(test_a_sleep=SLEEPER, test_c_red=RED)
+        self.assertEqual(code, 143, err)
+        self.assertLess(took, 40, "the sleeper needs 60 s")
+        self.assertIn("  failed class: test_c_red.R\n", err)
+        self.assertNotIn("failed class: test_a_sleep.S", err)
+        self.assertIn("stops at its first failing class", err)
+        self.assertIn("FAILED (1 classes: test_c_red.R)", err)
+
+    def test_a_first_red_stands_when_another_class_ends_the_run(self):
+        # O is red, then busy with its second run until after R, which waits for that run, has failed twice
+        once = ONCE + "        open(seen + '2', 'w').close()\n        __import__('time').sleep(60)\n"
+        waits = RED.replace("        self.fail(", (
+            "        import os, time\n        second = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'once2')\n"
+            "        end = time.time() + 40\n        while not os.path.exists(second) and time.time() < end:\n"
+            "            time.sleep(.05)\n        self.fail("))
+        code, err, _ = self.run_on(test_a_once=once, test_c_red=waits)
+        self.assertEqual(code, 143, err)
+        for name in ("test_a_once.O", "test_c_red.R"):
+            self.assertIn(f"  failed class: {name}\n", err)
+
+    def test_an_external_stop_during_confirmation_is_not_a_proof_failure(self):
+        # The first result could be a flake. Interrupt the only confirmation
+        # after it starts, with no other class red twice to end the run.
+        with tempfile.TemporaryDirectory() as d:
+            _folder(d, quick_only=True)
+            with open(os.path.join(d, "test_a_once.py"), "w") as f:
+                f.write(ONCE + "        open('kid.pid', 'w').write(str(os.getpid()))\n"
+                        "        __import__('time').sleep(60)\n")
+            env = dict(os.environ, FM_RUN_STOP_ON_RED="1", FOREMAN_NO_TEST_CACHE="1", SAMPO_SLOTS="1",
+                       XDG_RUNTIME_DIR=d, XDG_CACHE_HOME=os.path.join(d, "cache"), FM_TEST_TIMES=os.path.join(d, "times"))
+            with subprocess.Popen([sys.executable, "run.py", "-j", "1", "test_a_once"], cwd=d,
+                                  env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
+                try:
+                    _sleeping(d, timeout=40, runner=p)
+                finally:
+                    p.terminate()
+                    _, err = p.communicate(timeout=30)
+            self.assertEqual(p.returncode, 143, err)
+            self.assertIn("run.py: unconfirmed failure: test_a_once.O (exit 1)", err)
+            self.assertIn("INCOMPLETE (ended from outside)", err)
+            self.assertNotIn("  failed class:", err)
+            self.assertNotIn("stops at its first failing class", err)
+            self.assertIn("  not run class: test_a_once.O", err)
+
+    def test_a_class_red_once_stops_nothing(self):
+        code, err, _ = self.run_on(test_c_once=ONCE)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("first failing class", err)
 
 
 def _alive(pid):
@@ -89,13 +206,15 @@ def _alive(pid):
 
 
 class SigtermRun(unittest.TestCase):
+    RUNS_TEST_RUNNER = True
+
     def ended(self, sig):
         """a run on a sleeping class and a quick one (one slot): sig is sent once the sleeper runs. Returns the exit
         code, stderr, the seconds it took, the sleeper's child pid and the times file's text (None when unwritten)."""
         with tempfile.TemporaryDirectory() as d:
             _folder(d)
             p = _run(d)
-            kid = _sleeping(d)
+            kid = _sleeping(d, runner=p)
             t0 = time.time()
             p.send_signal(sig)
             _, err = p.communicate(timeout=120)
@@ -144,7 +263,7 @@ class SigtermRun(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             _folder(d, stubborn=True)
             p = _run(d)
-            _sleeping(d)
+            _sleeping(d, runner=p)
             p.send_signal(signal.SIGTERM)
             time.sleep(1)  # the first ends the run and starts the wait; the second must not sit through it
             t0 = time.time()

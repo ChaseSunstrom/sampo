@@ -66,6 +66,67 @@ class _Steer(ForemanTestCase):
         return json.loads(self.fm("exam", "steer", "cases", "--from", self.partc, "--json", env=self.env).stdout)
 
 
+class TaskEventsScanOnce(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        from sampo import core
+        self.fm("init")
+        self.project = core.find_project(self.repo)
+
+    def test_parallel_reviews_share_the_scan_and_see_appends_and_replacements(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+        from sampo import core, steer
+        p = self.project
+        for i in range(5):
+            core.log_event(p, "note", task=f"T-{i}", data={"text": f"steer: lane {i}"})
+        with mock.patch.object(core, "_ledger_events", wraps=core._ledger_events) as scan:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                rows = list(pool.map(lambda i: steer.task_steers(p, f"T-{i}"), range(5)))
+            self.assertEqual(rows, [[f"steer: lane {i}"] for i in range(5)])
+            self.assertEqual(scan.call_count, 1)
+            core.log_event(p, "decision", task="T-3", data={"decision": "include a test"})
+            self.assertEqual(steer.task_steers(p, "T-3"), ["steer: lane 3", "decision: include a test"])
+            self.assertEqual(scan.call_count, 1, "read the appended range only")
+            path = os.path.join(p.dir, "ledger.jsonl")
+            with open(path, "rb") as src, open(path + ".new", "wb") as dst:
+                dst.write(src.read().replace(b"lane 3", b"lane X"))
+            os.replace(path + ".new", path)
+            self.assertEqual(steer.task_steers(p, "T-3"), ["steer: lane X", "decision: include a test"])
+            self.assertEqual(scan.call_count, 2)
+
+    def test_a_roll_preserves_earlier_instructions_without_including_other_tasks(self):
+        from sampo import core, steer
+        p = self.project
+        core.log_event(p, "note", task="T-1", data={"text": "steer: first"})
+        self.assertEqual(steer.task_steers(p, "T-1"), ["steer: first"])
+        os.makedirs(os.path.join(p.dir, "archive"), exist_ok=True)
+        os.replace(os.path.join(p.dir, "ledger.jsonl"), os.path.join(p.dir, "archive", "ledger-2026-01.jsonl"))
+        core.log_event(p, "note", task="T-10", data={"text": "steer: unrelated"})
+        core.log_event(p, "note", task="T-1", data={"text": "steer: second"})
+        self.assertEqual(steer.task_steers(p, "T-1"), ["steer: first", "steer: second"])
+
+    def test_one_shot_retired_at_close(self):
+        from unittest import mock
+        from sampo import core, steer
+        p = self.project
+        core.log_event(p, "note", task="T-1", data={"text": "steer: one-shot: use the beta API for this run"})
+        core.log_event(p, "note", task="T-1", data={"text": "steer: keep the tests fast"})
+        for status in ("active", "blocked"):  # open: the one-shot steer still reaches the reviewer
+            with mock.patch.object(core, "find_brief", return_value=types_brief(status)):
+                self.assertEqual(len(steer.task_steers(p, "T-1")), 2, status)
+        for status in ("done", "dropped"):  # closed: only the one-shot steer goes; a plain steer stays
+            with mock.patch.object(core, "find_brief", return_value=types_brief(status)):
+                self.assertEqual(steer.task_steers(p, "T-1"), ["steer: keep the tests fast"], status)
+        with mock.patch.object(core, "find_brief", return_value=None):  # no brief: nothing is retired by inference
+            self.assertEqual(len(steer.task_steers(p, "T-1")), 2)
+
+
+def types_brief(status):
+    import types
+    return types.SimpleNamespace(status=status)
+
+
 class Cases(_Steer):
     def test_part_c_and_logged_user_steers_become_cases_a_third_held_out(self):
         from sampo import louhi
@@ -162,6 +223,14 @@ class Live(_Steer):
         # no graded run yet: the user reads this one; the background expansion writes it after filing the task (T-3356)
         self.wait_for(lambda: tid in self.fm("decide", "--review").stdout, "the decision for the user's read")
 
+    def test_low_coverage_steer_is_not_told_to_cite_user_steer(self):  # T-4937
+        env = dict(self.env, FOREMAN_NO_BACKGROUND="")
+        self.typed("from now on every change ships with its exam run on every repo", "s9", env=env)
+        self.wait_for(self.steer_tasks, "a task from the expansion")
+        brief = self.fm("task", "show", self.steer_tasks()[0]["id"]).stdout
+        self.assertIn("unconfirmed", brief)
+        self.assertNotIn("--cites 'user steer'", brief)
+
     def test_a_high_score_files_without_a_read_and_a_correction_becomes_a_case(self):
         self.cases()
         self.fm("exam", "steer", "run", env=dict(self.env, STUB_JUDGE=ALL_COVERED))
@@ -170,12 +239,35 @@ class Live(_Steer):
         self.fm("exam", "steer", "expand", "s2", env=self.env)
         tid = self.steer_tasks()[0]["id"]
         self.assertIn("steer_method_rate: 1.0", self.fm("task", "show", tid).stdout)
+        self.assertIn("--cites 'user steer'", self.fm("task", "show", tid).stdout)  # T-4937: at the bar the cite stays
         self.assertNotIn(tid, self.fm("decide", "--review").stdout)
         self.fm("task", "log", tid, "steer: and never push; the exam runs on held-out repos only")
         got = {x["raw"]: x for x in self.cases()["cases"]}
         case = got["from now on every change ships with its exam run on every repo"]
         self.assertEqual(case["source"], "correction")
         self.assertEqual(case["clauses"], ["and never push;", "the exam runs on held-out repos only"])
+
+    def test_an_away_message_keeps_the_prompt_without_spending_a_rule_call(self):
+        from sampo import core as c, steer
+        p = c.find_project(self.repo)
+        text = "I am going to be afk for 3 hours, keep working on the queue"
+        self.typed(text, "timebox", env=dict(self.env, FOREMAN_NO_BACKGROUND="1"))
+        self.assertEqual(steer._said(p, "timebox"), text)
+        out = self.fm("exam", "steer", "expand", "timebox", env=self.env).stdout
+        self.assertFalse(self.calls())
+        self.assertFalse(self.steer_tasks())
+        self.assertIn("session", out)
+        self.assertFalse(c.read_meta(p).get("steer_day"))
+
+    def test_explicit_future_policies_still_get_a_read(self):
+        from sampo import steer
+        for text in ("I'm going AFK, you can carry on now", "I am going away for an hour, work on the queue",
+                     "While I’m away, finish the remaining tasks"):
+            self.assertTrue(steer.session_handoff(text))
+            self.assertFalse(steer.session_handoff(text + ". From now on always check the reports."))
+        for text in ("Whenever I am going AFK, leave the queue alone", "Test the message 'I am going afk'",
+                     "I am going away from shared fixtures for all new tests"):
+            self.assertFalse(steer.session_handoff(text))
 
     def test_off_switch_and_a_sensitive_project_expand_nothing(self):
         env = dict(self.env, FOREMAN_NO_BACKGROUND="1")
@@ -222,3 +314,21 @@ class Page(_Steer):
         self.assertIn('id="steer"', html)
         self.assertIn("D.steer", js)
         self.assertNotIn("innerHTML", js[js.index("function steerRow"):js.index("function steerRow") + 1500])
+
+
+class ClaudeModelBenchZero(ForemanTestCase):  # T-6429: a steer rule with no check is named; once a row settles it, it is not
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_claude_model_bench_zero(self):
+        from sampo import core as c
+        p = c.find_project(self.repo)
+        cite = self.user_steer("no Claude-model benchmark or exam runs until the user says so", "2026-11-22")
+        self.fm("decide", "No Claude-model benchmark or exam runs", "--why", "steer", "--cites", cite)
+        bad = c.steer_checks(p, run=False)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("no check", bad[0])
+        self.fm("decide", "No Claude-model benchmark or exam runs, checked", "--why", "steer", "--cites", cite,
+                "--check", "python3 plugin/tests/run.py test_claude_gate", "--revisited", "claude-model benchmark")
+        self.assertEqual(c.steer_checks(p, run=False), [], "a zero-run steer with its check settles")

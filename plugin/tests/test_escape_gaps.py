@@ -100,10 +100,14 @@ class Classify(Base):
         self.cull(["T-99999"], ["test_run.ClosureReuse"])
         self.assertEqual([r["gap"] for r in eg.escapes(self.p)], ["unclassified"])
 
-    def test_a_cull_older_than_the_lookback_is_not_read(self):
+    def test_T13312_a_cull_older_than_a_week_is_still_read_over_the_whole_ledger_window(self):
         t = self.lane(RUN + "test_x")
-        self.cull([t], ["test_run.ClosureReuse"], hours=-24.0 * (eg.LOOKBACK_D + 1))
-        self.assertEqual(eg.escapes(self.p), [])
+        self.cull([t], ["test_run.ClosureReuse"], hours=-24.0 * 45)  # the old LOOKBACK_D (7 days) dropped this
+        self.assertEqual([(r["task"], r["gap"]) for r in eg.escapes(self.p)], [(t, "criterion-missed-class")])
+
+    def test_T13312_a_name_no_pattern_matches_is_unclassified_by_rule_of_and_never_empty(self):
+        self.assertEqual(eg.rule_of("test_weird.Thing"), "unclassified")
+        self.assertEqual(eg.rule_of("test_docs.MapShards"), "stale-hand-typed-list")
 
     def test_the_class_name_pattern_of_a_hand_typed_list_and_a_rule_in_a_message(self):
         t = self.lane(RUN + "test_docs")
@@ -144,10 +148,32 @@ class Sweep(Base):
         out = eg.tick(self.p)
         self.assertIn("unclassified", [x["gap"] for x in out])
 
+    def test_known_shape_failures_are_named_even_without_a_lane_or_a_command(self):
+        groups = {
+            "card-contract": ["test_callcards.ModelStep", "test_callcards.RankWords"],
+            "fixture-isolation": ["test_run.EnvClassified", "test_suite_hygiene.SuiteHygiene"],
+            "runner-recovery": ["test_serve.PoolUrgentReserve", "test_serve.StalledLaneResumed", "test_serve.ReexecDrain"],
+            "ship-accounting": ["test_land_ship.Behind", "test_land_ship.Sha", "test_land_ship.Times"],
+            "trunk-review-coverage": ["test_train.EveryPathToTrunkIsReviewed"],
+        }
+        for gap, classes in groups.items():
+            for name in classes:
+                self.assertEqual(eg.rule_of(name), gap, name)
+                self.assertEqual(eg.classify(name + ".test_case", None), gap)
+                self.assertEqual(eg.classify(name, [RUN + name.split(".")[0]]), gap)
+                self.assertEqual(eg.rule_of(name + "Extra"), "unclassified")
+        self.assertEqual(eg.rule_of("other_test_run.EnvClassified"), "unclassified")
+        c.log_event(self.p, "lane_train_shape_all_red", ts=at(hours=-0.5),
+                    data={"class": ["test_serve.PoolUrgentReserve", "test_serve.Unrelated"]})
+        self.assertEqual({r["class"]: r["gap"] for r in eg.escapes(self.p)},
+                         {"test_serve.PoolUrgentReserve": "runner-recovery", "test_serve.Unrelated": "unclassified"})
+
     def test_every_gap_class_of_the_data_file_names_its_rule_and_its_check(self):
         gaps = eg.gap_classes()
         self.assertEqual(set(gaps), {"criterion-missed-class", "gate-narrower-than-train", "affected-missed-text-sweep",
-                                     "rule-in-test-message-only", "stale-hand-typed-list", "unclassified"})
+                                     "rule-in-test-message-only", "stale-hand-typed-list", "unclassified",
+                                     "card-contract", "fixture-isolation", "runner-recovery", "ship-accounting",
+                                     "trunk-review-coverage"})
         for g, d in gaps.items():
             self.assertTrue(d["rule"] and d["check"] and d["short"], g)
 
@@ -185,6 +211,82 @@ class Sources(Base):
 
 
 class Tick(Base):
+
+    def test_each_pass_reads_the_active_and_archived_filings_once_across_all_gaps(self):
+        gaps = list(eg.gap_classes())
+        self.assertGreaterEqual(len(gaps), 3)
+        groups = {g: [dict(task=None, kind="escape", **{"class": "test_run.Red"}, at=at(hours=-1))] for g in gaps}
+        folder = os.path.join(self.p.dir, "archive", "prior")
+        os.makedirs(folder)
+        for gap in gaps:
+            key = f"{eg.KEY} {gap} {eg.week(T0)}"
+            b, _ = eco.capture_once(self.p, f"Report {gap}\n{key}: original", "FIX", "escape-gap", key=key,
+                                    budget=False)
+            b.meta["status"] = "done"
+            c.save_brief(self.p, b)
+            os.rename(b.path, os.path.join(folder, os.path.basename(b.path)))
+        with mock.patch.object(eg, "groups", return_value=groups), mock.patch.object(
+                c, "load_briefs", wraps=c.load_briefs) as reads:
+            self.assertEqual(eg.tick(self.p), [])
+        self.assertEqual([call.kwargs.get("include_archive", False) for call in reads.call_args_list], [False, True])
+
+    def test_all_live_gaps_skip_archive_and_hold_only_until_the_next_tick(self):
+        self.cull([self.lane(RUN + "test_x")], ["test_run.ClosureReuse"])
+        self.cull([self.lane(RUN + "test_run -k Alpha")], ["test_run.ClosureReuse"])
+        first = eg.tick(self.p)
+        self.assertEqual(len(first), 2)
+        with mock.patch.object(c, "load_briefs", wraps=c.load_briefs) as reads:
+            self.assertEqual(eg.tick(self.p), [dict(hit, new=False) for hit in first])
+        self.assertEqual([call.kwargs.get("include_archive", False) for call in reads.call_args_list], [False, False])
+        b = c.find_brief(self.p, first[0]["task"])
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        self.assertEqual(eg.tick(self.p), [dict(first[1], new=False)])
+
+
+    def test_an_edited_keyed_capture_keeps_ownership_across_weeks_and_archival(self):
+        self.cull([self.lane(RUN + "test_x")], ["test_run.ClosureReuse"])
+        first, = eg.tick(self.p)
+        b = c.find_brief(self.p, first["task"])
+        self.assertTrue(b.meta.get("capture_key"))
+        b.set_section("Raw request", "updated plan\n")
+        c.save_brief(self.p, b)
+        with self.pin(days=4):
+            self.assertEqual(eg.tick(self.p), [dict(first, new=False)])
+            b.meta["status"] = "done"
+            c.save_brief(self.p, b)
+            folder = os.path.join(self.p.dir, "archive", "prior")
+            os.makedirs(folder)
+            os.rename(b.path, os.path.join(folder, os.path.basename(b.path)))
+            self.assertEqual(eg.tick(self.p), [])
+            self.cull([self.lane(RUN + "test_y")], ["test_run.ClosureReuse"], hours=85)
+            again, = eg.tick(self.p)
+            self.assertTrue(again["new"])
+            self.assertNotEqual(again["task"], first["task"])
+
+    def test_a_quotation_or_different_capture_key_cannot_own_a_gap(self):
+        self.cull([self.lane(RUN + "test_x")], ["test_run.ClosureReuse"])
+        key = f"{eg.KEY} criterion-missed-class {eg.week(T0)}"
+        user, _ = eco.capture_once(self.p, "Quoted report\n" + key, "FIX", "user")
+        other, _ = eco.capture_once(self.p, "Other report\n" + key, "FIX", "escape-gap", key="other")
+        row, = eg.tick(self.p)
+        self.assertTrue(row["new"])
+        self.assertNotIn(row["task"], (user.id, other.id))
+
+    def test_a_legacy_unkeyed_gap_still_owns_its_filing(self):
+        self.cull([self.lane(RUN + "test_x")], ["test_run.ClosureReuse"])
+        key = f"{eg.KEY} criterion-missed-class 2026-W47"
+        original, _ = eco.capture_once(self.p, "Old report\n" + key, "FIX", "escape-gap")
+        row, = eg.tick(self.p)
+        self.assertEqual((row["task"], row["new"]), (original.id, False))
+
+    def test_a_keyed_filing_can_cross_the_sunday_boundary(self):
+        self.cull([self.lane(RUN + "test_x")], ["test_run.ClosureReuse"])
+        key = f"{eg.KEY} criterion-missed-class 2026-W48"
+        original, _ = eco.capture_once(self.p, "Prior report\n" + key, "FIX", "escape-gap", key=key)
+        row, = eg.tick(self.p)
+        self.assertEqual((row["task"], row["new"]), (original.id, False))
+
     def test_three_culled_lanes_of_one_class_make_one_task_with_the_rule_and_the_check(self):
         lanes = [self.lane(RUN + "test_x") for _ in range(3)]
         self.cull(lanes, ["test_run.ClosureReuse"])
@@ -230,8 +332,8 @@ class Tick(Base):
             c.save_brief(self.p, b)
             again = eg.tick(self.p)
             self.assertEqual([x["new"] for x in again], [True])  # the second cull is after the first filing
-        with self.pin(days=11):  # a week on: no new row since the second filing
-            self.assertEqual(eg.tick(self.p), [])
+        with self.pin(days=11):  # a week on: no new row since the second filing; its open FIX is held, not filed again
+            self.assertEqual([(x["task"], x["new"]) for x in eg.tick(self.p)], [(again[0]["task"], False)])
 
     def test_a_row_the_last_filing_already_stood_for_files_nothing_after_it_is_closed(self):
         self.cull([self.lane(RUN + "test_x")], ["test_run.ClosureReuse"])

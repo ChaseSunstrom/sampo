@@ -2,7 +2,8 @@
 read-only; the other tower docs (gap map, lineage, exam results, each generation's seed, missions and critiques) are
 filed only in the tower's shape; the status lists every generation."""
 import collections
-import difflib
+import contextlib
+import contextvars
 import glob
 import hashlib
 import json
@@ -26,6 +27,7 @@ GEN = re.compile(r"gen-([1-9][0-9]*)")
 
 
 _TOWER = None  # T-3053: the tower this process works on (sampo genesis --tower NAME); None is the root tower
+_TOWER_SCOPE = contextvars.ContextVar("rune_tower")
 TOWER_NAME = re.compile(r"[a-z][a-z0-9-]{0,23}")
 
 
@@ -41,25 +43,42 @@ def set_tower(name):
     _TOWER = name
 
 
+@contextlib.contextmanager
+def tower_scope(name):
+    """Select a tower for this operation only. Concurrent Kalevala steps share the CLI default."""
+    if name is not None and not _valid(name):
+        raise ValueError(f"invalid tower name {name!r}")
+    token = _TOWER_SCOPE.set(name)
+    try:
+        yield
+    finally:
+        _TOWER_SCOPE.reset(token)
+
+
+def current_tower():
+    return _TOWER_SCOPE.get(_TOWER)
+
+
 def root(p):
     """The root tower's home. Shared by every tower: the moons store, the exam scenarios and the steer-expansion exam."""
     return os.path.join(p.dir, "research", "genesis")
 
 
 def home(p):
-    return root(p) if _TOWER is None else os.path.join(root(p), "towers", _TOWER)
+    name = current_tower()
+    return root(p) if name is None else os.path.join(root(p), "towers", name)
 
 
 def sd(p):
     """Where a tower keeps its small state files (reads, passes, lean, accepted, step cache): the project's state folder
     for the root tower (as always), the tower's own home for a tower."""
-    return p.dir if _TOWER is None else home(p)
+    return p.dir if current_tower() is None else home(p)
 
 
 def _log(p, event, **kw):
     """c.log_event for a tower's events: a tower's carry its name, so its seal, reads and verdicts stay its own."""
-    if _TOWER:
-        kw["data"] = dict(kw.get("data") or {}, tower=_TOWER)
+    if tower := current_tower():
+        kw["data"] = dict(kw.get("data") or {}, tower=tower)
     return c.log_event(p, event, **kw)
 
 
@@ -86,12 +105,12 @@ def _scan(p, kinds):
 
 
 def _events(p, kinds):
-    return [e for e in _scan(p, kinds) if (e.get("data") or {}).get("tower") == _TOWER]
+    return [e for e in _scan(p, kinds) if (e.get("data") or {}).get("tower") == current_tower()]
 
 
 def own_steers(p):
     """A tower's own steers: the bullets of steers.md in its home (the root tower has none: the user's steers are its)."""
-    if not _TOWER:
+    if not current_tower():
         return []
     try:
         with open(os.path.join(home(p), "steers.md"), encoding="utf-8", errors="replace") as f:
@@ -268,7 +287,7 @@ def status(p, with_check=True):
             "not_yet": have["not-yet.md"], "coverage": have["coverage.md"],
             "exam_lines": exam, "exam_last": last if isinstance(last, dict) else None, "generations": sorted(gens, key=lambda g: g["n"]),
             "live": c.read_meta(p).get("genesis_live") or False,
-            "seal": (sealed(p) or seal(p)[:8]) if have["gen-0.md"] else ""}
+            "seal": (sealed(p) or seal(p)[:8]) if have["gen-0.md"] else "", "ledger": _ledger_state(d)}
     if with_check and have["gen-0.md"]:
         out["check"], out["next"] = check(p), step(p)
         out["scorecard"] = card(p)  # T-2154
@@ -495,6 +514,7 @@ def _twins(cells):
     ratio of 0.6 or more. Both twins are flagged, except that of two F cells only the later copy is: one shipped path
     can serve two areas, but counting it twice says nothing new. Learned from the grid itself, no list of frames.
     cells: (row, area, stage, surface, kind, words)."""
+    import difflib  # T-11077: at the comparison, not at import (SessionStart loads rune; a grid is rare)
     out, groups = {}, {}
     for i, cell in enumerate(cells):
         groups.setdefault(("col", cell[3]), []).append(i)
@@ -1264,7 +1284,7 @@ def _kalevala(p):
     finally:
         set_tower(prev)
     try:
-        spend = {"spent_today": k.spent_today(), "share": round(k.share(), 2)}
+        spend = {"spent_today": k.spent_today(), "share": round(k.share(p), 2)}
     except (OSError, ValueError, KeyError, TypeError):  # the budget's books, unreadable: the towers still show
         spend = {"spent_today": None, "share": None}
     out = {"towers": towers, "gens": gens, "acts": k.acts(p)[-k.ACTS_SHOWN:], "halted": m.get("halted"),
@@ -1272,7 +1292,13 @@ def _kalevala(p):
     try:  # T-5337: the level stack, one entry per level; absent below depth 2 or when its files don't read
         from sampo import kalevala_stack as stack
         if levels := stack.levels_block(p):
+            if out["rounds"]:
+                # The base is a tower round. Only levels above it have their own tuning ticks.
+                levels[0].update(round=out["rounds"], chosen="tower round")
             out["levels"] = levels
+            if len(levels) >= 3:
+                from sampo import kalevala_journal
+                out["across"] = kalevala_journal.export_levels(p, levels)
     except bad:
         pass
     return out
@@ -1481,6 +1507,24 @@ def _body(path):
 TOWER_GAP = 3600  # T-3504: at most one tower-update push an hour (FOREMAN_TOWER_GAP overrides, for tests)
 
 
+def _gap():
+    """The tower's push gap in seconds: FOREMAN_TOWER_GAP when it is a whole number, else TOWER_GAP (a bad value must not
+    fail a stats or cards publish that never needed the gap)."""
+    try:
+        return max(0, int(os.environ.get("FOREMAN_TOWER_GAP", TOWER_GAP)))
+    except ValueError:
+        return TOWER_GAP
+
+
+def _age(last):
+    """Seconds since a commit time from git log %ct, or None when unreadable or in the future (clock skew): a future
+    commit must not hold a push until the clock catches up."""
+    if not last.isdigit():
+        return None
+    age = time.time() - int(last)
+    return age if age >= 0 else None
+
+
 def _lines(path):
     import collections
     try:
@@ -1498,7 +1542,7 @@ def _real_change(out, dest):
     return any(_lines(os.path.join(out, n)) != _lines(os.path.join(dest, n)) for n in names)
 
 
-def _record(p, result, digest=None, sha=None, stats_day=None):
+def _record(p, result, digest=None, sha=None, stats_day=None, works_sig=None, works_hold=None):
     with c.lock(p.dir):
         meta = c.read_meta(p)
         lv = meta.get("genesis_live")
@@ -1506,6 +1550,10 @@ def _record(p, result, digest=None, sha=None, stats_day=None):
             lv["last"] = {"at": c.now(), "result": result}
             if stats_day:  # T-2326: main's stats are today's: no fetch for them until tomorrow
                 lv["stats_day"] = stats_day
+            if works_sig:  # T-3111: the works and picks logs as this publish saw them
+                lv["works_sig"] = works_sig
+            if works_hold:  # when the hourly gap that held a works-only push passes
+                lv["works_hold"] = works_hold
             if digest:
                 lv["hash"] = digest
             if sha:
@@ -1515,14 +1563,16 @@ def _record(p, result, digest=None, sha=None, stats_day=None):
 
 
 STATS_RETRY = 1800  # T-4868: seconds between starved refreshes tried beside a ship's test run
+WORKS_RETRY = 1800  # seconds between works exports that did not settle (the store's change waits for them)
 
 
-def _stamp_try(p):
-    """T-4868: now, as the last starved refresh tried beside a ship (before the work, so a crash or a timeout counts)."""
+def _stamp_try(p, key="stats_try"):
+    """T-4868: now, as the last starved refresh tried beside a ship (before the work, so a crash or a timeout counts).
+    Key "works_try" stamps a works export that did not settle, so the next publishes wait WORKS_RETRY."""
     with c.lock(p.dir):
         meta = c.read_meta(p)
         if meta.get("genesis_live"):
-            meta["genesis_live"]["stats_try"] = time.time()
+            meta["genesis_live"][key] = time.time()
             c.write_meta(p, meta)
 
 
@@ -1640,36 +1690,61 @@ def _refresh_stats(p, wt):
 CARDS = "site/cards"  # T-3101: the cards page's export of the card store (build.py --cards), refreshed with the stats
 
 
+def _linked(folder, root):
+    """Whether folder is reached through a link (any link on its path from root, or a link in it), so an
+    export into it would write the link's target, a user's file, not main's folder."""
+    rel = os.path.relpath(folder, root)
+    if os.path.realpath(folder) != os.path.join(os.path.realpath(root), rel):
+        return True
+    return any(os.path.islink(os.path.join(d, x)) for d, ds, fs in os.walk(folder) for x in ds + fs)
+
+
+def _export_run(p, wt, flag, folder, key, store, name):
+    """Run the user's own site/build.py FLAG FOLDER with SAMPO_/FOREMAN_ `key` naming this machine's `store`, under the trust
+    rule the stats use: the tree's script must match the user's byte for byte. The user's copy is the one run, so the code it
+    imports (plugin/lib) is the user's, never the fetched tree's; (ran, why not). A tree without the script
+    says nothing."""
+    import subprocess
+    import sys
+    if not os.path.isfile(os.path.join(wt, "site", "build.py")):
+        return False, ""
+    if _linked(folder, wt):  # main's folder or a file in it is a link, and the export would write through it
+        return False, f"{name} not refreshed: {os.path.relpath(folder, wt)} is a link in main, not a folder of files"
+    mine = os.path.join(p.root, "site", "build.py")
+    theirs, ours = _file_text(os.path.join(wt, "site", "build.py")), _file_text(mine)
+    if ours is None or theirs != ours:  # an unreadable copy is no match: it is never run
+        return False, f"{name} not refreshed: main's site/build.py differs from this tree's"
+    env = dict(os.environ, **{f"SAMPO_{key}": store, f"FOREMAN_{key}": store})
+    try:
+        r = subprocess.run([sys.executable, mine, flag, folder], cwd=wt, capture_output=True, text=True, timeout=300,
+                           stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired:
+        return False, f"{name} refresh failed: over 300 s"
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, f"{name} refresh failed: {c.fit(c.plain(str(e)), 120)}"
+    if r.returncode:
+        last = (r.stderr or r.stdout or "").strip().splitlines()[-1:]
+        return False, f"{name} refresh failed: exit {r.returncode}" + (f": {c.fit(c.redact(c.plain(last[0])), 120)}" if last else "")
+    return True, ""
+
+
 def _refresh_cards(p, wt):
     """Run main's site/build.py --cards against this machine's card store, under the same trust and byte-for-byte rule
     as the stats; (changed, why not). A tree without the script says nothing; a store smaller than main's export
     (another machine, a fresh state) never replaces it."""
     import json
-    import subprocess
-    import sys
     from sampo import release, smallcards
-    script = os.path.join(wt, "site", "build.py")
-    if not os.path.isfile(script):
-        return False, ""
-    if _file_text(script) != _file_text(os.path.join(p.root, "site", "build.py")):
-        return False, "cards not refreshed: main's site/build.py differs from this tree's"
     index = os.path.join(wt, CARDS, "index.json")
+    if _linked(os.path.join(wt, CARDS), wt):  # checked before index.json is read: a link to /dev/zero would read without end
+        return False, f"cards not refreshed: {CARDS} is a link in main, not a folder of files"
     try:
         with open(index, encoding="utf-8") as f:
             before = int(json.load(f).get("count") or 0)
     except (OSError, ValueError, AttributeError, TypeError):
         before = 0
-    store = smallcards.home()
-    try:
-        r = subprocess.run([sys.executable, script, "--cards"], cwd=wt, capture_output=True, text=True, timeout=300,
-                           stdin=subprocess.DEVNULL, env=dict(os.environ, SAMPO_CARDS=store, FOREMAN_CARDS=store))
-    except subprocess.TimeoutExpired:
-        return False, "cards refresh failed: over 300 s"
-    except (OSError, subprocess.SubprocessError) as e:
-        return False, f"cards refresh failed: {c.fit(c.plain(str(e)), 120)}"
-    if r.returncode:
-        last = (r.stderr or r.stdout or "").strip().splitlines()[-1:]
-        return False, f"cards refresh failed: exit {r.returncode}" + (f": {c.fit(c.redact(c.plain(last[0])), 120)}" if last else "")
+    ran, why = _export_run(p, wt, "--cards", os.path.join(wt, CARDS), "CARDS", smallcards.home(), "cards")
+    if not ran:
+        return False, why
     try:
         with open(index, encoding="utf-8") as f:
             after = int(json.load(f).get("count") or 0)
@@ -1681,6 +1756,49 @@ def _refresh_cards(p, wt):
     if bad:  # T-3424: an equal count can still be a degraded export (empty or missing kit, empty demos; kit heights are measured with a last-heights fallback, T-3228)
         return False, f"cards refresh failed: {bad}"
     return bool(release._git(wt, "status", "--porcelain", "--", CARDS).strip()), ""
+
+
+WORKS = "site/works"  # generated: T-3111, the works page's export of the kept design works (build.py --works), refreshed with the stats
+
+
+def _refresh_works(p, wt):
+    """Run main's site/build.py --works against this machine's works store, under the cards' trust and byte-for-byte rule;
+    (changed, why not). A tree without the script says nothing; a machine with no works store says so only when main has a
+    works export it can't refresh; a store that lost a
+    work the committed export lists, with no kept: false row for it, never replaces the export.
+    Returns (changed, why not, settled): settled is False only when the export did not run or wrote no index, so the
+    next publish retries it; a refusal the store decides (a lost work) is settled, and its stamp is kept until the store changes."""
+    import json
+    from sampo import release, worksgallery
+    store = os.path.join(p.root, worksgallery.store_dir(p))  # a relative store is the project's, the export runs in wt
+    if not os.path.isfile(os.path.join(wt, "site", "build.py")):  # a main without the script has no works page to refresh
+        return False, "", True
+    if not os.path.isfile(os.path.join(store, worksgallery.WORKS)):  # said only when main has a works page this machine can't refresh
+        said = os.path.lexists(os.path.join(wt, WORKS))
+        return False, ("works not published: this machine has no works store (sampo works grow writes it; FOREMAN_WORKS "
+                       "names another)" if said else ""), True
+    index = os.path.join(wt, WORKS, "index.json")
+    if _linked(os.path.join(wt, WORKS), wt):  # checked before index.json is read: a link to /dev/zero would read without end
+        return False, f"works not refreshed: {WORKS} is a link in main, not a folder of files", False
+
+    def ids(path):  # the work ids an export lists; a missing or foreign file lists none
+        try:
+            with open(path, encoding="utf-8") as f:
+                rows = json.load(f).get("works") or []
+        except (OSError, ValueError, AttributeError, TypeError):
+            return set()
+        return {x["id"] for x in rows if isinstance(x, dict) and worksgallery.valid_id(x.get("id"))}
+    before = ids(index)
+    ran, why = _export_run(p, wt, "--works", os.path.join(wt, WORKS), "WORKS", store, "works")
+    if not ran:
+        return False, why, False
+    if not os.path.isfile(index):
+        return False, "works refresh failed: no index.json written", False
+    lost = sorted(before - ids(index) - worksgallery.stored(store))  # a work with no row left in the store is lost; a dropped or unreadable one has its row
+    if lost:
+        return False, (f"works not refreshed: this store has no row for {len(lost)} work the export has ({lost[0]}); "
+                       "a dropped work needs its kept: false row"), True
+    return bool(release._git(wt, "status", "--porcelain", "--", WORKS).strip()), "", True
 
 
 def _cards_degraded(dest):
@@ -1718,10 +1836,11 @@ def _cards_degraded(dest):
 
 
 def _file_text(path):
+    """The file's text, or None when it cannot be read as UTF-8 (a non-UTF-8 build.py must not raise here)."""
     try:
         with open(path, encoding="utf-8") as f:
             return f.read()
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -1735,7 +1854,7 @@ def publish(p, settle=False):
     import json
     import shutil
     import tempfile
-    from sampo import release
+    from sampo import release, worksgallery
     if settle:
         time.sleep(_wait(p))
         try:
@@ -1745,6 +1864,8 @@ def publish(p, settle=False):
     lv = c.read_meta(p).get("genesis_live")
     if not lv:
         raise ValueError("live publishing is off: fm genesis live on (spends one publish grant)")
+    if c.ship_pause(p):  # T-11028: `sampo ship pause on` stops every push to main, this publish's too
+        return _record(p, "waiting: pushes are paused (sampo ship pause off resumes them)")
     today, late = time.strftime("%Y-%m-%d"), ""
     if c.gates_live(p, key="ship_testing"):
         behind = _stats_starved(p, lv, today)
@@ -1766,7 +1887,19 @@ def publish(p, settle=False):
             digest = hashlib.sha256(json.dumps(new, sort_keys=True).encode()).hexdigest()
             # T-2326: a stale homepage is a reason to publish too; main decides, and the day stamp spares the fetch
             stats = lv.get("stats_day") != today and _stats_ok(p) and os.path.isfile(os.path.join(p.root, "site", "stats.py"))
-            if digest == lv.get("hash") and not stats:
+            # T-3111: a pick or veto recorded today reaches main's works page now, not on a later day's publish; taken
+            # before the export, so a verdict written during it is still news at the next publish
+            wsig = worksgallery.signature(worksgallery.store_dir(p))
+            # an export that did not settle waits WORKS_RETRY, not one a kick: each kick would fetch and export again
+            tried_works = lv.get("works_try")
+            works_wait = isinstance(tried_works, (int, float)) and 0 <= time.time() - tried_works < WORKS_RETRY
+            works_now = wsig != lv.get("works_sig") and not works_wait
+            hold = lv.get("works_hold")  # a works-only push the hourly gap held: no fetch or export until it passes
+            held_for = hold - time.time() if isinstance(hold, (int, float)) else 0
+            if works_now and digest == lv.get("hash") and not stats and 0 < held_for <= _gap():
+                kick(p)  # each settle run re-arms the next, cheaply, until the gap has passed
+                return _record(p, f"waiting: a works refresh is held by the hourly gap for {held_for / 60:.0f} min more")
+            if digest == lv.get("hash") and not stats and not works_now:
                 return _record(p, "up to date")
             open(os.path.join(p.dir, STAMP), "w").close()
             git(p.root, "fetch", "-q", remote, f"+refs/heads/main:{REF}")
@@ -1774,11 +1907,14 @@ def publish(p, settle=False):
             git(p.root, "worktree", "add", "-q", "--detach", wt, base)
             try:
                 dest = os.path.join(wt, "site", "genesis")
+                if _linked(dest, wt):  # a link in main's site/genesis: reading it (a link to /dev/zero) or writing through it is refused
+                    return _record(p, "refused: site/genesis is a link in main, not a folder; nothing was pushed")
                 try:
                     old = _body(os.path.join(dest, "genesis.json"))
                 except (OSError, ValueError):
                     old = None
-                fresh, note, day, cards, why = False, "", None, False, ""
+                fresh, note, day, cards, why, works = False, "", None, False, "", False
+                keep = lv.get("works_sig")  # the works stamp moves only when an export settles: one that did not run retries
                 if stats and not _stats_stale(wt):
                     day = today  # main's is today's already
                 elif stats:
@@ -1786,31 +1922,53 @@ def publish(p, settle=False):
                     day = today if fresh else None
                 if stats:
                     cards, why = _refresh_cards(p, wt)
+                works_due = works_now or (stats and not works_wait)  # a stats day exports too, but never inside the retry wait
+                if works_due:  # T-3111: a verdict is exported on its own, the stats' day or not
+                    works, why2, settled = _refresh_works(p, wt)
+                    keep = wsig if settled else lv.get("works_sig")  # a refused store is stamped too: no export every kick
+                    if not settled:
+                        _stamp_try(p, "works_try")  # an export that did not run or write an index waits WORKS_RETRY
+                    why = "; ".join(x for x in (why, why2) if x)
                 tail = "".join(f"; {x}" for x in (late, note, why) if x)
-                if old == new and not fresh and not cards:
-                    return _record(p, "up to date" + tail, digest, stats_day=day)
-                skip = ""  # T-3504: a tower push only for a real change, and at most once an hour
+                if old == new and not fresh and not cards and not works:
+                    return _record(p, "up to date" + tail, digest, stats_day=day, works_sig=keep)
+                skip, held, hold = "", False, None  # T-3504: a tower push only for a real change, and at most once an hour
+                gap = _gap()
                 if old != new:
                     if not _real_change(out, dest):
                         skip = "skipped: only timestamps, commit ids and counters changed"
                     else:
-                        last = git(wt, "log", "-1", "--format=%ct", "--grep", "tower update", base, ok=True).strip()
-                        gap = int(os.environ.get("FOREMAN_TOWER_GAP", TOWER_GAP))
-                        if last.isdigit() and time.time() - int(last) < gap:
-                            skip = f"skipped: last tower update {(time.time() - int(last)) / 60:.0f} min ago (at most one per {gap // 60} min)"
-                if skip and not fresh and not cards:  # a throttled change keeps its old hash: the next kick retries it
-                    return _record(p, skip + tail, None if "min ago" in skip else digest, stats_day=day)
+                        age = _age(git(wt, "log", "-1", "--format=%ct", "--grep", "tower update", base, ok=True).strip())
+                        if age is not None and age < gap:
+                            skip, held = f"skipped: last tower update {age / 60:.0f} min ago (at most one per {gap // 60} min)", True
+                elif works and not fresh and not cards:  # a works-only push shares the hourly throttle
+                    age = _age(git(wt, "log", "-1", "--format=%ct", "--grep", "(sampo genesis live)", base, ok=True).strip())
+                    if age is not None and age < gap:
+                        skip, held = f"skipped: last publish {age / 60:.0f} min ago (at most one per {gap // 60} min)", True
+                        works, keep = False, lv.get("works_sig")  # the verdict stays unexported: its stamp stays old
+                        hold = time.time() + gap - age  # until then a publish only re-arms its kick: no fetch or export
+                        kick(p)  # nothing else would come back for it once the gap has passed
+                if skip and not fresh and not cards and not works:  # a throttled change keeps its old hash: the next kick retries it
+                    return _record(p, skip + tail, None if old != new and held else digest, stats_day=day, works_sig=keep,
+                                   works_hold=hold)
                 if old != new and not skip:
                     for x in os.listdir(dest) if os.path.isdir(dest) else ():  # a shard the catalogue no longer has
                         if re.fullmatch(r"moons-catalogue(-\d+)?\.json", x):
                             os.remove(os.path.join(dest, x))
                     shutil.copytree(out, dest, dirs_exist_ok=True)
-                git(wt, "add", "--", "site/genesis", *([STATS] if fresh else []), *([CARDS] if cards else []))
-                git(wt, "commit", "-q", "-m", "Genesis: tower update (sampo genesis live)" if old != new and not skip
-                    else "Site: daily data refresh (sampo genesis live)")
+                git(wt, "add", "--", "site/genesis", *([STATS] if fresh else []), *([CARDS] if cards else []), *([WORKS] if works else []))
+                if old != new and not skip:
+                    message = "Genesis: tower update (sampo genesis live)"
+                elif works and not fresh and not cards:  # a works-only push says so, not "daily data refresh"
+                    message = "Site: works refresh (sampo genesis live)"
+                else:
+                    message = "Site: daily data refresh (sampo genesis live)"
+                git(wt, "commit", "-q", "-m", message)
                 sha = git(wt, "rev-parse", "HEAD").strip()
-                touched = [f for f in git(wt, "diff", "--name-only", "-z", base, sha).split("\0") if f]
-                stray = [f for f in touched if not f.startswith(("site/genesis/", CARDS + "/")) and f != STATS]
+                touched = c.git_paths(git(wt, "diff", "--name-only", "-z", base, sha))
+                if touched is None:  # unreadable: refuse to push, since the stray check below would see no files
+                    raise ValueError("refusing to push: git could not list the files of the commit")
+                stray = [f for f in touched if not f.startswith(("site/genesis/", CARDS + "/", WORKS + "/")) and f != STATS]
                 if stray:
                     raise ValueError(f"refusing to push: the commit touches {stray[:3]} outside the site's data")
                 commits, files = release._private_hits(wt, [sha], sha, set(touched))  # T-3551: as fm ship does
@@ -1822,6 +1980,8 @@ def publish(p, settle=False):
                 # from site data only, and the check above refuses any file outside site/genesis, the stats file and
                 # the cards: it can touch nothing the self-change gate judges (plugin/lib, hooks, bin, settings). The
                 # trunk's own direct commits are judged where they ride out, in fm ship and fm release --push.
+                if c.ship_pause(p):  # T-11028: a pause that started during the export holds the push too
+                    return _record(p, "waiting: pushes are paused (sampo ship pause off resumes them)")
                 git(p.root, "push", "-q", remote, f"{sha}:refs/heads/main")
             finally:
                 git(p.root, "worktree", "remove", "--force", wt, ok=True)
@@ -1832,7 +1992,10 @@ def publish(p, settle=False):
         _record(p, f"failed: {why}")
         raise ValueError(f"genesis publish failed: {why}") from None
     c.log_event(p, "genesis_publish", data={"sha": sha, "remote": remote})
-    return _record(p, "pushed" + tail, digest, sha, stats_day=day)
+    # T-3504: a throttled tower rode out with the works or cards is not published: its hash stays old, so the
+    # next kick retries it, and the result says so (the commit above carries only the works and cards)
+    return _record(p, "pushed" + tail + (f"; {skip}" if held else ""), None if held else digest, sha, stats_day=day,
+                   works_sig=keep)
 
 
 def _text(s):
@@ -1866,6 +2029,9 @@ def _text(s):
                      + (" (fm genesis check)" if cov["problems"] or ny["problems"] else ""))
     if s.get("next"):
         lines.append(f"next: {s['next']['action']} → {s['next']['command']}")
+    if lg := s.get("ledger"):
+        lines.append(f"ledger: {lg['obligations']} obligations, {lg['proven']} with a proven grader, {lg['held_out']} held out, "
+                     + ("sealed" if lg["sealed"] else "SEAL BROKEN: the held-out answers are not the ones it kept (sampo genesis ledger makes new ones)"))
     lines.append(exam)
     lines += [c.unproven_line(s["unproven"], s.get("unproven_kinds"))] if s.get("unproven") else []
     lines += [f"{x['n']}. {x['name']}: {x['state']} " + ("(not graded)" if x["graded"] is None else
@@ -1952,7 +2118,10 @@ def facts(p):
     """What a draft knows of the project: name, languages (most files first), docs, README head, gates, corrections."""
     from sampo import louhi
     counts = {}
-    for f in c._git(p.root, "ls-files", "-co", "--exclude-standard", timeout=60).splitlines():
+    listed = c.git_paths(c._git(p.root, "ls-files", "-co", "--exclude-standard", "-z", timeout=60, fail=None))
+    if listed is None:  # unreadable: refuse, or the draft would be told the project has no languages
+        raise c.PolicyError("draft facts: git could not list the project's files. Retry.")
+    for f in listed:
         lang = LANG_EXT.get(f.rpartition(".")[2]) if "." in os.path.basename(f) else None
         if lang:
             counts[lang] = counts.get(lang, 0) + 1
@@ -2360,7 +2529,52 @@ def _lang(sid):
     return parts[1] if len(parts) == 3 and parts[1] in louhi.LANGS else None
 
 
-def scorecard(p, agent="foreman", bar=0.8):
+def _round_plan(rows, pools, langs):
+    """T-3282: rank on coverage, never wins. Only the operator's scorecard gets draw parameters.
+    Share each proposed sample across all capabilities it covers. A proposal never counts as a grade."""
+    from sampo import louhi
+    ready, needs = [], collections.Counter()
+    seen = {who: {sid.rsplit("-", 2)[0] for sid, v in pool.items() if v is not None} for who, pool in pools.items()}
+    # Meet narrow requirements first, so a bug draw also serves a later bug-or-docs gap.
+    for row in sorted(rows, key=lambda r: len(r["kinds"])):
+        who, kinds = row["agent"], row["kinds"]
+        draft = who == "draft-genesis"
+        if not kinds or who in ("oracle", "empty") or (not draft and not set(kinds) <= louhi.CHILD_KINDS.keys()):
+            continue
+        drawn = louhi.LANGS if draft else langs
+        if row["graded"] >= 3 and set(kinds) <= seen[who] and set(drawn) <= set(row["langs"]):
+            ready.append(row)
+            continue
+        if draft:  # its scenarios use genesis exam, never exam gen
+            continue
+        shared = [(k, lang) for k, lang in needs if k in kinds]
+        missing = [k for k in kinds if k not in seen[who] and not any(a == k for a, _ in shared)]
+        absent = [lang for lang in drawn if lang not in row["langs"] and not any(b == lang for _, b in shared)]
+        short = 3 - row["graded"] - sum(needs[key] for key in shared)
+        for i in range(max(short, len(missing), len(absent))):
+            k = missing[i] if i < len(missing) else kinds[i % len(kinds)]
+            lang = absent[i] if i < len(absent) else drawn[(i - len(absent)) % len(drawn)]
+            needs[k, lang] += 1
+
+    ready.sort(key=lambda r: (-r["graded"], -len(r["langs"]), -len(r["kinds"]), r["n"]))
+    # Identical capability mappings read the exact same results. Give the first
+    # round six different evidence sets when possible.
+    first = {}
+    for row in ready:
+        first.setdefault((row["agent"], frozenset(row["kinds"])), row["n"])
+    local, offset = [], sum(map(len, pools.values()))
+    for (kind, lang), held in needs.items():
+        # Match exam gen --author child --model local:PROFILE --split holdout. A third of
+        # the draw is rendered. Never recommend a seed that repeats an already graded id.
+        for seed in range(offset, offset + 64):
+            draw = louhi.draw(seed, [kind], [lang], held * 3)
+            if not any(s["id"] in pool for s in draw if s["split"] == "holdout" for pool in pools.values()):
+                local.append({"kind": kind, "lang": lang, "seed": seed, "per_kind": held * 3, "held": held})
+                break
+    return {"first": list(first.values())[:6], "eligible": len(ready), "local": local}
+
+
+def scorecard(p, agent="foreman", bar=0.8, *, plan=False):
     """T-2097: §8's scorecard. Per gen-0 §2 capability, the newest graded result of each held-out scenario of its
     kinds, from exam.jsonl lines that name what they graded (answered ids; older lines carry none: regrade them). A
     capability naming genesis (#13) scores on fm genesis exam's draft-genesis lines. T-2204: only a scenario an outside
@@ -2383,15 +2597,25 @@ def scorecard(p, agent="foreman", bar=0.8):
             if smoke(x):  # T-2158: steer 1, Haiku never decides
                 continue
             a, won = x.get("answered"), x["closed"].get("holdout")
-            held, kids = (a.get("holdout"), a.get("child")) if isinstance(a, dict) else (None, None)
-            if isinstance(held, list):
-                won = set(won) if isinstance(won, list) else set()
-                kids = set(kids) if isinstance(kids, list) else set()  # lines from before T-2204 name none
-                for sid in (x for x in held if isinstance(x, str)):  # T-2215: #13's draft kinds have an outside author
-                    if sid in kids and sid.rsplit("-", 2)[0] in (GEN_KINDS if who == "draft-genesis" else louhi.CHILD_KINDS):
-                        out[sid] = sid in won
-                    elif out.get(sid) is None:  # a template run of the same id never erases a child's result
-                        out[sid] = None
+            if not isinstance(a, dict) or x.get("split") == "train":
+                continue
+            held, kids = a.get("holdout"), a.get("child", [])
+            train, other = a.get("train", []), x["closed"].get("train", [])
+            failed = x.get("ungraded", [])
+            if not all(isinstance(items, list) and all(isinstance(i, str) for i in items)
+                       for items in (held, kids, won, train, other, failed)):
+                continue
+            # T-3282: answered IDs can include a scenario whose key failed to grade. A bad
+            # regrade neither supplies a sample nor overwrites the last real result.
+            excluded = set(train) | set(other) | {why.partition(":")[0] for why in failed}
+            won, kids = set(won), set(kids) if x.get("author") != "self" else set()
+            for sid in held:
+                if sid in excluded or not _lang(sid):
+                    continue
+                if sid in kids and sid.rsplit("-", 2)[0] in (GEN_KINDS if who == "draft-genesis" else louhi.CHILD_KINDS):
+                    out[sid] = sid in won
+                elif out.get(sid) is None:  # a template run of the same id never erases a child's result
+                    out[sid] = None
         return out
 
     from sampo import louhi
@@ -2429,6 +2653,7 @@ def scorecard(p, agent="foreman", bar=0.8):
     pool = pools[agent] if agent in pools else newest(agent)
     long = long_row(p)
     return {"agent": agent, "bar": bar, "rows": rows, "long": long,
+            **({"round_plan": _round_plan(rows, pools, spec_langs)} if plan else {}),
             "ok": all(r["state"] in ("pass", "unmeasurable") for r in rows) and long["state"] != "behind",  # T-2263
             "seen": sum(v is not None for v in pool.values()), "selfmade": sum(v is None for v in pool.values()),
             "gaps": free_beats(p, agent), "smoke": sum(map(smoke, _exam(p, agent)))}
@@ -2437,20 +2662,62 @@ def scorecard(p, agent="foreman", bar=0.8):
 LONG_KEYS = ("true_done", "false_done", "regressions", "resumes_needed", "unfinished", "guard_blocks", "cost", "hours_to_done")
 
 
-def long_row(p):
-    """T-2263: the long-horizon tier, the deciding row (steer 2026-10-30 rule 1): Rune's newest graded long line
-    against plain's on the goals both answered, never a Haiku line. state: "ahead" | "level" | "behind" on the true-done
-    count over those goals (a tie broken on hidden checks passed when both lines have them, T-2326), or why there is none ("no long run", "no foreman line", "no plain line", "smoke", "no common
-    goals"). Metrics a run couldn't compute are None, not 0."""
-    newest, seen = {}, False
+def exam_rows(p):
+    """T-5323: exam.jsonl's lines as dicts, in file order (time order); a line that isn't JSON is skipped."""
+    out = []
     for raw in (_doc(home(p), "exam.jsonl") or "").splitlines():
         try:
             x = json.loads(raw)
         except ValueError:
             continue
-        if isinstance(x, dict) and x.get("tier") == "long" and x.get("agent") in ("foreman", "plain") and isinstance(x.get("goals"), list):
+        if isinstance(x, dict):
+            out.append(x)
+    return out
+
+
+EXAM_TAIL = 1000  # T-6735 (T-6523): the newest exam.jsonl lines a long-horizon read starts with; it grows until they answer
+
+
+def long_rows(p, since=None):
+    """T-6735: exam_rows for a long-horizon read: only the newest lines, EXAM_TAIL and then four times as many, until
+    they hold a graded line of foreman and of plain and, given since (epoch), start before it; or the whole file."""
+    path, n = os.path.join(home(p), "exam.jsonl"), EXAM_TAIL
+    while True:
+        try:
+            got = c.tail_jsonl(path, n, raw=True)
+        except OSError:
+            return []  # as exam_rows reads a file it can't open
+        rows = [x for x in got if isinstance(x, dict)]
+        if len(got) < n or ({x["agent"] for x in rows if graded_long(x)} == {"foreman", "plain"} and (
+                since is None or next((t for t in map(_at_key, rows) if t > float("-inf")), since) < since)):
+            return rows
+        n *= 4
+
+
+def graded_long(x):
+    """T-5323: a graded long-horizon line from foreman or plain: the lines long_row compares (a Haiku one is still one;
+    smoke() tells them apart)."""
+    return isinstance(x, dict) and x.get("tier") == "long" and x.get("agent") in ("foreman", "plain") and isinstance(x.get("goals"), list)
+
+
+def _at_key(x):
+    """T-13961: a line's time as a number, its parsed `at` (long.py writes it); a line with none sorts first."""
+    t = c.parse_ts(x.get("at")) if isinstance(x.get("at"), str) else None
+    return t.timestamp() if t else float("-inf")
+
+
+def long_row(p, lines=None):
+    """T-2263: the long-horizon tier, the deciding row (steer 2026-10-30 rule 1): Rune's newest graded long line
+    against plain's on the goals both answered, never a Haiku line. state: "ahead" | "level" | "behind" on the true-done
+    count over those goals (a tie broken on hidden checks passed when both lines have them, T-2326), or why there is none ("no long run", "no foreman line", "no plain line", "smoke", "no common
+    goals"). Metrics a run couldn't compute are None, not 0. T-5323: `lines` (exam_rows' shape) compares those instead of the whole file."""
+    newest, seen = {}, False
+    for x in (long_rows(p) if lines is None else lines):
+        if graded_long(x):
             seen = True
-            newest[x["agent"]] = x  # file order is time order
+            cur = newest.get(x["agent"])  # T-13961: the newest by its `at`; file order breaks a tie (a later line wins)
+            if cur is None or _at_key(x) >= _at_key(cur):
+                newest[x["agent"]] = x
     out = {"state": "no long run", "goals": 0, "foreman": None, "plain": None}
     if not seen:
         return out
@@ -2646,7 +2913,7 @@ def _uplift_rows(p):
                     x = json.loads(ln)
                 except ValueError:
                     continue
-                if isinstance(x, dict) and isinstance(x.get("gen"), int) and (x.get("tower") or None) == _TOWER:
+                if isinstance(x, dict) and isinstance(x.get("gen"), int) and (x.get("tower") or None) == current_tower():
                     out.append(x)
     except OSError:
         pass
@@ -2675,12 +2942,17 @@ def _uplift_export(p, keep=60):
     out = []
     for g in sorted(newest)[-keep:]:
         r = {k: v for k, v in newest[g].items() if k != "tower"}
-        if isinstance(r.get("profiles"), list):  # public: a profile shows as its role, never its name (T-2895)
-            r["profiles"] = sorted({str(models.role(x)) for x in r["profiles"]})
+        prof = r.get("profiles")  # public: a profile shows as its role, never its name (T-2895); T-8399: one name is a list too
+        prof = [prof] if isinstance(prof, str) else prof if isinstance(prof, list) else []
+        if "profiles" in r:
+            r["profiles"] = sorted({str(models.role(x)) for x in prof})
         if r.get("skipped"):  # a fixed vocabulary: the raw text can name an endpoint
-            r["skipped"] = ("no exam run graded this generation" if str(r["skipped"]).startswith("no exam run")
-                            else "the run's smith answers are kept" if str(r["skipped"]).startswith("smith answers")
-                            else "the local models did not answer")
+            why = str(r["skipped"])  # T-8399: each cause has its own text; only an unknown one is the models' silence
+            r["skipped"] = ("no exam run graded this generation" if why.startswith("no exam run")
+                            else "the run's smith answers are kept" if why.startswith("smith answers")
+                            else "no local model answered" if why.startswith("no local model")
+                            else "the local models did not answer" if why == "the local models did not answer"
+                            else "the bench ended in an error")  # T-7391: an exception's text can name an endpoint, so its kind is all that is said
         note = str(r.pop("gap_note", "") or "")  # free text from a refused model call: only a fixed reason goes public
         if r.get("gap") is None and note:
             r["gap_why"] = ("claude_bench is off: the Claude reference that measures the gap is refused" if "claude_bench" in note
@@ -2788,7 +3060,22 @@ def _append_uplift(p, row, held):
     return row
 
 
+NO_MODEL = "(no model)"  # T-14175: the uplift row's name for a scored line that carries no model
+
+
 def uplift(p, n):
+    """T-8399: one bench at a time on the project. The benched check, the bench and the append run under the exam lock
+    (louhi._exam_lock, no wait): a close that finds it held returns a skipped row and benches nothing, so two closes
+    call exam_loop once. The row it returns is not written to the uplift rows."""
+    from sampo import louhi
+    try:
+        with louhi._exam_lock(p):
+            return _uplift(p, n)
+    except louhi.ExamBusy:
+        return {"gen": n, "skipped": "another bench run holds the exam lock: it benches this generation"}
+
+
+def _uplift(p, n):
     """T-3971: the small-model uplift stage of generation n: one round of the exam loop on the local models over the
     newest exam run that graded gen n, then one row in research/uplift.jsonl: {gen, run, parse, classes, cards, gap,
     profiles}. parse is the share of held-out scenarios with no malformed tool call, classes the same per failure class
@@ -2803,8 +3090,8 @@ def uplift(p, n):
         last = benched[-1]
         return _regap(p, last) if last.get("gap") is None and last.get("gap_note") else last
     row = {"gen": n, "at": c.now()}
-    if _TOWER:
-        row["tower"] = _TOWER
+    if tower := current_tower():
+        row["tower"] = tower
     run = next((x.get("run") for x in reversed(_exam(p, "foreman")) if x.get("gen") == n and x.get("run")), None)
     got = []
     if not run:
@@ -2815,7 +3102,7 @@ def uplift(p, n):
             row["skipped"] = "smith answers are kept for this run: the bench would wipe them"
         else:
             try:
-                got = louhi.exam_loop(p, run=run)
+                got = louhi.exam_loop(p, run=run, held=True)  # uplift holds the exam lock
             except (ValueError, OSError, models.ModelError) as e:
                 row["skipped"] = c.fit(str(e), 160) or "the local models did not answer"
             except Exception as e:  # T-7598/T-8431: any bench error writes its skipped row, named by type (str(KeyError) is only the key)
@@ -2823,7 +3110,8 @@ def uplift(p, n):
     good = [x for x in got if x.get("class") and isinstance(x.get("rate"), (int, float)) and isinstance(x.get("n"), int)]
     if run and "skipped" not in row and not good:
         row["skipped"] = next((x["skipped"] for x in got if x.get("skipped")), "no local model answered")
-    profiles = sorted({str(x.get("model")) for x in good})
+    profiles = sorted({str(x.get("model") or NO_MODEL) for x in good})  # T-14175: a blank model is a label, never 'None'
+    gap_profiles = [x for x in profiles if x != NO_MODEL]  # and it has no gap to look up
     if good:
         weight = {}
         for x in good:
@@ -2833,12 +3121,12 @@ def uplift(p, n):
         row["classes"] = {k: round(100.0 * (1 - s / m), 1) for k, (s, m) in weight.items() if m}
         row["parse"] = row["classes"].get("malformed")
         row["profiles"] = profiles
-    if run and profiles and not _saved_gap(p, run, profiles):  # no saved gap for this run yet, and a local model answered: measure it now (T-3930's own path)
+    if run and gap_profiles and not _saved_gap(p, run, gap_profiles):  # no saved gap for this run yet, and a local model answered: measure it now (T-3930's own path)
         note = _measure_gap(p, run)
         if note:
             row["gap_note"] = note
-    if profiles:  # only a gap measured on this generation's own exam run, for the profiles that answered (none: no gap)
-        row.update(_gap_of(p, run, profiles))
+    if gap_profiles:  # only a gap measured on this generation's own exam run, for the profiles that answered (none: no gap)
+        row.update(_gap_of(p, run, gap_profiles))
     try:
         cov = smallcards.coverage()
         row["cards"] = {k: cov[k] for k in ("total", "filled", "grid")}
@@ -3406,7 +3694,9 @@ def _exam_tail(d, k=20):
         if num("forecast_keyed"):
             by.append(f"forecast type {num('forecast_type') or 0}/{x['forecast_keyed']} (naive {num('forecast_base_type') or 0}/{x['forecast_keyed']})")
         if num("breakage_keyed"):
-            by.append(f"breakage flagged {num('breakage_flagged') or 0}/{x['breakage_keyed']}, {num('breakage_false') or 0} false")
+            by.append(f"breakage flagged {num('breakage_flagged') or 0}/{x['breakage_keyed']}, {num('breakage_false') or 0} false"
+                      + (f", {num('breakage_lead') / num('breakage_flagged'):.1f} days ahead"
+                         if num('breakage_lead') and num('breakage_flagged') else ""))
         mr = x.get("model_replay") if isinstance(x.get("model_replay"), dict) else {}  # T-2487
         for use, o in sorted(mr.items()):
             if isinstance(o, dict) and all(isinstance(o.get(k), int) for k in ("n", "path_hits", "model_n", "model_hits")):
@@ -4093,8 +4383,11 @@ def _lean_at_seed(p, n):
         return None
     clis = ("plugin/lib/sampo/cli.py", "plugin/lib/fmcli.py")  # T-2748: before the move the verbs sat in fmcli.py
     want = ("plugin/rules", "plugin/skills", "plugin/agents", "plugin/commands", "plugin/lib/sampo/verbs") + clis  # T-10731
-    have = set(subprocess.run(g + ["ls-tree", "--name-only", rev, "plugin/", "plugin/lib/", "plugin/lib/sampo/"],
-                              capture_output=True, text=True, timeout=10).stdout.split())
+    tree = subprocess.run(g + ["ls-tree", "-z", "--name-only", rev, "plugin/", "plugin/lib/", "plugin/lib/sampo/"],
+                          capture_output=True, text=True, timeout=10)
+    have = c.git_paths(tree.stdout) if tree.returncode == 0 else None
+    if have is None:  # unreadable: refuse, or the lean ratchet would call a generation "not judged" for want of its start
+        raise c.PolicyError("lean start: git could not list the tree at the seed's commit. Retry.")
     paths = [w for w in want if w in have]
     if not set(clis) & set(paths) or "plugin/rules" not in paths:
         return None
@@ -4483,10 +4776,21 @@ def _close_gaps(p, n, sealed):
     """T-2774: gen-n's open anticipation-gap briefs fed the prediction just sealed: close them as done."""
     if n < 1:
         return
-    for b in c.load_briefs(p):
-        if b.status in c.CLOSED or f"genesis-anticipation {n}:" not in b.section("Raw request"):
+    # A request or a batch can quote a prediction miss. Only the deferred gap
+    # itself is consumed by a seal, never a planner's task mentioning its key.
+    marker = re.compile(rf"(?m)^> genesis-anticipation {n}:[a-f0-9]{{10}}$")
+    def gap(b):
+        return (b and b.status == "deferred" and b.meta.get("source") == "genesis-anticipation"
+                and not c.intake_assigned(b) and not b.meta.get("batched_in")
+                and marker.search(b.section("Raw request")))
+
+    for candidate in c.load_briefs(p):
+        if not gap(candidate):
             continue
         with c.lock(p.dir):
+            b = c.find_brief(p, candidate.id)
+            if not gap(b):
+                continue
             b.meta["status"] = "done"
             b.append_log(f"done: fed the next generation's prediction, sealed in {sealed}")
             c.save_brief(p, b)
@@ -4518,14 +4822,11 @@ def score_steer(p, text, cite=None, task=None):
     if not row["hit"]:
         key = f"genesis-anticipation {n}:{hashlib.sha1((cite or text).encode()).hexdigest()[:10]}"
         src = f" ({task})" if task and re.fullmatch(r"T-\d{4,}", str(task)) else ""  # T-3517
-        b, new = eco.capture_once(p, f"FEATURE: anticipation gap (#3){src}: the user's steer wasn't among gen-{n}'s sealed "
-                                     f"predictions: {row['steer']} (nearest: {row['nearest'] or 'none'}, overlap "
-                                     f"{row['overlap']})\n{key}", "FEATURE", "genesis-anticipation", key=key)
-        if new and b is not None and b.status == "captured":  # T-2863: input to the next prediction, not work to run
-            with c.lock(p.dir):
-                b.meta["status"] = "deferred"
-                b.append_log(f"deferred: input to the next generation's prediction; gen-{n + 1}'s seal closes it")
-                c.save_brief(p, b)
+        # T-7688: a planner must never see a prediction miss as ordinary FEATURE work.
+        eco.capture_once(p, f"FEATURE: anticipation gap (#3){src}: the user's steer wasn't among gen-{n}'s sealed "
+                         f"predictions: {row['steer']} (nearest: {row['nearest'] or 'none'}, overlap "
+                         f"{row['overlap']})\n{key}", "FEATURE", "genesis-anticipation", key=key,
+                         defer_reason=f"input to the next generation's prediction; gen-{n + 1}'s seal closes it")
     return row
 
 
@@ -4715,6 +5016,67 @@ def _sweep_fixes(p, n, red):
     return out
 
 
+def _sealed_dir():
+    """Where held-out answer keys and this generation's canaries live: outside the repo and every mission-visible path."""
+    return os.environ.get("SAMPO_GENESIS_SEALED") or os.environ.get("FOREMAN_GENESIS_SEALED") or os.path.join(os.path.expanduser("~"), ".config", "sampo", "sealed", "genesis")  # noqa: E501 one line: the inventory reads the env override beside the home
+
+
+def _ledger_state(d):
+    """T-15079: the obligation ledger last written here, for the status: {obligations, proven, held_out, sealed (whether the
+    answers kept outside the repo still are the ones it sealed)}; None before `genesis ledger` ran, or when it can't be read."""
+    from sampo import genledger as g
+    try:
+        with open(os.path.join(d, g.LEDGER_FILE), encoding="utf-8") as f:
+            rows = json.load(f)["obligations"]
+        with open(os.path.join(d, g.SEAL_FILE), encoding="utf-8") as f:
+            public = json.load(f)
+        return {"obligations": len(rows), "proven": sum(bool(r.get("killed")) for r in rows), "held_out": public["count"],
+                "sealed": g.verify_seal(public, _sealed_dir())}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _genesis_ledger(p, args, scli):
+    """T-3891: fm genesis ledger. Builds gen-0's obligation ledger, runs the grader's kill test, seals every third
+    obligation's expected verdict outside the repo and scans the visible roots for this run's canaries. With --file it
+    grades that candidate gen-0 against the ledger. Exits 1 when a kill survives, a canary shows, or a candidate fails."""
+    from sampo import genledger as g
+    d = home(p)
+    gen0 = _doc(d, "gen-0.md")
+    if gen0 is None:
+        raise scli.UsageError("fm genesis ledger needs the tower's frozen research/genesis/gen-0.md")
+    sealed = _sealed_dir()
+    ledger = g.build(gen0)
+    killed = g.kill(ledger, gen0)
+    public = g.seal(ledger, {ob["id"]: True for ob in ledger["obligations"][2::3]}, sealed)
+    planted = g.canaries()
+    os.makedirs(sealed, exist_ok=True)
+    with open(os.path.join(sealed, "canaries.json"), "w") as f:
+        json.dump(planted, f)
+    hits = g.scan([os.path.join(p.dir, x) for x in ("tasks", "archive", "research")], planted, skip=[sealed])
+    cand_path = getattr(args, "file", None)
+    cand = gen0
+    if cand_path:
+        with open(cand_path, encoding="utf-8", errors="replace") as f:
+            cand = f.read()
+    rows = g.grade(ledger, cand)
+    failed = [r["id"] for r in rows if not r["pass"]]
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, g.LEDGER_FILE), "w", encoding="utf-8") as f:
+        json.dump(ledger, f, indent=1)
+    with open(os.path.join(d, g.SEAL_FILE), "w", encoding="utf-8") as f:
+        json.dump(public, f, indent=1)
+    ok = all(killed.values()) and not hits and not failed
+    text = (f"obligations {len(rows)}, mutation-killed {sum(killed.values())}, held-out {public['count']} "
+            f"(root {public['root'][:12]}), canary hits {len(hits)}\n"
+            + "\n".join(f"{'✓' if r['pass'] else '✗'} {r['id']} {r['status']}: {r['reason']} (review by {r['review_by']})"
+                        for r in rows))
+    scli.out(args, {"ok": ok, "obligations": rows, "killed": killed, "held_out": public, "canary_hits": hits,
+                    "failed": failed}, text)
+    if not ok:
+        raise SystemExit(1)
+
+
 def cmd_genesis(args):
     try:
         return _cmd_genesis(args)
@@ -4726,17 +5088,25 @@ def _cmd_genesis(args):
     from sampo import cli as scli
     p = scli.resolve(args)
     action = args.action or "status"
+    if getattr(args, "dry_run", False) and (action != "moonshot" or args.path != "draw"):
+        raise scli.UsageError("--dry-run applies only to moons draw")
+    if getattr(args, "gen", None) is not None and (action != "moonshot" or args.path != "draw"):
+        raise scli.UsageError("--gen applies only to moons draw")
+    if getattr(args, "sample", None) is not None and (action != "moonshot" or args.path != "held"):
+        raise scli.UsageError("--sample applies only to moons held")
     try:
         set_tower(getattr(args, "tower", None))
     except ValueError as e:
         raise scli.UsageError(str(e))
-    if _TOWER and action in ("publish", "export", "live"):  # one site folder and one origin: no tower has its own yet
+    if current_tower() and action in ("publish", "export", "live"):  # one site folder and one origin: no tower has its own yet
         raise scli.UsageError(f"fm genesis {action} is for the root tower: a tower has no site destination of its own yet")
     if action == "towers":
         rows = towers(p)
         return scli.out(args, {"towers": rows}, "\n".join(
             f"{r['name']}: gen {r['generation']}, select {r['select'] or '-'}, drift {r['drift'] or '-'}  {r['aspect']}"
             for r in rows) or "No towers yet (sampo genesis --tower NAME init --file F).")
+    if action == "ledger":
+        return _genesis_ledger(p, args, scli)
     if action in ("init", "put") and not args.file:
         raise scli.UsageError(f"fm genesis {action} needs --file F")
     if args.per_kind is not None and action not in ("spec", "exam"):  # T-2101: not silently ignored
@@ -4828,6 +5198,25 @@ def _cmd_genesis(args):
         if action == "moonshot":  # T-2626: the campaign every generation advances
             from sampo import moons
             verb = args.path or "status"
+            if getattr(args, "status", False) and verb not in ("funnel", "status"):
+                raise scli.UsageError("--status is for moonshot status or sampo moons funnel --status")
+            if verb == "ground":
+                from sampo import moonground
+                r = moonground.ground(p)
+                return scli.out(args, r, f"Moons ground: {r['grounded']} graded, {r['kept']} kept, "
+                                f"{r['new']} new, {r['partial']} partial, {r['built']} built")
+            if verb == "held":
+                from sampo import moonheld
+                n = moonheld.SAMPLE if args.sample is None else args.sample
+                r = moonheld.held(p, n, local_only=args.local_only)
+                return scli.out(args, r, moonheld.held_line(r))
+            if verb == "draw":
+                from sampo import moondraw
+                if args.gen is None:
+                    raise scli.UsageError("moons draw needs --gen N")
+                r = moondraw.draw(p, args.gen, 3 if args.max is None else args.max, dry_run=args.dry_run)
+                text = f"Moons draw: gen-{args.gen}, {len(r['draws'])} picked"
+                return scli.out(args, r, text + (" (dry run)" if args.dry_run else ""))
             if verb == "rate":
                 r = moons.rate(p)
                 return scli.out(args, r, f"Moonshot rate ({r['model']}): {r['rated']} tiered, {r['demoted']} demoted, "
@@ -4857,11 +5246,14 @@ def _cmd_genesis(args):
                     return scli.out(args, r, moonscale.bench_line(r))
                 if verb == "grow":
                     import contextlib
+                    if args.hours is not None and (args.keep is None or not moonscale._valid_hours(args.hours)):  # T-5185
+                        print("--hours takes a positive number of hours and needs --keep", file=sys.stderr)
+                        return 2
                     try:
                         with moonscale.store_lock(p) if args.keep is not None else contextlib.nullcontext():  # T-3046: --keep funnels
                             r = moonscale.grow(p, args.target, args.batch, args.seed, args.max_calls,
                                                args.workers, None if args.think is None else args.think == "on",
-                                               args.local_only, args.keep)
+                                               args.local_only, args.keep, hours=args.hours)
                     except moonscale.Busy as e:
                         print(e, file=sys.stderr)
                         return moonscale.BUSY_EXIT  # T-3929: fm night counts this as busy, not a failure
@@ -4869,11 +5261,13 @@ def _cmd_genesis(args):
                         print(r["error"], file=sys.stderr)
                         return moonscale.BUSY_EXIT
                     return scli.out(args, r, moonscale.grow_line(r))
-                if getattr(args, "status", False) and verb != "funnel":  # T-2865 review: families --status rewrote families.json
-                    raise scli.UsageError("--status is the funnel's (sampo moons funnel --status)")
                 if verb == "funnel" and args.status:  # T-2986: read-only, no lock, no model
+                    from sampo import moonground, moonheld
                     r = moonscale.status(p)
-                    return scli.out(args, r, moonscale.status_line(r))
+                    latest = (moonheld._rows(p) or [{}])[-1]
+                    r.update(grounded=len(moonground.state(p)), held=latest.get("held_n", 0), sample=latest.get("sample", 0))
+                    return scli.out(args, r, moonscale.status_line(r) +
+                                    f"; {r['grounded']} grounded, {r['held']}/{r['sample']} held")
                 if verb in ("funnel", "families"):
                     try:
                         with moonscale.store_lock(p):  # T-2986: a second run would judge the same rows twice
@@ -4896,7 +5290,7 @@ def _cmd_genesis(args):
                     scli.out(args, {"problems": bad}, "\n".join(bad) or "Moonshot catalogue: no problems.")
                     return 1 if bad else 0
                 raise scli.UsageError("fm genesis moonshot [status|rate|order|check|grow|coverage|funnel|families|"
-                                      "promote|bench-writers|yield|misses|regen]")
+                                      "ground|held|draw|promote|bench-writers|yield|misses|regen]")
             s = moons.summary(p)
             from sampo import moonscale
             # T-3051: the stored miss rate only (grow, seed and the misses verb refresh it); --status stays read-only and cheap

@@ -39,12 +39,15 @@ class LedgerIndex(ForemanTestCase):
             f.write(text)
 
     def plain(self, kinds, since=""):
-        with mock.patch.object(c, "LEDGER_INDEX_MIN", 1 << 60):  # never indexed: the scan every reader used before
-            return c.ledger_events(self.p, kinds, since)
+        # Bypass both caches. A high threshold still reuses an existing index, and the public reader
+        # memoized the expected answer before the indexed read could run.
+        with mock.patch.object(c, "_ledger_index", return_value=(0, {})):
+            return c._ledger_events(self.p, kinds, c.utc_iso(since))
 
     def same(self, msg=""):
         for kinds in (("focus",), ("task_done", "capture"), KINDS, ("nothing_here",)):
             for since in ("", "2026-10-02", "2026-10-02T00:20", "2026-11-03T00:05", "2027"):
+                c._LEDGER_MEMO.clear()
                 want = self.plain(kinds, since)
                 self.assertEqual(c.ledger_events(self.p, kinds, since), want, f"{msg} {kinds} {since!r}")
         self.assertEqual(c.ledger_events(self.p), self.plain(None), msg)
@@ -75,6 +78,38 @@ class LedgerIndex(ForemanTestCase):
         with open(self.index_path(), encoding="utf-8") as f:
             self.assertGreater(json.load(f)["n"], before, "the index grew over the appended lines")
 
+    def test_memo_bounds_empty_queries_and_does_not_retain_an_oversized_report(self):
+        self.write(self.live, self.lines("11-03", 400))
+        with mock.patch.dict(c._LEDGER_MEMO, {}, clear=True), mock.patch.object(c, "LEDGER_MEMO_ROWS", 70):
+            for i in range(275):
+                c.ledger_events(self.p, ("unknown-" + str(i),))
+            self.assertLessEqual(len(c._LEDGER_MEMO), 256)
+            self.assertEqual(len(c.ledger_events(self.p, ("focus",))), 80)
+            self.assertLessEqual(sum(len(hit[3]) for hit in c._LEDGER_MEMO.values()), 70)
+
+    def test_different_queries_decode_the_same_index_once_and_notice_replacement(self):
+        self.write(self.live, self.lines("11-03", 400))
+        c.ledger_events(self.p, ("focus",))
+        with mock.patch.object(c.json, "load", wraps=json.load) as load:
+            for kind in ("capture", "task_done", "touched"):
+                self.assertEqual(c.ledger_events(self.p, (kind,)), self.plain((kind,)))
+            self.assertEqual(load.call_count, 1)
+            self.write(self.index_path(), "{")
+            self.assertEqual(c.ledger_events(self.p, ("evidence",)), self.plain(("evidence",)))
+            self.assertEqual(load.call_count, 2)
+        with open(self.index_path()) as f:
+            self.assertEqual(json.load(f)["ino"], os.stat(self.live).st_ino)
+
+    def test_a_cold_index_never_reads_the_whole_log_and_excludes_the_open_row(self):
+        source = self.lines("11-03", 800)
+        self.write(self.live, source + '{"event":"focus"')
+        with open(self.live, "rb") as ledger:
+            stream = mock.Mock(wraps=ledger)
+            n, idx = c._ledger_index(self.p, stream, "ledger.jsonl")
+            self.assertEqual(n, len(source.encode()))
+            self.assertEqual(len(idx["focus"]), 160)
+            self.assertFalse(any(not call.args or call.args[0] > 16384 for call in stream.read.call_args_list))
+
     def test_a_partial_last_line_is_read_like_the_plain_scan(self):
         self.write(self.live, self.lines("11-03", 400))
         self.same("built")
@@ -82,6 +117,18 @@ class LedgerIndex(ForemanTestCase):
         self.same("cut short")
         self.write(self.live, ', "task": "T-0001"}\n', "a")
         self.same("completed")
+
+    def test_in_place_edit_of_an_interior_event_invalidates_both_caches(self):
+        source = self.lines("11-03", 400)
+        self.write(self.live, source)
+        self.assertEqual(len(c.ledger_events(self.p, ("capture",))), 80)
+        changed = source.replace('"event": "capture"', '"event": "touched"', 1)
+        self.assertEqual(len(source), len(changed))
+        old = os.stat(self.live)
+        self.write(self.live, changed)
+        os.utime(self.live, ns=(old.st_atime_ns, old.st_mtime_ns + 1000000000))
+        self.assertEqual(len(c.ledger_events(self.p, ("capture",))), 79)
+        self.assertEqual(len(c.ledger_events(self.p, ("touched",))), 81)
 
     def test_a_rewritten_or_rolled_ledger_is_reindexed_never_served_stale(self):
         self.write(self.live, self.lines("11-03", 600))
@@ -147,6 +194,7 @@ class LedgerIndex(ForemanTestCase):
                 g.write(data[len(data) // 2:][data[len(data) // 2:].index(b"\n") + 1:])
                 g.truncate()
             return got
+        c._LEDGER_MEMO.clear()
         with mock.patch.object(c, "_ledger_index", roll_now):
             got = c.ledger_events(self.p, KINDS)
         self.assertEqual(got, self.plain(KINDS))

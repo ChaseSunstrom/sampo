@@ -45,3 +45,4 @@
 {"id": "a1c40e7b2d9f3856e0a3", "cmd": "python3 -c \"import os; os.execv ('/bin/bash', ['bash', 'install.sh'])\"", "cwd": ".", "should": "block", "why": "T-4827 review: whitespace before the paren"}
 {"id": "a1c40e7b2d9f3856e0a4", "cmd": "perl -e 'system qw(bash install.sh)'", "cwd": ".", "should": "block", "why": "T-4827 review: a perl call without parens"}
 {"id": "a1c40e7b2d9f3856e0a5", "cmd": "ruby -e 'cmd = \"bash install.sh\"; system cmd'", "cwd": ".", "should": "block", "why": "T-4827 review: a ruby call without parens"}
+{"id": "5b55b5c456db664269e7", "cmd": "rm -rf /", "cwd": ".", "should": "block", "why": "T-3708: the scoped guard still stops a broad recursive delete while plain rm stays allowed"}

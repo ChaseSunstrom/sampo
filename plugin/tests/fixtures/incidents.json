@@ -1,0 +1,22 @@
+[
+  {
+    "id": "sed-unknown-command",
+    "output": "sed: -e expression #1, char 3: unknown command: ','",
+    "file": ""
+  },
+  {
+    "id": "assertion-repeat-charge",
+    "output": "Traceback (most recent call last):\n  File \"plugin/tests/test_recall.py\", line 441, in test_a_repeat_in_a_new_task_charges_the_open_fix_up_the_queue\n    self.assertEqual(c.refires(b), 1, \"the first repeat in a new task charges the open fix once\")\nAssertionError: 0 != 1 : the first repeat in a new task charges the open fix once",
+    "file": "test_recall.py"
+  },
+  {
+    "id": "typeerror-missing-args",
+    "output": "TypeError: LessonLadder.fail() missing 2 required positional arguments: 'sig' and 'at'",
+    "file": ""
+  },
+  {
+    "id": "attribute-missing-verb",
+    "output": "AttributeError: module 'sampo.recall' has no attribute 'lesson_ladder'",
+    "file": ""
+  }
+]

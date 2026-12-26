@@ -565,7 +565,7 @@ Mark: **skip** · value 2 · effort L · risk med — Mostly speculative or visu
 - [new] Pre-answer the three likeliest follow-up asks on every finish card (wild) — grep -i 'follow-up' finish card code: no hit
 - [partial] Show each task's cost against the user's review time on the finish card — near T-0913 (done) — T-0913 closing moment; cost shown; review time absent (grep 'review time' empty)
 - [built] Report the share of generated work the user could not have predicted from gen-0 — near T-2505 (done) — fmgenesis.py:3648 PRED_ROW sealed prediction (T-2505)
-- [partial] Keep a per-Mission spend envelope visible against the $200 cap — fm cost, --max-usd (fmcli.py:8171); no per-Mission envelope
+- [partial] Keep a per-Mission spend envelope visible against the $N cap — fm cost, --max-usd (fmcli.py:8171); no per-Mission envelope
 - [new] (wild) Record which diff hunks the user actually read — grep -i 'hunks? (the user )?read' lib: no hit
 - [partial] Make felt cost the tuning signal for everything Foreman says — fm burden counts context delivered; fmexam LEAN_METRICS inject_chars_per_turn (fmexam.py:2765)
 - [new] Draft upstream host bug reports from host-blocked tasks — grep -i 'upstream.*bug|host.blocked' lib: no hit

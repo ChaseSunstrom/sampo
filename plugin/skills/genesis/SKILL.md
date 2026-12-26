@@ -1,12 +1,12 @@
 ---
 name: genesis
-description: Use whenever the user wants Rune (Genesis): self-seeding generations toward one goal they wrote, gen-0 to a final report, driven by sampo rune step.
+description: Use whenever the user wants Rune (Genesis): self-seeding generations toward their own goal, gen-0 to a final report.
 disable-model-invocation: true
 ---
 
 # Rune: Genesis
 
-A tower of generations toward one goal the user wrote (gen-0). Tower files change only through `sampo rune put`, every choice goes through `sampo decide`, and anything that leaves the machine needs its grant. The full rules, every check and every row of the sweep are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
+A tower of generations toward one goal the user wrote (gen-0). Tower files change only through `sampo rune put`, every choice goes through `sampo decide`, and anything that leaves the machine needs its grant. Read `references/procedure.md` before starting. To resume after a compaction, re-read only the `##` section that holds your step (`grep -n '^## '`).
 
 ## Start (no gen-0 yet)
 
@@ -18,7 +18,7 @@ A tower of generations toward one goal the user wrote (gen-0). Tower files chang
 
 Repeat until the kind is done or stopped. `sampo rune step --json` names the one next action; do it.
 
-1. Stages in order: spec, seed (at most 8 Missions), mission, intake, build, critique, select, drift, review, gap map, sweep, then the next seed or the report.
+1. Seed up to eight Missions.
 2. From gen 2 the seed's 8th Mission is the moonshot: `sampo rune frontier N`, then `sampo rune novelty N`, then the spiked pick.
 3. After a tower edit, `sampo rune check`; a hand-edited tower file gets `sampo rune put` again.
 

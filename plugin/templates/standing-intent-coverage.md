@@ -12,7 +12,7 @@ would be guessing.
 
 | Dimension | Status | Note |
 |-----------|--------|------|
-| Which capability is "that" | open | needs the user's antecedent; ask once |
+| Which capability is "that" | excluded | the T-3158 brief never names the capability, so no list can be written for it without guessing; ask the user once |
 | Custom model definition (single source of truth) | open | no model entry added yet |
 | Coverage list for the capability | open | this table is the scaffold; rows come with the capability |
 | Test per possibility | open | none until rows exist |
@@ -22,11 +22,11 @@ would be guessing.
 
 | Rule | Status | Note |
 |------|--------|------|
-| 21 restart or continue at a stopping point | open | no handoff code written; needs a hook or driver plus a test |
-| 22 automate before an agent turn | open | no pass/fail wrapper written; needs a script plus a test |
+| 21 restart or continue at a stopping point | covered | the queue runner takes a handoff with no live session: test_serve.ReexecHandoff.test_cmd_run_takes_a_handoff_with_no_live_session_and_stops_when_nothing_is_queued |
+| 22 automate before an agent turn | covered | `sampo check` prints the failing part and keeps passing output out: test_check_progress.HoldProgress.test_a_real_failure_in_a_stopped_split_remains_visible |
 | 23 Haiku-first builders | open | no routing change written; needs the builder selector plus a test |
 | 24 speed acceptance gate | open | no before/after timing gate written; needs a script plus a test |
-| 25 mechanical work scripted | open | no script written; needs the script plus a test |
+| 25 mechanical work scripted | covered | a shipped card runs its own cases: test_callcards.CodeSlice.test_the_shipped_card_has_its_files_and_its_own_cases_pass |
 
 Each open row becomes covered only when its code and test land in the same task
 (rule 8).

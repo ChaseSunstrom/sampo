@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+from unittest import mock
 
 from helpers import LIB, ForemanTestCase
 
@@ -148,6 +149,13 @@ print(json.dumps({"parsed": len(parsed), "same": all(g == w and g.groups == w.gr
 class RegexPrograms(ForemanTestCase):
     """T-3584: each hook call is a new process, so re's own cache starts empty; the programs it compiled are kept."""
 
+    def setUp(self):  # T-14694: py.keep_regexes keeps nothing under this flag, which sampo check sets for its whole run
+        super().setUp()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+
     def run_rx(self):
         p = subprocess.run([sys.executable, "-c", RX_RUN, LIB, self.tmp], capture_output=True, text=True, timeout=60)
         self.assertEqual((p.returncode, p.stderr), (0, ""))
@@ -157,6 +165,33 @@ class RegexPrograms(ForemanTestCase):
 
     def kept(self):
         return [os.path.join(self.tmp, f) for f in os.listdir(self.tmp) if f.startswith("regex-PreToolUse.")]
+
+    def test_an_unnamed_hook_cannot_leave_output_that_blocks_lane_acceptance(self):
+        for i, event in enumerate(("", "---", "π")):
+            with self.subTest(event=event):
+                folder = os.path.join(self.tmp, f"event-{i}")
+                os.mkdir(folder)
+                run = RX_RUN.replace('"PreToolUse"', repr(event))
+                p = subprocess.run([sys.executable, "-c", run, LIB, folder], capture_output=True, text=True, timeout=60)
+                self.assertEqual((p.returncode, p.stderr), (0, ""))
+                self.assertTrue(json.loads(p.stdout)["same"])
+                self.assertFalse([f for f in os.listdir(folder) if f.startswith("regex-")])
+
+    def test_cold_cache_does_not_parse_each_pattern_twice(self):
+        self.assertEqual(self.run_rx(), 5)
+        self.assertEqual(self.run_rx(), 0)
+
+    def test_restricted_interpreter_falls_back_without_changing_the_compiler(self):
+        code = RX_RUN.replace("orig = _compiler.compile", """
+def deny(event, args):
+    if event == "function.__new__":
+        raise PermissionError(event)
+sys.addaudithook(deny)
+orig = _compiler.compile""")
+        proc = subprocess.run([sys.executable, "-c", code, LIB, self.tmp], capture_output=True, text=True, timeout=60)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+        self.assertEqual(json.loads(proc.stdout), {"parsed": 5, "same": True})
+        self.assertFalse(self.kept())
 
     def test_the_next_process_rebuilds_a_kept_program_without_parsing(self):
         self.assertGreater(self.run_rx(), 0, "a cold process parses")

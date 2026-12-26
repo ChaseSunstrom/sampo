@@ -2,14 +2,84 @@
 ids and a record of when they were shown, which audit lenses and passes find anything, a track record by type and tier,
 bench cases that never discriminate, blocked tasks reopened when what they waited on changed, and process mining."""
 import json
+import math
 import os
 import re
 import subprocess
 import time
+import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
 from sampo import core as c
+from sampo import outcomes
+
+
+class HarnessDelivery(unittest.TestCase):
+    def record(self, events, harness="fm-code", **overrides):
+        row = dict(type="FEATURE", tier="S", window_done=True, fate="fixed later")
+        outs = {"T-0001": {**row, **overrides}}
+        with mock.patch.object(c, "ledger_events", return_value=events):
+            return outcomes.harness_record(None, harness, "FEATURE", "S", outs)
+
+    def event(self, done=False, task="T-0001", **changes):
+        data = dict(type="FEATURE", tier="S", verified="strong", lane_change="a" * 64,
+                    harness="fixture-land" if done else "fm-code", close_status="done" if done else "verifying")
+        if not done:
+            data["landing_wait"] = "landing is incomplete"
+        data.update(changes)
+        return dict(task=task, event="task_done" if done else "task_verifying", data=data)
+
+    def test_the_same_finished_build_counts_once_after_landing_and_settlement(self):
+        built, done = self.event(), self.event(True)
+        both = [built, self.event(task="T-0002", harness="other"), done]
+        self.assertEqual(self.record([built]), (0, 0))
+        self.assertEqual(self.record(both, window_done=False), (0, 0))
+        self.assertEqual(self.record(both), (1, 1))
+        self.assertEqual(self.record([self.event(verified="ok"), done]), (1, 1))
+        self.assertEqual(self.record(both, fate="held"), (1, 0))
+        self.assertEqual(self.record(both, "fixture-land"), (0, 0))
+        self.assertEqual(self.record(both + [done]), (0, 0), "a later close needs its own build")
+        self.assertEqual(self.record([built, self.event(harness="other"), done]), (0, 0))
+        self.assertEqual(self.record([built, self.event(harness="other"), done], "other"), (1, 1))
+
+    def test_escalation_requires_five_settled_and_attributable_deliveries(self):
+        from types import SimpleNamespace
+        from sampo import smith
+        base, strong = dict(name="base"), dict(name="strong")
+        run = SimpleNamespace(worker=False, plan=dict(type="FEATURE", tier="S"),
+                              log=mock.Mock(), emit=mock.Mock(), escalate=strong)
+        outs, rows = {}, []
+        for i in range(5):
+            tid = f"T-{i+1:04d}"
+            outs[tid] = dict(type="FEATURE", tier="S", window_done=True, fate="held" if i >= 2 else "fixed later")
+            rows.extend((self.event(task=tid), self.event(True, task=tid)))
+        with mock.patch.object(c, "ledger_events", return_value=rows), mock.patch.object(outcomes, "outcomes", return_value=outs):
+            self.assertIs(smith._start_model(run, None, base), strong)
+            self.assertEqual(run.log.call_args.kwargs["bad"], 2)
+            rows[-1]["data"]["lane_change"] = "b" * 64
+            self.assertIs(smith._start_model(run, None, base), base)
+            self.assertEqual(run.log.call_count, 1)
+
+    def test_a_different_or_unproven_delivery_keeps_the_closer(self):
+        for change in (dict(verified="weak"), dict(unproven=["test"]), dict(lane_change="b" * 64),
+                       dict(lane_change=None), dict(verified=None),
+                       dict(lane_change=""), dict(tier="M"), dict(type="FIX")):
+            for which in (0, 1):
+                with self.subTest(which=which, change=change):
+                    pair = [self.event(), self.event(True)]
+                    pair[which]["data"].update(change)
+                    self.assertEqual(self.record(pair), (0, 0))
+                    self.assertEqual(self.record(pair, "fixture-land"), (1, 1))
+        for change in (dict(landing_wait=""), dict(harness="unknown"), dict(harness=None)):
+            pair = [self.event(**change), self.event(True)]
+            self.assertEqual(self.record(pair, "fixture-land"), (1, 1))
+        legacy = dict(task="T-0001", event="task_done", data=dict(harness="fm-code"))
+        self.assertEqual(self.record([legacy]), (1, 1))
+        self.assertEqual(self.record([legacy, self.event(True, harness=None)]), (0, 0))
+        self.assertEqual(self.record([self.event(), dict(legacy, data="bad"), self.event(True)]), (0, 0))
+        self.assertEqual(self.record([self.event(lane_change=None), self.event(True, lane_change=None)]), (0, 0))
 
 
 class Base(ForemanTestCase):
@@ -345,7 +415,7 @@ class Lessons(Base):
 
 class Yield(Base):
     def test_usage_agents_reports_what_each_lens_and_pass_found(self):
-        self.fm("task", "new", "Parser", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Parser", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "work in notes.md")
         self.fm("task", "audit", "T-0001", "edge", "review", "fixed: empty input crashed the parser")
         self.fm("task", "audit", "T-0001", "intent", "self", "no findings")
         self.fm("task", "audit", "T-0001", "adversary", "review", "1 false positive: flagged eval, it is ast.literal_eval")
@@ -370,6 +440,15 @@ class TrackRecord(Base):
                          "1 of 1 held, 1 still in the 30-day window")
         line = outcomes.survival_lines(self.p, outs)[0]
         self.assertIn("of 2 closes, 1 finished the window: 0 lost (0%), 1 survived; 1 still in it (0 lost so far)", line)
+
+    def test_a_follow_up_that_names_a_closed_task_is_no_defect_and_a_fix_of_it_is(self):  # T-13956
+        first, second = self.done("Parser"), self.done("Printer")
+        for tid, typ in ((first, "FEATURE"), (first, "CLEAN"), (second, "FIX")):
+            self.fm("task", "new", f"{typ.title()} on the diff of {tid}", "--type", typ, "--tier", "S", "--ac", "ok :: true",
+                    "--step", "s")
+        outs = outcomes.outcomes(self.p)
+        self.assertEqual(outs[first]["fate"], "held", "a follow-up filed on its diff says what is next, not that it was wrong")
+        self.assertEqual(outs[second]["fate"], "fixed later")
 
     def test_no_held_count_includes_a_close_inside_its_window(self):  # T-3067
         old, fresh = self.done("Old"), self.done("Fresh")
@@ -439,6 +518,38 @@ class Predictions(Base):
             outcomes.record_close(self.p, dict(type="FEATURE", tier="S", minutes=actual, predict_minutes=10))
         out = self.fm("outcomes", "--calibration").stdout
         self.assertRegex(out, r"S: median actual/predicted 2\.0x over 3")
+
+    def test_fix_round_prediction_is_logged_beside_the_actual_and_reported_by_tier(self):
+        # T-8993: a close logs the fix rounds it ran (its changes_asked rows) beside the median its type and tier predicted
+        from sampo import outcomes
+        for i in range(5):
+            outcomes.record_close(self.p, dict(type="FEATURE", tier="S", minutes=10, attempts=1, fix_rounds=i % 3))  # median 1
+        t = self.new()
+        self.fm("focus", t)
+        for _ in range(2):
+            c.log_event(self.p, "changes_asked", task=t, data={"who": "lane-pilot"})
+        self.fm("task", "finish", t, "--audit", "self", "--run", "true")
+        d = next(e["data"] for e in c.ledger_events(self.p, ("task_done",)) if e["task"] == t)
+        self.assertEqual((d["fix_rounds"], d["predict_fix_rounds"]), (2, 1))
+        self.assertIn("Fix-round prediction: S: mean error 1.0 round over 1 close(s)", outcomes.calibration_report(self.p))
+
+    def test_bench_and_fixture_closes_never_feed_the_predictions(self):  # T-8993: only real work trains the outcome models
+        from sampo import outcomes
+        for kind in ("bench", "exam", "fixture"):
+            for _ in range(5):
+                outcomes.record_close(self.p, dict(type="FEATURE", tier="S", minutes=10, attempts=1, fix_rounds=3, kind=kind))
+        self.assertIsNone(outcomes.predict_fix_rounds(self.p, "FEATURE", "S"))
+        self.assertEqual(outcomes.history(self.p, "FEATURE", "S"), [])
+
+    def test_a_close_from_a_bench_folder_is_written_as_bench_without_a_kind(self):  # T-8993: the row's kind is judged from the path
+        from sampo import outcomes
+        root = os.path.join(self.tmp, "claude-ops", "bench", "proj")
+        os.makedirs(root)
+        subprocess.run(["git", "init", "-q", root], check=True)
+        self.fm("init", cwd=root)
+        p = c.find_project(root)
+        outcomes.record_close(p, dict(type="FEATURE", tier="S", minutes=10, attempts=1, fix_rounds=0))
+        self.assertEqual(outcomes._closes(p)[-1]["kind"], "bench")
 
     def test_next_notes_a_task_past_three_times_its_prediction(self):
         t = self.new(predict_minutes=5)
@@ -589,7 +700,7 @@ class CalBase(Base):
         reading, _ = valid_m_plan()  # T-2335's plan gate: two readings, outcomes, use-what-exists and do-less
         self.fm("task", "new", title, "--type", "FEATURE", "--tier", tier, "--interpretation", reading, "--approach",
                 f"1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z {choice}",
-                "--ac", "ok :: true", "--step", "s", "--scope", "lib/a.py")
+                "--ac", "ok :: true", "--step", "work in lib/a.py", "--scope", "lib/a.py")
         tid = c.load_briefs(self.p)[-1].id
         for text in assume:
             self.fm("task", "assume", tid, "add", text)
@@ -620,7 +731,7 @@ class CalBase(Base):
 
     def plain(self, title="Race me"):
         self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "it wins :: test -f win.txt",
-                "--step", "s")  # T-2339: a race refuses a check that already passes
+                "--step", "write win.txt")  # T-2339: a race refuses a check that already passes
         return c.load_briefs(self.p)[-1].id
 
 
@@ -638,7 +749,8 @@ class CalibrationLedgerBets(CalBase):  # not CalibrationLedger: test_planning ha
                          {("task", "confidence"): 90, ("choice", "choice"): 80, ("assumption", "A1"): 70,
                           ("assumption", "A2"): 75})
         row = got[("choice", "choice")]
-        self.assertEqual((row["base"], row["files"], row["tier"], row["type"]), (67, ["lib/a.py"], "M", "FEATURE"))
+        self.assertEqual(c.find_brief(self.p, tid).tier, "S")  # T-4106 reclassifies this single-file scope at focus
+        self.assertEqual((row["base"], row["files"], row["tier"], row["type"]), (67, ["lib/a.py"], "S", "FEATURE"))
         self.assertTrue(row["tree"] and row["id"] and row["ts"], row)
         self.fm("focus", tid)  # a second focus (a resume) writes nothing new
         self.assertEqual(len([r for r in self.bets() if r["task"] == tid]), 4)
@@ -866,7 +978,8 @@ class CalibrationBars(CalBase):
         self.seed("choice", 90, 10, 20)  # stated 90, held 50% (by survival): 40 points over
         self.assertEqual(self.cal()["bars"], {"research": 80, "race": 55})
         self.assertEqual(self.meta_bars()["research"], 80)
-        decisions = open(os.path.join(self.p.dir, "decisions.md"), encoding="utf-8").read()
+        with open(os.path.join(self.p.dir, "decisions.md"), encoding="utf-8") as f:
+            decisions = f.read()
         self.assertRegex(decisions, r"research bar 70 → 80")
         trials = strials.load(self.p)
         self.assertEqual([t["moves"] for t in trials], ["brier"])
@@ -881,8 +994,8 @@ class CalibrationBars(CalBase):
         self.assertEqual(self.meta_bars(), {}, "nothing has looked yet")
         self.done("Close that triggers the check")
         self.assertEqual(self.meta_bars().get("research"), 80)
-        self.assertRegex(open(os.path.join(self.p.dir, "decisions.md"), encoding="utf-8").read(),
-                         r"research bar 70 → 80")
+        with open(os.path.join(self.p.dir, "decisions.md"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"research bar 70 → 80")
         self.assertEqual(len(strials.load(self.p)), 1)
 
     def test_only_survival_signals_move_a_bar_foremans_own_marks_only_score(self):
@@ -927,8 +1040,10 @@ class CalibrationBars(CalBase):
         with mock.patch.object(strials, "add", side_effect=OSError("disk full")):
             outcomes.adjust_bars(self.p, outcomes.bar_rows(outcomes.scored(self.p)))
         self.assertEqual(self.meta_bars(), {})
-        self.assertFalse(os.path.exists(os.path.join(self.p.dir, "decisions.md"))
-                         and "research bar" in open(os.path.join(self.p.dir, "decisions.md"), encoding="utf-8").read())
+        path = os.path.join(self.p.dir, "decisions.md")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                self.assertNotIn("research bar", f.read())
         self.assertEqual(self.cal()["bars"]["research"], 80, "the next look raises it, with its trial")
         self.assertEqual(len(strials.load(self.p)), 1)
 
@@ -1072,11 +1187,69 @@ class ReviewRounds(Base):
     def test_a_clean_lane_reads_one_round_under_the_target(self):
         from sampo import targets
         self.assertEqual(self.rounds("T-9001", trees=("aaa",)), 1.0)
-        tgt = [x for x in json.load(open(os.path.join(os.path.dirname(targets.__file__), "..", "..", "data", "targets.json")))
-               if x["name"] == "rework_rounds"][0]
+        path = os.path.join(os.path.dirname(targets.__file__), "..", "..", "data", "targets.json")
+        with open(path, encoding="utf-8") as f:
+            tgt = next(x for x in json.load(f) if x["name"] == "rework_rounds")
         self.assertGreater(tgt["target"], 1.0, "a clean lane (one prep, one round) must not read over its target")
         self.assertIn("divisor", tgt["why"])
 
     def test_a_prep_with_no_tree_and_a_prep_of_an_unlanded_task_count_nothing(self):
         c.log_event(self.p, "audit_prepped", task="T-9003", data={"tree": "zzz"})
         self.assertEqual(self.rounds("T-9001", trees=("", "aaa")), 1.0, "an empty tree names no tip; T-9003 never landed")
+
+
+class CorruptLedgerLines(ForemanTestCase):  # T-6511: a hand-edited or torn ledger line must not crash the gates report
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.fm("task", "new", "Add session cache", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s")
+        self.tid = c.load_briefs(self.p)[-1].id
+
+    def raw(self, *lines):  # a hand-edited or torn line: the writer never makes one, the reader meets it
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a", encoding="utf-8") as f:
+            f.write("".join(line + "\n" for line in lines))
+
+    def test_corrupt_ledger_task_ids_and_times_do_not_crash_the_gates_report(self):  # T-6511
+        ts = c.iso(c.clock().timestamp())
+        self.raw(f'{{"event": "close_steps", "ts": "{ts}", "task": ["not", "an", "id"], "data": {{"steps": {{"verify": 2}}}}}}',
+                 f'{{"event": "close_steps", "ts": "{ts}", "task": {{"a": 1}}, "data": {{"steps": {{"verify": 2}}}}}}',
+                 f'{{"event": "close_steps", "ts": "{ts}", "task": "{self.tid}", "data": {{"steps": {{"verify": NaN}}}}}}',
+                 f'{{"event": "close_steps", "ts": "{ts}", "task": "{self.tid}", "data": {{"steps": {{"verify": Infinity}}}}}}',
+                 f'{{"event": "close_steps", "ts": "{ts}", "task": "{self.tid}", "data": {{"steps": {{"verify": ' + "9" * 400 + '}}}')  # a 400-digit int: float() overflows
+        r = outcomes.gate_report(self.p)  # must not raise
+        for row in r["rows"]:
+            self.assertTrue(row["seconds"] is None or math.isfinite(row["seconds"]), row)
+        self.assertNotIn("nan", " ".join(r["lines"]).lower())
+        self.assertNotIn("inf", " ".join(r["lines"]).lower())
+        res = self.fm("outcomes", "--gates", check=False)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class SkipProposals(ForemanTestCase):  # T-8803: a full window's quiet, non-safety gate is proposed for a skip, never skipped
+    def setUp(self):
+        super().setUp()
+        self.tmp_p = self.tmp
+        self.p = type("P", (), {"dir": self.tmp})()
+
+    def res(self, days):
+        rows = [{"gate": "lint", "ptier": "M", "runs": 9, "seconds": 40.0, "catches": 0, "skip": True},
+                {"gate": "close:child", "ptier": "M", "runs": 442, "seconds": None, "catches": 0, "skip": True},
+                {"gate": "verify", "ptier": "M", "runs": 9, "seconds": 90.0, "catches": 0, "skip": True},
+                {"gate": "docs", "ptier": "S", "runs": 2, "catches": 0, "skip": False}]
+        return {"rows": rows, "lines": [], "window_days": days, "since": ""}
+
+    def test_a_full_window_proposes_each_quiet_non_safety_gate_once(self):
+        self.assertEqual(outcomes.skip_proposals(self.p, self.res(14)), ["lint|M"])
+        with open(os.path.join(self.tmp_p, outcomes.PROPOSALS), encoding="utf-8") as f:
+            book = json.load(f)
+        self.assertEqual(book["lint|M"]["status"], "proposed")
+        self.assertEqual(book["lint|M"]["seconds"], 40.0, "a proposal says what the skip would save")
+        self.assertNotIn("verify|M", book, "a safety gate is never offered")
+        self.assertNotIn("close:child|M", book, "one check inside a close costs nothing by itself: no skip to offer")
+        self.assertEqual(outcomes.skip_proposals(self.p, self.res(14)), [], "the next report proposes nothing new")
+
+    def test_a_short_window_proposes_nothing_and_writes_nothing(self):
+        self.assertEqual(outcomes.skip_proposals(self.p, self.res(7)), [])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp_p, outcomes.PROPOSALS)))

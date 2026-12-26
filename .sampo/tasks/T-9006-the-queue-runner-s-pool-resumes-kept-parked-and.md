@@ -14,7 +14,6 @@ batched_in: T-9032
 ---
 # The queue runner's pool resumes kept, parked and orphaned lanes only at its start or a re-exec, so a long run leaves them idle beside free slots
 ## Raw request
-> Seen 2026-11-30 13:05: the runner (started 10:39:30, re-exec carries its resumed set) logs '28 slot(s) free, none filled' for hours while 64 active briefs carry run_kept (T-5098, T-7145, T-8307 kept after 10:39:30). serve.py calls _kept_lanes (1755) only at pool start (2306) and in the serial path (2994); _hand_over carries 'resumed', so a lane resumed once this run, or kept/parked/orphaned after the start, waits for a brand-new sampo run process. Runs are now long-lived (T-7360 re-exec), so 'once per run' means once ever. Related, not duplicates: T-7110 (resume cap), T-7310, T-7831, T-8038.
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

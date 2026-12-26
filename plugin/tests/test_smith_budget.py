@@ -33,6 +33,21 @@ def said(f, i):
 
 
 class Budget(CodeCase):
+    def serve(self, kind, *script, tools=True, name="fake"):
+        """T-7581: the fake reports the prompt it read, as a server that read all of it does (about a quarter of the request,
+        never under what the guard counts as sent). A fixed 5 tokens read as a server that cut the prompt, so any look past
+        the guard's floor failed the run instead of being counted."""
+        f = super().serve(kind, *script, tools=tools, name=name)
+        reply = f.reply
+
+        def read_whole(step):
+            if step and "in" not in step and f.seen:
+                step = dict(step, **{"in": len(json.dumps(f.seen[-1])) // 4})
+            return reply(step)
+
+        f.reply = read_whole
+        return f
+
     def cloud(self, name):
         """The fake's profile moved to a remote host name (T-5997: 0.0.0.0 is a loopback spelling since T-5884, so it is a
         local profile now). The name never resolves: the call goes through an HTTP proxy that is the fake itself."""
@@ -65,7 +80,99 @@ class Budget(CodeCase):
         return got[0]
 
 
+class CriterionEvidence(Budget):
+    def test_an_unrecorded_check_blocks_instead_of_sending_the_model_to_fix_it(self):
+        from unittest import mock
+        from sampo import smith
+        owner = mock.Mock(tid="T-0001", redact=lambda text: text)
+        owner.confine.return_value = ["fixture"]
+        for result in [(4, "project lock failed"), (0, ""), (1, '{"id":"T-2","ac":1,"exit":1,"output":"red","result":"failed"}'),
+                       (1, '{"id":"T-0001","ac":1,"exit":0,"output":"green","result":"ok"}')]:
+            owner.fm.return_value = result
+            with self.subTest(result=result), self.assertRaisesRegex(smith.Blocked, "evidence"):
+                smith.Run._criterion_evidence(owner, 1, "python3 test_calc.py")
+
+    def test_no_check_starts_when_the_requested_worker_scope_is_unavailable(self):
+        from unittest import mock
+        from sampo import cli, core, smith
+        with mock.patch.object(smith, "worker_confinement", return_value=(None, "unavailable")), \
+                mock.patch.object(core, "run_command") as command:
+            with self.assertRaises(core.PolicyError):
+                cli._repeat_runs(self.repo, "python3 test_calc.py", 1, 5, smith_check=True)
+        command.assert_not_called()
+
+    def test_only_the_criterion_receives_the_worker_scope_and_failure_is_not_retried_unscoped(self):
+        from unittest import mock
+        from sampo import cli, core, smith
+        import subprocess
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        enter = mock.Mock()
+        with mock.patch.object(smith, "worker_confinement", return_value=(["fixture"], "")), \
+                mock.patch.object(smith, "_confining", return_value=(writer, enter)), \
+                mock.patch.object(core.subprocess, "Popen", side_effect=subprocess.SubprocessError("fixture")) as start:
+            with self.assertRaises(core.PolicyError):
+                cli._repeat_runs(self.repo, "python3 test_calc.py", 1, 5, smith_check=True)
+        start.assert_called_once()
+        self.assertIs(start.call_args.kwargs["preexec_fn"], enter)
+        self.assertEqual(start.call_args.kwargs["pass_fds"], (writer,))
+        with self.assertRaises(OSError):
+            os.fstat(writer)
+
+    def test_extract_only_one_diagnostic_and_keep_short_or_unrecognized_output(self):
+        from sampo.cli import _smith_failure
+        tail = "status\n" * 19 + "FAILED (failures=2)"
+        self.assertEqual(_smith_failure(tail + "\n", tail), tail)
+        self.assertEqual(_smith_failure("other\n" + tail, tail), tail)
+        for details in ("(fail) first\nExpected: 42\nReceived: 41", "E    assert 5 == 6",
+                        'ERROR: test_db\nFile "db.py", line 3\nKeyError: key'):
+            out = _smith_failure(details + "\nFAIL: second\nAssertionError: other\n" + tail, tail)
+            self.assertIn(details, out)
+            self.assertNotIn("second", out)
+            self.assertNotIn("other", out)
+            self.assertTrue(out.endswith("FAILED (failures=2)"))
+
+    def test_a_long_noisy_check_keeps_its_counterexample_above_the_footer(self):
+        import subprocess
+        from pathlib import Path
+        path = Path(self.repo, "test_calc.py")
+        path.write_text("import calc\n"
+                        "answer = calc.add(2, 3)\n"
+                        "if answer != 5:\n"
+                        "    print('FAIL: test_sum (arithmetic.Add.test_sum)')\n"
+                        "    print(f'AssertionError: regression 2 + 3 expected 5, got {answer}')\n"
+                        "    print('unrelated progress line\\n' * 200)\n"
+                        "    print('FAILED (failures=1)')\n"
+                        "    raise SystemExit(1)\n"
+                        "print('ok')\n")
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "exercise noisy fixture"], check=True)
+        model, result = self.go(SRC_EDIT, VERIFY)
+        checks = [event for event in events(result) if event["event"] == "verify"]
+        self.assertEqual([(e["label"], e["exit"]) for e in checks], [("before", 1), ("verify", 0)])
+        hint = checks[0]["output"]
+        self.assertIn("arithmetic.Add.test_sum", hint)
+        self.assertIn("regression 2 + 3 expected 5, got -1", hint)
+        self.assertIn("FAILED (failures=1)", hint)
+        self.assertLess(hint.count("unrelated progress line"), 5)
+        self.assertIn("regression 2 + 3 expected 5, got -1", model.said(1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_one_edit_records_the_real_red_and_green_without_a_repair_turn(self):
+        _, result = self.go(SRC_EDIT, VERIFY)
+        checks = [event for event in events(result) if event["event"] == "verify"]
+        self.assertEqual([(e["label"], e["exit"]) for e in checks], [("before", 1), ("verify", 0)], checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(e["event"] == "fix" for e in events(result)))
+        self.assertEqual(self.task()["status"], "done")
+        with open(self.task()["path"], encoding="utf-8") as source:
+            brief = source.read()
+        for status in ("✗ exit 1", "exit 0"):
+            self.assertIn("`python3 test_calc.py` → " + status, brief)
+
+
 class Progress(Budget):
+    NEEDS_BWRAP = True
+
     def test_progress_the_t4151_shape_is_forced_to_run_the_test_then_to_edit_the_source(self):
         # one test edit, eight runs that only look (the budget of an S plan), a forced turn, a red run, eight more
         # looks, a forced turn, the source edit, the verify that passes
@@ -143,6 +250,27 @@ class Looking(Budget):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.forced(r)), 1, "the first run was progress, the repeats were looks")
         self.assertEqual(self.stats(r)["look_runs"], 8)
+
+    def test_looking_long_looks_grow_the_prompt_and_the_server_read_it_all_so_it_is_no_truncation(self):
+        # T-7581: each look that prints a long output grows the prompt past the T-1404 floor; the server read the whole
+        # of it, so the look is a look (a fixed 5 tokens read as a server that cut the prompt and failed the run)
+        with open(os.path.join(self.repo, "big.txt"), "w") as fh:
+            fh.write("x" * 1500 + "\n")
+        bigs = [call("run", cmd="cat big.txt") for _ in range(8)]
+        f, r = self.go(TEST_EDIT, *bigs, VERIFY, SRC_EDIT, VERIFY)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("truncated", r.stdout + r.stderr)
+        self.assertIn("return a + b", self.calc())
+
+    def test_ignored_action_prompts_do_not_buy_another_exploration_window(self):
+        mix = [call("read", path="calc.py"), call("search", pattern="add")] * 6
+        f, r = self.go(*mix, SRC_EDIT, VERIFY)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Replan the step", r.stdout + r.stderr)
+        self.assertFalse(names(f.seen[9]) & {"read", "search", "run"})
+        self.assertEqual([e["n"] for e in self.forced(r)], [5, 6, 7, 8])
+        self.assertEqual(sum(e["event"] == "action" for e in events(r)), 9)
+        self.assertEqual(events(r)[-1]["event"], "blocked")
 
     def test_looking_a_read_and_a_search_count_as_before(self):
         mix = [call("read", path="calc.py"), call("search", pattern="add")] * 4

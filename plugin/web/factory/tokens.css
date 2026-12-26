@@ -1,0 +1,212 @@
+/* The Factory UI's tokens: the Sight glass direction (DESIGN.md, T-11207). The values mirror tokens.json, the one
+   source: edit it, then this file's token blocks to match; test_factory_design fails on any drift. The system's
+   scheme picks the theme (the Factory is designed dark first); data-fx-theme="dark" or "light" on the root overrides it.
+   Inter and Martian Mono are bundled beside this file (the served shell carries byte-identical copies), served from the
+   same origin under the strict CSP. */
+@font-face{font-family:"Inter";src:url("InterVariable.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"Martian Mono";src:url("MartianMono.woff2") format("woff2");font-weight:400 500;font-style:normal;font-display:swap}
+
+:root{
+  --fx-font-display:Inter,'Helvetica Neue',Arial,sans-serif;
+  --fx-font-text:Inter,'Helvetica Neue',Arial,sans-serif;
+  --fx-font-mono:'Martian Mono',Menlo,Consolas,monospace;
+  --fx-size-xs:12px;
+  --fx-size-sm:14px;
+  --fx-size-md:16px;
+  --fx-size-lg:20px;
+  --fx-size-xl:25px;
+  --fx-size-2xl:31.25px;
+  --fx-size-3xl:39px;
+  --fx-size-4xl:49px;
+  --fx-leading-tight:1.15;
+  --fx-leading-text:1.5;
+  --fx-space-1:4px;
+  --fx-space-2:8px;
+  --fx-space-3:12px;
+  --fx-space-4:16px;
+  --fx-space-5:24px;
+  --fx-space-6:32px;
+  --fx-space-7:48px;
+  --fx-space-row:36px;
+  --fx-space-row-dense:32px;
+  --fx-space-tap:44px;
+  --fx-radius-cell:0;
+  --fx-radius-control:10px;
+  --fx-radius-toast:14px;
+  --fx-radius-panel:18px;
+  --fx-radius-sheet:22px;
+  --fx-radius-chip:999px;
+  --fx-blur-1:14px;
+  --fx-blur-2:20px;
+  --fx-blur-3:28px;
+  --fx-blur-phone:8px;
+  --fx-saturate-glass:160%;
+  --fx-light-size:260px;
+  --fx-lift-y:-3px;
+  --fx-duration-tap:90ms;
+  --fx-duration-small:150ms;
+  --fx-duration-enter:240ms;
+  --fx-duration-exit:160ms;
+  --fx-duration-move:300ms;
+  --fx-duration-stage:500ms;
+  --fx-duration-spring:500ms;
+  --fx-duration-count:600ms;
+  --fx-duration-stream:240ms;
+  --fx-duration-grow:700ms;
+  --fx-duration-pulse:1800ms;
+  --fx-duration-shimmer:1400ms;
+  --fx-ease-out:cubic-bezier(.2,.8,.2,1);
+  --fx-ease-in:cubic-bezier(.4,0,1,1);
+  --fx-ease-inout:cubic-bezier(.65,0,.35,1);
+  --fx-ease-spring:linear(0,.047,.157,.293,.434,.564,.678,.772,.846,.903,.944,.973,.992,1.004,1.01,1.013,1.014,1.013,1.011,1.009,1.007,1.006,1.004,1.003,1);
+  --fx-z-base:0;
+  --fx-z-raised:10;
+  --fx-z-nav:20;
+  --fx-z-sheet:40;
+  --fx-z-cmd:50;
+  --fx-z-toast:60;
+  --fx-ground:#EEF0F6;
+  --fx-ground-2:#E2E6F1;
+  --fx-text:#10133A;
+  --fx-text-muted:#444B70;
+  --fx-border:#7C819F;
+  --fx-hair:rgba(18,22,58,.12);
+  --fx-accent:#2448B8;
+  --fx-on-accent:#EEF0F6;
+  --fx-focus:#2448B8;
+  --fx-bronze:#7A5A26;
+  --fx-light:#D98B2B;
+  --fx-ember:#FF6A4A;
+  --fx-error:#B0186E;
+  --fx-warning:#5F6A0A;
+  --fx-success:#1F7A45;
+  --fx-area-tasks:#2F56C9;
+  --fx-area-lanes:#00776E;
+  --fx-area-trains:#6B3FD6;
+  --fx-area-costs:#A94A08;
+  --fx-area-deploy:#0B6E96;
+  --fx-area-machines:#4A5470;
+  --fx-chart-1:#2448B8;
+  --fx-chart-2:#7A5A26;
+  --fx-glass-1:rgba(255,255,255,.82);
+  --fx-glass-2:rgba(255,255,255,.88);
+  --fx-glass-3:rgba(255,255,255,.94);
+  --fx-glass-edge:rgba(18,22,58,.1);
+  --fx-glass-top:rgba(255,255,255,.95);
+  --fx-solid-1:#FCFCFD;
+  --fx-solid-2:#FDFDFE;
+  --fx-solid-3:#FEFEFE;
+  --fx-shadow-1:0 1px 2px rgba(18,22,58,.08),0 8px 24px rgba(18,22,58,.1);
+  --fx-shadow-2:0 2px 4px rgba(18,22,58,.08),0 16px 40px rgba(18,22,58,.14);
+  --fx-shadow-3:0 4px 8px rgba(18,22,58,.1),0 28px 64px rgba(18,22,58,.2);
+  --fx-scrim:rgba(18,22,58,.28);
+  --fx-ambient:rgba(36,72,184,.07);
+  --fx-ambient-2:rgba(217,139,43,.06);
+  color-scheme:light;
+}
+:root[data-fx-theme="dark"]{
+  --fx-ground:#060819;
+  --fx-ground-2:#0B1030;
+  --fx-text:#F2F3FC;
+  --fx-text-muted:#A7AED6;
+  --fx-border:#5C6390;
+  --fx-hair:rgba(238,240,250,.12);
+  --fx-accent:#F0CD94;
+  --fx-on-accent:#060819;
+  --fx-focus:#F0CD94;
+  --fx-bronze:#D4AE66;
+  --fx-light:#FFC24D;
+  --fx-ember:#FF6A4A;
+  --fx-error:#FF85BC;
+  --fx-warning:#C8DC5A;
+  --fx-success:#6FD8A0;
+  --fx-area-tasks:#9DB7FF;
+  --fx-area-lanes:#4FE0D0;
+  --fx-area-trains:#C8A2FF;
+  --fx-area-costs:#FFB067;
+  --fx-area-deploy:#6FD5FF;
+  --fx-area-machines:#D3D9EC;
+  --fx-chart-1:#F0CD94;
+  --fx-chart-2:#6E9BFF;
+  --fx-glass-1:rgba(11,16,48,.72);
+  --fx-glass-2:rgba(16,22,60,.82);
+  --fx-glass-3:rgba(22,30,74,.9);
+  --fx-glass-edge:rgba(255,255,255,.09);
+  --fx-glass-top:rgba(255,255,255,.18);
+  --fx-solid-1:#0A0E2A;
+  --fx-solid-2:#0E1336;
+  --fx-solid-3:#141C45;
+  --fx-shadow-1:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.28);
+  --fx-shadow-2:0 2px 4px rgba(0,0,0,.4),0 16px 40px rgba(0,0,0,.36);
+  --fx-shadow-3:0 4px 8px rgba(0,0,0,.45),0 28px 64px rgba(0,0,0,.5);
+  --fx-scrim:rgba(4,5,15,.55);
+  --fx-ambient:rgba(255,106,74,.12);
+  --fx-ambient-2:rgba(255,194,77,.06);
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-fx-theme="light"]){
+    --fx-ground:#060819;
+    --fx-ground-2:#0B1030;
+    --fx-text:#F2F3FC;
+    --fx-text-muted:#A7AED6;
+    --fx-border:#5C6390;
+    --fx-hair:rgba(238,240,250,.12);
+    --fx-accent:#F0CD94;
+    --fx-on-accent:#060819;
+    --fx-focus:#F0CD94;
+    --fx-bronze:#D4AE66;
+    --fx-light:#FFC24D;
+    --fx-ember:#FF6A4A;
+    --fx-error:#FF85BC;
+    --fx-warning:#C8DC5A;
+    --fx-success:#6FD8A0;
+    --fx-area-tasks:#9DB7FF;
+    --fx-area-lanes:#4FE0D0;
+    --fx-area-trains:#C8A2FF;
+    --fx-area-costs:#FFB067;
+    --fx-area-deploy:#6FD5FF;
+    --fx-area-machines:#D3D9EC;
+    --fx-chart-1:#F0CD94;
+    --fx-chart-2:#6E9BFF;
+    --fx-glass-1:rgba(11,16,48,.72);
+    --fx-glass-2:rgba(16,22,60,.82);
+    --fx-glass-3:rgba(22,30,74,.9);
+    --fx-glass-edge:rgba(255,255,255,.09);
+    --fx-glass-top:rgba(255,255,255,.18);
+    --fx-solid-1:#0A0E2A;
+    --fx-solid-2:#0E1336;
+    --fx-solid-3:#141C45;
+    --fx-shadow-1:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.28);
+    --fx-shadow-2:0 2px 4px rgba(0,0,0,.4),0 16px 40px rgba(0,0,0,.36);
+    --fx-shadow-3:0 4px 8px rgba(0,0,0,.45),0 28px 64px rgba(0,0,0,.5);
+    --fx-scrim:rgba(4,5,15,.55);
+    --fx-ambient:rgba(255,106,74,.12);
+    --fx-ambient-2:rgba(255,194,77,.06);
+    color-scheme:dark;
+  }
+}
+
+/* Fallbacks. Glass needs a blur to keep its contrast (the budget in tokens.json): where there is none, or the viewer
+   asks for less transparency or more contrast, every glass layer turns to its opaque twin. The selectors outrank the
+   theme blocks above so the fallback wins in either theme. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))){
+  html:root[data-fx-theme],html:root:not([data-fx-theme]){--fx-glass-1:var(--fx-solid-1);--fx-glass-2:var(--fx-solid-2);--fx-glass-3:var(--fx-solid-3);}
+}
+@media (prefers-reduced-transparency: reduce){
+  html:root[data-fx-theme],html:root:not([data-fx-theme]){--fx-glass-1:var(--fx-solid-1);--fx-glass-2:var(--fx-solid-2);--fx-glass-3:var(--fx-solid-3);}
+}
+@media (prefers-contrast: more){
+  html:root[data-fx-theme],html:root:not([data-fx-theme]){--fx-glass-1:var(--fx-solid-1);--fx-glass-2:var(--fx-solid-2);--fx-glass-3:var(--fx-solid-3);--fx-glass-edge:var(--fx-border);--fx-hair:var(--fx-border);--fx-text-muted:var(--fx-text)}
+}
+@media (forced-colors: active){
+  html:root[data-fx-theme],html:root:not([data-fx-theme]){--fx-glass-1:var(--fx-solid-1);--fx-glass-2:var(--fx-solid-2);--fx-glass-3:var(--fx-solid-3);--fx-glass-edge:CanvasText;--fx-focus:Highlight}
+}
+/* Reduced motion: nothing travels or loops; a fade of up to --fx-duration-small may stay, so a change is still seen. */
+@media (prefers-reduced-motion: reduce){
+  :root{--fx-duration-move:0ms;--fx-duration-enter:0ms;--fx-duration-spring:0ms;--fx-duration-count:0ms;--fx-duration-stream:0ms;--fx-duration-stage:0ms;--fx-duration-grow:0ms}
+}
+/* A phone's GPU: lighter blur on every layer (T-6507 measured the cost). */
+@media (max-width: 700px){
+  :root{--fx-blur-1:var(--fx-blur-phone);--fx-blur-2:var(--fx-blur-phone);--fx-blur-3:var(--fx-blur-phone)}
+}

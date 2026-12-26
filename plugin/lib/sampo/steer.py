@@ -10,9 +10,10 @@ import hashlib
 import json
 import os
 import re
-import subprocess
+import threading
 
 from sampo import core as c
+from sampo.core import subprocess
 
 BAR = 0.7  # the held-out coverage under which the user reads a live expansion
 LIVE_DAY = 40  # ponytail: a flat daily cap on live expansions (one child each); a spend cap if prices move it
@@ -288,6 +289,18 @@ def steer_shaped(text):
     return len(t.split()) >= MIN_WORDS and not t.endswith("?") and not t.startswith("/") and not c.machine_text(t)
 
 
+_AWAY = re.compile(r"^(?:i(?: am|['’]m) (?:going (?:to be )?)?(?:afk|away(?! from\b))|"
+                   r"while i(?: am|['’]m) (?:away|afk))\b", re.I)
+_FUTURE = re.compile(r"\b(?:always|never|whenever|permanently|going forward|from now on|every time|"
+                     r"future (?:requests?|sessions?|tasks?)|by default|standing rule)\b", re.I)
+
+
+def session_handoff(text):
+    """A temporary absence can direct the current turn. Leave explicit future preferences to the classifier."""
+    words = " ".join(text.split())
+    return bool(_AWAY.match(words) and not _FUTURE.search(words))
+
+
 def said_hash(text):
     """The id the prompt hook passes for the message it logged, so two quick messages each expand their own words."""
     return _sha(text)[:12]
@@ -312,6 +325,8 @@ def live(p, sid, model="sonnet", h=None):
     said = _said(p, sid, h)
     if not steer_shaped(said):
         return None, "no steer-shaped message in that session today"
+    if session_handoff(said):
+        return None, "temporary session handoff kept in the prompt history"
     with c.lock(p.dir):
         meta = c.read_meta(p)
         day = meta.get("steer_day") if isinstance(meta.get("steer_day"), list) else [today, 0]
@@ -321,7 +336,9 @@ def live(p, sid, model="sonnet", h=None):
         meta["steer_day"] = [today, n + 1]
         c.write_meta(p, meta)
     bullets, kind = expand(p, said, model, classify=True)
-    c.log_event(p, "steer_expand", data={"kind": kind, "clauses": len(bullets)}, session=sid)
+    from sampo import budget  # T-7558: the session effort this steer ran under
+    c.log_event(p, "steer_expand", data={"kind": kind, "clauses": len(bullets), "effort": budget.session_effort()},
+                session=sid)
     if kind == "urge":  # T-4612: an urge to continue is a steer with no task: the session's next tool result says so
         c.book_urge(sid)
         return None, "only an urge to continue: no task; the session's next tool result tells it to carry on"
@@ -329,20 +346,24 @@ def live(p, sid, model="sonnet", h=None):
         return None, f"not a standing rule ({kind}): nothing filed"
     s = latest(p, model, held=True)
     score = (s.get("holdout") or {}).get("rate") if s else None  # the expander's measured rate, not this expansion's
+    unconfirmed = score is None or score < BAR
+    # T-4937: below the bar the note must not tell the agent to cite the user's steer: the user confirms it first
+    cite = ("the expansion is unconfirmed: the user must confirm it before any steer cite, so record no cite for it "
+            "until they do and build a check only after that" if unconfirmed else
+            "record it with fm decide --cites 'user steer' --check CMD and build that check")
     w = second._words(bullets[0])
     with c.lock(p.dir):
         if any(len(w & second._words(b.title)) / max(1, len(w)) >= 0.7 for b in c.load_briefs(p)):
             return None, "already held"
         b = cli._create(p, cli._title(bullets[0]), "FEATURE", "S", "captured", source="steer",
                           raw=f"{said}\n(fm exam steer: the user's words expanded into a standing rule by an expander "
-                              f"whose held-out coverage is {_pct(score)}; record it with fm decide --cites 'user steer' --check CMD and "
-                              f"build that check)")
+                              f"whose held-out coverage is {_pct(score)}; {cite})")
         b.set_section("Interpretation", "\n".join(f"- {x}" for x in bullets))
         b.meta["steer_method_rate"] = score  # the words themselves stay in Raw request: frontmatter holds one plain line
         c.save_brief(p, b, touch=False)
         c.log_event(p, "capture", task=b.id, data={"source": "steer", "type": "FEATURE", "via": "steer expansion"})
         c.regen_views(p)
-    if score is None or score < BAR:
+    if unconfirmed:
         subprocess.run([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "decide",
                         f"read {b.id}: its standing rule was expanded from your words at held-out coverage "
                         f"{_pct(score)}, under the {_pct(BAR)} bar", "--kind", "costly", "--task", b.id],
@@ -354,26 +375,25 @@ def live(p, sid, model="sonnet", h=None):
 STEER_CAP = 1500  # T-6188: the most characters of a task's steers and decisions the intent reviewer's brief carries
 
 
+_TASK_READ = threading.Lock()
+
+
 def _task_events(p, tid, kinds):
-    """T-6188 review: one task's events of the kinds from the WHOLE ledger, oldest first. A last-n window drops a
-    long-running task's steers on a busy project; only lines naming the task's id are decoded."""
-    needle = json.dumps(tid).encode()
-    rx = re.compile(b"|".join(re.escape(f'"{k}"'.encode()) for k in kinds))
-    out = []
-    try:
-        with open(os.path.join(p.dir, "ledger.jsonl"), "rb") as f:
-            for line in f:
-                if needle not in line or not rx.search(line):
-                    continue
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(e, dict) and e.get("task") == tid and e.get("event") in kinds:
-                    out.append(e)
-    except OSError:
-        return []
-    return out
+    """Read the task's events in ledger order, including earlier months after a roll."""
+    # T-9653: many pilot threads can request different tasks on the same cold
+    # ledger. Let one warm the existing bounded index and append-aware memo.
+    with _TASK_READ:
+        rows = c.ledger_events(p, kinds)
+    return [e for e in rows if e.get("task") == tid]
+
+
+_ONE_SHOT = re.compile(r"steer:\s*one-shot:", re.I)  # T-2640: a steer the user or lead marks as for this task only
+
+
+def _closed(p, tid):
+    """T-2640: whether the task is done or dropped. A steer is only retired by its task closing, never by inference."""
+    b = c.find_brief(p, tid)
+    return b is not None and b.status in c.CLOSED
 
 
 def task_steers(p, tid, cap=STEER_CAP):
@@ -386,6 +406,8 @@ def task_steers(p, tid, cap=STEER_CAP):
         if e.get("event") == "note":
             text = str(d.get("text") or "").strip()
             if text.startswith("steer:"):
+                if _ONE_SHOT.match(text) and _closed(p, tid):  # T-2640: a one-shot steer ends with its task
+                    continue
                 lines.append(c.fit(text, 300))
         else:
             decision = str(d.get("decision") or "").strip()

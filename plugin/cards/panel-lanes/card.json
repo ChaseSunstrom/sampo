@@ -83,6 +83,21 @@
                   "type": "number",
                   "minimum": 0,
                   "maximum": 6
+                },
+                "caption": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 46
+                },
+                "marks": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 40
+                },
+                "percent": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
                 }
               },
               "required": [
@@ -92,7 +107,7 @@
               "additionalProperties": false
             },
             "minItems": 1,
-            "maxItems": 6
+            "maxItems": 12
           }
         },
         "required": [

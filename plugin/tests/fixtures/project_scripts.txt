@@ -1,0 +1,338 @@
+Scripts of ordinary projects, in the shape people and tools write them (test_guard_project_scripts.py lays them out as
+files). Each finds or runs another file by a path the shell fills in, and none has anything to do with Sampo.
+==> scripts/deploy.sh
+#!/usr/bin/env bash
+# DIR is the root of the scripts; the libraries sit beside this file.
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 [-n] <environment>" >&2
+  exit 2
+}
+
+[ $# -ge 1 ] || usage
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$DIR/lib.sh"
+env_name=$1
+"$PYTHON" -m build --wheel
+rsync -az dist/ "deploy@$env_name.example.com:/srv/app/"
+==> scripts/lib.sh
+log() { printf '%s %s\n' "$(date +%T)" "$*"; }
+PYTHON=${PYTHON:-python3}
+==> scripts/build.sh
+#!/bin/sh
+set -e
+case "$1" in
+  --release) MODE=release ;;
+  *) MODE=debug ;;
+esac
+ROOT=$(dirname "$0")/..
+cd "$ROOT"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+for step in configure compile package; do
+  sh "$ROOT/scripts/steps/$step.sh" "$MODE" > "$TMP/$step.log" 2>&1 || { cat "$TMP/$step.log"; exit 1; }
+done
+==> gradlew
+#!/bin/sh
+# Gradle start up script for POSIX
+app_path=$0
+while
+    APP_HOME=${app_path%"${app_path##*/}"}  # leaves a trailing /; empty if no leading path
+    [ -h "$app_path" ]
+do
+    ls=$( ls -ld "$app_path" )
+    link=${ls#*' -> '}
+    case $link in
+      /*)   app_path=$link ;;
+      *)    app_path=$APP_HOME$link ;;
+    esac
+done
+APP_BASE_NAME=${0##*/}
+APP_HOME=$( cd -P "${APP_HOME:-./}" > /dev/null && printf '%s\n' "$PWD" ) || exit
+DEFAULT_JVM_OPTS='"-Xmx64m" "-Xms64m"'
+CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
+if [ -n "$JAVA_HOME" ] ; then
+    JAVACMD=$JAVA_HOME/bin/java
+else
+    JAVACMD=java
+fi
+eval "set -- $(
+        printf '%s\n' "$DEFAULT_JVM_OPTS $JAVA_OPTS $GRADLE_OPTS" |
+        xargs -n1 |
+        sed ' s~[^-[:alnum:]+,./:=@_]~\\&~g; ' |
+        tr '\n' ' '
+    )" '"$@"'
+exec "$JAVACMD" "$@" -classpath "$CLASSPATH" org.gradle.wrapper.GradleWrapperMain
+==> mvnw
+#!/bin/sh
+if [ -z "$MAVEN_SKIP_RC" ] ; then
+  if [ -f /usr/local/etc/mavenrc ] ; then
+    . /usr/local/etc/mavenrc
+  fi
+  if [ -f "$HOME/.mavenrc" ] ; then
+    . "$HOME/.mavenrc"
+  fi
+fi
+find_maven_basedir() {
+  basedir=$(pwd)
+  wdir=$(pwd)
+  while [ "$wdir" != '/' ] ; do
+    if [ -d "$wdir"/.mvn ] ; then basedir=$wdir; break; fi
+    wdir=$(cd "$wdir/.." || exit 1; pwd)
+  done
+  printf '%s' "$basedir"
+}
+MAVEN_PROJECTBASEDIR=${MAVEN_BASEDIR:-$(find_maven_basedir)}
+export MAVEN_PROJECTBASEDIR
+if [ -r "$MAVEN_PROJECTBASEDIR/.mvn/env.sh" ]; then . "$MAVEN_PROJECTBASEDIR/.mvn/env.sh"; fi
+if [ -n "$JAVA_HOME" ]; then JAVACMD="$JAVA_HOME/bin/java"; else JAVACMD="$(command -v java)"; fi
+exec "$JAVACMD" $MAVEN_OPTS -classpath "$MAVEN_PROJECTBASEDIR/.mvn/wrapper/maven-wrapper.jar" \
+  "-Dmaven.multiModuleProjectDirectory=${MAVEN_PROJECTBASEDIR}" org.apache.maven.wrapper.MavenWrapperMain "$@"
+==> node_modules/.bin/tsc
+#!/bin/sh
+basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")
+
+case `uname` in
+    *CYGWIN*|*MINGW*|*MSYS*)
+        if command -v cygpath > /dev/null 2>&1; then
+            basedir=`cygpath -w "$basedir"`
+        fi
+    ;;
+esac
+
+if [ -z "$NODE_PATH" ]; then
+  export NODE_PATH="/srv/app/node_modules/.pnpm/node_modules"
+else
+  export NODE_PATH="/srv/app/node_modules/.pnpm/node_modules:$NODE_PATH"
+fi
+if [ -x "$basedir/node" ]; then
+  exec "$basedir/node"  "$basedir/../typescript/bin/tsc" "$@"
+else
+  exec node  "$basedir/../typescript/bin/tsc" "$@"
+fi
+==> node_modules/.bin/eslint
+#!/bin/sh
+basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")
+case `uname` in
+    *CYGWIN*|*MINGW*|*MSYS*) basedir=`cygpath -w "$basedir"`;;
+esac
+if [ -x "$basedir/node" ]; then
+  exec "$basedir/node"  "$basedir/../eslint/bin/eslint.js" "$@"
+else
+  exec node  "$basedir/../eslint/bin/eslint.js" "$@"
+fi
+==> .venv/bin/activate
+# This file must be used with "source bin/activate" *from bash*
+# You cannot run it directly
+
+deactivate () {
+    # reset old environment variables
+    if [ -n "${_OLD_VIRTUAL_PATH:-}" ] ; then
+        PATH="${_OLD_VIRTUAL_PATH:-}"
+        export PATH
+        unset _OLD_VIRTUAL_PATH
+    fi
+    if [ -n "${_OLD_VIRTUAL_PYTHONHOME:-}" ] ; then
+        PYTHONHOME="${_OLD_VIRTUAL_PYTHONHOME:-}"
+        export PYTHONHOME
+        unset _OLD_VIRTUAL_PYTHONHOME
+    fi
+
+    # Call hash to forget past locations. Without forgetting
+    # past locations the $PATH changes we made may not be respected.
+    # See "man bash" for more details. hash is usually a builtin of your shell
+    hash -r 2> /dev/null || true
+
+    if [ -n "${_OLD_VIRTUAL_PS1:-}" ] ; then
+        PS1="${_OLD_VIRTUAL_PS1:-}"
+        export PS1
+        unset _OLD_VIRTUAL_PS1
+    fi
+
+    unset VIRTUAL_ENV
+    unset VIRTUAL_ENV_PROMPT
+    if [ ! "${1:-}" = "nondestructive" ] ; then
+    # Self destruct!
+        unset -f deactivate
+    fi
+}
+
+# unset irrelevant variables
+deactivate nondestructive
+
+# on Windows, a path can contain colons and backslashes and has to be converted:
+case "$(uname)" in
+    CYGWIN*|MSYS*|MINGW*)
+        # transform D:\path\to\venv to /d/path/to/venv on MSYS and MINGW
+        # and to /cygdrive/d/path/to/venv on Cygwin
+        VIRTUAL_ENV=$(cygpath /srv/app/.venv)
+        export VIRTUAL_ENV
+        ;;
+    *)
+        # use the path as-is
+        export VIRTUAL_ENV=/srv/app/.venv
+        ;;
+esac
+
+_OLD_VIRTUAL_PATH="$PATH"
+PATH="$VIRTUAL_ENV/"bin":$PATH"
+export PATH
+
+VIRTUAL_ENV_PROMPT=venv
+export VIRTUAL_ENV_PROMPT
+
+# unset PYTHONHOME if set
+# this will fail if PYTHONHOME is set to the empty string (which is bad anyway)
+# could use `if (set -u; : $PYTHONHOME) ;` in bash
+if [ -n "${PYTHONHOME:-}" ] ; then
+    _OLD_VIRTUAL_PYTHONHOME="${PYTHONHOME:-}"
+    unset PYTHONHOME
+fi
+
+if [ -z "${VIRTUAL_ENV_DISABLE_PROMPT:-}" ] ; then
+    _OLD_VIRTUAL_PS1="${PS1:-}"
+    PS1="("venv") ${PS1:-}"
+    export PS1
+fi
+
+# Call hash to forget past commands. Without forgetting
+# past commands the $PATH changes we made may not be respected
+hash -r 2> /dev/null || true
+==> install.sh
+#!/usr/bin/env bash
+set -euo pipefail
+PREFIX="${PREFIX:-$HOME/.local}"
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+main() {
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  tar -xzf "$1" -C "$tmp"
+  bash "$tmp/setup/run.sh" --prefix "$PREFIX" --config "$XDG_CONFIG_HOME/mytool"
+}
+main "$@"
+==> configure
+#! /bin/sh
+# Generated by a tool in the manner of autoconf.
+as_myself=
+case $0 in #((
+  *[\\/]* ) as_myself=$0 ;;
+  *) as_save_IFS=$IFS; IFS=:
+for as_dir in $PATH
+do
+  IFS=$as_save_IFS
+  case $as_dir in #(((
+    '') as_dir=./ ;;
+    */) ;;
+    *) as_dir=$as_dir/ ;;
+  esac
+    test -r "$as_dir$0" && as_myself=$as_dir$0 && break
+  done
+IFS=$as_save_IFS
+     ;;
+esac
+srcdir=`dirname "$as_myself"`
+for ac_dir in build-aux "$srcdir"/build-aux; do
+  if test -f "$ac_dir/install-sh"; then ac_aux_dir=$ac_dir; break; fi
+done
+SHELL=${CONFIG_SHELL-/bin/sh}
+build_alias=`$SHELL "$ac_aux_dir/config.guess"`
+eval "ac_cv_build='$build_alias'"
+$SHELL "$ac_aux_dir/config.sub" "$build_alias" > /dev/null || exit 1
+echo "configured for $ac_cv_build"
+==> .githooks/pre-commit
+#!/bin/sh
+hook_name=$(basename "$0")
+root=$(git rev-parse --show-toplevel)
+[ -f "$root/.githooks/local/$hook_name" ] && . "$root/.githooks/local/$hook_name"
+exec "$root/node_modules/.bin/lint-staged" "$@"
+==> .husky/_/husky.sh
+#!/usr/bin/env sh
+if [ -z "$husky_skip_init" ]; then
+  readonly hook_name="$(basename -- "$0")"
+  if [ -f ~/.huskyrc ]; then
+    . ~/.huskyrc
+  fi
+  readonly husky_skip_init=1
+  export husky_skip_init
+  sh -e "$0" "$@"
+  exit $?
+fi
+==> .husky/pre-push
+#!/usr/bin/env sh
+name=pre-push
+. "$(dirname -- "$0")/_/husky.sh"
+npm test
+==> bin/rails-dev
+#!/usr/bin/env bash
+cd "$(dirname "$0")/.."
+export PORT="${PORT:-3000}"
+if ! gem list foreman -i --silent; then
+  gem install foreman
+fi
+exec foreman start -f Procfile.dev "$@"
+==> docker/entrypoint.sh
+#!/bin/sh
+set -e
+here="$(dirname "$(readlink -f "$0")")"
+if [ -d "$here/entrypoint.d" ]; then
+  for f in "$here"/entrypoint.d/*.sh; do
+    . "$f"
+  done
+fi
+. "$here/env.sh"
+exec "$@"
+==> docker/env.sh
+export APP_ENV="${APP_ENV:-production}"
+==> tools/run-tests
+#!/usr/bin/env bash
+set -Eeuo pipefail
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
+REPO_ROOT=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)
+if [[ -z "${VIRTUAL_ENV:-}" ]]; then
+  source "${VENV:-$REPO_ROOT/.venv}/bin/activate"
+fi
+python "$REPO_ROOT/tools/runner.py" "$@"
+==> tools/runner.py
+import sys
+print("ok", sys.argv[1:])
+==> ci/release.sh
+#!/bin/bash
+set -e
+export REPO_ROOT="$(git rev-parse --show-toplevel)"
+source "$REPO_ROOT/ci/common.sh"
+while getopts "v:n" opt; do
+  case $opt in
+    v) VERSION=$OPTARG ;;
+    n) DRY=1 ;;
+    *) exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+"$REPO_ROOT/ci/changelog.sh" "$VERSION" > "$REPO_ROOT/CHANGELOG.md"
+==> ci/common.sh
+retry() { for i in 1 2 3; do "$@" && return 0; sleep 1; done; return 1; }
+==> ci/changelog.sh
+#!/bin/bash
+IFS=$'\n'
+git log --format='- %s' "v$1..HEAD"
+==> android/build-ndk.sh
+#!/usr/bin/env bash
+NDK="${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
+ABI=${1:-arm64-v8a}
+for abi in $ABI; do
+  "$NDK/ndk-build" APP_ABI="$abi" -j"$(nproc)"
+done
+"$NDK/build/tools/make_standalone_toolchain.py" --arch arm64
+==> bin/start-server
+#!/bin/sh
+SERVER_HOME=$(cd "$(dirname "$0")/.." && pwd)
+CONF=$SERVER_HOME/conf/server-env.sh
+[ -r "$CONF" ] && . "$CONF"
+exec "$SERVER_HOME/bin/run-class.sh" -name server example.Main "$SERVER_HOME/conf/server.properties"
+==> bin/run-class.sh
+#!/bin/bash
+base_dir=$(dirname $0)/..
+for jar in "$base_dir"/libs/*.jar; do CLASSPATH="$CLASSPATH:$jar"; done
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$CLASSPATH" "$@"

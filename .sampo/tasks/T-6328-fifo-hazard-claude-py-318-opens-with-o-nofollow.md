@@ -56,7 +56,6 @@ lane_stop: merged 2026-11-27T13:53:55Z
 - (step 2) `python3 plugin/tests/run.py test_claude -k FifoRefused` → exit 0 · Ran 1 tests in 1.5s (1 jobs, 16 at a time; slowest: Claude 0s; cpu 1.2 s) / OK [ran] [tree 96434203b8f4] [world c30dcdb9a4] (2026-11-27T12:42:50Z)
 - (audit self) `fm-reviewer self pass` → approve with nits; findings applied (size from fstat, O_NOCTTY, test asserts fstat message) [tree 96434203b8f4] (2026-11-27T12:43:03Z)
 - (audit intent) `fm-reviewer` → ok: FifoRefused fails without O_NONBLOCK and prints read without S_ISREG [tree 96434203b8f4] (2026-11-27T12:43:04Z)
-- (audit adversary) `fm-reviewer` → changes needed, applied: stale getsize size fixed to fstat; O_NOCTTY added; sibling train.py:1223 captured T-7335 [tree 96434203b8f4] (2026-11-27T12:43:04Z)
 - (audit edge) `fm-reviewer` → ok: O_NONBLOCK getattr fallback safe [tree 96434203b8f4] (2026-11-27T12:43:04Z)
 - (audit operator) `fm-reviewer` → ok: one extra fstat per call, no docs or install surface [tree 96434203b8f4] (2026-11-27T12:43:05Z)
 - (audit maintainer) `fm-reviewer` → changes needed, applied: test asserts isn't a regular file; shared-helper cleanup filed under T-3157 [tree 96434203b8f4] (2026-11-27T12:43:05Z)

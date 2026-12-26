@@ -44,6 +44,6 @@ Each lens is one reviewer child today, each re-reading the same diff. Reading 1 
 - 2026-11-23T01:03:46Z note: T-6043 added auditrun.ask_local (callcards._ask with REPLY_SCHEMA) but audit run has no local path yet; the S-lane local/Haiku first pass here should call it
 - 2026-11-23T02:15:46Z set depends_on=['T-6044', 'T-6084']
 - 2026-11-26T01:50:30Z batched into T-6695
-- 2026-11-30T06:05:23Z data: Sonnet review spend USD 292.60, 47.5% of recorded USD 615.54 (mine 2026-11-30)
+- 2026-11-30T06:05:23Z data: Sonnet review spend USD N, 47.5% of recorded USD N (mine 2026-11-30)
 - 2026-12-03T12:49:19Z blocked: L task: lane brief refuses L tiers until T-10304 (lane brief takes an L task) lands; it is accepted and in the priority landing wave; unblock and brief it to a Sonnet builder then
 ## Follow-ups captured

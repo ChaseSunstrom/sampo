@@ -10,13 +10,11 @@ source: discovered
 created: 2026-11-25T09:59:35Z
 updated: 2026-11-30T04:57:50Z
 asked: derived
-inferred_deps: [T-6343]
-inferred_why: T-6343: named in its request
+inferred_deps: []
 done_in: T-8309
 ---
 # Trunk red:…
 ## Raw request
-> Trunk red: test_lanepilot.PilotHaiku.test_a_busy_lock_costs_no_wait_between_two_paid_runs and test_a_busy_ledger_on_the_escalation_or_the_lens_log_still_runs_the_sonnet_run fail on foreman/build (53eee3a7c) with the close refusing 'audit missing: --lens'; reported by the T-6331 and T-6343 builders, red on trunk alone. The tests call pilot() directly and their stubbed lens run must record the lenses the close now requires
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

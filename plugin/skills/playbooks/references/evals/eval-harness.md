@@ -234,7 +234,7 @@ Status: SHIP IT
 
 ## Local Framework Utilities
 
-The mechanical utilities ship in `scripts/lib/eval-harness/`:
+The mechanical utilities ship in the eval-harness folder under scripts/lib:
 
 ```sh
 node scripts/eval-harness.js example
@@ -256,7 +256,7 @@ that refusal and inspects source without executing or scoring it.
 Do not present static warnings, a capsule receipt, or successful utility tests
 as candidate containment or promotion evidence. A future gate requires an
 independently reviewed OS boundary, protected checker and audit channels, and
-fatal baseline rejection. See `docs/architecture/eval-harness-frameworks.md`.
+fatal baseline rejection. See the eval-harness frameworks note under docs/architecture.
 
 ## Product Evals (v1.8)
 

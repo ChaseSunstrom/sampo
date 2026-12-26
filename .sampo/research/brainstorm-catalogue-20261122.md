@@ -311,7 +311,6 @@ Finding: most of the brainstorm is already in the code or the queue. The build s
 ### 13. Q3 - User words become the action: zero-command asks
 
 - Lens: steers. Ideas: 17. Grounding: PARTIAL. Value 4, effort L, risk med. Mark: SKIP (Owned end to end by the queued L task T-5568; a second L would break the one-L rule and duplicate it.). Action: none.
-- Grounding evidence: Built: plain words to a guarded verb (userwords.py, T-5897), steer meter (steermeter.py, T-4181), repeat-steer meta-task (steerrecur.py, T-4191), predicted next steers checked by probes (ahead.py, T-4662), re-ask flagged (T-0438), intake classification. Queued: T-5568 (L: catch asks before the user makes them), T-5942 (lane lead-only verbs), T-5998 (steers outcome target).
 - Ideas:
   - #59 Compile user one-liners into complete lane specs
   - #117 User-words as command (near T-4577)
@@ -620,7 +619,6 @@ Finding: most of the brainstorm is already in the code or the queue. The build s
 ### 30. S2 - Tool sandboxing and resource ceilings
 
 - Lens: safety. Ideas: 9. Grounding: PARTIAL. Value 2, effort M, risk med. Mark: SKIP (Security queue owns it.). Action: none.
-- Grounding evidence: Built: bwrap job tier with user, mount, pid, ipc, uts namespaces (sandbox.py, T-3222), landlock confinement (landlock.py, T-1607), headless sandbox (T-0975, T-1086). Queued: T-5860, T-5894 (headless confinement), T-3231 (job sandbox for sampo code tools).
 - Ideas:
   - #65 Cap every test and tool process with resource ceilings
   - #73 Run first-run and high-risk tools in a sacrificial canary clone
@@ -635,7 +633,6 @@ Finding: most of the brainstorm is already in the code or the queue. The build s
 ### 31. T1 - Trust boundaries and provenance
 
 - Lens: safety. Ideas: 22. Grounding: PARTIAL. Value 2, effort M, risk med. Mark: SKIP (Security queue owns it.). Action: none.
-- Grounding evidence: Built: fenced untrusted text (T-1394, T-1053, T-0972), secrets handling (secrets.py), creator tagging (T-1438), kill-site ownership (killsafe.py, T-5900). Active security queue: T-5379, T-5987, T-5974.
 - Ideas:
   - #71 Quarantine all test and tool output as untrusted data (near T-1394)
   - #118 Blast radius / trust keys (near T-2336)

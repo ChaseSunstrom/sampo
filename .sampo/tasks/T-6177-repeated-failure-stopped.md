@@ -44,7 +44,6 @@ batched_in: T-6722
 - 2026-11-23T04:33:24Z instance: sampo: refused: T-6088: the local builder stopped (1); the brief's Log says why
 - 2026-11-23T04:33:24Z instance: sampo: refused: T-6095: the local builder stopped (124); the brief's Log says why
 - 2026-11-25T11:03:58Z instance: sampo: refused: T-6356: the local builder stopped (1); the brief's Log says why
-- 2026-11-25T11:03:59Z instance: sampo: refused: T-6357: the local builder stopped (1); the brief's Log says why
 - 2026-11-25T11:03:59Z instance: fm code: stopped: out of time (--deadline 2400 s) with the verify still failing after 0 fix rounds: criterion 1: `python3 plugin/tests/run.py test_train -k OverlapSplitKeepsOthers` failed: sampo: can't open ~/.claude/foreman/state/projects…
 - 2026-11-25T11:04:00Z instance: fm code: stopped: out of time (--deadline 2400 s) with the verify still failing after 2 fix rounds: criterion 1: `python3 plugin/tests/run.py test_train -k OverlapSplitKeepsOthers` failed: sampo: can't open ~/.claude/foreman/state/projects…
 - 2026-11-25T11:04:00Z instance: sampo: refused: T-6360: the local builder stopped (75); the brief's Log says why

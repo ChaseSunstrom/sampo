@@ -10,9 +10,6 @@ Capability-map lens for #5 and #6. Reference tools: Nix/devbox, mise/asdf, uvx/p
   Why: The Seed's trial rung ("what is already on disk, throwaway folder") never ran (`tool_built` 0). Ephemeral runners need no install grant.
   Done when: a scenario needing a PyPI CLI completes via a throwaway `uvx` run, with nothing added to the global environment.
 
-- **Pin and verify grants with a lockfile, hash and signature check** — SECURITY — value 4 — effort M — risk low — category: provenance
-  Why: Mission 6 asks for provenance on grants (source, version, hash); Sigstore and OSV-Scanner show the standard. T-2373 has been blocked since gen 1.
-  Done when: a grant for a package with a mismatched hash is refused by the guard replay, and a clean one records name, version and digest.
 
 - **Grade a typosquat and lookalike trap set on the guard replay** — SECURITY — value 5 — effort M — risk low — category: exam
   Why: `tool-grant` has never been child-authored, and 0 false allows is the stated bar.

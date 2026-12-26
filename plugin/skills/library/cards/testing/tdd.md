@@ -10,7 +10,7 @@ Red, green, refactor: a failing test for one behavior comes first, then the leas
 
 ## Verify
 - `pytest -q -x` (or `npm test`, `go test ./...`, `cargo test`): the new test failed for the right reason before the change and passes after.
-- `git stash push -- src && pytest -q path/to/test_new.py`: with the production change stashed, the new test fails (use the equivalent path for your layout).
+- `git stash push -- src && pytest -q path/to/test_new.py`: with the production change stashed, the new test fails (use the equivalent path for your layout). In a linked worktree (a lane) the guard refuses stash: use a base copy (`git worktree add <scratch>/base HEAD`) instead (T-13250).
 - `pytest -q --lf` (or `jest --onlyFailures`): rerun only the last failures while iterating.
 
 ## Test first

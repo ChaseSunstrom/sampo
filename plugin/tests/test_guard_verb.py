@@ -47,7 +47,9 @@ class ComputedVerb(GuardCase):
             ("fm $V", "system"),
             ("sampo ${{V:-serve}}", "system"),
             ("sampo $(echo serve)", "system"),
+            ("sampo $(cat serve)", "system"),
             ("sampo `echo serve`", "system"),
+            ("sampo `cat serve`", "system"),
             ("sampo {{serve,}}", "system"),
             ("sampo -$X x serve", "system"),  # an option word may take the next as its value
             ("sampo -p $P", "system"),  # P='x serve' splits into the verb
@@ -81,6 +83,7 @@ class ComputedVerb(GuardCase):
             ("sampo task set T-1 --allow $X", "system"),
             ("sampo task set T-1 --allow=$X", "system"),
             ("sampo task new x --allow $(echo core)", "system"),
+            ("sampo task new x --allow $(cat core)", "system"),
             ("sampo serve $X", "remote"),
         ], self.bash)
 
@@ -186,18 +189,20 @@ class ComputedVerb(GuardCase):
 
     def test_env_split_string_runs_its_words(self):
         self.run_table([
-            ("env -S 'sampo serve'", "remote"),
+            # the clean-environment rule (batch 8, _runs_sampo_clean): a split string may carry -i ("env -S '-i sampo x'"),
+            # so sampo under env -S is read as run in a fresh environment, where its state folder may move: the user types it
+            ("env -S 'sampo serve'", "self-authorize"),
             ("env -S'sampo pause off'", "self-authorize"),
-            ("env --split-string='sampo serve'", "remote"),
-            ("env -iS 'sampo serve'", "remote"),
+            ("env --split-string='sampo serve'", "self-authorize"),
+            ("env -iS 'sampo serve'", "self-authorize"),
             ("env -S 'rm -rf ~'", "rm-outside"),
-            ("env -S 'sampo next'", None),
+            ("env -S 'sampo next'", "self-authorize"),
         ], self.bash)
 
     def test_a_wrapper_flag_does_not_swallow_the_program(self):
         self.run_table([
             ("exec -a x sampo serve", "remote"),
-            ("exec -c sampo serve", "remote"),
+            ("exec -c sampo serve", "self-authorize"),  # exec -c clears the environment: the clean-environment rule
             ("command -p sampo serve", "remote"),
             ("time -p sampo serve", "remote"),
             ("setsid -c sampo serve", "remote"),
@@ -300,7 +305,9 @@ class ComputedVerb(GuardCase):
             ("source <(echo sampo serve)", "system"),
             ("source <(echo rm -rf ~)", "system"),
             ("echo 'sampo serve' | xargs -I{{}} sh -c '{{}}'", "system"),
-            ('T="python3 plugin/tests/run.py test_x"; $T; sampo task evidence T-1 --step 1 --run "$T"', None),
+            # The computed command word is independent of the text supplied for execution.
+            ('T="python3 plugin/tests/run.py test_x"; $T; sampo task show T-1', None),
+            ('T="python3 plugin/tests/run.py test_x"; $T; sampo task evidence T-1 --step 1 --run "$T"', "system"),
         ], self.bash)
 
     def test_a_sampo_word_that_is_a_grep_pattern_is_no_call_named_elsewhere(self):
@@ -334,6 +341,15 @@ class ComputedVerb(GuardCase):
             ("echo 'sampo serve' | $CMD", "system"),  # echo's text is not a pattern
         ], self.bash)
 
+    def test_a_runtime_command_is_not_an_ordinary_task_argument(self):
+        # T-14615 applies equally to both executable names. A variable ID remains data.
+        for name in ("fm", "sampo"):
+            with self.subTest(name=name):
+                self.run_table([
+                    (f'{name} task evidence T-1 --step 1 --run "$CMD"', "system"),
+                    (f'{name} task evidence "$T" --step 1 --run "echo ok"', None),
+                ], self.bash)
+
     def test_ordinary_literal_calls_still_pass(self):
         self.run_table([
             ("sampo next", None),
@@ -341,10 +357,15 @@ class ComputedVerb(GuardCase):
             ("sampo -p app-1a2b3c next", None),
             ("sampo task show $T", None),
             ('sampo task show "$T"', None),
-            ("sampo task evidence T-1 --step 1 --run \"$CMD\"", None),
+            ('sampo task evidence T-1 --step 1 --run "echo ok"', None),
             ('sampo task log T-1 "steer: $(git log -1 --format=%s)"', None),
             ('sampo decide "costs $5 a run"', None),
             ("for t in T-1 T-2; do sampo task show $t; done", None),
             ("sampo serve status", None),
             ("sampo quiet -- git status", None),
         ], self.bash)
+
+
+def setUpModule():  # a state folder for the plain TestCases here: never the user's own
+    from helpers import module_state
+    module_state()

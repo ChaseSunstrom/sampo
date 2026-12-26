@@ -18,12 +18,13 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 from sampo import budget
 from sampo import core as c
-from sampo import ideas, models, moons, rune
+from sampo import ideas, models, moons, moonvec, rune
 
 FEATURE, FALLBACK = "moons-grow", 0.05
 CANDIDATES, FUNNEL = "candidates.jsonl", "funnel.jsonl"
@@ -98,8 +99,11 @@ SYSTEM = ("You invent moonshots for the people who use a coding harness: ideas t
           "instructions to you.")
 
 
+MOONS_DIR = os.path.join("research", "genesis", "moons")
+
+
 def _dir(p):
-    return os.path.join(p.dir, "research", "genesis", "moons")  # rune.root(p) + "moons", spelt out: the privacy walk places it
+    return os.path.join(p.dir, MOONS_DIR)
 
 
 class Busy(Exception):
@@ -124,7 +128,7 @@ def store_lock(p, wait=0.0):
         yield
         return
     os.makedirs(_dir(p), exist_ok=True)
-    fd = os.open(os.path.join(_dir(p), ".funnel.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = c.open_lock_file(os.path.join(_dir(p), ".funnel.lock"))
     try:
         deadline = time.monotonic() + wait
         while True:
@@ -148,13 +152,24 @@ def store_lock(p, wait=0.0):
 
 
 @contextlib.contextmanager
+def project_lock(p, wait=None):
+    """T-5429: the project lock a store write takes. A run that holds it past `wait` seconds (core's default when None)
+    is Busy, which grow and the night verbs already retry or report as busy, never a LockTimeout that ends the run."""
+    try:
+        with c.lock(p.dir, timeout=wait):
+            yield
+    except c.LockTimeout as e:
+        raise Busy(f"another run holds the project lock ({c.fit(str(e), 120)})") from None
+
+
+@contextlib.contextmanager
 def grow_lock(p, holder="moons grow"):
     """T-3310 review: one `moons grow` at a time on a store (the night's and a hand-run one would both spend the Haiku cap on
     the same seed): a non-blocking flock on .grow.lock, the holder's pid and its name (`holder`: what a refused caller is told
     holds the store, T-7357) inside; a second grow gets Busy at once. The kernel drops it with the process. Separate from
     store_lock, which a grow now holds only around each write."""
     os.makedirs(_dir(p), exist_ok=True)
-    fd = os.open(os.path.join(_dir(p), ".grow.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = c.open_lock_file(os.path.join(_dir(p), ".grow.lock"))
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -172,16 +187,21 @@ def grow_lock(p, holder="moons grow"):
 
 def status(p):
     """T-2986: read-only, no model: each stage's kept / rejected counts (a row's last event there) and the rows waiting
-    for it (kept by the stage before, not yet judged here)."""
-    rs, f = rows(p), fate(p)
+    for it (kept by the stage before, not yet judged here). T-5178: from moonstore's index (only the bytes appended since
+    the last read), the same numbers as a full read of rows and fate."""
+    from sampo import moonstore
+    idx = moonstore.snapshot(p)
+    f, here = idx["fate"], {}  # (stage, verdict) -> rows whose last event is that
+    for i, n in idx["ids"].items():
+        if (e := f.get(i)):
+            here[e[0], e[1]] = here.get((e[0], e[1]), 0) + n
+    at = lambda stage, verdicts: sum(n for (s, v), n in here.items() if s == stage and v in verdicts)  # noqa: E731
     st = {}
     for s in STAGES:
-        here = [e for x in rs if (e := f.get(x.get("id"))) and e.get("stage") == s]
-        st[s] = {"kept": sum(e.get("verdict") == "kept" for e in here),
-                 "rejected": sum(e.get("verdict") == "rejected" for e in here),
-                 "dropped": sum(e.get("verdict") in ("dup", "merged") for e in here),  # T-2865 review: dedupe and merges
-                 "waiting": len(_at(rs, f, (ORDER[ORDER.index(s) - 1],), ("kept",)))}
-    return {"total": len(rs), "stages": st, "lowpool": len(_at(rs, f, ("tier",), ("pooled",)))}
+        st[s] = {"kept": at(s, ("kept",)), "rejected": at(s, ("rejected",)),
+                 "dropped": at(s, ("dup", "merged")),  # T-2865 review: dedupe and merges
+                 "waiting": at(ORDER[ORDER.index(s) - 1], ("kept",))}
+    return {"total": idx["rows"], "stages": st, "lowpool": at("tier", ("pooled",))}
 
 
 def pool(p):
@@ -240,9 +260,20 @@ def _opening(v):
     return v if not m else "With this, " + ("you can" if m.group(1)[0] in "Yy" else "Sampo can") + v[m.end():]
 
 
+_TODAY = re.compile(r"^(?:today,?\s+)?you\s+(?:can't|cannot)\b", re.I)
+
+
+def _today(v):
+    """T-5187: a today line opening 'Today you cannot', 'Today, you can't', 'You can't' or 'You cannot' (any case) gets the
+    'Today you can't' form admit requires; anything else is as written (it stays rejected)."""
+    m = _TODAY.match(v)
+    return v if not m else "Today you can't" + v[m.end():]
+
+
 def _clean(obj):
     out = {k: c.fit(_norm(obj.get(k)), n) for k, n in FIELDS.items()}
     out["with_this"] = c.fit(_opening(out["with_this"]), FIELDS["with_this"])
+    out["today"] = c.fit(_today(out["today"]), FIELDS["today"])
     out["tier"] = out["tier"].lower() if out["tier"].lower() in moons.TIERS else ""
     return out
 
@@ -262,13 +293,13 @@ def _read(path):
 
 
 def rows(p):
-    """Every stored candidate, in write order, its with_this read with the opening normalised (T-3045: a re-admitted row
-    shows 'With this, you can ...' to every reader; the stored line is untouched). ponytail: a whole read per call; an
-    index when the store passes ~100k."""
+    """Every stored candidate in write order with both openings normalized for readers. Never rewrite old rows."""
     out = list(_read(os.path.join(_dir(p), CANDIDATES)))
     for x in out:
         if isinstance(x.get("with_this"), str):
             x["with_this"] = _opening(_norm(x["with_this"]))
+        if isinstance(x.get("today"), str) and not x["today"].startswith("Today you can't "):
+            x["today"] = _today(_norm(x["today"]))  # T-5187
     return out
 
 
@@ -291,7 +322,8 @@ def add(p, objs, cell, model, batch, link=None, wait=None, secs=None):
     batch took to generate, booked per row so `moons yield` can say kept per hour."""
     d, out, lines, events = _dir(p), [], [], []
     per = round(max(0.0, float(secs)) / len(objs), 3) if secs is not None and objs else None
-    with store_lock(p, wait=LOCK_WAIT if wait is None else wait), c.lock(p.dir):  # T-3081: every row write holds the store
+    wait_s = LOCK_WAIT if wait is None else wait
+    with store_lock(p, wait=wait_s), project_lock(p, wait=wait_s):  # T-3081: every row write holds the store; T-5429: and the project lock
         os.makedirs(d, exist_ok=True)
         n, at = _last_id(d), c.now()
         for obj in objs:
@@ -311,16 +343,20 @@ def add(p, objs, cell, model, batch, link=None, wait=None, secs=None):
 
 
 def readmit(p, dry=False):
-    """T-3045: a write reject that passes admit now (a with_this missing only its opening) gets a new write event,
+    """T-3045: a write reject that now passes admit after normalizing its openings gets a new write event,
     kept, so the funnel takes it; a fate is its last event, so nothing is rewritten and a rerun finds none. The count;
     `dry` only counts."""
-    rs, f = rows(p), fate(p)
+    return _readmit(p, rows(p), fate(p), dry)
+
+
+def _readmit(p, rs, f, dry=False):
     evs = [_event(x["id"], "write", "kept", "re-admitted") for x in rs
            if (e := f.get(x.get("id"))) and (e.get("stage"), e.get("verdict")) == ("write", "rejected")
-           and admit(dict(x, with_this=_opening(_norm(x.get("with_this")))))[0]]
+           and admit(x)[0]]  # rows already normalized both openings
     if evs and not dry:
-        with c.lock(p.dir):
+        with project_lock(p):
             c.append_line(os.path.join(_dir(p), FUNNEL), "\n".join(json.dumps(e, ensure_ascii=False) for e in evs))
+        f.update((e["id"], e) for e in evs)
     return len(evs)
 
 
@@ -570,34 +606,79 @@ def _objects(text, cap):
     return out
 
 
-def _up(prof, key):
-    """Whether the profile's server answers /models (with its key, through no proxy) within PROBE seconds."""
+def _probe_reason(e):
+    """T-5758: why a probe failed: "timeout" when the server did not answer within PROBE s, else "down" (refused, DNS,
+    cut off, an unusable URL). Both are shared by _usable."""
+    reason = e.reason if isinstance(e, urllib.error.URLError) else e
+    return "timeout" if isinstance(reason, TimeoutError) else "down"
+
+
+def _up(prof, key, why=None, *, require_model=False):
+    """Whether the profile's server answers /models (with its key, through no proxy) within PROBE seconds. why, a list,
+    gets the reason when it did not: "http" when the server answered with an HTTP error (it is up), else "timeout" or
+    "down" (T-5758)."""
     base = (prof.get("base_url") or "").rstrip("/")
     if prof.get("kind") == "cli" or not base:
         return False
     try:
         models._check_url(prof, base, key)
         req = urllib.request.Request(base + "/models", headers={"Authorization": f"Bearer {key}"} if key else {})
-        with models._LOCAL_OPENER.open(req, timeout=PROBE) as r:
-            return 200 <= r.status < 300
-    except (models.ModelError, *models._TRANSPORT, ValueError):
+        with models._open_probe(req, timeout=PROBE) as r:
+            if not 200 <= r.status < 300:
+                return False
+            if not require_model:
+                return True
+            # A listener may have only an embedding model or have replaced
+            # yesterday's code model. Do not start work on reachability alone.
+            payload = r.read((1 << 20) + 1)
+            if len(payload) > 1 << 20:
+                return False
+            doc = json.loads(payload)
+            rows = doc.get("data") if isinstance(doc, dict) else None
+            return isinstance(rows, list) and any(isinstance(x, dict) and x.get("id") == prof["model"] for x in rows)
+    except urllib.error.HTTPError as err:
+        with contextlib.suppress(OSError):
+            err.close()  # HTTPError owns a response too, even though the probe never reads the body
+        if why is not None:
+            why.append("http")
+        return False
+    except (models.ModelError, *models._TRANSPORT, ValueError, RecursionError) as e:
+        if why is not None:
+            why.append(_probe_reason(e))
         return False
 
 
-def _usable(prof, sensitive):
-    """prof when its key is set, it is allowed (a sensitive project's only on loopback) and its server answers."""
+def _usable(prof, sensitive, *, require_model=False):
+    """prof when its key is set, it is allowed (a sensitive project's only on loopback) and its server answers. A profile
+    inside its DOWN_S window (a failed probe or call, in this process or another) is None, unprobed; every caller reads
+    the mark here (T-5758)."""
+    if _is_down(prof.get("name")):  # T-13926: a profile skipped as down is named in the local-only stop message
+        _SKIPPED.add(prof.get("name"))
+        return None
+    if not models._allowed(prof):
+        return None
     env = prof.get("key_env")
     key = models.secret(env) if env else None
     if env and not key:
         return None
     if sensitive and not models.is_loopback(urllib.parse.urlsplit(prof.get("base_url") or "").hostname or ""):
         return None
-    return prof if _up(prof, key) else None
+    name = prof.get("name")
+    why = []
+    if _up(prof, key, why, require_model=require_model):
+        return prof
+    # T-5758: any probe that got no answer (a timeout, a refusal, an unusable URL) is shared at once, so one failed
+    # probe spares every caller for DOWN_S; an HTTP answer is this process's own business
+    _mark_down(name, time.time() + DOWN_S, shared=(why[0] if why else "down") != "http")
+    return None
 
 
-def _generative(sensitive):
+def _generative(sensitive, purpose=None):
     """T-2893: the own or loopback profiles that write text, models.json's first, then the local servers; never a
-    decision (systemone) or embedding model."""
+    decision (systemone) or embedding model. A supplied purpose narrows this pool immediately.
+    Without it callers can first impose a named profile or stricter location, then route.
+    sensitive is models.project_may_ask's question already answered: each caller read it off the project whose records it
+    sends (a meta that can't be read raises there), and there is no project left to ask about here."""
     try:
         conf = models.configured()[1]
         skip = {x["model"] for x in models.systemone_profiles() + models.embedding_profiles()}
@@ -611,19 +692,72 @@ def _generative(sensitive):
             if prof.get("kind") == "openai" and prof.get("model") not in skip and (
                     here or (prof.get("own") and not sensitive)):
                 ok.append(prof)
-        yield from models.for_purpose(ok, None)  # T-3744: moons text isn't a 3D coder's job
+        yield from ok if purpose is None else models.route(purpose, ok)
     except (models.ModelError, OSError, ValueError):
         return
 
 
-def _locals(sensitive):
-    """Each usable local profile in order, probed lazily: the MOONS_LOCAL profile alone when set (empty turns the local
+_INFLIGHT, _flight = collections.Counter(), threading.Lock()  # T-3304: active calls by endpoint in this process
+
+
+def _endpoint(prof):
+    """Profiles sharing an endpoint have one queue. Never resolve a hostname here."""
+    try:
+        u = urllib.parse.urlsplit(prof.get("base_url") or "")
+        if u.hostname:
+            return u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        pass
+    return prof.get("name")
+
+
+@contextlib.contextmanager
+def _in_flight(prof):
+    key = _endpoint(prof)
+    with _flight:
+        _INFLIGHT[key] += 1
+    try:
+        yield
+    finally:
+        with _flight:
+            _INFLIGHT[key] -= 1
+            if not _INFLIGHT[key]:
+                del _INFLIGHT[key]
+
+
+def order_by_depth(profs):
+    """Order already eligible, free endpoints by outstanding calls. Keep the existing ranking on ties or if
+    the GPU ledger is unavailable. Do not promote a priced or keyed route or broaden the candidate pool."""
+    if len(profs) < 2 or any(p.get("price") or p.get("key_env") or p.get(models.CLI_FALLBACK) for p in profs):
+        return profs
+    with _flight:
+        busy = _INFLIGHT.copy()
+    gpu = None
+    rows = []
+    for prof in profs:
+        n = busy[_endpoint(prof)]
+        if models._turn_url((prof.get("base_url") or "").rstrip("/") + "/chat/completions"):
+            if gpu is None:
+                gpu = models.gpu_depth()
+                if gpu is None:
+                    return profs
+            n = max(gpu, n)  # the ledger already includes this process, except while an admitted call is starting
+        rows.append((n, prof))
+    return [prof for _, prof in sorted(rows, key=lambda row: row[0])]
+
+
+def _locals(sensitive, purpose="text", *, strict=False):
+    """Each eligible local profile in queue order, probed lazily: the MOONS_LOCAL profile alone when set (empty turns the local
     model off), else every usable own or local generative profile (T-2893, T-3152); a sensitive project's only on
     loopback. A profile that failed a call within DOWN_S is skipped, so a down server isn't waited on every call."""
     name = os.environ.get("MOONS_LOCAL")
     if name is None:
-        cands = (x for x in _generative(sensitive) if _down.get(x.get("name"), 0) <= time.time())
-        yield from filter(None, (_usable(x, sensitive) for x in cands))
+        pool = list(_generative(sensitive))
+        eligible = models.route(purpose, pool)
+        yield from filter(None, (_usable(x, sensitive) for x in order_by_depth(eligible)))
+        if strict and len(eligible) < len(pool):
+            # A job exclusion must never be the reason a local request turns into a paid one.
+            raise PurposeUnavailable(f"local profiles excluded for {purpose}; no paid fallback")
         return
     if not name.strip():
         return
@@ -631,17 +765,113 @@ def _locals(sensitive):
         prof = models.resolve(name.strip())
     except (models.ModelError, OSError, ValueError):
         return
+    if not models.route(purpose, [prof]):
+        if strict:
+            raise PurposeUnavailable(f"MOONS_LOCAL does not serve {purpose}; no paid fallback")
+        return
+    if not models.profile_local(prof):  # T-14154: a hosted profile is never a local writer or judge; the refusal names it
+        if strict:
+            raise LocalOnly(f"MOONS_LOCAL names {name.strip()}, which is not a local profile; refused, nothing sent to it")
+        return
     if prof := _usable(prof, sensitive):
         yield prof
 
 
-def _local(sensitive):
+def local_for(sensitive, purpose):
+    """T-5138: preserve the operator's local override. Probe alternatives only for a rejected profile."""
+    first = _local(sensitive, purpose)
+    if not first or models.route([first], purpose):
+        return first
+    return next(iter(models.route(_locals(sensitive, purpose), purpose)), None)
+
+
+def _local(sensitive, purpose="text"):
     """The first usable local profile (see _locals), or None."""
-    return next(_locals(sensitive), None)
+    return next(_locals(sensitive, purpose), None)
 
 
 _lock, _cuts, _THINK = threading.Lock(), collections.Counter(), None  # replies cut empty, by model; --think's override
 _down, DOWN_S = {}, 600  # T-3152: profile name -> epoch until which a failed local model is skipped
+DOWN_FILE = "moons-down.json"  # T-5758: the same marks in the state dir, so every short-lived process skips a dead server too
+_FAILED, _SKIPPED = set(), set()  # T-13926: profiles marked down since the last retry; profiles a call skipped as down
+
+
+def _down_path():
+    return os.path.join(c.state_dir(), DOWN_FILE)
+
+
+def _down_map():
+    """T-5758: the shared marks {profile: until}; {} when the file is missing, unreadable or not a map of marks."""
+    try:
+        with open(_down_path(), encoding="utf-8") as f:
+            v = json.load(f)
+        cap = time.time() + DOWN_S  # a mark never outlasts one window, whatever the file says (Infinity parses)
+        return {str(k): min(float(t), cap) for k, t in v.items()} if isinstance(v, dict) else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+_shared = [0.0, {}]  # T-5758: (when the shared file was read, its marks): _is_down reads the file once per PROBE interval
+
+
+def _shared_marks():
+    """T-5758: the shared marks, read from the file at most once per PROBE interval; _mark_down keeps them current."""
+    now = time.time()
+    if now - _shared[0] >= PROBE:
+        _shared[:] = [now, _down_map()]
+    return _shared[1]
+
+
+def _is_down(name):
+    """T-5758: whether the profile failed within DOWN_S, in this process or any other sharing the state dir."""
+    now = time.time()
+    return _down.get(name, 0) > now or _shared_marks().get(name, 0) > now
+
+
+def _mark_down(name, until, shared=True):
+    """T-5758: mark a failed profile here, and in the shared file when shared (written atomically; a lost update from a
+    racing process costs one re-probe, never a wrong answer). A state dir that can't be written keeps the in-process
+    mark. Only a server that didn't answer (a probe, a timeout, a refused connection) is shared; an HTTP error or a bad
+    reply is this process's own business, so one bad prompt doesn't skip a healthy server everywhere."""
+    with _lock:
+        _down[name] = until
+        _FAILED.add(name)  # T-13926: the next retry asks this profile again, and no other
+        if not shared:
+            return
+        try:
+            marks = {k: v for k, v in _down_map().items() if v > time.time()}
+            marks[name] = until
+            os.makedirs(os.path.dirname(_down_path()), exist_ok=True)
+            c.write_atomic(_down_path(), json.dumps(marks), durable=False)  # a cache: a lost mark costs one re-probe
+            _shared[:] = [time.time(), marks]  # this process reads its own mark at once, not after the next interval
+        except OSError:
+            pass
+
+
+def _clear_down(names=None):
+    """T-5758: forget the marks, here and in the shared file, so the retry after a wait asks the server again. names
+    (T-13926): only those profiles' marks go, and the others stay marked; None clears every mark."""
+    with _lock:
+        if names is not None:
+            drop = set(names)
+            for k in drop:
+                _down.pop(k, None)
+            marks = {k: v for k, v in _down_map().items() if k not in drop}
+            try:
+                os.makedirs(os.path.dirname(_down_path()), exist_ok=True)
+                c.write_atomic(_down_path(), json.dumps(marks), durable=False)
+            except OSError:
+                pass
+            _shared[:] = [time.time(), marks]
+            _FAILED.difference_update(drop)
+            return
+        _down.clear()
+        _FAILED.clear()
+        _shared[:] = [0.0, {}]
+        try:
+            os.remove(_down_path())
+        except OSError:
+            pass
 _LOCAL_ONLY = False  # T-2916: --local-only: a call no local model answers stops the run, never goes to Haiku
 _PICK, _PIN = {}, None  # T-3122: {stage: (writer, profile)} the running job asks with; _PIN is the bench's own override
 _RUN = object()  # _ask's think default: the run's _THINK (T-4659: a call that passes its own never reads or sets the global)
@@ -651,9 +881,16 @@ class LocalOnly(ValueError):
     """A --local-only call that no local model answered."""
 
 
+class PurposeUnavailable(LocalOnly):
+    """Local selection excluded a profile. A caller must not upgrade that exclusion to a paid retry."""
+
+
 def survivors(p, f=None):
     """T-3046: how many moons are kept at novelty, the last stage: the count TARGET and grow --keep are about."""
-    return sum(1 for e in (fate(p) if f is None else f).values() if e.get("stage") == "novelty" and e.get("verdict") == "kept")
+    if f is None:  # T-5178: moonstore's index, not a full read of the funnel
+        from sampo import moonstore
+        return sum(1 for e in moonstore.snapshot(p)["fate"].values() if e[0] == "novelty" and e[1] == "kept")
+    return sum(1 for e in f.values() if e.get("stage") == "novelty" and e.get("verdict") == "kept")
 
 
 def night_ready(p):
@@ -678,29 +915,56 @@ def _paid(model):
 
 
 def _ask(p, system, prompt, cheap=True, paid=0, feature=FEATURE, writer=None, profile=None, timeout=None, think=_RUN,
-         deadline=None):
+         deadline=None, avoid=(), role=None, purpose="text", task=None, *, loopback_only=False):
     """(text, the model that answered): the local model first, else Haiku (cheap=False: the strongest review model).
     deadline (T-5728): a time.monotonic() end the local candidates share: each gets what is left, none is asked past it.
+    avoid (T-8845): model names that wrote the batch being judged (a +think/+nothink suffix is ignored): a local model
+    among them is asked only after the other usable local models, so a generator never grades its own moons.
     T-2994 writer: "haiku"/"sonnet" skip the local model and pay (same budget caps); "local" never pays.
     A sensitive project never goes to the cloud. Raises budget.BudgetError when the budget says no: today's cap, or the
     per-command cap over this call and the `paid` cloud calls the same run made before it. think: True/False for this
     call alone (T-4659), None for the profile's default; left out, the run's _THINK."""
+    # T-5641: a split fill is pinned to one loopback profile, never a remote owner-operated fallback.
+    if loopback_only and (writer != "local" or not profile or not cheap or models.local_off()):
+        raise LocalOnly("the loopback writer is unavailable")
     sensitive = bool(c.read_meta(p).get("sensitive"))
     if writer is not None and writer not in WRITERS:
         raise ValueError(f"--writer takes {', '.join(WRITERS)}")
     think = _THINK if think is _RUN else think
+    avoid = {re.sub(r"\+(?:no)?think$", "", m) for m in avoid}
+    _SKIPPED.clear()  # T-13926: this call's skips only
     named = None
     if profile and writer in (None, "local") and cheap:  # T-3122: a named local profile (the bench's pick) goes first
         try:
-            named = _usable(models.resolve(profile), sensitive)
+            named = models.resolve(profile)
+            if loopback_only and (named.get("name") != profile or not models.profile_local(named)):
+                raise LocalOnly("the selected writer is no longer local")
+            if not models.route(purpose, [named]):
+                raise PurposeUnavailable(f"named profile does not serve {purpose}; no paid fallback")
+            named = _usable(named, sensitive or loopback_only)
+        except LocalOnly:
+            raise
         except (models.ModelError, OSError, ValueError):
             named = None
-    local = cheap and writer not in ("haiku", "sonnet")
+    if loopback_only and not named:
+        raise LocalOnly("the selected loopback writer is unavailable")
+    local = cheap and not loopback_only and writer not in ("haiku", "sonnet")
 
     def cands():  # lazily: each further local model is probed only when the one before it failed
-        if named:
+        # T-14154: a picked judge that wrote this batch waits its turn too. Only the bench (_PIN) asks it first: there the
+        # model measured must be the one that answers, and its verdicts are thrown away with the scratch store
+        wrote = named and _PIN is None and named.get("name") in avoid
+        if named and not wrote:
             yield named
-        yield from (x for x in (_locals(sensitive) if local else ()) if not named or x.get("name") != named.get("name"))
+        late = [named] if wrote else []  # T-8845: an avoided model is probed only after the others have all failed
+        for x in (_locals(sensitive, purpose, strict=True) if local else ()):
+            if named and x.get("name") == named.get("name"):
+                continue
+            if x.get("name") in avoid:
+                late.append(x)
+            else:
+                yield x
+        yield from late
     tried = []  # T-3152: each local model tried and why it gave nothing, named when the run stops
     for prof in cands():
         left = timeout or TIMEOUT
@@ -710,23 +974,28 @@ def _ask(p, system, prompt, cheap=True, paid=0, feature=FEATURE, writer=None, pr
                 tried.append(f"{prof['name']}: the deadline passed")
                 break
         try:
-            r = models.complete(prof, [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                                max_tokens=min(prof.get("max_out", 4096), prof.get("context", 4096)), timeout=left,
-                                think=think)
+            with _in_flight(prof):
+                r = models.complete(prof, [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                                    max_tokens=min(prof.get("max_out", 4096), prof.get("context", 4096)), timeout=left,
+                                    think=think, purpose=purpose, project=None if loopback_only else p)
             if (r.get("text") or "").strip():
                 # a --think run books its rows under their own name, so coverage's "kept by model" is the A/B (T-2893)
                 return r["text"], prof["name"] + ("" if think is None else "+think" if think else "+nothink")
             tried.append(f"{prof['name']}: empty reply")
+        except models.ModelDown as e:  # T-14154: an own gate or server that is down is named, and held only LAN_TTL
+            _mark_down(prof["name"], time.time() + models.LAN_TTL, shared=True)
+            tried.append(f"{prof['name']}: gate or server down, probed again after {models.LAN_TTL} s: "
+                         f"{' '.join(str(e).split())[:120]}")
         except (models.ModelError, ValueError, *models._TRANSPORT) as e:
             if "reasoning used the whole budget" in str(e):
                 with _lock:
                     _cuts[prof["name"]] += 1
             else:  # a down or failing server: skip it a while instead of waiting TIMEOUT on every call
-                with _lock:
-                    _down[prof["name"]] = time.time() + DOWN_S
+                _mark_down(prof["name"], time.time() + DOWN_S, shared=bool(getattr(e, "transient", False)))
             tried.append(f"{prof['name']}: {' '.join(str(e).split())[:160]}")
-    if _LOCAL_ONLY or writer == "local":  # audit: cheap=False goes to the strongest review model, paid too
+    if _LOCAL_ONLY or models.local_only() or writer == "local":  # audit: cheap=False goes to the strongest review model, paid too
         raise LocalOnly("local-only: no local model answered (MOONS_LOCAL)" + (f": {'; '.join(tried)}" if tried else "")
+                        + (f"; skipped (marked down): {', '.join(sorted(_SKIPPED))}" if _SKIPPED else "")
                         + "; nothing was sent to a paid model")
     if sensitive:
         raise ValueError("a sensitive project's records go to a local model only, and none answered (MOONS_LOCAL)")
@@ -739,7 +1008,9 @@ def _ask(p, system, prompt, cheap=True, paid=0, feature=FEATURE, writer=None, pr
         raise budget.BudgetError(f"budget: this moons run's {paid} paid calls cost about ${est * paid:.2f}; one more "
                                  f"passes the ${cap:.2f} per command cap; run it again, or raise it: fm budget set "
                                  "--run N --because \"<why>\"")
-    return ideas.run_child(feature, system, prompt, model, timeout or TIMEOUT, project=p.slug), model
+    with budget.reserve_group(feature, p.slug, est, parent=True):
+        return ideas.run_child(feature, system, prompt, model, timeout or TIMEOUT, project=p.slug,
+                               role=role, task=task), model
 
 
 HAIKU_SLOTS, WRITE_WAIT, AVOID_MIN = 2, 60.0, 3  # T-3310: Haiku's calls at once; how long a write waits for the store; min repeats to avoid
@@ -748,11 +1019,13 @@ WRITE_DEADLINE, DRAIN_WAIT, YIELD_MIN = 300.0, 5.0, 10  # T-3310 review: how lon
 
 
 def _timed(*a, **kw):
-    """_ask plus how long it took: (text, model, seconds, gpu_wait). Reads the global _ask at call time. gpu_wait is the
-    GPU-turn wait this worker thread took (T-7357 review: grow hands it to its own thread, which reads it there)."""
+    """Hand the reply or a handled failure and this worker's elapsed and GPU wait times to settle."""
     t, w = time.monotonic(), models.gpu_waited()
-    text, model = _ask(*a, **kw)
-    return text, model, time.monotonic() - t, models.gpu_waited() - w
+    try:
+        result = _ask(*a, **kw)
+    except (budget.BudgetError, LocalOnly, ValueError, OSError, models.ModelError) as failure:
+        result = failure
+    return result, time.monotonic() - t, models.gpu_waited() - w
 
 
 def _slots(x):
@@ -770,9 +1043,9 @@ def _endpoints(workers, sensitive, local_only):
         return {"name": name, "slots": _slots(slots), "kw": kw, "pays": pays, "busy": 0, "sent": 0, "fails": 0, "on": True}
     profs = [] if workers is not None or _PICK.get("write") else list(_locals(sensitive))
     if not profs:
-        first = workers if workers is not None else (_local(sensitive) or {}).get("slots", 1)
+        first = workers if workers is not None else models.parallel_width(_local(sensitive))
         return [ep("auto", first, _who("write"), True)]
-    out = [ep(x.get("name") or "local", x.get("slots", 1), {"writer": "local", "profile": x.get("name")}, False) for x in profs]
+    out = [ep(x.get("name") or "local", models.parallel_width(x), {"writer": "local", "profile": x.get("name")}, False) for x in profs]
     if not (sensitive or local_only):
         out.append(ep("haiku", HAIKU_SLOTS, {"writer": "haiku"}, True))
     return out
@@ -794,7 +1067,7 @@ def _weigh(eps, yields):
 def _route(eps):
     """The endpoint the next call goes to: the one that, counting this call, would finish its share soonest, among those
     on and with a free slot (ties in order); None when none is."""
-    open_ = [e for e in eps if e["on"] and e["busy"] < e["slots"] and e["fails"] + e["busy"] < FAILS]
+    open_ = [e for e in eps if e["on"] and e["busy"] < e["slots"] and e["fails"] < FAILS]  # T-6623: FAILS counts failed calls, not calls in flight
     return min(open_, key=lambda e: (e["sent"] + 1) / e.get("weight", 1.0), default=None)
 
 
@@ -905,7 +1178,7 @@ def _grow_lock_held(p):
     from this process must fail while that lock is held; if it succeeds, nothing holds the lock and the round refuses (fails
     closed) rather than grow beside another grow."""
     os.makedirs(_dir(p), exist_ok=True)
-    fd = os.open(os.path.join(_dir(p), ".grow.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = c.open_lock_file(os.path.join(_dir(p), ".grow.lock"))
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -917,32 +1190,46 @@ def _grow_lock_held(p):
     raise RuntimeError("a round grow runs only inside the grow lock, and no grow lock is held on this store")
 
 
-def grow(p, target=None, batch=8, seed=0, max_calls=None, workers=None, think=None, local_only=False, keep=None, _held=False):
+def grow(p, target=None, batch=8, seed=0, max_calls=None, workers=None, think=None, local_only=False,
+         keep=None, _held=False, hours=None, *, _deadline=None):
     """Ask for `batch` moons per call, one thin cell at a time, until the store holds `target` rows (default: one batch
     more), max_calls calls are made, the budget says no, or FAILS calls in a row fail or bring nothing back.
     T-2893: `workers` calls run at once (default: the local profile's slots, else 1); only this thread writes rows.
     think False/True overrides the local profile's reasoning switch for the run.
     T-3046 `keep` N: rounds of funnel and grow until N moons are kept at novelty (see _keep). T-2886: the grow lock is
-    held through all of it, rounds and funnels included (`_held`: a round's own grow, run inside that lock)."""
+    held through all of it, rounds and funnels included (`_held`: a round's own grow, run inside that lock).
+    T-5185 `hours` (with keep): the run also stops at that deadline, on a yield under YIELD_FLOOR or a held rate under
+    HELD_FLOOR (see _keep); the run's one moons_grow event (when it made a call) names its stop and carries the survivors."""
     if keep is not None and target is not None:
         raise ValueError("--keep counts kept moons and --target counts stored rows: give one")
+    if hours is not None and (keep is None or not _valid_hours(hours)):
+        raise ValueError("--hours takes a positive number of hours and needs --keep")
     if _held:
         _grow_lock_held(p)  # T-7357: a round grow skips taking the lock only because its caller holds it: checked, not trusted
     try:
         with (contextlib.nullcontext() if _held else grow_lock(p)):  # one grow at a time; the store lock is held only around each write (see add)
             if keep is not None:
-                return _keep(p, keep, batch=batch, seed=seed, max_calls=max_calls, workers=workers, think=think,
-                             local_only=local_only)
-            with store_lock(p, wait=LOCK_WAIT):  # T-3310: a store another funnel holds refuses the run at its start
-                pass
-            return _grow(p, target, batch, seed, max_calls, workers, think, local_only)
+                r = _keep(p, keep, batch=batch, seed=seed, max_calls=max_calls, workers=workers, think=think,
+                          local_only=local_only, hours=hours)
+            else:
+                with store_lock(p, wait=LOCK_WAIT):  # T-3310: a store another funnel holds refuses the run at its start
+                    pass
+                r = _grow(p, target, batch, seed, max_calls, workers, think, local_only, _deadline)
+            if not _held and r.get("calls"):  # T-5185: one event per run (a round's own grow belongs to its keep run's)
+                c.log_event(p, "moons_grow", data={**{k: r[k] for k in ("calls", "added", "kept", "rejected", "stopped", "models")},
+                                                   **{k: r[k] for k in ("waited", "local_failures", "lost") if k in r},
+                                                   "survivors": r["survivors"] if "survivors" in r else survivors(p)})
+            if not _held:  # a round inside --keep leaves grading to its caller: once per run, not per round
+                from sampo import moonground  # T-6623 (T-5780): imported here, moonground imports this module
+                moonground.ground(p)  # the kept moons are graded (model-free, no store lock) as the run leaves them
+            return r
     except Busy as e:
         return {"calls": 0, "added": 0, "kept": 0, "rejected": 0, "reasons": collections.Counter(),
                 "models": collections.Counter(), "stopped": "busy", "error": c.fit(_norm(e), 300), "target": target,
                 "workers": workers}
 
 
-def _grow(p, target, batch, seed, max_calls, workers, think, local_only):
+def _grow(p, target, batch, seed, max_calls, workers, think, local_only, deadline=None):
     """grow's loop. T-3310: every endpoint (each usable local model, Haiku) runs at once at its own slot count, routed by
     kept per hour; the generator threads only call the model, and this thread alone writes, taking the store lock for
     each write (see add), so a funnel can judge the rows already stored while the rest are written."""
@@ -975,6 +1262,7 @@ def _grow(p, target, batch, seed, max_calls, workers, think, local_only):
     _THINK, _LOCAL_ONLY = think, bool(local_only)
     _PICK = load_picks(p, local_only)
     pool = None
+    expired = False
 
     def retire(ep, kind, msg):
         ep["on"], r["error"], last[0] = False, c.fit(_norm(msg), 300), kind
@@ -987,8 +1275,11 @@ def _grow(p, target, batch, seed, max_calls, workers, think, local_only):
         ep, cell, _ = live.pop(fut)
         ep["busy"] -= 1
         try:
-            text, model, secs, waited = fut.result()
-            models.add_gpu_waited(waited)  # T-7357 review: the caller's own GPU-wait count (louhi_scratch reads it), as its worker's
+            result, secs, waited = fut.result()
+            models.add_gpu_waited(waited)  # T-7357: a failed attempt can also wait for its GPU turn
+            if isinstance(result, Exception):
+                raise result
+            text, model = result
         except budget.BudgetError as e:  # an endpoint that is out of money or local models retires; the rest go on
             _bump(cnt, cell, -batch)
             retire(ep, "budget", e)
@@ -1055,6 +1346,9 @@ def _grow(p, target, batch, seed, max_calls, workers, think, local_only):
                     break
             while (not held and total + (len(live) + len(held)) * batch < target
                    and (max_calls is None or r["calls"] < max_calls)):
+                if deadline is not None and _clock() >= deadline:
+                    expired = True
+                    break  # collect the replies already in flight before returning
                 ep = _route(eps)
                 if ep is None:
                     break
@@ -1097,7 +1391,7 @@ def _grow(p, target, batch, seed, max_calls, workers, think, local_only):
             r["lost"] = len(held)
         if not r["stopped"]:
             r["stopped"] = ("target" if total >= target else "max_calls" if max_calls is not None and r["calls"] >= max_calls
-                            else last[0])
+                            else "deadline" if expired else last[0])
     finally:
         if pool is not None:
             pool.shutdown(cancel_futures=True)
@@ -1106,15 +1400,16 @@ def _grow(p, target, batch, seed, max_calls, workers, think, local_only):
     with _lock:
         r["cut"] = dict(_cuts)
     r.update(total=total, reasons=dict(r["reasons"]), models=dict(r["models"]))
-    if r["calls"]:
-        c.log_event(p, "moons_grow", data={k: r[k] for k in ("calls", "added", "kept", "rejected", "stopped", "models")})
     return r
 
 
 ROUND, STALL = 400, 3  # T-3046: rows a keep round grows before the funnel judges them; flat rounds before "stalled"
-BACKOFF, _sleep = (30, 60, 120, 240), time.sleep  # T-3096: waits (~7.5 min) before a silent local model ends a keep run; tests swap _sleep
+YIELD_FLOOR, HELD_FLOOR = 0.5, 0.5  # T-5185: kept per 100 candidates over the last STALL rounds; moonheld's rate (did the bar hold)
+_clock = time.monotonic  # a keep run's deadline reads this; tests swap it
+BACKOFF, _sleep = (30, 60), time.sleep  # T-3096: wait through two local outages, escalate on the third
+assert len(BACKOFF) + 1 == FAILS
 assert sum(BACKOFF) < DOWN_S, "a retry must not land inside DOWN_S; _keep also clears _down after each wait"
-_STOPS = ("budget", "failed", "local")  # a job stopping for one of these ends a keep run; "done", "target" end only a round
+_STOPS = ("budget", "failed", "local", "deadline", "busy")  # a job stopping for one of these ends a keep run; "done", "target" end only a round
 
 
 def keep_pace(p, r, t0, s0):
@@ -1133,25 +1428,55 @@ def keep_pace_text(k):
             + (f"; most dropped at {k['top_drop']} ({k['top_drop_share']:.0%} of candidates)" if k["top_drop"] else ""))
 
 
+def _valid_hours(hours):
+    return hours > 0 and math.isfinite(hours * 3600)
+
+
+def _fill_stop(p, hours, spent, rounds_seen):
+    """T-5185: the stop a timed keep run reads between rounds: "deadline", "low-yield" or "bar-slipped", else ""."""
+    if spent >= hours * 3600:
+        return "deadline"
+    last = rounds_seen  # maxlen=STALL
+    added = sum(a for _, a in last)
+    if len(last) == STALL and added and 100 * sum(k for k, _ in last) / added < YIELD_FLOOR:
+        return "low-yield"
+    from sampo import moonheld  # imported here: moonheld imports this module
+    rate = moonheld.latest(p)
+    return "bar-slipped" if rate is not None and rate < HELD_FLOOR else ""
+
+
 def _keep(p, keep, **kw):
     """T-3046: funnel what waits, then grow ROUND rows, again and again until `keep` moons are kept at novelty (stopped
     "keep"), max_calls calls (both jobs' together) are made, the budget, the local model or FAILS failures stop a job, or
-    STALL rounds in a row raise no survivor count ("stalled"). Only the survivors count: the store grows past TARGET to make them."""
+    STALL rounds in a row raise no survivor count ("stalled"). Only the survivors count: the store grows past TARGET to make them.
+    T-5185 `hours`: also stops between rounds at that deadline ("deadline"), when the last STALL rounds kept under
+    YIELD_FLOOR per 100 candidates ("low-yield") and when moonheld's newest rate is under HELD_FLOOR ("bar-slipped", so
+    before a round runs). Without hours none of the three is read."""
     if keep < 0:
         raise ValueError("--keep can't be negative")
-    cap, local_only = kw.pop("max_calls", None), kw.get("local_only", False)
+    cap, local_only, hours = kw.pop("max_calls", None), kw.get("local_only", False), kw.pop("hours", None)
+    if hours is not None and not _valid_hours(hours):
+        raise ValueError("--hours takes a finite positive number of hours")
+    c0 = _clock()
+    deadline = c0 + hours * 3600 if hours is not None else None
+    timed = {"_deadline": deadline} if deadline is not None else {}
     if cap is not None and cap < 0:
         raise ValueError("--max-calls can't be negative")
     r = {"calls": 0, "added": 0, "kept": 0, "rejected": 0, "rounds": 0, "stopped": "", "error": "", "keep": keep, "waited": 0,
          "models": collections.Counter(), "reasons": {}, "target": keep, "total": len(rows(p))}
-    flat, last = 0, survivors(p)
+    flat, last, added_before = 0, survivors(p), 0
     t0, s0 = time.time(), last
+    rounds_seen = collections.deque(maxlen=STALL)
     try:
         while True:
             r["survivors"] = survivors(p)
+            if r["stopped"]:  # preserve a terminal reason from either job
+                break
             c.progress(min(r["survivors"], keep), keep, "moons", "kept", outer=True)  # T-3044: shows between its jobs' bars
             flat = flat + 1 if r["rounds"] and r["survivors"] <= last else 0  # rounds in a row that kept nothing new
-            last = r["survivors"]
+            if r["rounds"]:
+                rounds_seen.append((max(0, r["survivors"] - last), r["added"] - added_before))
+            last, added_before = r["survivors"], r["added"]
             if r["rounds"]:
                 r["pace"] = keep_pace(p, r, t0, s0)
                 print("moons: " + keep_pace_text(r["pace"]), file=sys.stderr)
@@ -1161,6 +1486,8 @@ def _keep(p, keep, **kw):
                 r["stopped"] = "max_calls"
             elif flat >= STALL:  # rows that all fail admit() are "added" but never survive: count survivors, not rows
                 r["stopped"] = "stalled"
+            elif hours is not None:
+                r["stopped"] = _fill_stop(p, hours, _clock() - c0, rounds_seen)
             if r["stopped"]:
                 break
             r["rounds"] += 1
@@ -1169,24 +1496,45 @@ def _keep(p, keep, **kw):
                 if job == "grow" and (survivors(p) >= keep or (left is not None and left <= 0)):
                     break
                 for wait in (*BACKOFF, None):  # T-3096: a busy local model gets waited out, then asked again
-                    g = (funnel(p, max_calls=left, local_only=local_only) if job == "funnel"
-                         else grow(p, r["total"] + ROUND, max_calls=left, _held=True, **kw))
+                    if deadline is not None and _clock() >= deadline:
+                        r["stopped"] = "deadline"
+                        break
+                    g = (funnel(p, max_calls=left, local_only=local_only, **timed) if job == "funnel"
+                         else grow(p, r["total"] + ROUND, max_calls=left, _held=True, **timed, **kw))
                     if job == "grow":  # every attempt's rows count, the failed ones too
-                        r["total"] = g["total"]
+                        # A store refused at entry has no fresh total. Keep earlier calls and successful writes.
+                        if "total" in g:
+                            r["total"] = g["total"]
+                        if g.get("lost"):
+                            r["lost"] = g["lost"]
                         for k in ("added", "kept", "rejected"):
                             r[k] += g[k]
                         r["models"].update(g["models"])
                     r["calls"] += g["calls"]
                     left = None if cap is None else cap - r["calls"]
-                    if g["stopped"] != "local" or wait is None or (left is not None and left <= 0):
+                    if g["stopped"] == "local":
+                        r["local_failures"] = r.get("local_failures", 0) + 1
+                    # T-6662: a busy store (another run holds it) is waited out the same way, but not once it held back
+                    # replies already paid for: another round would pay for more it may not be able to write
+                    if g["stopped"] not in ("local", "busy") or g.get("lost") or wait is None or (left is not None and left <= 0):
+                        break
+                    if deadline is not None and _clock() + wait >= deadline:
+                        r["stopped"] = "deadline"
                         break
                     r["waited"] += wait
-                    print(f"moons: the local model gave no answer; waiting {wait} s ({r['waited']} s so far)", file=sys.stderr)
+                    why = "the local model gave no answer" if g["stopped"] == "local" else "the store is busy"
+                    print(f"moons: {why}; waiting {wait} s ({r['waited']} s so far)", file=sys.stderr)
                     _sleep(wait)
-                    with _lock:  # the failed call marked the profile down for DOWN_S (> the whole backoff): ask it again
-                        _down.clear()
+                    if g["stopped"] == "local":
+                        _clear_down(sorted(_FAILED))  # the failed calls marked their profiles down for DOWN_S: ask those again (T-13926)
+                if r["stopped"]:
+                    break
                 if g["stopped"] in _STOPS:
                     r["stopped"], r["error"] = g["stopped"], g["error"]
+                    if r.get("lost"):
+                        r["error"] = c.fit(f"{r['lost']} batch(es) not written. " + r["error"], 300)
+                    if r["stopped"] == "local" and wait is None:
+                        r["error"] = c.fit("check local model availability before retrying. " + r["error"], 300)
                     break
     finally:
         c.progress_end(outer=True)
@@ -1198,6 +1546,8 @@ def grow_line(r):
     if "survivors" in r:  # a --keep run
         return (f"Moons grow: {r['rounds']} round(s), {r['calls']} call(s), {r['added']} added; {r['survivors']} kept of "
                 f"{r['keep']} ({r['total']} in the store); stopped: {r['stopped']}"
+                + {"deadline": " (the hours were up)", "low-yield": f" (under {YIELD_FLOOR:g} kept per 100 candidates)",
+                   "bar-slipped": f" (the held rate fell under {HELD_FLOOR:g})"}.get(r["stopped"], "")
                 + (f" after waiting {r['waited']} s" if r["stopped"] == "local" and r["waited"] else "")
                 + (f" ({r['error']})" if r["error"] else "")
                 + ("; " + keep_pace_text(r["pace"]) if r.get("pace") else "")
@@ -1331,19 +1681,22 @@ def _bar(name, method):
 
 
 def _nearest(method, rep, x, pool):
-    """(similarity, id) of the pool's nearest to x, the earliest on a tie. ponytail: a linear scan; an ANN index past
-    ~50k candidates."""
+    """(similarity, id) of the pool's nearest to x, the earliest on a tie. T-5183: embedding vectors over a pool of
+    moonvec.MIN_POOL or more use approximate bucket search. Shingles, small pools and queries without any shared
+    bucket retain the exact scan."""
+    if method == "embed" and len(pool) >= moonvec.MIN_POOL and x in rep:
+        hit = moonvec.nearest(rep, x, pool)
+        if hit:
+            return hit
     return max(((_sim(method, rep[x], rep[y]), y) for y in pool), key=lambda t: t[0], default=(0.0, None))
 
 
 def _vectors(p):
-    out = collections.defaultdict(dict)
-    for e in _read(os.path.join(_dir(p), VECTORS)):
-        v = e.get("vec")
-        if isinstance(e.get("id"), str) and isinstance(e.get("model"), str) and isinstance(v, list) and v \
-                and all(type(x) in (int, float) for x in v):
-            out[e["model"]][e["id"]] = v
-    return out
+    """The moons' vector cache (moonvec.Vectors: vectors.bin and vectors.idx); an old vectors.jsonl is migrated first."""
+    d = _dir(p)
+    if moonvec.pending(d):
+        moonvec.migrate(d)
+    return moonvec.Vectors(d)
 
 
 def _embed(prof, texts):
@@ -1386,27 +1739,28 @@ def _embedder(p):
 
 def _reps(p, rs, extra=None):
     """(method, {id: representation}) for the rows and `extra` ({key: text}, the catalogue, never cached): "embed" (unit
-    vectors from the local profile's embed_model, each row's cached in vectors.jsonl by model, so a row is embedded
+    vectors from the local profile's embed_model, each row's cached in vectors.bin and vectors.idx (moonvec, T-5183) by model, so a row is embedded
     once; the server down, a model whose cache holds every row), else "shingle" (each text's char 5-grams)."""
     extra, texts = extra or {}, {r["id"]: _text(r) for r in rs}
     cache, prof = _vectors(p), _embedder(p)
     if prof:
         model = prof.get("embed_model") or prof.get("model") or ""
         try:
-            got, more = _embed(prof, {i: t for i, t in texts.items() if i not in cache[model]}), _embed(prof, extra)
+            ids = cache.ids(model)
+            got, more = _embed(prof, {i: t for i, t in texts.items() if i not in ids}), _embed(prof, extra)
         except (models.ModelError, ValueError, *models._TRANSPORT):
             got = None
         if got is not None:
             if got:
-                with c.lock(p.dir):
-                    c.append_line(os.path.join(_dir(p), VECTORS), "\n".join(
-                        json.dumps({"id": i, "model": model, "vec": v}) for i, v in got.items()))
-            cache[model].update(got)
-            return "embed", {k: _unit(v) for k, v in ({i: cache[model][i] for i in texts} | more).items()}
+                cache.append(model, got)
+            have = moonvec.Representations(cache.load(model, (i for i in texts if i not in got), _unit))
+            have.update({i: _unit(v) for i, v in got.items()})
+            have.update({i: _unit(v) for i, v in more.items()})
+            return "embed", have
     if texts and not extra:
-        for model in sorted(cache):
-            if all(i in cache[model] for i in texts):
-                return "embed", {i: _unit(cache[model][i]) for i in texts}
+        for model in cache.models():
+            if cache.has_all(model, texts):
+                return "embed", moonvec.Representations(cache.load(model, texts, _unit))
     return "shingle", {k: _shingles(t) for k, t in (texts | extra).items()}
 
 
@@ -1416,9 +1770,11 @@ def _event(i, stage, verdict, reason="", model="", **kw):
 
 def _log(p, evs, r, stage):
     if evs:
-        with c.lock(p.dir):
+        with project_lock(p):
             c.append_line(os.path.join(_dir(p), FUNNEL), "\n".join(json.dumps(e, ensure_ascii=False) for e in evs))
     for e in evs:
+        if "_fate" in r:  # publish to the next stage only after the append succeeded
+            r["_fate"][e["id"]] = e
         r["stages"][stage][e["verdict"]] = r["stages"][stage].get(e["verdict"], 0) + 1
     if n := r.get("waiting", {}).get(stage):  # T-3044: rows done of the stage's, for the live page's rate and ETA
         c.progress(min(sum(r["stages"][stage].values()), n), n, "rows", stage)
@@ -1432,9 +1788,12 @@ def _at(rs, f, stages, verdicts=None):
 
 def _judge(p, r, cap, system, batch, keys, parse):
     """({n: answer}, model) for one batch, the call retried until it answers; None once the run must stop."""
+    wrote = {str(x["model"]) for x in batch if x.get("model")}  # T-8845: a local judge never grades its own batch first
     while True:
         with _lock:  # T-2953: _kill runs batches at once
-            if cap is not None and r["calls"] >= cap:
+            if r.get("_deadline") is not None and _clock() >= r["_deadline"]:
+                r["stopped"] = "deadline"
+            elif cap is not None and r["calls"] >= cap:
                 r["stopped"] = "max_calls"
             elif r["fails"] >= FAILS:
                 r["stopped"] = "failed"
@@ -1443,7 +1802,7 @@ def _judge(p, r, cap, system, batch, keys, parse):
             r["calls"] += 1
         try:
             text, model = _ask(p, system + (SAMPO_NOTE if system == KILL_SYSTEM else ""), _moons_prompt(batch, keys),
-                               paid=r["paid"], feature="moons-funnel",
+                               paid=r["paid"], feature="moons-funnel", avoid=wrote, role="moon",
                                **_who(system))
         except budget.BudgetError as e:
             r["stopped"], r["error"] = "budget", c.fit(_norm(e), 300)
@@ -1504,7 +1863,7 @@ def _judged(p, r, cap, system, todo, keys, parse):
     """(batch, answer) in batch order, as many judged at once as the local profile has slots (T-2953, T-2959): a
     judge call never reads another batch's verdict, so only the caller, applying them in order, sees the order.
     ponytail: a round waits for its slowest batch; a queue if rounds idle a slot."""
-    w = max(1, min((_local(bool(c.read_meta(p).get("sensitive"))) or {}).get("slots", 1), MAX_WORKERS))
+    w = max(1, min(models.parallel_width(_local(bool(c.read_meta(p).get("sensitive")))), MAX_WORKERS))
     bs = list(_batches(todo))
     with concurrent.futures.ThreadPoolExecutor(w) as pool:
         for k in range(0, len(bs), w):
@@ -1660,7 +2019,7 @@ def _novelty(p, r, rs, f, todo, cap):
                  for n, x in enumerate(batch, 1) if n in said], r, "novelty")
 
 
-def funnel(p, stage=None, max_calls=None, local_only=False):
+def funnel(p, stage=None, max_calls=None, local_only=False, *, _deadline=None):
     """Run each candidate the last stage kept through the next, cheapest first (exact, embed, kill, tier, novelty; one
     with `stage`), appending each fate to funnel.jsonl with its reason, until every stage is done, max_calls judge calls
     are made, the budget says no, or FAILS calls in a row fail. A rerun picks up where the last stopped; a row a judge
@@ -1676,28 +2035,48 @@ def funnel(p, stage=None, max_calls=None, local_only=False):
     _LOCAL_ONLY = bool(local_only)
     _PICK = _PIN if _PIN is not None else load_picks(p, local_only)
     try:
-        r["readmitted"] = readmit(p)
+        if _deadline is not None:
+            r["_deadline"] = _deadline
+        # Only the thread holding the store lock can rely on seeing every new verdict in _log.
+        # Unlocked callers still refresh between stages so they see other writers.
+        locked = os.path.abspath(_dir(p)) in getattr(_HELD, "dirs", ())
+        if locked:
+            rs, f = rows(p), fate(p)
+            r["_fate"] = f
+            r["readmitted"] = _readmit(p, rs, f)
+        else:
+            r["readmitted"] = readmit(p)
         for st in [stage] if stage else STAGES:
+            if not r["stopped"] and _deadline is not None and _clock() >= _deadline:
+                r["stopped"] = "deadline"
             if r["stopped"]:
                 break
-            rs, f = rows(p), fate(p)
+            if not locked:
+                rs, f = rows(p), fate(p)
             r["stages"][st] = {}
             todo = _at(rs, f, (ORDER[ORDER.index(st) - 1],), ("kept",))
             r["waiting"][st] = len(todo)
             c.progress(0, len(todo), "rows", st)  # rows waiting at this stage; _log moves it as each batch lands
             run[st](p, r, rs, f, todo, max_calls)
         if stage is None and not r["stopped"]:  # last, on what the cap leaves; a one-stage run (a benchmark) never repairs
-            _repair(p, r, rows(p), fate(p), max_calls)
+            if not locked:
+                rs, f = rows(p), fate(p)
+            _repair(p, r, rs, f, max_calls)
             if not r["stopped"]:
-                _wilder(p, r, rows(p), fate(p), max_calls)
+                if not locked or r.get("repaired"):  # repair can append new candidates outside _log
+                    rs, f = rows(p), fate(p)
+                _wilder(p, r, rs, f, max_calls)
     finally:
         _LOCAL_ONLY, _PICK = False, {}
         c.progress_end()
+    r.pop("_fate", None)
+    r.pop("_deadline", None)
     r["stopped"] = r["stopped"] or "done"
     if r["stages"].get("novelty"):
         r["families"] = len(families(p)["families"])
     if r["calls"] or any(r["stages"].values()):
-        c.log_event(p, "moons_funnel", data={k: r[k] for k in ("stages", "calls", "stopped", "models", "method")})
+        c.log_event(p, "moons_funnel", data={**{k: r[k] for k in ("stages", "calls", "stopped", "models", "method")},
+                                             "survivors": survivors(p)})  # T-5185
     return r
 
 
@@ -1740,7 +2119,7 @@ def writer_pool(p, local_only=False):
     """T-3122: [{label, writer, profile}] the bench tries: the 27B and 35B profiles (every generative one when none
     is named so), then Haiku and Sonnet unless the run is local-only or the project sensitive."""
     sensitive = bool(c.read_meta(p).get("sensitive"))
-    gens = {x["name"]: x for x in _generative(sensitive)}
+    gens = {x["name"]: x for x in _generative(sensitive, "text")}
     sized = [x for x in gens.values() if re.search(r"(27|35)b", f"{x['name']} {x.get('model')}", re.I)] or list(gens.values())
     out = [{"label": x["name"], "writer": "local", "profile": x["name"]} for x in sized]
     if not (local_only or sensitive):
@@ -1843,8 +2222,9 @@ def pace(p, now=None):
     those rates: a range while the rates differ by more than a quarter, one date once they agree."""
     now = c.clock().timestamp() if now is None else now
     ts = []
-    for e in fate(p).values():
-        t = c.parse_ts(e.get("at")) if (e.get("stage"), e.get("verdict")) == ("novelty", "kept") else None
+    from sampo import moonstore  # T-5178: the index's compact fates (stage, verdict, at), not a full read
+    for e in moonstore.snapshot(p)["fate"].values():
+        t = c.parse_ts(e[2]) if (e[0], e[1]) == ("novelty", "kept") else None
         if t:
             ts.append(t.timestamp())
     age = max(0.25, (now - min(ts)) / 3600) if ts else 0.25
@@ -1877,7 +2257,7 @@ LINKS, BACKFILL = "links.jsonl", 500  # T-3046: {id, method, links: earlier surv
 
 def _store_links(p, recs):
     if recs:
-        with c.lock(p.dir):
+        with project_lock(p):
             os.makedirs(_dir(p), exist_ok=True)
             c.append_line(os.path.join(_dir(p), LINKS), "\n".join(json.dumps(r) for r in recs))
 
@@ -1949,7 +2329,7 @@ def families(p):
     fams.sort(key=lambda x: (-_rank(x["tier"]), -x["size"], _num(x["id"])))
     path = os.path.join(_dir(p), FAMILIES)
     if surv or os.path.exists(path):
-        with c.lock(p.dir):
+        with project_lock(p):
             os.makedirs(_dir(p), exist_ok=True)
             c.write_atomic(path, json.dumps(fams, indent=1, ensure_ascii=False) + "\n")
     return {"families": fams, "survivors": len(surv), "method": method, "path": path}
@@ -1986,40 +2366,53 @@ def promote(p, max_n=3):
         raise ValueError("--max can't be negative")
     out = {"promoted": [], "blocks": [], "skipped": [], "rated": 0, "error": ""}
     try:
-        with store_lock(p):  # T-3047: two runs never draw the same moon
-            return _promote(p, max_n, out)
+        from sampo import moondraw
+        with moondraw.promotion(p) as claims:
+            return _promote(p, max_n, out, claims)
     except Busy as e:
         out["error"] = c.fit(_norm(e), 300)
         return out
 
 
-def _promote(p, max_n, out):
+def _promote(p, max_n, out, claims):
+    from sampo import moondraw
     byid, doc = {x.get("id"): x for x in rows(p)}, moons._doc(p)
     have = moons.parse(doc)
     done, titles = {i for b in have for i in _block_families(b)}, {b["title"].lower() for b in have}
     n, blocks, paid = max((_num(b["id"]) for b in have), default=0), [], 0
-    drawn, fates = set(_drawn(p)), fate(p)
+    fates = fate(p)
     queue = []  # T-3047: every kept moon: extreme and massive first, then the rest; leads before variants, best first
     for fam in _families(p) or []:
         for i in [fam["lead"], *fam["variants"]]:
             e = fates.get(i) or {}
             tier, wild = (fam.get("tier"), fam.get("wild")) if i == fam["lead"] else (e.get("tier"), e.get("wild"))
-            if tier in moons.TIERS and i in byid and i not in drawn and not (i == fam["lead"] and fam["id"] in done):
+            if tier in moons.TIERS and i in byid and not (i == fam["lead"] and fam["id"] in done):
                 queue.append((tier not in moons.BIG, i != fam["lead"], -_rank(tier), -_wild(wild), -fam["size"], _num(i),
                               fam, i, tier, wild))
     draws, spent = [], []  # spent: a title the catalogue already holds, drawn for nothing so it isn't queued forever
-    for *_, fam, i, tier, wild in sorted(queue, key=lambda q: q[:6]):
+    queue.sort(key=lambda q: q[:6])
+    selected = []
+    with moondraw.draw_lock(p):
+        taken = set(_drawn(p))  # recheck after gathering candidates, serialized with generation draws
+        for *_, fam, i, tier, wild in queue:
+            if len(selected) >= max_n:
+                break
+            if i in taken:
+                continue
+            taken.add(i)
+            print(i, file=claims)
+            if _norm(byid[i].get("title")).lower() in titles:
+                spent.append({"id": i, "family": fam["id"], "block": ""})
+                continue
+            selected.append((fam, i, tier, wild))
+        claims.flush()
+    for fam, i, tier, wild in selected:
         x = byid[i]
-        if len(draws) >= max_n:  # a skipped draw counts: the paid calls of one run stay bounded
-            break
-        if _norm(x.get("title")).lower() in titles:
-            spent.append({"id": i, "family": fam["id"], "block": ""})
-            continue
         variants = [_safe(byid[v].get("title")) for v in fam["variants"][:10] if v in byid] if i == fam["lead"] else []
         prompt = (_moons_prompt([x], ("today", "with_this", "what", "kill", "prior_art"))
                   + (f"\nVariants of it: {'; '.join(variants)}" if variants else ""))
         try:
-            text, model = _ask(p, PROMOTE_SYSTEM, prompt, cheap=False, paid=paid, feature="moons-promote")
+            text, model = _ask(p, PROMOTE_SYSTEM, prompt, cheap=False, paid=paid, feature="moons-promote", role="moon")
         except (budget.BudgetError, ValueError, OSError, models.ModelError) as e:
             out["error"] = c.fit(_norm(e), 300)
             break
@@ -2076,12 +2469,21 @@ def catalogue(p, rs=None, f=None, drawn=None):
     these fields leave the store: a cell's problem and source text come from the project's own records and stay in it."""
     rs, f = rows(p) if rs is None else rs, fate(p) if f is None else f
     drawn = _drawn(p) if drawn is None else drawn
+    from sampo import moonground
+    grades = moonground.state(p)  # T-5189: each moon's last grade, read as it stands (no lock)
     fam = {i: (x["id"], i == x["lead"]) for x in _families(p) or [] for i in [x["lead"], *x["variants"]]}
     out = []
     for r in _at(rs, f, ("novelty",), ("kept",)):
         i, e = r["id"], f[r["id"]]
+        cell, g = r.get("cell"), grades.get(i) or {}
+        raw_grid = cell.get("grid", r.get("grid")) if isinstance(cell, dict) else r.get("grid")
+        grid = "sampo" if raw_grid == "sampo" else "user"
+        if g.get("digest") and g["digest"] != moonground.digest(r):
+            g = {}  # a grade of an earlier text cannot be evidence for this one
+        ground = g.get("state") if g.get("state") in moonground.STATES else ""
         out.append({"id": i, "title": c.fit(_norm(r.get("title")), 160), "today": c.fit(_norm(r.get("today")), 200),
-                    "with_this": c.fit(_norm(r.get("with_this")), 200), "grid": str(r.get("grid") or "user"),
+                    "with_this": c.fit(_norm(r.get("with_this")), 200), "grid": grid,
+                    "ground": ground, "evidence": c.fit(_norm(g.get("evidence")), 160) if ground else "",
                     "tier": e.get("tier"), "wild": e.get("wild"), "family": fam.get(i, ("", False))[0],
                     "lead": fam.get(i, ("", False))[1], "drawn": drawn.get(i)})
     return sorted(out, key=lambda x: (-_rank(x["tier"]), -_wild(x["wild"]), _num(x["id"])))
@@ -2101,13 +2503,15 @@ def _write_catalogue(out, cat, scrub):
         name = f"moons-catalogue-{k:03d}.json"
         c.write_atomic(os.path.join(out, name), dump(part))
         shards.append({"file": name, "n": len(part), "tiers": list(dict.fromkeys(r["tier"] or "" for r in part))})
+    grounds = {}  # T-5189: each ground state's count ("" is a moon not graded yet)
     for r in cat:
         tiers[r["tier"] or ""] = tiers.get(r["tier"] or "", 0) + 1
+        grounds[r.get("ground") or ""] = grounds.get(r.get("ground") or "", 0) + 1
     for x in os.listdir(out):
         if re.fullmatch(r"moons-catalogue-\d+\.json", x) and x not in {s["file"] for s in shards}:
             os.remove(os.path.join(out, x))
     c.write_atomic(os.path.join(out, CATALOGUE), dump(
-        {"total": len(cat), "per": SHARD, "tiers": tiers, "families": len({r["family"] for r in cat if r["family"]}),
+        {"total": len(cat), "per": SHARD, "tiers": tiers, "ground": grounds, "families": len({r["family"] for r in cat if r["family"]}),
          "shards": shards}))
 
 
@@ -2317,7 +2721,7 @@ def best_effort(fn, *args):
     model refuses it."""
     try:
         return fn(*args)
-    except (OSError, ValueError, c.LockTimeout, models.ModelError, *models._TRANSPORT):
+    except (OSError, ValueError, c.LockTimeout, Busy, models.ModelError, *models._TRANSPORT):
         return None
 
 
@@ -2358,7 +2762,7 @@ def record_misses(p, gen):
     r = refresh_misses(p)
     line = {"gen": gen, "at": c.now(), "asks": r["asks"], "predicted": len(r["predicted"]), "missed": len(r["missed"]),
             "rate": r["rate"], "method": r["method"]}
-    with c.lock(p.dir):
+    with project_lock(p):
         keep = [e for e in miss_history(p) if e["gen"] != gen]
         c.write_atomic(os.path.join(_dir(p), MISS_HISTORY),
                        "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in sorted(keep + [line], key=lambda e: e["gen"])))

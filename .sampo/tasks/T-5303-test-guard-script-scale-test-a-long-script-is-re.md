@@ -9,7 +9,6 @@ depends_on: []
 source: discovered
 created: 2026-11-19T06:13:43Z
 updated: 2026-11-28T18:44:20Z
-done_in: T-6681
 ---
 # test_guard_script_scale.test_a_long_script_is_read_inside_the_hard_budget failed a…
 ## Raw request
@@ -27,6 +26,4 @@ done_in: T-6681
 ## Verification evidence
 ## Log
 - 2026-11-19T06:13:43Z created
-- 2026-11-26T01:50:23Z batched into T-6681
-- 2026-11-28T18:44:20Z done in T-6681 (batch)
 ## Follow-ups captured

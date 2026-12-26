@@ -36,10 +36,6 @@ keeps it from growing, but no run asks whether a block could be cut.
   from static char counts per commit).
 - Subtract by evidence: understand × CLI, plan × Claude Code (after the end-of-run exam, each injected block's chars
   sit beside the foreman-vs-guard score delta; a block that buys nothing files a subtraction task).
-- Not in this Mission: anything that changes how the guard parses commands, mutates it or fuzzes it (the standing
-  safety rules hold that work for the user: T-1937, T-1928, T-2261, T-2068), retiring stack cards (5 of 1,219 used,
-  but unused cards cost no context), SessionStart deltas (after a compact the note is the only copy). They stay idea
-  cells.
 
 ## Approaches
 1. Close the two gaps where they live. The dispatcher's non-tool branch takes the committed-library path that tool

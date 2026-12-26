@@ -6,6 +6,8 @@ demo/live.cast and of the tour's own length (smithtui's TOUR_RUN, TOUR_GAP and T
 import json
 import os
 import re
+import sys
+import tempfile
 import unittest
 
 from helpers import PLUGIN, read_text
@@ -53,10 +55,19 @@ def font_key(name):
     return re.sub(r"[^a-z]", "", base.lower())
 
 
+def font_family(name):
+    """The family a licence or font file names, whole: the letters before its first dash or underscore, so OFL-a.txt
+    names family 'a' only (a substring match would pair it with every font holding an a)."""
+    base = os.path.splitext(name)[0]
+    if base.lower().startswith("ofl-"):
+        base = base[4:]
+    return re.sub(r"[^a-z]", "", re.split(r"[-_]", base.lower(), maxsplit=1)[0])
+
+
 def site_assets():
     """Every file under site/assets outside diagrams/, as (path relative to site/assets, absolute path)."""
     found = []
-    for root, dirs, files in os.walk(ASSETS):
+    for root, dirs, files in os.walk(ASSETS, followlinks=True):  # a symlinked folder's files are assets too
         if root == ASSETS:
             dirs[:] = [d for d in dirs if d != "diagrams"]
         for name in files:
@@ -80,7 +91,7 @@ def named_elsewhere_corpus():
     for path in paths:
         if os.path.isfile(path):
             with open(path, encoding="utf-8", errors="ignore") as f:
-                texts.append(f.read())
+                texts.append(re.sub(r"<!--.*?-->", "", f.read(), flags=re.S))  # a comment names no asset in use
     return "\n".join(texts)
 
 
@@ -95,11 +106,11 @@ def kept_by_design_rule(rel, path, files_in_dir, corpus):
         return True
     if name.lower().endswith(FONT_EXT):
         licences = [f for f in files_in_dir if f.startswith("OFL-") and f.endswith(".txt")]
-        if any(font_key(lic) and font_key(lic) in font_key(name) for lic in licences):
+        if any(font_family(lic) and font_family(lic) == font_family(name) for lic in licences):
             return True
     if name.startswith("OFL-") and name.endswith(".txt"):
         fonts = [f for f in files_in_dir if f.lower().endswith(FONT_EXT)]
-        if any(font_key(name) and font_key(name) in font_key(f) for f in fonts):
+        if any(font_family(name) and font_family(name) == font_family(f) for f in fonts):
             return True
     return named_by_path(rel, corpus)
 
@@ -171,6 +182,33 @@ class ReadmeLengths(unittest.TestCase):
         tour = len(smithtui.TOUR_RUN) * smithtui.TOUR_GAP + smithtui.TOUR_HOLD
         for n in lengths:
             self.assertLessEqual(abs(n - tour), TOLERANCE, f"README says {n} s, the tour runs {tour:g} s")
+
+
+class AssetsAndCorpus(unittest.TestCase):  # T-7016: the asset checks see symlinked folders, whole families and no comments
+    def test_a_symlinked_folder_of_assets_is_listed(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            assets, real = os.path.join(d, "assets"), os.path.join(d, "shared")
+            os.makedirs(assets)
+            os.makedirs(real)
+            open(os.path.join(real, "Inter-Regular.woff2"), "w").close()
+            os.symlink(real, os.path.join(assets, "fonts"))
+            with mock.patch.object(sys.modules[__name__], "ASSETS", assets):
+                self.assertIn(os.path.join("fonts", "Inter-Regular.woff2"), [rel for rel, _ in site_assets()])
+
+    def test_a_licence_keeps_only_its_own_family_font(self):
+        self.assertFalse(kept_by_design_rule("Inter-Regular.woff2", "", ["OFL-a.txt", "Inter-Regular.woff2"], ""),
+                         "OFL-a.txt names family a, not Inter")
+        self.assertTrue(kept_by_design_rule("Inter-Regular.woff2", "", ["OFL-inter.txt", "Inter-Regular.woff2"], ""))
+
+    def test_an_html_comment_naming_an_asset_is_not_a_use(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "README.md"), "w", encoding="utf-8") as f:
+                f.write("<!-- assets/old-logo.svg -->\nno asset is used here\n")
+            with mock.patch.object(sys.modules[__name__], "ROOT", d):
+                corpus = named_elsewhere_corpus()
+        self.assertFalse(named_by_path("old-logo.svg", corpus), "a commented-out path keeps nothing")
 
 
 if __name__ == "__main__":

@@ -117,7 +117,6 @@ Reading 1: the runner's width should follow the project's builders setting live,
 - 2026-11-30T05:03:17Z steer: plan changed: the width handoff (run.width written by a second sampo run --parallel N) replaces max(args.parallel, cap), which overrode an explicit --parallel
 - 2026-11-30T05:03:23Z criterion 1 text: raising the project's builders setting mid-run widens the rolling pool at its next refill, and lowering it narrows it → a second sampo run --parallel N on a project whose run is live hands that run the width (run.width) and exits 0; the live pool widens or narrows to it at its next refill, bounded by sampo lane max; a usage limit or --task keeps the width fixed
 - 2026-11-30T05:03:24Z criterion 2 verify: `python3 plugin/tests/run.py test_serve test_run_slots` → `python3 plugin/tests/run.py test_serve test_run_slots test_parallel`
-- 2026-11-30T05:50:14Z land: parked: its change lands in plugin/lib/sampo/cli.py::_build_parser (task T-6694 (session d8fff14f)), plugin/lib/sampo/serve.py::_run_pool (task T-8319 (session 92b28bc8)), which another lane's builder leases: wait for that lane to land or return, then the train takes it
 - 2026-11-30T06:21:37Z focused
 - 2026-11-30T06:21:37Z predicted from its closes: 12 min, 1 attempt(s)
 - 2026-11-30T06:33:20Z done

@@ -16,14 +16,19 @@ KNOWN_DAYS = 30  # ...and a failure within this many days
 STAMP = "%Y-%m-%dT%H:%M:%SZ"  # core.now()'s format: a ledger `last` compares as text
 
 
+LOAD_TAG = "load"  # T-11586: a load rerun's tag: a timing flake of a loaded box is never blame
+
+
 def history(directory):
-    """flakes.json's valid entries {test: entry}; {} when it is missing, empty or damaged (never raises)."""
+    """flakes.json's valid entries {test: entry}, minus the load-tagged ones (LOAD_TAG: never known-flake blame or
+    a forecast row); {} when it is missing, empty or damaged (never raises)."""
     try:
         with open(os.path.join(directory, "flakes.json"), encoding="utf-8") as f:
             flaky = json.load(f).get("flaky")
     except (OSError, ValueError, AttributeError, RecursionError):
         return {}
-    return {str(k): v for k, v in (flaky.items() if isinstance(flaky, dict) else ()) if isinstance(v, dict)}
+    return {str(k): v for k, v in (flaky.items() if isinstance(flaky, dict) else ())
+            if isinstance(v, dict) and not v.get(LOAD_TAG)}
 
 
 def counts(entry):

@@ -62,10 +62,6 @@ Surfaces: terminal CLI, Claude Code session (hooks, MCP, briefs), `sampo code` s
   Why: cards are invisible when you work outside Claude, so a starship or PS1 segment like `⚒3` makes the deck visible.
   Done when: `sampo card prompt` prints in under 80 ms and nothing when no card matches.
 
-- **Wild: Turn each denied command into a card-fix pair** — FEATURE — value 3 — effort M — risk med — category: guard
-  Cell: unattended run × unclear.
-  Why: T-5379's guard hard-denies ordinary commands, and every denial is a "what should I run instead" moment. Assumption: denials are logged with the command.
-  Done when: a repeated denial of the same shape files a card request quoting both the denied command and the allowed form.
 
 **Cells left empty:**
 - Other harnesses × unsafe and × slow: the Ward work and the AGENTS.md menu are covered, and I have no evidence for a card-specific gap.

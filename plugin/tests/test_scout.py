@@ -236,22 +236,35 @@ class ScoutProbes(ForemanTestCase):
         self.assertIn("added: gamma; removed: beta; renamed: alpha → alpha2", found[0].why)
         self.assertIn("(open)", found[0].why)
 
+    def test_cache_read_modify_write_and_changelog_share_a_lock(self):
+        self.fm("init")
+        with c.lock(os.path.join(c.state_dir(), "locks", "scout-cache")):
+            with self.assertRaises(c.LockTimeout):
+                scout._save_cache(cc_latest="2.9.1")
+            with self.assertRaises(c.LockTimeout):
+                scout.keep_changelog("## 2.9.1", "2.9.1")
+        self.assertFalse(os.path.exists(os.path.join(c.state_dir(), "cc-changelog.md")))
+        scout._save_cache(cc_latest="2.9.1")
+        self.assertTrue(scout.keep_changelog("## 2.9.1", "2.9.1"))
+        scout._save_cache(cc_installed="2.9.0")
+        self.assertEqual(scout._cache(), dict(cc_latest="2.9.1", cc_changelog_seen="2.9.1", cc_installed="2.9.0"))
+
     def test_the_changelog_is_fetched_only_when_latest_moves(self):  # T-3361
         self.fm("init")
         page = "## 2.1.350\n\n- Added `--frob` flag\n"
-        with unittest.mock.patch("sampo.research.fetch", return_value=(page, None)) as fetch:
+        with unittest.mock.patch("sampo.outside._cc_text", return_value=(page, None)) as fetch:
             scout._changelog("2.1.350")
             scout._changelog("2.1.350")  # latest hasn't moved: no second GET
-            self.assertEqual(fetch.call_count, 1)
+            fetch.assert_called_once_with(official=True)
             with open(os.path.join(c.state_dir(), "cc-changelog.md")) as f:
                 self.assertEqual(f.read(), page)
             scout._changelog(scout.CC_TESTED)  # not past the tested version: no GET
             self.assertEqual(fetch.call_count, 1)
-        with unittest.mock.patch("sampo.research.fetch", return_value=(None, "offline")):
+        with unittest.mock.patch("sampo.outside._cc_text", return_value=(None, "offline")):
             scout._changelog("2.1.352")
         self.assertEqual(scout._cache()["cc_changelog_seen"], "2.1.350", "a failed fetch is retried")
         # a page without latest's header (captive portal, lagging main) neither overwrites the cache nor marks it seen
-        with unittest.mock.patch("sampo.research.fetch", return_value=("<html>login</html>", None)):
+        with unittest.mock.patch("sampo.outside._cc_text", return_value=("<html>login</html>", None)):
             scout._changelog("2.1.352")
         self.assertEqual(scout._cache()["cc_changelog_seen"], "2.1.350")
         with open(os.path.join(c.state_dir(), "cc-changelog.md")) as f:

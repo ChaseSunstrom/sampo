@@ -519,7 +519,7 @@ def measure_closed(root, today, days=30):
     pts = [[(today - datetime.timedelta(days=days - 1 - i)).isoformat(), 0] for i in range(days)]
     for p in pts:
         p[1] = count.get(p[0], 0)
-    return {"kind": "columns", "title": "Tasks closed per day", "sub": "each task id's first commit, git log",
+    return {"kind": "columns", "title": "Tasks first committed per day", "sub": "each task id's first commit, git log",
             "points": pts}
 
 

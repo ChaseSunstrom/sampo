@@ -5,9 +5,7 @@ The numbers it shows are counts read from the tree (the test allows a stated dri
 no latency is asserted, and the page labels the one hook line it carries a budget, not a measurement."""
 import functools
 import getpass
-import glob
 import http.server
-import json
 import os
 import re
 import shutil
@@ -24,6 +22,9 @@ from helpers import PLUGIN, devtools, headless_chrome, polls
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
 
 ROOT = os.path.dirname(PLUGIN)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import showcase_counts  # noqa: E402  T-14628: the numbers' script; the page is its output
+from showcase_counts import tree_counts  # noqa: E402
 PAGE = os.path.join(ROOT, "docs", "showcase", "showcase.html")
 LOGO = os.path.join(ROOT, "design", "sampo", "logo", "mark-animated.svg")
 MERMAID = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
@@ -49,21 +50,6 @@ def verbs():
     cli.build_parser()
     names = [n for _, row in cli.HELP_TIERS for n in row.split()]
     return names, list(cli.RENAMES)
-
-
-def tree_counts():
-    from sampo import cli
-    cli.build_parser()
-    with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as f:
-        tasks = set(re.findall(r"\bT-\d{4,}\b", f.read()))
-    with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
-        hooks = json.load(f)["hooks"]
-    return {"tasks": len(tasks),
-            "modules": len([p for p in glob.glob(os.path.join(PLUGIN, "lib", "sampo", "*.py"))
-                            if os.path.basename(p) != "__init__.py"]),
-            "verbs": sum(len(row.split()) for _, row in cli.HELP_TIERS),
-            "tests": len(glob.glob(os.path.join(PLUGIN, "tests", "test_*.py"))),
-            "hooks": len(hooks)}
 
 
 class Shape(unittest.TestCase):
@@ -95,6 +81,17 @@ class Shape(unittest.TestCase):
         self.assertEqual(sorted(set(names) - listed), [], "a verb sampo help --all lists is missing from the index: add it")
         self.assertEqual(sorted(set(aliases) - listed), [], "a Sampo name (alias) is missing from the index")
         self.assertEqual(sorted(listed - set(names) - set(aliases)), [], "the index names a verb help --all no longer lists")
+
+    def test_command_index_lists_each_command_once_in_its_help_tier(self):
+        from sampo import cli
+        names, aliases = verbs()
+        index = page().split('id="command-index"', 1)[1].split("</section>", 1)[0]
+        self.assertCountEqual(re.findall(r'data-verb="([^"]+)"', index), names + aliases)
+        self.assertIn(f"All {len(names)} commands", index)
+        for title, row in cli.HELP_TIERS:
+            with self.subTest(tier=title):
+                group = index.split(f"<h3>{title} <small>", 1)[1].split("</ul>", 1)[0]
+                self.assertCountEqual(re.findall(r'data-verb="([^"]+)"', group), row.split())
 
     def test_every_module_and_pipeline_stage_the_page_names_exists(self):
         text = page()
@@ -149,6 +146,14 @@ class Shape(unittest.TestCase):
 
 
 class NumbersAndPrivate(unittest.TestCase):
+    def test_a_stale_copy_refreshed_by_the_script_matches_the_tree(self):  # T-14628: the script, not a hand edit, sets them
+        stale = re.sub(r'(data-count="\w+"[^>]*>)[\d,]+<', r"\g<1>1<", page())
+        tree = tree_counts()
+        fresh = showcase_counts.refresh(stale, tree)
+        shown = {k: int(v.replace(",", "")) for k, v in re.findall(r'data-count="(\w+)"[^>]*>([\d,]+)<', fresh)}
+        self.assertEqual(shown, tree)
+        self.assertEqual(showcase_counts.refresh(page(), tree), page(), "the committed page is the script's output")
+
     def test_numbers_and_private_counts_match_the_tree(self):
         text = page()
         tree = tree_counts()

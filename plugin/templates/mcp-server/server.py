@@ -18,6 +18,9 @@ DESCRIPTION = "__DESCRIPTION__"
 ARG = re.compile(r"[^\x00-][^\x00]*")  # first character not '-' (never a flag), no NUL anywhere
 MAX_ARG, MAX_ARGS, TIMEOUT, MAX_OUT, MAX_LINE = 200, 20, 30, 100_000, 1_000_000
 VERSION = "2025-06-18"
+MODERN = "2026-07-28"  # stateless: no initialize, no ping; each request names its version in _meta (as sampo mcp does)
+SUPPORTED = (MODERN, VERSION)
+META_VERSION = "io.modelcontextprotocol/protocolVersion"
 
 
 def schema():
@@ -86,10 +89,23 @@ def answer(msg):
     method, mid, params = msg["method"], msg.get("id"), msg.get("params") or {}
     if "id" not in msg:
         return None
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    ver = meta.get(META_VERSION) if isinstance(meta, dict) else None
+    if ver is not None and ver not in SUPPORTED:  # T-13960: a version this server does not speak is refused, and named
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32022, "message": "Unsupported protocol version",
+                                                       "data": {"supported": list(SUPPORTED), "requested": str(ver)[:40]}}}
+    modern = ver == MODERN
+    info = {"name": NAME, "version": "1"}
     if method == "initialize":
         result = {"protocolVersion": params.get("protocolVersion") or VERSION,
-                  "capabilities": {"tools": {"listChanged": False}}, "serverInfo": {"name": NAME, "version": "1"}}
-    elif method == "ping":
+                  "capabilities": {"tools": {"listChanged": False}}, "serverInfo": info}
+    elif method == "server/discover":  # the 2026-07-28 shape: the server info under _meta, plus resultType and ttlMs
+        result = {"supportedVersions": list(SUPPORTED), "capabilities": {"tools": {"listChanged": False}}}
+        if modern:
+            result["_meta"] = {"io.modelcontextprotocol/serverInfo": info}
+        else:
+            result["serverInfo"] = info
+    elif method == "ping" and not modern:  # removed in 2026-07-28
         result = {}
     elif method == "tools/list":
         result = {"tools": [{"name": NAME, "description": DESCRIPTION, "inputSchema": schema()}]}
@@ -101,6 +117,10 @@ def answer(msg):
         result = {"content": [{"type": "text", "text": text}], "isError": err}
     else:
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+    if modern:  # resultType is required on every 2026-07-28 result; the lists are never cached
+        result["resultType"] = "complete"
+        if method in ("tools/list", "server/discover"):
+            result["ttlMs"] = 0
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 

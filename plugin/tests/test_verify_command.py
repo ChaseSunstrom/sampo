@@ -5,7 +5,7 @@ import json
 import os
 import unittest
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, readable_lane
 
 from sampo import core as c
 from sampo import hooks
@@ -139,6 +139,101 @@ class VerifyCommandGaps(ForemanTestCase):
         self.assertNotIn(c._INCONCLUSIVE, lines[-1])
 
 
+class PytestMisses(ForemanTestCase):  # T-14867: the pytest arm of the misses check, at plan time
+    def setUp(self):
+        super().setUp()
+        write_alpha(self.repo)
+
+    def test_a_module_level_pytest_function_is_a_test_not_a_miss(self):  # T-14867: the usual pytest style, no class
+        d = os.path.join(self.repo, "plugin", "tests")
+        with open(os.path.join(d, "test_beta.py"), "w", encoding="utf-8") as f:
+            f.write("def test_foo():\n    assert True\n\n\nclass TestMixed:\n    def test_inner(self):\n        pass\n\n\n"
+                    "def test_after_class():\n    assert True\n")
+        f = "plugin/tests/test_beta.py"
+        self.assertEqual(c.pytest_misses(f"pytest {f}::test_foo -q", self.repo), [])
+        self.assertEqual(c.pytest_misses(f"pytest {f}::test_after_class", self.repo), [])
+        self.assertEqual(c.pytest_misses(f"python3 -m pytest {f} -k foo", self.repo), [])
+        self.assertEqual(c.pytest_misses(f"pytest {f}::TestMixed::test_inner", self.repo), [])
+        self.assertTrue(c.pytest_misses(f"pytest {f}::test_gone", self.repo))
+
+    def test_a_pytest_file_node_or_k_that_matches_nothing_is_named(self):
+        f = "plugin/tests/test_alpha.py"
+        self.assertEqual(c.pytest_misses(f"python3 -m pytest {f} -k Alpha", self.repo), [])
+        self.assertEqual(c.pytest_misses(f"pytest {f}::Alpha::test_one -q", self.repo), [])
+        self.assertTrue(c.pytest_misses(f"python3 -m pytest {f} -k CacheHitReport", self.repo))
+        self.assertTrue(c.pytest_misses(f"pytest {f}::Gone", self.repo))
+        self.assertTrue(c.pytest_misses("pytest plugin/tests/test_gone.py -k one", self.repo))
+        self.assertEqual(c.pytest_misses(f"python3 -m pytest {f} -k 'Alpha and zzz'", self.repo), [], "not judged")
+        self.assertEqual(c.pytest_misses("cd plugin/tests && pytest test_alpha.py -k CacheHitReport", self.repo), [],
+                         "a cd moves the file names: not judged")
+        plan = c.lint_verify(f"python3 -m pytest {f} -k CacheHitReport", self.repo)
+        self.assertTrue(any("matches -k CacheHitReport" in g for g in plan), plan)
+
+
+class PlanLintT13314(ForemanTestCase):
+    """T-13314: the brief lint at plan time. A command path absent at the lane root is flagged, with the runner's place when
+    the suite has one; bare pytest in a repo whose suite runs through plugin/tests/run.py gets that note; a class a verify
+    names that its module does not define is refused at ac add, read from the task's lane tree (or trunk with no lane)."""
+
+    def tree(self, name, classes=("HeldBack",), module="test_serve", runner=True):
+        root = os.path.join(self.tmp, name)
+        d = os.path.join(root, "plugin", "tests")
+        os.makedirs(d, exist_ok=True)
+        if runner:
+            with open(os.path.join(d, "run.py"), "w", encoding="utf-8") as f:
+                f.write("# the suite's runner\n")
+        body = "".join(f"class {k}(unittest.TestCase):\n    def test_x(self):\n        pass\n\n" for k in classes)
+        with open(os.path.join(d, module + ".py"), "w", encoding="utf-8") as f:
+            f.write("import unittest\n\n\n" + body)
+        return root
+
+    def test_a_command_path_absent_at_the_lane_root_is_flagged_and_the_runners_place_is_named(self):
+        root = self.tree("root")
+        notes = c.lint_verify("python3 run.py -k HeldBack", root)
+        self.assertTrue(any("run.py isn't at the repo root" in n and "plugin/tests/run.py" in n for n in notes), notes)
+        self.assertEqual([n for n in c.lint_verify("python3 plugin/tests/run.py test_serve.HeldBack", root)
+                          if "run.py" in n], [], "the path that exists is no note")
+
+    def test_bare_pytest_in_a_repo_with_run_py_gets_the_runner_note(self):
+        root = self.tree("root")
+        notes = c.lint_verify("pytest plugin/tests/test_serve.py", root)
+        self.assertTrue(any("pytest isn't this repo's runner" in n and "plugin/tests/run.py" in n for n in notes), notes)
+        plain = self.tree("plain", runner=False)
+        self.assertFalse([n for n in c.lint_verify("pytest plugin/tests/test_serve.py", plain) if "runner" in n],
+                         "a repo with no run.py has no runner to name")
+
+    def test_a_class_the_module_does_not_define_is_refused_at_ac_add(self):
+        self.tree_repo = os.path.join(self.repo, "plugin", "tests")
+        os.makedirs(self.tree_repo, exist_ok=True)
+        with open(os.path.join(self.tree_repo, "run.py"), "w", encoding="utf-8") as f:
+            f.write("# the suite's runner\n")
+        with open(os.path.join(self.tree_repo, "test_serve.py"), "w", encoding="utf-8") as f:
+            f.write("import unittest\n\n\nclass HeldBack(unittest.TestCase):\n    def test_x(self):\n        pass\n")
+        tid = json.loads(self.fm("task", "new", "Serve", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "do it", "--json").stdout)["id"]
+        r = self.fm("task", "ac", tid, "add", "readmit :: python3 plugin/tests/run.py test_serve.HeldReadmit", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("HeldReadmit", r.stderr)
+        self.assertIn("doesn't define in trunk", r.stderr)  # the class check runs first: it says which tree lacks the class
+        ok = self.fm("task", "ac", tid, "add", "back :: python3 plugin/tests/run.py test_serve.HeldBack", check=False)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_a_module_missing_on_trunk_but_present_in_the_lane_is_allowed_and_the_lane_tree_decides(self):
+        trunk = self.tree("trunk", classes=("HeldBack",), module="test_other")  # test_serve is only in the lane
+        lane = self.tree("lane", classes=("HeldReadmit",), module="test_serve")
+        self.assertEqual(c.class_misses("python3 plugin/tests/run.py test_serve.HeldReadmit", trunk, lane=lane), [])
+        self.assertTrue(c.class_misses("python3 plugin/tests/run.py test_serve.HeldBack", trunk, lane=lane),
+                        "the lane's tree is the one a task with a lane is checked against")
+
+    def test_pytest_node_ids_name_their_class_and_a_step_that_writes_the_module_may_add_it(self):
+        root = self.tree("root")
+        self.assertTrue(c.class_misses("pytest plugin/tests/test_serve.py::HeldReadmit", root))
+        self.assertEqual(c.class_misses("pytest plugin/tests/test_serve.py::HeldBack", root), [])
+        self.assertEqual(c.class_misses("python3 plugin/tests/run.py test_serve.HeldReadmit", root,
+                                        steps=["Add HeldReadmit to plugin/tests/test_serve.py"]), [],
+                         "a change step that writes the module is the test-first flow")
+
+
 class BuilderReturnGaps(ForemanTestCase):
     def setUp(self):
         super().setUp()
@@ -149,11 +244,11 @@ class BuilderReturnGaps(ForemanTestCase):
         self.p = c.find_project(self.repo)
         self.tid = tid
         self.lane = os.path.join(self.tmp, "worktrees", f"agent-{AGENT}")
-        os.makedirs(self.lane)
+        readable_lane(self.lane)
         b = c.find_brief(self.p, tid)
         b.meta["lane"] = self.lane
         c.save_brief(self.p, b)
-        self.pl = {"agent_type": "sampo:fm-builder", "agent_id": AGENT, "cwd": self.repo}
+        self.pl = {"agent_type": "sampo:builder", "agent_id": AGENT, "cwd": self.repo}
 
     def gaps(self):
         return c.find_brief(self.p, self.tid).meta.get("verify_gaps") or []

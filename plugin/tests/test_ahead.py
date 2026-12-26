@@ -61,7 +61,7 @@ class Ahead(ForemanTestCase):
         self.replies = list(replies)
         prof = {"name": "fake", "base_url": "http://127.0.0.1:1", "model": "m"}
 
-        def local(sensitive):
+        def local(sensitive, purpose=None):
             self.asked.append(sensitive)
             return None if down else prof
 
@@ -347,8 +347,8 @@ class Probes(Ahead):
         self.assertEqual(self.calls.count("unpushed"), 2)  # once for the state the prompt shows, once to check both rows
         self.assertEqual(self.calls.count("cpu"), 1)  # a probe no row names is run only for the prompt
 
-    def test_probe_the_closed_set_is_the_seven_state_facts(self):
-        self.assertEqual(ahead.NAMES, ("unpushed", "unproven", "unseen", "slow_wait", "cpu", "idle_lanes", "unanswered"))
+    def test_probe_the_closed_set_is_the_eight_state_facts(self):
+        self.assertEqual(ahead.NAMES, ("unpushed", "unproven", "unseen", "slow_wait", "cpu", "idle_lanes", "unanswered", "progress"))
 
 
 class UnseenGate(ForemanTestCase):
@@ -435,6 +435,35 @@ class Readers(unittest.TestCase):
         with mock.patch.object(hooks, "lanes_free", return_value=True), mock.patch.object(c, "order_queue", return_value=([], [])):
             self.assertIsNone(ahead.PROBES["idle_lanes"](self.p, [], self.now))
 
+    def test_probe_progress_counts_closes_not_stamps_and_names_what_waits(self):  # T-13896, S-B2 review
+        def brief(status):  # a later write moved every stamp to a minute ago
+            return types.SimpleNamespace(status=status, meta={"updated": c.iso(self.now - 60)})
+        closes = [(9, "T-1"), (3, "T-2"), (1, "T-3"), (0.5, "T-3")]  # hours ago; T-3 was reopened and closed again
+        work = [brief(x) for x in ("done", "done", "done", "planned", "active", "captured")]
+
+        def line(hours_ago, briefs, closes=closes):
+            rows = [{"at": c.iso(self.now - 90000)}, {"at": c.iso(self.now - hours_ago * 3600)}]
+            events = [{"ts": c.iso(self.now - h * 3600), "task": tid} for h, tid in closes if h <= hours_ago]
+            with mock.patch.object(ahead.sm, "rows", return_value=rows), \
+                    mock.patch.object(c, "ledger_events", return_value=events) as read:
+                got = ahead.PROBES["progress"](self.p, briefs, self.now)
+            for call in read.call_args_list:
+                self.assertEqual((set(call.args[1]), call.kwargs["since"]), ({"task_done", "task_done_in"}, rows[1]["at"]))
+            return got
+        self.assertEqual(line(4, work), "the user last wrote 4 h ago: 2 task(s) closed since; 2 planned or under way "
+                                        "(about 4 h at this pace), 1 not started (captured or deferred)")
+        self.assertEqual(line(4, work + [brief("blocked")] * 5 + [brief("deferred")]),
+                         "the user last wrote 4 h ago: 2 task(s) closed since; 2 planned or under way, 2 not started "
+                         "(captured or deferred), 5 blocked", "most of it waits: no pace to promise")
+        self.assertEqual(line(4, work, []), "the user last wrote 4 h ago: 0 task(s) closed since; 2 planned or under way, "
+                                            "1 not started (captured or deferred)")
+        self.assertIsNone(line(1, work), "they spoke a moment ago: no report is due")
+        self.assertIsNone(line(4, work[:3], []), "nothing was closed and nothing is left")
+        with mock.patch.object(ahead.sm, "rows", return_value=[]):
+            self.assertIsNone(ahead.PROBES["progress"](self.p, work, self.now))
+        old = {n: None for n in ahead.NAMES if n != "progress"}
+        self.assertIn("- progress:", ahead._prompt("said", old, []))  # a turn saved before the probe can still be replayed
+
     def test_probe_unanswered_is_the_concerns_hold_for_the_newest_session_since_its_last_message(self):
         from sampo import concerns
         held = types.SimpleNamespace
@@ -454,6 +483,92 @@ class Readers(unittest.TestCase):
             self.assertIsNone(ahead.PROBES["unanswered"](self.p, [], self.now))
         with mock.patch.object(ahead.sm, "rows", return_value=[]):
             self.assertIsNone(ahead.PROBES["unanswered"](self.p, [], self.now))
+
+
+class Replay(Ahead):  # T-5568: each asked turn saves its input; `replay` re-runs the prompt over the held-out ones
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(ahead, "_held", lambda key: True))  # every saved turn is held out here
+
+    def judge(self, said):
+        """The local model's YES or NO on a prediction against the steer: a double that says YES when the words match."""
+        self.enterContext(mock.patch.object(ahead, "_said", lambda pr, r, text, out, deadline=None: said(r["text"], text)))
+
+    def test_a_tick_saves_the_input_its_prompt_was_given_and_replay_scores_it_from_the_cache_after(self):
+        self.hits = {"unpushed": "3 landed commits unshipped"}
+        self.steer("push it", missed="push before asking the user to look", hours=2.0)  # a steer before the turn: the state
+        self.model(block())
+        self.tick(reply="I changed auth.py and all 12 tests pass.", turn="t1", session="s1")
+        (snap,) = ahead._snaps(self.p)
+        self.assertIn("all 12 tests pass", snap["said"])
+        self.assertEqual(snap["state"]["unpushed"], "3 landed commits unshipped")
+        self.assertEqual(snap["near"][0]["missed_thought"], "push before asking the user to look")
+        self.steer("you never pushed it", missed="push before asking", hours=-0.5)  # the user's steer, after the turn
+        self.judge(lambda predicted, said: predicted == said)
+        self.model(block())
+        got = ahead.replay(self.p)
+        self.assertEqual((got["held"], got["paired"], got["caught"], got["blocks"], got["false_alarms"]), (1, 1, 1, 1, 0))
+        self.assertEqual((got["asked"], got["cached"]), (1, 0))
+        calls = len(self.prompts)
+        again = ahead.replay(self.p)  # the same prompt and snapshot: the answer is cached, no model call
+        self.assertEqual((again["asked"], again["cached"], again["caught"]), (0, 1, 1))
+        self.assertEqual(len(self.prompts), calls)
+
+    def test_a_prediction_no_steer_confirms_is_a_false_alarm_per_day(self):
+        self.hits = {"unpushed": "3 landed commits unshipped"}
+        self.model(block("you never pushed it"))
+        self.tick(turn="t1")
+        self.judge(lambda predicted, said: False)  # the user said nothing of the kind
+        self.model(block("you never pushed it") + block("ship the lane", "ship it", "none", "tell ship it"))
+        got = ahead.replay(self.p)
+        self.assertEqual((got["paired"], got["caught"], got["blocks"], got["false_alarms"]), (0, 0, 2, 2))
+        self.assertGreaterEqual(got["days"], 1.0)
+
+    def test_replay_without_a_local_model_asks_nothing_and_says_so(self):
+        self.hits = {"unpushed": "3 landed commits unshipped"}
+        self.model(block())
+        self.tick(turn="t1")
+        self.model(down=True)
+        got = ahead.replay(self.p)
+        self.assertEqual((got["skipped"], got["asked"]), ("no local model up", 0))
+
+    def test_replay_with_no_saved_turn_says_so(self):
+        self.assertEqual(ahead.replay(self.p)["skipped"], "no snapshots yet (each asked turn saves one)")
+
+    def ticks(self, n):
+        for i in range(n):  # each turn needs a steer before it and a state gap, as the tick test's does, to be saved
+            self.hits = {"unpushed": f"{i + 1} landed commits unshipped"}
+            self.steer(f"push it {i}", missed="push before asking the user to look", hours=2.0 + i)
+            self.model(block())
+            self.tick(reply=f"I changed file{i}.py and all tests pass.", turn=f"t{i}")
+        return ahead._snaps(self.p)
+
+    def test_a_turn_past_the_call_limit_is_unscored_and_is_not_counted_as_held(self):  # T-5568: held and days are scored cases
+        self.judge(lambda predicted, said: False)
+        self.ticks(4)
+        self.model(block())
+        with mock.patch.object(ahead, "REPLAY_CALLS", 2):
+            got = ahead.replay(self.p)
+        self.assertEqual((got["asked"], got["held"], got["unscored"]), (2, 2, 2))
+
+    def test_each_answer_is_saved_as_its_case_is_scored_so_a_run_cut_short_keeps_it(self):  # T-5568: the outer budget ends a run
+        self.assertEqual(len(self.ticks(3)), 3)
+
+        class Cut(BaseException):  # as the reader's budget raises it: not an Exception, so nothing in replay catches it
+            pass
+        calls = []
+
+        def ask(prof, prompt, out):
+            calls.append(prompt)
+            if len(calls) == 2:
+                raise Cut()
+            out["asked"] += 1
+            return [{"text": "you never pushed it"}], None
+        self.enterContext(mock.patch.object(ahead, "_ask", ask))
+        with self.assertRaises(Cut):
+            ahead.replay(self.p, prof=object())
+        with open(os.path.join(self.p.dir, ahead.REPLAY), encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)), 1, "the first case's answer is on disk before the second call")
 
 
 class Show(Ahead):
@@ -1283,6 +1398,17 @@ class Board(Ahead):
         self.assertNotIn("\n", line)
         self.assertIn(line, self.fm("status").stdout)
 
+    def test_board_the_close_report_counts_what_was_caught_before_the_user_said_it(self):  # T-3779
+        def close(title):
+            tid = json.JSONDecoder().raw_decode(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step",
+                                     "s", "--focus", "--json").stdout)[0]["id"]
+            self.fm("task", "evidence", tid, "--step", "1", "--run", "true")
+            return self.fm("task", "finish", tid, "--audit", "read the diff").stdout
+        self.assertNotIn("caught before you noticed", close("Nothing was caught yet"))
+        book(self.p, "A-1")
+        scored(self.p, "A-1", "prevented")
+        self.assertIn("Foresight: caught before you noticed: 1 of 1 scored", close("One was caught"))
+
     def test_board_the_status_line_with_rows_none_scored_says_how_many_are_booked(self):
         book(self.p, "A-1")
         self.assertEqual(ahead.status_line(self.p), "Foresight: 1 prediction booked, none scored yet (sampo ahead)")
@@ -1432,6 +1558,17 @@ class ActHook(HookCase):
     def test_quiet_the_hook_does_nothing_without_a_rows_file(self):
         self.prompt()
         self.assertFalse(self.led(self.stop()))
+
+
+class FreshRows(unittest.TestCase):  # T-6529: a row dated after now is no news; the window opens at now, not 60 s before
+    def test_a_future_dated_row_is_not_fresh(self):
+        now = 1_800_000_000.0
+
+        def stamp(t):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+        self.assertTrue(ahead.fresh({"at": stamp(now - 5)}, now))
+        self.assertFalse(ahead.fresh({"at": stamp(now + 30)}, now), "a row 30 s ahead of the clock is not this turn's")
+        self.assertFalse(ahead.fresh({"at": stamp(now - ahead.MAX_AGE_S - 5)}, now), "an old row is not news either")
 
 
 if __name__ == "__main__":

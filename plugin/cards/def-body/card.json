@@ -1,0 +1,57 @@
+{
+  "name": "def-body",
+  "kind": "py",
+  "kinds": [
+    "exam:bug"
+  ],
+  "read": true,
+  "deterministic": true,
+  "purpose": "Return the whole function, method, class, struct, impl or module-level constant a name picks out, with its exact start and end lines and its body: Python by ast (decorators included), Rust, JavaScript/TypeScript and shell by a header match and brace matching that skips strings, chars, template literals and comments. A name shared by several definitions returns every match; a missing one names the nearest.",
+  "examples": [
+    "show the body of total in app.py",
+    "print the whole method Item.cents",
+    "print the whole body of the function parse in lib.rs",
+    "show the class Store in app.js",
+    "the greet function in tool.sh, whole",
+    "print the whole body of the function load_config in app.py",
+    "print the whole body of the function total in billing.py, decorators included",
+    "give me the complete source of the class Cart, every method in it",
+    "show the full text of the function greet in tool.sh, from its first line to its last"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": [
+      "path",
+      "name"
+    ],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "description": "the source file, relative to the worktree: .py, .pyi, .rs, .js, .mjs, .cjs, .jsx, .ts, .tsx, .sh or .bash"
+      },
+      "name": {
+        "type": "string",
+        "maxLength": 200,
+        "pattern": "[A-Za-z_$][A-Za-z0-9_$:-]*(\\.[A-Za-z_$][A-Za-z0-9_$:-]*)*",
+        "description": "the definition's name; Class.method or Type.fn for a member; a bare name matches every definition of it"
+      },
+      "cap": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "default": 200,
+        "description": "most body lines returned per match; the span still gives the true end line"
+      }
+    }
+  },
+  "files": [
+    "$path"
+  ],
+  "hand_patterns": [
+    "\\bgrep\\b[^|;&\\n]*\\b(?:def|class|fn|function|struct|impl|enum|trait)\\s+[A-Za-z_$]",
+    "\\bsed\\b[^|;&\\n]{0,200}-n\\b[^|;&\\n]{0,200}/\\s{0,16}\\^?\\s{0,16}(?:(?:pub|async|export)\\s{1,16})?(?:def|class|fn|function|struct|impl)\\b",
+    "\\bawk\\b[^|;&\\n]*\\b(?:def|class|fn|function)\\b",
+    "\\bpython3?\\b[^|;&\\n]*\\bast\\.(?:parse|walk)\\b"
+  ]
+}

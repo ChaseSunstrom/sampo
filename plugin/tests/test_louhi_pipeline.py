@@ -98,6 +98,12 @@ class Retrieve(ForemanTestCase):
         lp.rerank_chain([generic], call, 5)("q", ["a"])
         self.assertEqual(asked, ["chat"], "no specialist: today's choice")
 
+    def test_an_excluded_reranker_and_a_classifier_never_receive_a_rerank(self):
+        profiles = [{"name": "class", "purposes": ["classify"]}, {"name": "no", "avoid": ["rerank"]}]
+        call = lambda *args: self.fail("ineligible model asked to rerank")
+        with self.assertRaisesRegex(models.ModelError, "no rerank"):
+            lp.rerank_chain(profiles, call, 5)("q", ["a"])
+
     def test_the_chain_takes_the_next_profile_when_one_does_not_answer(self):
         asked = []
 
@@ -271,6 +277,13 @@ class Cascade(ForemanTestCase):
         self.assertEqual([r["stage"] for r in rows], ["vote", "big"])
         self.assertIn("no bigger model", rows[1]["why"])
 
+    def test_a_big_classifier_never_starts_the_cheap_stage(self):
+        profiles = [{"name": "big", "purposes": ["classify-big"]}, {"name": "no", "avoid": ["structured"]}]
+        pl, calls, rows = self.pipe([], profiles=profiles)
+        self.assertIsNone(pl.run("the parser crashes"))
+        self.assertFalse(calls)
+        self.assertEqual(rows[-1]["why"], "no classifier profile")
+
     def test_each_stage_profile_is_chosen_by_purpose(self):
         profs = [{"name": "rank", "purposes": ["rerank"]}, {"name": "large", "purposes": ["classify-big"]},
                  {"name": "small", "purposes": ["classify"]}]
@@ -390,7 +403,10 @@ class Bench(ForemanTestCase):
         pooled = self.pooled(res, "pipeline")
         self.assertEqual((pooled["projects"], pooled["delta"], pooled["adopt"]), (3, 1.0, True))
         self.assertTrue(res["adopt"]["intake-type"]["adopt"])
-        self.assertEqual(louhi.adopt_models(self.p, res)["intake-type"][0], "live")
+        with self.assertRaises(ValueError):
+            louhi.adopt_models(self.p, res)
+        self.assertFalse(models.live(self.p, "intake-type"), "a result object cannot grant adoption")
+        self.assertEqual(louhi.adopt_models(self.p, res["run"])["intake-type"][0], "live")
         self.assertTrue(models.live(self.p, "intake-type"))
 
     def test_a_pipeline_that_loses_on_one_project_is_not_adopted(self):

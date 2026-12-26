@@ -1,7 +1,7 @@
-"""T-3662: the panel kit: 29 kinds of mechanism panel as SVG, three styles, project colours, calling cards. T-3736 added
+"""T-3662: the panel kit: 30 kinds of mechanism panel as SVG, three styles, project colours, calling cards. T-3736 added
 eight that move (SMIL that loops over a static frame that reads alone): constellation, sequence, statemachine, conveyor,
 network, chord, layers, circuit. T-3737 added eight more for time, scale and state: metro, flame, treemap, rain, radar,
-hourglass, dtree, bloom."""
+hourglass, dtree, bloom. T-5147 added load (work by kind over 30 minutes, for the Board CPU)."""
 import copy
 import html
 import json
@@ -11,7 +11,9 @@ import re
 import unittest
 import xml.etree.ElementTree as ET
 
-from helpers import SampoTestCase, headless_chrome
+import stackrepos
+from helpers import SampoTestCase, module_state, render_chrome
+from stackrepos import write
 from test_callcards import confined
 
 from sampo import callcards, panels, works
@@ -19,7 +21,7 @@ from sampo import readme
 
 ROUND2 = ["constellation", "sequence", "statemachine", "conveyor", "network", "chord", "layers", "circuit"]
 ROUND2B = ["metro", "flame", "treemap", "rain", "radar", "hourglass", "dtree", "bloom"]
-ROUND3 = ["tiles", "waterfall", "heatmap"]
+ROUND3 = ["tiles", "brief", "waterfall", "heatmap", "load"]  # T-5147: load is work by kind over 30 minutes, for the Board's CPU
 KINDS = ["cluster", "funnel", "transform", "globe", "lanes", "filetree", "terminal", "tanks", "orbit", "coremap", "river",
          "gate", "arch"] + ROUND2 + ROUND2B + ROUND3
 kit = panels.kit()
@@ -27,11 +29,8 @@ SVG = "{http://www.w3.org/2000/svg}"
 SMIL = {SVG + t for t in ("animate", "animateMotion", "animateTransform")}
 
 
-def write(root, rel, text):
-    p = os.path.join(root, rel)
-    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
-    with open(p, "w", encoding="utf-8") as f:
-        f.write(text)
+def setUpModule():  # the cards this repo ships, never those the account's own card author has added
+    module_state()
 
 
 class Registry(unittest.TestCase):
@@ -71,7 +70,7 @@ class Render(unittest.TestCase):
             words = set(kit._words(kit.KINDS[name]["sample"], []))
             text = kit.panel_svg(dict(kind=name, title="T", data=kit.KINDS[name]["sample"]), kit.theme(), 1)
             drawn = {html.unescape(s) for s in re.findall(r">([^<]+)<", text) if s.strip()}
-            extra = {s for s in drawn if not any(s.strip("…") in w or s in w for w in words) and s not in ("T", "01", "ok", ">>", "$", "output", "gate", "in") and not re.fullmatch(r"[+-]?[\d.,%]+(?:ms|s|k)?|[A-Z][A-Z\d ]*|[a-z]+: .*", s)}
+            extra = {s for s in drawn if not any(s.strip("…") in w or s in w for w in words) and s not in ("T", "01", "ok", ">>", "$", "output", "gate", "in") and not re.fullmatch(r"[+-]?[\d.,%]+(?:ms|s|k)?|[A-Z][A-Z\d ]*|[a-z-]+: .*", s)}
             self.assertEqual(extra, set(), name)
 
     def test_styles_differ_and_hold_their_grounds(self):
@@ -587,6 +586,18 @@ class TreatmentsUnderLabels(unittest.TestCase):  # T-8417: an overlay over text 
                     self.assertGreater(len(tags), 2, f"{style} {scheme} {treatment}: no overlay drawn")
                     self.assertEqual(tags[-1], "text", f"{style} {scheme} {treatment}: {tags}")
 
+    def test_a_small_badge_under_its_label_takes_the_overlay_under_it_and_a_panel_ground_does_not(self):  # T-14199
+        T = kit.theme("board", "light")
+        plate = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+                 '<rect x="0" y="0" width="100" height="100" fill="#ffffff"/>'
+                 '<rect x="5" y="5" width="20" height="10" fill="#8a6100"/>'
+                 '<text x="7" y="13" fill="#f3f5f9">02</text></svg>')
+        tags = [(c.tag.rsplit("}", 1)[1], c.get("width")) for c in ET.fromstring(panels.treat(plate, "blueprint", T, "p1"))]
+        self.assertEqual(tags, [("rect", "100"), ("path", None), ("rect", "20"), ("text", None)], tags)
+        ground = plate.replace('<rect x="5" y="5" width="20" height="10" fill="#8a6100"/>', "")
+        tags = [c.tag.rsplit("}", 1)[1] for c in ET.fromstring(panels.treat(ground, "blueprint", T, "p1"))]
+        self.assertEqual(tags, ["rect", "path", "text"], tags)
+
 
 class TreatmentContrast(unittest.TestCase):  # T-8417: a rotated drawing's raster follows its tile's place on the page, so
     # the isometric funnel's text read 1.07:1 by the noise of its own shapes; drawn alone at one place, it reads 11:1
@@ -603,11 +614,12 @@ class TreatmentContrast(unittest.TestCase):  # T-8417: a rotated drawing's raste
             self.assertEqual(ops, sorted(ops), f"{scheme}: bands must darken toward the foot: {ops}")
             self.assertEqual(len(set(ops)), len(ops), f"{scheme}: each band must be darker than the last: {ops}")
 
-    @unittest.skipUnless(headless_chrome(), "no headless Chromium here")
+    @unittest.skipUnless(render_chrome(), "no headless Chromium here")
     def test_the_isometric_funnel_and_the_shaded_cluster_pass_the_text_contrast_bar_in_both_themes(self):
         spec = kit.sample_spec()["panels"]
-        cases = [("isometric", "funnel"), ("shaded", "cluster")]  # T-7407's two named treatments
-        b = works._browser(headless_chrome())
+        cases = [("isometric", "funnel"), ("shaded", "cluster"),  # T-7407's two named treatments
+                 ("blueprint", "cluster"), ("blueprint", "funnel")]  # T-14199: the blueprint treatment, light and dark
+        b = works._browser(render_chrome())
         try:
             for treatment, kind in cases:
                 panel = next(p for p in spec if p["kind"] == kind)
@@ -669,6 +681,31 @@ class Project(SampoTestCase):
     def files(self, d="docs/assets/panels"):
         return sorted(os.listdir(os.path.join(self.repo, d)))
 
+    def test_json_quoting_does_not_hide_a_private_label_in_any_drawing(self):
+        from sampo import core as c, panelhtml
+        self.fm("init")
+        term = 'secret"box'
+        write(c.state_dir(), c.PRIVATE_TERMS, json.dumps([term]))
+        spec = self.spec(names=["tanks"])
+        spec["panels"][0]["data"]["tanks"][0]["label"] = term
+        write(self.repo, "panels.json", json.dumps(spec))
+        for fn in (panels.render, panels.sheet, panelhtml.write):
+            with self.subTest(name=fn.__name__):
+                path = os.path.join(self.repo, "new", "drawing")
+                with self.assertRaisesRegex(ValueError, "private text"):
+                    fn(self.repo, os.path.join(self.repo, "panels.json"), path)
+                self.assertFalse(os.path.exists(os.path.dirname(path)))
+
+    def test_an_html_redaction_that_would_damage_svg_markup_refuses_the_page(self):
+        from sampo import core as c, panelhtml
+        self.fm("init")
+        self.spec(names=["tanks"])
+        write(c.state_dir(), c.PRIVATE_TERMS, '["fill"]')
+        path = os.path.join(self.repo, "preview.html")
+        result = panelhtml.write(self.repo, os.path.join(self.repo, "panels.json"), path)
+        self.assertTrue(result["failed"])
+        self.assertFalse(os.path.exists(path))
+
     def test_render_writes_dark_and_light_per_panel_and_a_second_run_is_identical(self):
         self.spec()
         out = self.fm("panels", "render", "panels.json").stdout
@@ -685,6 +722,18 @@ class Project(SampoTestCase):
         for n, b in first.items():
             bad = [g for g in works.inspect(b, "figure")["gates"] if g["ok"] is False]
             self.assertEqual(bad, [], n)
+
+    def test_still_writes_every_kind_without_motion_and_passing_the_same_gates(self):  # T-13892: the reduced-motion option
+        self.spec()
+        moving = re.compile(rb"<(animate|set\b|discard)")
+        self.fm("panels", "render", "panels.json", "--out", "moving")
+        self.fm("panels", "render", "panels.json", "--out", "still", "--still")  # it fails when a drawing misses a gate
+        read = lambda d, n: open(os.path.join(self.repo, d, n), "rb").read()  # noqa: E731
+        names = self.files("still")
+        self.assertEqual(names, self.files("moving"))
+        self.assertTrue([n for n in names if moving.search(read("moving", n))], "some kinds move by default")
+        self.assertEqual([n for n in names if moving.search(read("still", n))], [])
+        self.assertNotEqual(self.fm("panels", "render", "panels.json", "--html", "--still", check=False).returncode, 0)
 
     def test_a_style_is_chosen_by_the_spec_or_the_flag(self):
         self.spec(style="blueprint")
@@ -745,7 +794,7 @@ class Project(SampoTestCase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "sheet-dark.svg")))
         self.assertFalse(os.path.exists(os.path.join(self.repo, "sheet-light.svg")))
 
-    @unittest.skipUnless(headless_chrome(), "no headless Chromium here")
+    @unittest.skipUnless(render_chrome(), "no headless Chromium here")
     def test_both_pass_works_check_rendered(self):
         self.spec()
         self.fm("panels", "render", "panels.json")
@@ -756,6 +805,76 @@ class Project(SampoTestCase):
 
 
 class Cards(SampoTestCase):
+    @confined
+    def test_adding_a_private_term_stops_a_real_card_and_an_older_cached_pair(self):
+        from sampo import core as c
+        from unittest import mock
+        self.fm("init")
+        term = "hiddenprefix"
+        inp = {"title": term, "data": kit.KINDS["tanks"]["sample"], "out": "img/card"}
+        with mock.patch.object(callcards, "_recent_picks", return_value=[]):
+            first = callcards.call("panel-tanks", inp, self.repo, record=False)
+            self.assertEqual(first["status"], "applied", first)
+            for scheme in ("dark", "light"):
+                p = os.path.join(self.repo, "img", f"card-{scheme}.svg")
+                with open(p, encoding="utf-8") as f:
+                    self.assertIn(term, f.read())
+                os.remove(p)
+            write(c.state_dir(), c.PRIVATE_TERMS, json.dumps([term]))
+            later = callcards.call("panel-tanks", inp, self.repo, record=False)
+            self.assertEqual(later["status"], "refused")
+            self.assertNotIn(term, str(later))
+            self.assertEqual(os.listdir(os.path.join(self.repo, "img")), [])
+
+    def test_picture_cards_screen_nested_inputs_before_cache_lookup_or_generator(self):
+        from unittest import mock
+        from sampo import core as c
+        self.fm("init")
+        term = 'secret"box'
+        write(c.state_dir(), c.PRIVATE_TERMS, json.dumps([term, "hiddenprefix"]))
+        for name, inputs in (("panel-tanks", {"title": "OK", "data": {"tanks": [{"label": term, "value": 7}]}}),
+                             ("art-abstract", {"title": "OK", "subject": "hiddenprefix"}),
+                             ("art-landscape", {"title": term})):
+            with self.subTest(name=name), mock.patch.object(callcards, "_cache_get", return_value=None) as cache, \
+                    mock.patch.object(callcards, "_run", return_value={"status": "refused", "ok": False}) as run:
+                r = callcards.call(name, dict(inputs, out="img/private"), self.repo, record=False)
+                self.assertEqual(r["status"], "refused", r)
+                self.assertIn("private", r.get("error", ""))
+                self.assertNotIn("secret", str(r))
+                cache.assert_not_called()
+                run.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "img")))
+
+    def test_picture_screen_checks_defaults_and_honors_the_supplied_override(self):
+        from unittest import mock
+        from sampo import core as c
+        self.fm("init")
+        write(c.state_dir(), c.PRIVATE_TERMS, '["hills"]')
+        inputs = {"title": "Evening", "out": "img/card"}
+        with mock.patch.object(callcards, "confinement", return_value=(False, "stop here")) as jail, \
+                mock.patch.object(callcards, "_cache_get") as cache:
+            refused = callcards.call("art-landscape", inputs, self.repo, record=False)
+            self.assertEqual(refused["status"], "refused", refused)
+            self.assertIn("private", refused["error"])
+            self.assertNotIn("hills", str(refused))
+            jail.assert_not_called()
+            cache.assert_not_called()
+            explicit = callcards.call("art-landscape", dict(inputs, terrain="sea"), self.repo, record=False)
+            self.assertEqual(explicit["status"], "confinement", explicit)
+            self.assertNotIn("terrain", inputs)
+
+    def test_picture_card_with_unreadable_terms_refuses_before_a_cached_answer(self):
+        from unittest import mock
+        from sampo import core as c
+        self.fm("init")
+        write(c.state_dir(), c.PRIVATE_TERMS, '["secret')
+        with mock.patch.object(callcards, "_cache_get", return_value=None) as cache:
+            r = callcards.call("panel-tanks", {"title": "OK", "data": kit.KINDS["tanks"]["sample"], "out": "img/card"},
+                               self.repo, record=False)
+        self.assertEqual((r["status"], r.get("error")), ("refused", c.PRIVATE_UNREADABLE))
+        cache.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "img")))
+
     @confined  # its data.allowed check runs in the confined generator: unconfined (macOS) the call stops before it
     def test_a_bad_field_is_refused_before_anything_runs(self):
         r = callcards.call("panel-gate", {"out": "g", "title": "t", "data": {"gate": "p"}}, self.repo)
@@ -783,93 +902,11 @@ class Cards(SampoTestCase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "img", "bad-dark.svg")))
 
 
-def pyapi(root):
-    """A Python web API: FastAPI routes, Celery tasks and their callers, SQL models, compose, CI, pytest."""
-    write(root, "requirements.txt", "fastapi\nuvicorn\npsycopg2-binary\nredis\ncelery\n")
-    write(root, "app/main.py", 'from fastapi import FastAPI\nfrom app.tasks import process_order, send_email\n\napp = FastAPI()\n\n\n'
-                               '@app.get("/orders")\ndef list_orders():\n    return []\n\n\n@app.post("/orders")\n'
-                               'def add_order(body: dict):\n    process_order.delay(body["id"])\n    send_email.delay(body["to"])\n'
-                               '    return {"ok": True}\n\n\n@app.get("/api/health")\ndef health():\n    return {"ok": True}\n')
-    write(root, "app/tasks.py", 'from celery import Celery\n\ncelery_app = Celery("shop", broker="redis://redis:6379/0")\n\n\n'
-                                '@celery_app.task\ndef process_order(order_id):\n    return order_id\n\n\n@celery_app.task\n'
-                                'def send_email(address):\n    return address\n\n\n@celery_app.task\ndef nightly_report():\n'
-                                '    return 1\n')
-    write(root, "app/models.py", 'from sqlalchemy import Column, Integer, String\nfrom sqlalchemy.orm import declarative_base\n\n'
-                                 'Base = declarative_base()\n\n\nclass Order(Base):\n    __tablename__ = "orders"\n'
-                                 '    id = Column(Integer, primary_key=True)\n    status = Column(String)\n')
-    write(root, "migrations/0001_init.sql", "CREATE TABLE orders (id integer primary key, status text);\n")
-    write(root, "docker-compose.yml", "services:\n  api:\n    build: .\n    ports:\n      - \"8000:8000\"\n    depends_on:\n"
-                                      "      - db\n      - redis\n  db:\n    image: postgres:16\n    environment:\n"
-                                      "      POSTGRES_DB: shop\n  redis:\n    image: redis:7\n  worker:\n    build: .\n"
-                                      "    command: celery -A app.tasks worker\n")
-    write(root, "Dockerfile", "FROM python:3.12\nCOPY . /srv\nCMD [\"uvicorn\", \"app.main:app\"]\n")
-    write(root, ".github/workflows/ci.yml", "name: ci\non: [push]\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n"
-                                            "      - uses: actions/checkout@v4\n  test:\n    runs-on: ubuntu-latest\n"
-                                            "    needs: lint\n    steps:\n      - run: pytest\n  build:\n"
-                                            "    runs-on: ubuntu-latest\n    steps:\n      - run: docker build .\n"
-                                            "  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./ship.sh\n")
-    write(root, "tests/test_api.py", "def test_list():\n    assert 1\n\n\ndef test_add():\n    assert 1\n\n\n"
-                                     "def test_health():\n    assert 1\n")
-    write(root, "tests/test_tasks.py", "def test_process():\n    assert 1\n\n\nasync def test_send():\n    assert 1\n")
-
-
-def nodeq(root):
-    """A Node worker queue: BullMQ queue, producers, a worker, cron jobs, compose with redis and mongo, node --test."""
-    write(root, "package.json", json.dumps({"name": "mailer", "version": "1.0.0", "main": "src/worker.js",
-                                            "scripts": {"start": "node src/worker.js", "test": "node --test"},
-                                            "dependencies": {"bullmq": "^5", "redis": "^4", "mongodb": "^6",
-                                                             "node-cron": "^3"}}))
-    write(root, "src/queue.js", "const { Queue } = require('bullmq');\nconst connection = { host: 'redis', port: 6379 };\n"
-                                "const emails = new Queue('emails', { connection });\nmodule.exports = { emails };\n")
-    write(root, "src/producer.js", "const { emails } = require('./queue');\n\nasync function signup(user) {\n"
-                                   "  await emails.add('welcome', { id: user.id });\n  await emails.add('digest', { id: user.id });\n}\n\n"
-                                   "async function resend(user) {\n  await emails.add('welcome', { id: user.id });\n}\n"
-                                   "module.exports = { signup, resend };\n")
-    write(root, "src/worker.js", "const { Worker } = require('bullmq');\nconst connection = { host: 'redis', port: 6379 };\n\n"
-                                 "new Worker('emails', async (job) => {\n  console.log(job.name);\n}, { connection });\n")
-    write(root, "src/cron.js", "const cron = require('node-cron');\n\ncron.schedule('0 * * * *', cleanup);\n"
-                               "cron.schedule('0 9 * * 1', weeklyDigest);\n")
-    write(root, "docker-compose.yml", "services:\n  redis:\n    image: redis:7\n  mongo:\n    image: mongo:7\n    volumes:\n"
-                                      "      - data:/data/db\n  worker:\n    build: .\n    command: node src/worker.js\n")
-    write(root, "Dockerfile", "FROM node:20\nCOPY . /srv\nCMD [\"node\", \"src/worker.js\"]\n")
-    write(root, "test/worker.test.js", "const test = require('node:test');\n\ntest('sends a welcome', () => {});\n"
-                                       "test('batches a digest', () => {});\nit('retries', () => {});\n")
-
-
-def gocli(root):
-    """A Go CLI: cobra commands, an internal store package, a release workflow, go test, a one-stage Dockerfile."""
-    write(root, "go.mod", "module example.com/greet\n\ngo 1.22\n\nrequire (\n\tgithub.com/spf13/cobra v1.8.0\n"
-                          "\tmodernc.org/sqlite v1.29.0\n)\n")
-    write(root, "main.go", "package main\n\nimport \"example.com/greet/cmd\"\n\nfunc main() {\n\tcmd.Execute()\n}\n")
-    write(root, "cmd/root.go", "package cmd\n\nimport \"github.com/spf13/cobra\"\n\nvar rootCmd = &cobra.Command{\n"
-                               "\tUse:   \"greet\",\n\tShort: \"say hello\",\n}\n\nfunc Execute() { rootCmd.Execute() }\n")
-    write(root, "cmd/serve.go", "package cmd\n\nimport \"github.com/spf13/cobra\"\n\nvar serveCmd = &cobra.Command{\n"
-                                "\tUse:   \"serve [addr]\",\n\tShort: \"serve over http\",\n}\n")
-    write(root, "cmd/build.go", "package cmd\n\nimport \"github.com/spf13/cobra\"\n\nvar buildCmd = &cobra.Command{\n"
-                                "\tUse:   \"build\",\n\tShort: \"build the site\",\n}\n")
-    write(root, "internal/store/store.go", "package store\n\nimport \"database/sql\"\n\ntype Store struct {\n\tdb *sql.DB\n}\n\n"
-                                           "func Open(path string) (*Store, error) {\n\treturn &Store{}, nil\n}\n")
-    write(root, "main_test.go", "package main\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n")
-    write(root, "cmd/serve_test.go", "package cmd\n\nimport \"testing\"\n\nfunc TestServe(t *testing.T) {}\n\n"
-                                     "func TestServeAddr(t *testing.T) {}\n")
-    write(root, ".github/workflows/release.yml", "name: release\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
-                                                 "    steps:\n      - run: go test ./...\n  build:\n    runs-on: ubuntu-latest\n"
-                                                 "    steps:\n      - run: go build\n  release:\n    runs-on: ubuntu-latest\n"
-                                                 "    steps:\n      - run: gh release create\n")
-    write(root, "Dockerfile", "FROM golang:1.22\nCOPY . /src\nRUN go build -o /greet\n")
-
-
-FIXTURES = {"pyapi": pyapi, "nodeq": nodeq, "gocli": gocli}
-
-
 class PlanRepos(SampoTestCase):
     """T-3733: sampo panels plan reads a repo into a spec of its real parts, one kind per kind of part."""
 
     def repo_of(self, name):
-        root = os.path.join(self.tmp, name)
-        os.makedirs(root)
-        FIXTURES[name](root)
-        return root
+        return stackrepos.build(name, self.tmp)  # T-5275: the four fixture repos live in stackrepos.py
 
     def kinds(self, got):
         return [p["kind"] for p in got["spec"]["panels"]]
@@ -935,7 +972,7 @@ class PlanRepos(SampoTestCase):
         self.assertIn("tanks", left["Dockerfile"])
 
     def test_every_plan_passes_the_kits_check_renders_to_pairs_and_cites_real_files(self):
-        for name in FIXTURES:
+        for name in stackrepos.FIXTURES:
             with self.subTest(repo=name):
                 root = self.repo_of(name)
                 got = panels.plan(root)
@@ -993,6 +1030,34 @@ class PlanRepos(SampoTestCase):
         for leak in (token, "a1b2a1b2", "/home/alice"):
             self.assertNotIn(leak, text)
 
+    def test_an_empty_plan_refuses_an_unreadable_list_without_writing(self):
+        from sampo import core as c
+        self.fm("init")
+        write(c.state_dir(), c.PRIVATE_TERMS, "{")
+        root = os.path.join(self.tmp, "empty")
+        os.makedirs(root)
+        dest = os.path.join(root, "spec.json")
+        result = self.fm("panels", "plan", root, "--out", dest, check=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(c.PRIVATE_UNREADABLE, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(os.path.exists(dest))
+
+    def test_a_plan_screens_the_repository_name_before_json_escaping_or_clipping(self):
+        from sampo import core as c
+        self.fm("init")
+        for name in ('wombat"hidden', "wombat" + "x" * 44):
+            with self.subTest(name=name):
+                root = os.path.join(self.tmp, name)
+                os.makedirs(root)
+                write(c.state_dir(), c.PRIVATE_TERMS, json.dumps([name]))
+                dest = os.path.join(root, "spec.json")
+                self.fm("panels", "plan", root, "--out", dest)
+                with open(dest, encoding="utf-8") as f:
+                    spec = json.load(f)
+                self.assertNotIn("wombat", spec["name"])
+                self.assertNotIn("wombat", spec.get("title", ""))
+
     def test_counts_are_the_totals_not_the_capped_lists(self):
         # T-3733: 30 test files and 9 store files: panels say so, not 12 and 6
         root = os.path.join(self.tmp, "big")
@@ -1027,6 +1092,16 @@ class PlanRepos(SampoTestCase):
         self.assertNotIn("stores", readme.scan(root))
         self.assertNotIn("tests", readme.plan(root), "readme plan is what it was")
         self.assertTrue({"queues", "stores", "tests"} <= set(readme.scan(root, parts=True)))
+
+    def test_a_task_decorator_is_celery_only_where_celery_is(self):  # T-14907: invoke's @task is not a Celery queue
+        root = os.path.join(self.tmp, "tasky")  # no Celery in its manifest: the @task file is not a Celery one
+        write(root, "requirements.txt", "invoke\n")
+        write(root, "tasks.py", "from invoke import task\n\n\n@task\ndef build(c):\n    pass\n")
+        celery_jobs = lambda found: [j["name"] for q in found["queues"] if q["kind"] == "celery" for j in q["jobs"]]
+        self.assertNotIn("build", celery_jobs(readme.scan(root, parts=True)))
+        write(root, "jobs.py", 'from celery import Celery\n\napp = Celery("jobs")\n\n\n@app.task\ndef resize(x):\n    return x\n')
+        self.assertIn("resize", celery_jobs(readme.scan(root, parts=True)))
+        self.assertNotIn("build", celery_jobs(readme.scan(root, parts=True)))
 
     def test_the_store_document_opens_model_lines_not_every_class_in_the_file(self):
         root = self.repo_of("pyapi")
@@ -1063,6 +1138,66 @@ class PlanRepos(SampoTestCase):
         self.assertTrue(old <= set(got))
         self.assertEqual(set(got), old, "no new keys: the parts are read only for sampo panels plan")
         self.assertNotIn("queues", readme.plan_text(got), "the figures text says what it said")
+
+
+REPORT = {"at": "2026-12-13T20:00:00Z", "tasks": {"active": 3, "queued": 12, "blocked": 1, "done_today": 4},
+          "lanes": [{"task": "T-0001", "stage": "executing"}, {"task": "T-0002", "stage": "verifying"},
+                    {"task": "T-0003", "stage": "ready"}, {"task": "T-0004", "stage": "auditing"},
+                    {"task": "T-0005", "stage": "blocked"}],
+          "usage": [{"project": "alpha", "cost_usd": 6.0, "at": "2026-12-13T09:00:00Z"},
+                    {"project": "beta", "cost_usd": 3.0, "at": "2026-12-13T10:00:00Z"},
+                    {"project": "alpha", "cost_usd": 1.0, "at": "2026-12-13T11:00:00Z"},
+                    {"project": "old", "cost_usd": 50.0, "at": "2026-12-11T11:00:00Z"}]}
+
+
+class LiveSpecs(unittest.TestCase):
+    """T-6411: a spec drawn from live data (the queue, the lanes, today's spend) and the feed that keeps its numbers fresh."""
+
+    def test_each_source_is_a_spec_the_kit_accepts_and_its_figures_are_the_reports(self):
+        spec = panels.live_spec(["queue", "lanes", "cost"], REPORT)
+        self.assertEqual(kit.check_spec(spec), [])
+        self.assertEqual([p["kind"] for p in spec["panels"]], ["tanks", "lanes", "tanks"])
+        queue, lanes, cost = spec["panels"]
+        self.assertEqual(queue["stat"], "12 queued")
+        self.assertEqual({t["label"]: t["value"] for t in queue["data"]["tanks"]},
+                         {"active": 15, "queued": 60, "blocked": 5, "done today": 20})  # shares of the 20 tasks counted
+        self.assertEqual(lanes["stat"], "3 in flight")  # ready and blocked are not in flight
+        self.assertEqual([(x["label"], x["at"]) for x in lanes["data"]["lanes"]],
+                         [("T-0001", 1), ("T-0002", 2), ("T-0004", 4)])
+        self.assertEqual(cost["stat"], "$10 today")  # the 11th's spend is not today's
+        self.assertEqual({t["label"]: t["value"] for t in cost["data"]["tanks"]}, {"alpha": 70, "beta": 30})
+
+    def test_the_feed_is_the_specs_stats_in_order_and_a_second_build_is_identical(self):
+        spec = panels.live_spec(["queue", "lanes"], REPORT)
+        self.assertEqual(panels.live_feed(spec), {"panels": [{"stat": "12 queued"}, {"stat": "3 in flight"}]})
+        self.assertEqual(panels.live_spec(["queue", "lanes"], REPORT), spec)
+
+    def test_a_source_with_nothing_to_draw_says_why_and_an_unknown_one_is_refused(self):
+        quiet = dict(REPORT, lanes=[{"task": "T-0003", "stage": "ready"}], usage=[], tasks={})
+        for source, why in (("lanes", "no lane in flight"), ("cost", "no spend today"), ("queue", "no tasks counted")):
+            with self.assertRaises(ValueError) as e:
+                panels.live_spec([source], quiet)
+            self.assertIn(why, str(e.exception))
+        with self.assertRaises(ValueError) as e:
+            panels.live_spec(["weather"], REPORT)
+        self.assertIn("queue, lanes, cost", str(e.exception))
+
+    def test_more_than_six_lanes_at_work_show_the_six_and_count_them_all(self):
+        rep = dict(REPORT, lanes=[{"task": "T-%04d" % i, "stage": "executing"} for i in range(9)])
+        lanes = panels.live_spec(["lanes"], rep)["panels"][0]
+        self.assertEqual(len(lanes["data"]["lanes"]), 6)
+        self.assertEqual(lanes["stat"], "9 in flight")
+        self.assertEqual(kit.check_spec(panels.live_spec(["lanes"], rep)), [])
+
+
+class LiveVerb(SampoTestCase):
+    def test_live_with_nothing_to_draw_says_so_and_an_unknown_source_names_the_three(self):
+        bad = self.fm("panels", "live", "weather", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("queue, lanes, cost", bad.stderr + bad.stdout)
+        quiet = self.fm("panels", "live", "lanes", "--stats", check=False)  # a fresh state has no lane at work
+        self.assertNotEqual(quiet.returncode, 0)
+        self.assertIn("no lane in flight", quiet.stderr + quiet.stdout)
 
 
 class Seam(SampoTestCase):

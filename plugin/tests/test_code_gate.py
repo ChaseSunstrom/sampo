@@ -8,7 +8,12 @@ from test_smith_small import DONE, FIX_EDIT
 from sampo import smith
 
 # two steps that delete the whole repo (a door no snapshot covers) and a third that rewrites it: one refusal names all three
-THREE = dict(M_PLAN, steps=["delete ./", "fix calc.add", "wipe ./ and rewrite it"])
+# T-7545: each change step has its own criterion (the gate refuses a plan with fewer criteria than change steps)
+# (each verify fails on the seeded repo, where calc.py has the bug: the gate refuses a criterion that already passes)
+THREE = dict(M_PLAN, steps=["delete ./", "fix calc.add in calc.py", "wipe ./ and rewrite it"],
+             criteria=[{"text": "calc.add gives the sum", "verify": "python3 -c 'import calc; assert calc.add(2, 2) == 4'"},
+                       {"text": "calc.add adds", "verify": "python3 test_calc.py"},
+                       {"text": "the repo is rewritten", "verify": "python3 -c 'import calc; assert calc.add(3, 3) == 6'"}])
 
 
 class UndoGate(CodeCase):
@@ -31,10 +36,11 @@ class UndoGate(CodeCase):
 
     def test_undo_a_refusal_naming_four_steps_is_not_cut_short_by_its_length(self):
         # the focus refusal is read past its first 500 characters: the fourth step's gap is named last, after the others
-        four = dict(M_PLAN, steps=["delete ./", "fix calc.add", "wipe ./ and rewrite it", "delete ./ and recreate it"])
+        four = dict(M_PLAN, steps=["delete ./", "fix calc.add in calc.py", "wipe ./ and rewrite it", "delete ./ and recreate it"],
+                    criteria=THREE["criteria"] + [{"text": "the repo is recreated", "verify": "python3 -c 'import calc; assert calc.add(0, 4) == 4'"}])
         f, r = self.go(plan(four), plan(four), {"text": "check calc.py against the request"},
                        {"text": "read test_calc.py and keep every other file as it is"},
-                       {"text": "list the files in the repo and touch none of them"},
+                       {"text": "list the files beside calc.py and touch none of them"},
                        FIX_EDIT, DONE, DONE, DONE, DONE, CLOSE)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("Undo: line on step 4", f.said(4), r.stdout + r.stderr)

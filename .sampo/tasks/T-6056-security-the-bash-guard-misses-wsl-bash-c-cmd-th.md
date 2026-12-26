@@ -12,7 +12,6 @@ updated: 2026-11-29T23:08:23Z
 asked: derived
 rival_at: 2026-11-23T00:44:59Z
 rival_split: true
-done_in: T-6670
 ---
 # SECURITY: the Bash guard misses wsl bash -c '<cmd>' (the nested command is not handed to…
 ## Raw request
@@ -36,8 +35,6 @@ T-6018's builder found the Bash guard itself misses three forms: wsl bash -c '<c
 ## Log
 - 2026-11-23T00:41:57Z created
 - 2026-11-23T00:51:34Z set depends_on=['T-6018']
-- 2026-11-26T01:50:16Z batched into T-6670
-- 2026-11-29T23:08:23Z done in T-6670 (batch)
 ## Follow-ups captured
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):

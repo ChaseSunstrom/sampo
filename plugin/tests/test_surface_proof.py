@@ -30,7 +30,7 @@ class SurfaceProof(ForemanTestCase):
         b = self.brief(tid)
         if not b.steps():
             b.add_step("do it")
-        b.add_evidence(cmd, "exit 0" if ok else "✗ exit 1", step=step, ran=True)
+        b.add_evidence(cmd, "exit 0" if ok else "✗ exit 1", step=step, tree=c.worktree_id(self.repo), ran=True)
         c.save_brief(self.p, b)
 
     def touch_device(self, tid):
@@ -62,7 +62,7 @@ class SurfaceProof(ForemanTestCase):
         self.run_line(self.task("tests"), "python3 plugin/tests/run.py test_x")
         self.run_line(self.task("wipe"), "rm -rf build")
         with self.model_keeps(["make deploy-staging", "make invented-by-the-model"]) as ask:
-            got = cn.surface_proposals(self.p)
+            got = cn._proposals(self.p)[0]
         self.assertEqual(got, ["make deploy-staging"], "the model's answers that were asked, nothing it added")
         prompt = ask.call_args.args[1]
         self.assertIn("make deploy-staging", prompt)
@@ -86,7 +86,7 @@ class SurfaceProof(ForemanTestCase):
     def test_device_surface_without_a_local_model_still_names_the_entry(self):
         self.run_line(self.task("deploy"), "make deploy-staging")
         with mock.patch("sampo.callcards._ask", side_effect=ValueError("no local model is configured here")):
-            self.assertEqual(cn.surface_proposals(self.p), [])
+            self.assertEqual(cn._proposals(self.p)[0], [])
             hint = cn.add_hint(self.p)
         self.assertIn('add one to meta.json "surface_commands"', hint)
         self.assertNotIn("proposed from", hint)
@@ -96,7 +96,7 @@ class SurfaceProof(ForemanTestCase):
         meta["surface_commands"] = ["make deploy-staging"]
         c.write_meta(self.p, meta)
         self.assertEqual(cn.add_hint(self.p), "")
-        self.assertEqual(cn.surface_proposals(self.p), [])
+        self.assertEqual(cn._proposals(self.p)[0], [])
 
     def test_device_surface_proof_refusal_never_names_the_refused_command_as_the_entry(self):
         with mock.patch("sampo.callcards._ask", side_effect=ValueError("no local model")):
@@ -121,9 +121,9 @@ class SurfaceProof(ForemanTestCase):
     def test_device_surface_a_failed_judgment_is_not_saved_so_the_next_refusal_asks_again(self):
         self.run_line(self.task("deploy"), "make deploy-staging")
         with mock.patch("sampo.callcards._ask", side_effect=ValueError("the local model is down")):
-            self.assertEqual(cn.surface_proposals(self.p), [])
+            self.assertEqual(cn._proposals(self.p)[0], [])
         with self.model_keeps(["make deploy-staging"]) as ask:
-            got = cn.surface_proposals(self.p)
+            got = cn._proposals(self.p)[0]
         self.assertEqual(got, ["make deploy-staging"], "a model that errored first is asked again, not read back as []")
         self.assertEqual(ask.call_count, 1)
 
@@ -140,7 +140,7 @@ class SurfaceProof(ForemanTestCase):
         for i, cmd in enumerate(["/bin/rm -rf build", "git -C . push origin main", "make deploy-staging"]):
             self.run_line(self.task(f"cmd {i}"), cmd)
         with self.model_keeps([]) as ask:
-            cn.surface_proposals(self.p)
+            cn._proposals(self.p)[0]
         prompt = ask.call_args.args[1]
         self.assertNotIn("/bin/rm", prompt, "a destructive program reached by its path is never shown to a model")
         self.assertNotIn("git -C . push", prompt, "a push with a git option before it is never shown to a model")
@@ -149,7 +149,51 @@ class SurfaceProof(ForemanTestCase):
     def test_device_surface_judges_the_same_closes_once(self):
         self.run_line(self.task("deploy"), "make deploy-staging")
         with self.model_keeps(["make deploy-staging"]) as ask:
-            cn.surface_proposals(self.p)
-            cn.surface_proposals(self.p)
+            cn._proposals(self.p)[0]
+            cn._proposals(self.p)[0]
             cn.add_hint(self.p)
         self.assertEqual(ask.call_count, 1, "one judgment per set of closes, kept across processes, not one per refusal")
+
+    def test_device_surface_the_closes_commands_are_judged_once_each_with_one_meta_read(self):
+        # T-12529: a close spent 627 s here: the meta was parsed once per command (43k reads for 39k commands)
+        for i in range(6):
+            self.run_line(self.task(f"deploy {i}"), "make deploy-staging")
+        for i in range(3):
+            self.run_line(self.task(f"log {i}"), "journalctl -u svc --since today")
+        judged, reads = [], []
+        real_run, real_meta = cn._surface_run, c.read_meta
+        with mock.patch.object(cn, "_surface_run",
+                               side_effect=lambda p, cmd, *a, **k: judged.append(cmd) or real_run(p, cmd, *a, **k)), \
+                mock.patch.object(c, "read_meta", side_effect=lambda *a, **k: reads.append(1) or real_meta(*a, **k)):
+            got = cn._closed_commands(self.p)
+        self.assertEqual(sorted(got), ["journalctl -u svc --since today", "make deploy-staging"])
+        self.assertEqual(sorted(judged), ["journalctl -u svc --since today", "make deploy-staging"],
+                         "each distinct command is judged once, not once per brief that ran it")
+        self.assertLessEqual(len(reads), 1, "the project meta is read once for the whole pass")
+
+    def test_device_surface_gaps_judges_each_command_with_one_meta_read(self):
+        # T-12529: surface_gaps (the close's refusal path) judged each command with its own meta read, like _closed_commands
+        tid = self.task("install")
+        self.touch_device(tid)
+        for i in range(5):
+            self.run_line(tid, f"journalctl -u svc{i} --since today")
+        reads = []
+        real_meta = c.read_meta
+        with mock.patch.object(c, "read_meta", side_effect=lambda *a, **k: reads.append(1) or real_meta(*a, **k)):
+            got = cn.surface_gaps(self.p, self.brief(tid))
+        self.assertEqual(len(got), 1, got)
+        self.assertLessEqual(len(reads), 2, "the meta is read once for the refusal, not once per command run")
+
+    def test_multiple_refusals_share_the_configuration_and_a_new_pass_reads_changes(self):
+        b = self.brief(self.task("two visible changes"))
+        for prefix in (cn.SURFACE_STEP, cn.DEEPER_STEP):
+            b.add_step(prefix)
+            b.add_evidence("journalctl -u fixture", "exit 0", step=len(b.steps()), ran=True)
+        c.update_meta(self.p, surface_commands=["make preview"])
+        with mock.patch.object(c, "read_meta", wraps=c.read_meta) as reads:
+            gaps = cn.surface_gaps(self.p, b)
+        self.assertEqual(len(gaps), 2)
+        self.assertTrue(all("make preview" in line for line in gaps))
+        self.assertEqual(reads.call_count, 1)
+        c.update_meta(self.p, surface_commands=["journalctl -u fixture"])
+        self.assertEqual(cn.surface_gaps(self.p, b), [])

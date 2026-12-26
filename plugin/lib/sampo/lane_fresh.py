@@ -71,12 +71,12 @@ def sweep(cands, head, memo, refused, own_files=None, moved=None, budget=SWEEP_B
         if clock() >= end:
             break
         seen[tid] = (tip, head)
+        clean.pop(tid, None)  # a timeout must retire the prior clean result too
         try:
             got = refused(tip)
         except Exception:  # noqa: BLE001 — a hung or failed read parks nothing
             continue
         if got:
-            clean.pop(tid, None)
             hits.append((tid, list(got[0]), got[1]))
         else:
             clean[tid] = (tip, head, clock())

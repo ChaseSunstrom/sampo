@@ -3,11 +3,15 @@ uncommitted changes that touch a lane's files (or the changelog every close writ
 (2026-11-14, T-4681: a focus made during a train left two lanes for hand closes)."""
 # map-links: plugin/lib/sampo/train.py, plugin/lib/sampo/core.py
 import os
+import time
+import unittest
+from unittest import mock
 
 from test_lane_land import OLD, LandCase
 from test_lane_train import first
 
 from sampo import core as c
+from sampo import train
 
 
 class BesideFocus(LandCase):
@@ -84,3 +88,48 @@ class BesideFocus(LandCase):
         out = self.fm("next").stdout
         self.assertIn(f"{busy} is active in the main checkout and holds the land of 2 finished lane(s)", out)
         self.assertIn("a.txt", out)
+
+
+class HeldWait(unittest.TestCase):  # T-12198: a transient write the land makes is waited out, and the hold names when it was written
+    HOLD = ("T-10037 is active in the main checkout with uncommitted changes to CHANGELOG.md (last written 04:36:12), which "
+            "the land writes: finish T-10037 (or sampo task set T-10037 status=planned), then land")
+
+    def clock(self):
+        t = [0.0]
+        return t, (lambda: t[0]), (lambda s: t.__setitem__(0, t[0] + s))
+
+    def test_a_transient_file_hold_is_rechecked_and_clears_inside_the_wait(self):
+        answers = [self.HOLD, self.HOLD, ""]
+        t, clock, sleep = self.clock()
+        with mock.patch.object(train, "held_by_active", side_effect=lambda *a, **k: answers.pop(0)):
+            got = train._held_settled("p", "/main", ids=[], wait_s=60, sleep=sleep, clock=clock)
+        self.assertEqual(got, "", "the write settled: the close pass goes on")
+        self.assertEqual(t[0], 2 * train.HELD_POLL_S, "rechecked after each poll, not refused at the first read")
+
+    def test_a_hold_that_stands_ends_the_pass_once_the_wait_runs_out(self):
+        t, clock, sleep = self.clock()
+        with mock.patch.object(train, "held_by_active", return_value=self.HOLD) as held:
+            got = train._held_settled("p", "/main", ids=[], wait_s=10, sleep=sleep, clock=clock)
+        self.assertEqual(got, self.HOLD, "the last read is the refusal")
+        self.assertEqual(t[0], 10, "waited exactly the wait, no longer")
+        self.assertGreater(held.call_count, 1)
+
+    def test_a_focus_held_by_its_own_lane_is_not_waited_for(self):
+        held_by_lane = "T-0001 is active in the main checkout and is one of the lanes to land: finish T-0001, then land"
+        t, clock, sleep = self.clock()
+        with mock.patch.object(train, "held_by_active", return_value=held_by_lane) as held:
+            got = train._held_settled("p", "/main", ids=[], wait_s=60, sleep=sleep, clock=clock)
+        self.assertEqual(got, held_by_lane)
+        self.assertEqual(held.call_count, 1, "a lane's own focus is decided by the lane: no wait, no re-read")
+        self.assertEqual(t[0], 0)
+
+    def test_the_hold_names_when_the_held_file_was_written(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "CHANGELOG.md")
+            with open(path, "w") as f:
+                f.write("x\n")
+            stamp = time.mktime((2026, 12, 9, 4, 36, 12, 0, 0, -1))
+            os.utime(path, (stamp, stamp))
+            self.assertEqual(train._when_written(d, ["CHANGELOG.md"]), "04:36:12")
+            self.assertEqual(train._when_written(d, ["gone.md"]), "time unknown", "a file that is gone names no time")

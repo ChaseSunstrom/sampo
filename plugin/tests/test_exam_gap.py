@@ -1,6 +1,7 @@
 """T-3930: the frontier-gap scoreboard: each local profile's held-out pass rate beside a Claude reference arm's on the
 same exam run, rows saved with the git revision, a 14-run trend with the commits between, and a paired credit rule."""
 import datetime
+import fcntl
 import json
 import os
 import shutil
@@ -177,6 +178,94 @@ class Gap(ForemanTestCase):
         louhi.gap_ref(self.p, run, "sonnet", runner=lambda *a, **k: calls.append(k), ids=r2)
         self.assertEqual((calls[0]["ids"], calls[0]["limit"]), (set(r2), 3))
         self.assertEqual(louhi.local_ids(self.p, run), r2)
+
+    def session(self, tag, fail=False):
+        """A stub Claude session: its work copy and its answer both say which run wrote them."""
+        def arm(agent, base, key, work, model, budget, timeout, request, **kw):
+            os.makedirs(work, exist_ok=True)
+            with open(os.path.join(work, "who"), "w") as f:
+                f.write(tag)
+            if fail:
+                raise RuntimeError("the session died")
+            return {"findings": [], "cost": 0.0, "who": tag, "seconds": 17.5 if tag == "ref" else 2.0}
+        return mock.patch.object(louhi, "_session_arm", side_effect=arm)
+
+    def own_run(self):
+        """The foreman arm's own run of one held-out scenario, on sonnet."""
+        sid = self.held[0]
+        with self.session("mine"):
+            louhi.run_agent(self.p, self.run_id, "foreman", split="holdout", model="sonnet", ids={sid})
+        return sid
+
+    def who(self, sid):
+        """(the answer's writer, the work copy's writer, the model stamp, the file names) of the foreman arm."""
+        d = louhi._answers(self.p, self.run_id, "foreman")
+        return (json.loads(read_text(os.path.join(d, f"{sid}.json")))["who"],
+                read_text(os.path.join(louhi.root(self.p), self.run_id, "work", "foreman", sid, "who")),
+                read_text(os.path.join(d, "model")), sorted(os.listdir(d)))
+
+    def test_a_reference_run_puts_the_arms_own_answers_and_work_copies_back(self):  # T-3971
+        sid = self.own_run()
+        before = self.who(sid)
+        with self.session("ref"):
+            self.assertFalse(louhi.gap_ref(self.p, self.run_id, "haiku", ids=self.held)["reused"])
+        self.assertEqual(self.who(sid), before)  # a regrade reads its own answers against its own work copies
+        self.assertEqual(before[:3], ("mine", "mine", "sonnet"))
+        last = rune.exam_lines(self.p, "foreman")[-1]  # the reference's graded line stays: the gap reads it
+        self.assertEqual((last["model"], sorted(last["answered"]["holdout"])), ("haiku", sorted(self.held)))
+        self.assertEqual(last["secs"], {s: 17.5 for s in self.held})
+        self.assertEqual(louhi.grade(self.p, self.run_id, "foreman")["model"], "sonnet")
+        self.assertEqual(rune.exam_lines(self.p, "foreman")[-1]["secs"], {sid: 2.0})
+
+    def test_a_reference_run_that_dies_puts_the_arms_own_run_back(self):  # T-3971
+        sid = self.own_run()
+        before = self.who(sid)
+        with self.session("ref", fail=True), self.assertRaises(RuntimeError):
+            louhi.gap_ref(self.p, self.run_id, "haiku", ids=self.held)
+        self.assertEqual(self.who(sid), before)
+
+    def test_a_reference_refused_by_a_running_arm_leaves_its_files_alone(self):  # T-3971
+        sid = self.own_run()
+        before = self.who(sid)
+        with open(os.path.join(louhi._answers(self.p, self.run_id, "foreman"), louhi.LOCK), "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.session("ref"), self.assertRaisesRegex(ValueError, "is running"):
+                louhi.gap_ref(self.p, self.run_id, "haiku", ids=self.held)
+            self.assertEqual(self.who(sid), before)
+
+    def test_a_reference_run_on_an_empty_arm_leaves_the_arm_empty(self):  # T-3971
+        with self.session("ref"):
+            louhi.gap_ref(self.p, self.run_id, "haiku", ids=self.held)
+        d = louhi._answers(self.p, self.run_id, "foreman")
+        self.assertEqual(sorted(os.listdir(d)), [louhi.LOCK])
+
+    def test_a_running_session_excludes_regrading_and_relabelling(self):
+        sid = self.own_run()
+        before = self.who(sid)
+        d = louhi._answers(self.p, self.run_id, "foreman")
+        with open(os.path.join(d, louhi.LOCK), "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "is running"):
+                louhi.grade(self.p, self.run_id, "foreman")
+            result = self.fm("exam", "grade", self.run_id, "--agent", "foreman", "--model", "sonnet", check=False)
+            self.assertIn("is running", result.stderr)
+        self.assertEqual(self.who(sid), before)
+
+    def test_original_answers_stay_in_place_during_reference_even_before_cleanup(self):
+        sid = self.own_run()
+        before = self.who(sid)
+        workdirs = []
+
+        def observe(agent, base, key, work, *args, **kw):
+            workdirs.append(work)
+            self.assertEqual(self.who(sid), before)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(louhi, "_session_arm", side_effect=observe), self.assertRaises(KeyboardInterrupt):
+            louhi.gap_ref(self.p, self.run_id, "haiku", ids=[sid])
+        self.assertEqual(len(workdirs), 1)
+        self.assertFalse(os.path.exists(os.path.dirname(workdirs[0])))
+        self.assertEqual(self.who(sid), before)
 
     def test_the_reference_filter_counts_only_claude_lines_that_answered_held_out(self):
         self.line("smith", "haiku-tuned", list(self.held), at=ago(1))  # a local profile whose name says haiku is no reference

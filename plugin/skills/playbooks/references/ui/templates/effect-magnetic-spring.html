@@ -1,0 +1,110 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/interaction.md "Magnetic buttons and a spring cursor".
+     Buttons lean toward a nearby pointer and their labels lean further; a ring trails the real cursor on a spring. Each
+     follower is a damped spring (semi-implicit Euler, fixed stiffness and damping) that sleeps once it comes to rest.
+     The system cursor is never hidden. Touch, a coarse pointer and reduced motion get plain buttons and no ring. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magnetic buttons and a spring cursor</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f3efe6, #14161b);
+    --ink: light-dark(#1c1f25, #eeebe3);
+    --muted: light-dark(#585d67, #a4a9b2);
+    --panel: light-dark(#fffaf0, #1f232b);
+    --line: light-dark(#d8d0c0, #343944);
+    --accent: light-dark(#a3391c, #ff9468);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 40rem; margin: 0 auto; padding: 1.25rem 1rem; }
+  h1 { margin: 0 0 .25rem; font-size: clamp(1.4rem, 6vw, 2.2rem); line-height: 1.1; }
+  p.lede { margin: 0; color: var(--muted); }
+  .field { display: flex; flex-wrap: wrap; gap: 1.75rem; justify-content: center; align-items: center; padding: 2.25rem 0; }
+  .mag { display: inline-block; padding: 0; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink);
+         font: inherit; font-weight: 600; cursor: pointer; will-change: transform; transition: background-color .2s ease-out, color .2s ease-out; }
+  .mag:nth-child(2) { border-radius: 10px 26px; }
+  .mag > span { display: block; padding: .8rem 1.5rem; will-change: transform; }
+  .mag:hover, .mag:focus-visible { background: var(--accent); color: var(--bg); }
+  .mag:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+  .ring { position: fixed; left: -14px; top: -14px; width: 28px; height: 28px; border: 2px solid var(--accent); border-radius: 50%;
+          pointer-events: none; opacity: 0; z-index: 5; will-change: transform; transition: opacity .3s ease-out; }
+  .ring.on { opacity: .85; }
+  @media (prefers-reduced-motion: reduce), (hover: none) {
+    .ring { display: none; }
+    .mag, .mag > span { transform: none !important; }
+  }
+  @media (prefers-reduced-motion: reduce) { .mag, .ring { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Magnetic buttons and a spring cursor</h1>
+  <p class="lede">Bring the pointer close. The buttons lean in; the ring follows with a little give.</p>
+  <div class="field" id="field">
+    <button class="mag" type="button"><span>Start</span></button>
+    <button class="mag" type="button"><span>Browse</span></button>
+    <button class="mag" type="button"><span>Share</span></button>
+  </div>
+</main>
+<div class="ring" id="ring" aria-hidden="true"></div>
+<script>
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const K = 170, C = 15, PULL = 0.34, REACH = 80;  // spring stiffness and damping; how far the button leans; px beyond its edge
+const ring = document.getElementById("ring");
+// All state is made once: one record per follower, mutated in place by the loop.
+const spring = () => ({ x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0 });
+const mags = [...document.querySelectorAll(".mag")].map(el => ({ el, label: el.firstElementChild, s: spring(), cx: 0, cy: 0, hw: 0, hh: 0 }));
+const cur = spring();
+let raf = 0, last = 0, visible = !document.hidden, onscreen = true, seen = false, hot = 1, hotTo = 1;
+
+function step(s, dt) {  // returns how far from rest it still is
+  s.vx += (K * (s.tx - s.x) - C * s.vx) * dt; s.vy += (K * (s.ty - s.y) - C * s.vy) * dt;
+  s.x += s.vx * dt; s.y += s.vy * dt;
+  return Math.abs(s.vx) + Math.abs(s.vy) + Math.abs(s.tx - s.x) + Math.abs(s.ty - s.y);
+}
+function frame(now) {
+  raf = 0;
+  const dt = Math.min((now - (last || now)) / 1000, 1 / 30); last = now;
+  let moving = 0;
+  for (const m of mags) {
+    moving += step(m.s, dt);
+    m.el.style.transform = `translate3d(${m.s.x.toFixed(2)}px, ${m.s.y.toFixed(2)}px, 0)`;
+    m.label.style.transform = `translate3d(${(m.s.x * 0.35).toFixed(2)}px, ${(m.s.y * 0.35).toFixed(2)}px, 0)`;
+  }
+  moving += step(cur, dt); hot += (hotTo - hot) * Math.min(1, dt * 14);
+  ring.style.transform = `translate3d(${cur.x.toFixed(1)}px, ${cur.y.toFixed(1)}px, 0) scale(${hot.toFixed(2)})`;
+  if (moving > 0.02 || Math.abs(hotTo - hot) > 0.01) wake(); else last = 0;  // at rest: the loop stops, not just idles
+}
+function wake() { if (!raf && visible && onscreen && !reduce.matches) raf = requestAnimationFrame(frame); }
+function sleep() { cancelAnimationFrame(raf); raf = 0; last = 0; }
+
+function measure() {  // read all rects first, in one pass; the loop only writes
+  for (const m of mags) { const r = m.el.getBoundingClientRect(); m.hw = r.width / 2; m.hh = r.height / 2; m.cx = r.left + m.hw - m.s.x; m.cy = r.top + m.hh - m.s.y; }
+}
+function rest() { for (const m of mags) { m.s.tx = m.s.ty = 0; } hotTo = 1; }
+addEventListener("pointermove", e => {
+  if (reduce.matches || e.pointerType === "touch") return;
+  if (!seen) { seen = true; cur.x = cur.tx = e.clientX; cur.y = cur.ty = e.clientY; ring.classList.add("on"); }
+  cur.tx = e.clientX; cur.ty = e.clientY; measure(); hotTo = 1;
+  for (const m of mags) {
+    const dx = e.clientX - m.cx, dy = e.clientY - m.cy;
+    if (Math.abs(dx) < m.hw + REACH && Math.abs(dy) < m.hh + REACH) { m.s.tx = dx * PULL; m.s.ty = dy * PULL; hotTo = 1.8; } else { m.s.tx = m.s.ty = 0; }
+  }
+  wake();
+});
+document.documentElement.addEventListener("pointerleave", () => { rest(); ring.classList.remove("on"); seen = false; wake(); });
+
+new IntersectionObserver(entries => { onscreen = entries.at(-1).isIntersecting; onscreen ? wake() : sleep(); }).observe(document.getElementById("field"));
+document.addEventListener("visibilitychange", () => { visible = !document.hidden; visible ? wake() : sleep(); });
+reduce.addEventListener("change", () => {
+  if (!reduce.matches) return;
+  sleep(); rest(); for (const m of mags) { m.el.style.transform = m.label.style.transform = ""; }
+});
+</script>
+</body>
+</html>

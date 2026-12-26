@@ -370,6 +370,8 @@ function backdrop() {
 }
 
 // ---------- nodes ----------
+// the model node that is Jarvis (its family or its name): the hill's head lamp and its label go to this one only
+function jarvisNode(n) { return n.fam === "jarvis" || /jarvis/.test(String(n.label || "").toLowerCase()); }
 function place(m) {
   const fam = str(m.family), where = str(m.where), name = str(m.name).toLowerCase();
   if (fam === "claude") return "sky";
@@ -440,7 +442,6 @@ function sceneTake(s, first) {
   cnt.nodes = [...nodes.values()].filter(n => n.ta > 0).length;
   cnt.benches = [...nodes.values()].filter(n => n.place === "lane" && n.ta > 0).map(n => n.label + " " + n.sub).join(" | ");
   publish();
-  if (still()) paintStill();
 }
 
 function row(list, seg, gap) {
@@ -481,6 +482,8 @@ function layout() {
     const T = G.towers[[1, 0, 2][i % 3]], lvl = Math.floor(i / 3);
     n.tx = T.x; n.ty = T.top + 15.5 * U + lvl * 17 * U;
   });
+  // T-10348: Jarvis itself takes the lamp, the hill's head; the other remote models stack below it
+  groups.hill.sort((a, b) => Number(jarvisNode(b)) - Number(jarvisNode(a)));
   groups.hill.forEach((n, i) => { n.tx = G.lamp.x; n.ty = G.lamp.y + (i ? 14 * U + i * 9 * U : 0); });
   const a = nodes.get("anvil");
   a.tx = G.anvil.x; a.ty = G.anvil.y;
@@ -545,7 +548,7 @@ function flowsIn(list, t) {
     fresh.push({from: str(o.from), to, kind: KIND[str(o.kind)] ? str(o.kind) : "review"});
   }
   while (seen.size > 600) seen.delete(seen.keys().next().value);
-  if (!fresh.length || document.hidden) return;
+  if (kitNet || !fresh.length || document.hidden) return;
   if (still()) {
     for (const f of fresh) {
       const a = source(f.from), b = target(f.to);
@@ -710,7 +713,7 @@ function drawTowerLight(n, t, still) {
     glow(n.x, n.y, 46 * U, [150, 185, 255], 0.38 * I * a * pulse);
     glow(n.x, n.y, 6 * U, [234, 242, 255], 0.95 * a * (I ? 1 : 0.2));
     cx.globalCompositeOperation = "source-over";
-    label(n.x, n.y - 18 * U, "Jarvis", 11 * U, rgba(BRASS, 0.95), 4, a, "display");
+    if (jarvisNode(n)) label(n.x, n.y - 18 * U, "Jarvis", 11 * U, rgba(BRASS, 0.95), 4, a, "display");
     label(n.x, n.y + 62 * U, cut(n.label, 22), 9.5 * U, rgba([238, 240, 250], 0.85), 4, a);
     return;
   }
@@ -1184,7 +1187,7 @@ function frame() {
     const dt = lastT ? Math.min(0.05, t - lastT) : 0.016;
     lastT = t;
     pending.length = 0;
-    if (NW) {  // draw while something moves; running jobs breathe at 10 fps; otherwise the last picture stands
+    if (NW && !kitNet) {  // draw while something moves; running jobs breathe at 10 fps; otherwise the last picture stands
       const mv = netStep(t, dt);
       if (mv || ndirty || (t - nlast > 0.1 && nedges.some(e => e.dim))) { netDraw(t, false); nlast = t; ndirty = false; }
     }
@@ -1328,6 +1331,7 @@ function renderFocus(s, first) {
   setText($("focus-stage"), f ? str(f.stage) || "working" : "idle");
   setText($("focus-step"), f && f.step ? "step " + str(f.step) : "");
   setText($("focus-title"), f ? str(f.title) || "Untitled task" : modern ? "No task in focus" : "No task at the anvil");
+  $("focus").classList.toggle("is-empty", !f);  // T-7899: the lede shows only while nothing is in focus
   const m = /^(\d+)\s*\/\s*(\d+)$/.exec(f ? str(f.step).trim() : ""), pips = $("focus-pips");
   const total = m ? Math.min(12, +m[2]) : 0, on = m ? Math.min(total, +m[1]) : 0;
   if (pips.children.length !== total || pips.querySelectorAll(".on").length !== on) {
@@ -1370,8 +1374,10 @@ function renderGpu(s) {
   const read = $("gpu-read");
   if (g && used != null) {
     const bar = h("span", "util"); bar.style.setProperty("--f", clamp(util || 0, 0, 100) + "%");
+    const queue = num(g.queue);  // T-10149: gpu_depth counts calls running and waiting together
     read.replaceChildren(h("b", null, gb(used)), document.createTextNode(" of " + (total != null ? gb(total) : "?") +
-      (util != null ? " · " + Math.round(util) + "% busy" : "")), bar);
+      (util != null ? " · " + Math.round(util) + "% busy" : "") +
+      (queue != null ? " · " + queue + (queue === 1 ? " call" : " calls") + " running or waiting" : "")), bar);
   } else read.replaceChildren(document.createTextNode(g ? "no memory reading" : "—"));
 }
 
@@ -1583,6 +1589,7 @@ function take(s) {
   renderTicker(arr(s.events).map(obj).slice(0, 60), first);
   sceneTake(s, first);
   netIngest(s);
+  if (still()) paintStill();  // topology and highlights now describe the same snapshot
   if (board) {
     board.layout(obj(s.board).layout, !!s.all);  // T-3739: the layout in force for this project (All: every project's)
     board.update(window.SampoBoard.boardModel(s, boardPrev ? [boardPrev] : [], [...boardOff])); boardPrev = s; renderChips(s);
@@ -1762,6 +1769,7 @@ function renderMachine(m) {
   setText($("sessions-n"), sessions.length ? String(sessions.length) : "");
   setText($("projects-n"), projects.length ? String(projects.length) : "");
   renderReplies(m, names);
+  renderCommitments(m, names);
   markCurrent();
   netBuild();
 }
@@ -1796,13 +1804,35 @@ function renderReplies(m, names) {  // T-3345: a lane's open andon, read here an
   $("replies-empty").hidden = replies.length > 0;
   setText($("replies-n"), replies.length ? String(replies.length) : "");
 }
+function renderCommitments(m, names) {  // T-12266: each user ask with its probe verdict; read-only, no action
+  const rows = arr(m.commitments).map(obj).filter(r => SLUG.test(str(r.project)) && str(r.id)).slice(0, 24);
+  sync($("commits-list"), rows, r => str(r.project) + "/" + str(r.id), (el, r) => {
+    const name = names.get(str(r.project)) || str(r.project), n = num(r.repeated) || 1;
+    el.className = "plate commit " + (str(r.verdict) === "green" ? "ok" : str(r.verdict) === "red" ? "bad" : "");
+    el.replaceChildren(h("span", "rn", name + " · " + str(r.verdict) + " · " + str(r.status)),
+      h("p", "rm", str(r.text) + (n > 1 ? " (asked " + n + "x)" : "")));
+  });
+  $("commits-empty").hidden = rows.length > 0;
+  setText($("commits-n"), rows.length ? String(rows.length) : "");
+}
+let machineRequest = 0;
 function pollMachine() {
   clearTimeout(machineTimer);
+  if (document.hidden || machineGone) return;
+  const request = ++machineRequest;
   fetch("/api/machine", {cache: "no-store"})
-    .then(r => { if (r.status === 404) { machineGone = true; setText($("projects-empty"), "This server has no machine view"); } return r.ok ? r.json() : null; })
-    .then(renderMachine).catch(() => {})
-    .then(() => { if (!machineGone) machineTimer = setTimeout(pollMachine, 5000); });  // the server caches it for a few seconds
+    .then(r => { if (request !== machineRequest) return null;
+      if (r.status === 404) { machineGone = true; setText($("projects-empty"), "This server has no machine view"); } return r.ok ? r.json() : null; })
+    .then(m => { if (request === machineRequest) renderMachine(m); }).catch(() => {})
+    .then(() => { if (request === machineRequest && !document.hidden && !machineGone) machineTimer = setTimeout(pollMachine, 5000); });  // the server caches it for a few seconds
 }
+const sayForm = $("say-form");  // T-8398: the typed request goes through act (api/act "say") to bus.say, the writer sampo say uses
+if (sayForm) sayForm.addEventListener("submit", ev => {
+  ev.preventDefault();
+  const text = sayForm.text.value.trim(), to = sayForm.to.value.trim(), btn = sayForm.querySelector("button");
+  if (!text || !to) { say("say needs a target and text", true); return; }
+  act({action: "say", kind: sayForm.kind.value, to, text}, btn, ok => { if (ok) sayForm.text.value = ""; });
+});
 if (rail) {
   rail.addEventListener("click", ev => {
     const a = ev.target.closest ? ev.target.closest("button[data-act]") : null;  // a control never also picks the project
@@ -1845,7 +1875,7 @@ let es = null, esQs = "", backoff = 1, retry = 0, unknown = false;
 function parse(d) { try { return JSON.parse(d); } catch (err) { return null; } }
 function connect() {
   clearTimeout(retry);
-  if (!window.EventSource || unknown) return;
+  if (document.hidden || !window.EventSource || unknown || es) return;
   es = new EventSource("/api/stream" + (esQs = qs()));
   es.addEventListener("open", () => { backoff = 1; snapAt = -Infinity; setLink("live"); });  // a restarted server's clock may be behind
   const on = ev => { const s = parse(ev.data); if (s) { setLink("live"); take(s); } };
@@ -1887,7 +1917,8 @@ const layoutAct = (action, scope, extra, done) => act(Object.assign({action, sco
   scope === "project" ? {project: str(obj(snap && snap.project).slug) || picked(),  // base: the global layout this page holds
     base: obj(snap && snap.board).layout_global} : {}, extra), null, done);
 const board = modern && boardEl && window.SampoBoard ? window.SampoBoard.mount(boardEl, {  // the forge look has no Board
-  save: (layout, scope, done) => layoutAct("board_layout", scope, {layout}, done),
+  lazy: true,
+  save: (layout, scope, done, before) => layoutAct("board_layout", scope, {layout, before}, done),
   reset: (scope, done) => layoutAct("board_layout_reset", scope, {}, done),
 }) : null;
 let boardPrev = null;  // the snapshot before: the library's kept-per-hour reads the change
@@ -1945,7 +1976,30 @@ const nat = (key, col) => !key ? "" : nnodes.has(key) ? key : nnodes.has("g:" + 
 const nroute = f => ({a: f.tid ? nat("a:" + f.tid, 0) : "", tl: f.tool ? nat("t:" + f.tool, 1) : "", m: nat("m:" + f.to, 2)});
 let ndirty = true, nlast = 0;
 const LIGHT = window.matchMedia ? matchMedia("(prefers-color-scheme: light)") : {matches: false}, NLITE = [[37, 78, 190], [52, 92, 200], [70, 84, 110]];
-if (LIGHT.addEventListener) LIGHT.addEventListener("change", () => { ndirty = true; if (nx) netPaint(); if (snap) renderCharts(snap); });
+if (LIGHT.addEventListener) LIGHT.addEventListener("change", () => { ndirty = true; renderNetKit(); if (nx) netPaint(); if (snap) renderCharts(snap); });
+
+let kitNet = false;
+const more = $("net-more");
+if (more) more.addEventListener("click", () => {
+  const open = more.getAttribute("aria-expanded") !== "true";
+  more.setAttribute("aria-expanded", String(open));
+  root.dataset.figures = open ? "1" : "0";
+  if (open && snap) renderCharts(snap);
+});
+document.addEventListener("visibilitychange", renderNetKit);
+function renderNetKit() {
+  const wrap = $("net-kit"), box = $("net-picture"), s = obj(nsnap);
+  if (!wrap || !box || !modern) return;
+  const entry = arr(obj(s.board).kit).find(e => obj(e).key === "network" && e.view === "net");
+  const project = s.all ? "all" : str(obj(s.project).slug);
+  kitNet = !!(view === "net" && window.SampoBoard && window.SampoBoard.mountKit &&
+    !(s.all && boardOff.size) && SLUG.test(project) &&
+    window.SampoBoard.mountKit(box, entry, project, LIGHT.matches, document.hidden || still()));
+  wrap.hidden = !kitNet;
+  root.dataset.kitNet = kitNet ? "1" : "0";
+  if (!kitNet) { box.replaceChildren(); return; }
+  setText($("net-caption"), [entry.stat, entry.foot].filter(Boolean).join(" · "));
+}
 
 function netPublish() {
   if (!nv) return;
@@ -1958,7 +2012,19 @@ function netList() {  // the edges as text for a screen reader: who called what,
   const ul = $("net-list");
   if (!ul) return;
   const name = k => { const n = nnodes.get(k); return n ? n.label : k; };
-  const rows = nedges.slice(0, 80).map(e => name(e.a) + " to " + name(e.b) + ": " + (e.dim ? "running" : e.w + (e.w === 1 ? " call" : " calls")));
+  const calls = new Map();
+  if (kitNet) {
+    // Use this snapshot, including calls with no matching lane, instead of the painter’s rolling history.
+    for (const row of arr(nsnap.flows).slice(0, 120)) {
+      const f = obj(row), model = str(f.to).trim();
+      if (!model) continue;
+      const verb = /^\s*([a-z][a-z0-9_-]*)\b/i.exec(str(f.from).replace(/\bT-\d+\b/gi, ""));
+      const label = [callerOf(f.from, nsnap.focus) || "Unattributed", verb ? verb[1] : "Direct", model].join(" to ");
+      calls.set(label, (calls.get(label) || 0) + 1);
+    }
+  }
+  const rows = kitNet ? [...calls].map(([name,n]) => name + ": " + n + (n === 1 ? " call" : " calls")) :
+    nedges.slice(0, 80).map(e => name(e.a) + " to " + name(e.b) + ": " + (e.dim ? "running" : e.w + (e.w === 1 ? " call" : " calls")));
   const sig = rows.join("\n");
   if (sig === nshown.list) return;
   nshown.list = sig;
@@ -1966,7 +2032,9 @@ function netList() {  // the edges as text for a screen reader: who called what,
   for (const r of rows) { const li = document.createElement("li"); li.textContent = r; ul.appendChild(li); }
 }
 
-function netBuild() {
+function netBuild(paint = true) {
+  renderNetKit();
+  if (kitNet) { netList(); return; }
   if (!nx) return;
   const s = obj(nsnap), foc = obj(s.focus), mm = obj(machine);
   const taken = (list, cap, col) => {  // the first NCAP stay as nodes, the rest become one "+N" group
@@ -2033,7 +2101,7 @@ function netBuild() {
   netLayout();
   netPublish(); netList();
   ndirty = true;
-  if (still() && view === "net") netPaint();
+  if (paint && still() && view === "net") netPaint();
 }
 
 function netLayout() {
@@ -2056,8 +2124,8 @@ function netIngest(s) {
   }
   while (nseen.size > 600) nseen.delete(nseen.keys().next().value);
   nflows = nflows.concat(fresh.slice().reverse()).filter(f => t - f.t < 300).slice(-120);  // oldest first
-  netBuild();
-  if (!fresh.length || document.hidden) return;
+  netBuild(false);
+  if (kitNet || !fresh.length || document.hidden) return;
   // the legs of a call: caller → tool → model; with no tool the caller goes straight to the model, with no caller it starts at the tool
   const legs = f => { const r = nroute(f); return r.tl ? [[r.a, r.tl], [r.tl, r.m]] : [[r.a, r.m]]; };
   if (still()) {
@@ -2066,7 +2134,6 @@ function netIngest(s) {
       ncnt.lit++;
     });
     netPublish();
-    if (view === "net") netPaint();
     return;
   }
   if (view !== "net") return;
@@ -2211,7 +2278,7 @@ function netDraw(t, st) {
 }
 
 function netPaint() {  // held still: one frame now, and one more when the lit edges go out
-  if (!nx || !NW) return;
+  if (!nx || !NW || kitNet) return;
   const t = now();
   for (const m of [nlitE, nlitN]) for (const [k, u] of m) if (u <= t) m.delete(k);
   netDraw(t, true);
@@ -2245,7 +2312,7 @@ function showView(v) {
   if (vBoard) vBoard.setAttribute("aria-pressed", String(view === "board"));
   if (vNet) vNet.setAttribute("aria-pressed", String(view === "net"));
   if (board) board.show(view === "board");
-  if (view === "board") { stop(); return; }
+  if (view === "board") { renderNetKit(); stop(); return; }
   if (view === "net") { netResize(); netBuild(); } else resize();
   if (still()) paintStill(); else start();
 }
@@ -2264,6 +2331,7 @@ function applyMode() {
   const s = still();
   root.setAttribute("data-motion", s ? "still" : "full");
   if (board) board.still(s);
+  renderNetKit();
   if (btn) {
     btn.setAttribute("aria-pressed", String(s));
     btn.textContent = s && !reduce.matches ? "Animate" : "Still";  // the label names what a press does
@@ -2296,10 +2364,22 @@ if (themeBtn) {  // the viewer's look is kept in this browser; a reload applies 
 }
 if (reduce.addEventListener) reduce.addEventListener("change", applyMode);
 else if (reduce.addListener) reduce.addListener(applyMode);
+let suspended = document.hidden;
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { stop(); sparks.length = 0; pending.length = 0; npulses.length = 0; }
-  else if (!still()) start();
-  else paintStill();
+  if (suspended === document.hidden) return;
+  suspended = document.hidden;
+  if (suspended) {
+    clearTimeout(retry);
+    if (es) { es.close(); es = null; }
+    clearTimeout(machineTimer);
+    ++machineRequest;
+    stop(); sparks.length = 0; pending.length = 0; npulses.length = 0;
+  } else {
+    connect();
+    pollMachine();
+    if (!still()) start();
+    else paintStill();
+  }
 });
 
 if (cx) {

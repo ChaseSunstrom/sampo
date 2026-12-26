@@ -40,7 +40,7 @@ class SessionCost(ForemanTestCase):
         self.assertEqual((s["turns"], s["busts"]), (4, 1))
         self.assertEqual(s["avg_context"], (40000 + 42000 + 43000 + 61000) // 4)
         self.assertFalse(s["over"])
-        self.assertNotIn("over 200k", out)
+        self.assertNotIn("over 750k", out)
 
     def test_one_hour_cache_writes_cost_2x_and_keep_the_cache_an_hour(self):
         # T-1820: on the 1 h cache a write costs 2× base input, not 1.25×, and a 10-min gap is not an expiry
@@ -62,20 +62,20 @@ class SessionCost(ForemanTestCase):
         self.assertEqual(s["bust_cost"], round(91000 * (2 - 0.1)))  # re-written instead of read
         self.assertIn("2 busts (1 context edit, 1 ttl) ≈ 173k lost", self.fm("cost", "--sessions", env=env).stdout)
 
-    def test_a_session_averaging_over_200k_a_reply_is_flagged(self):
-        # T-1797: the T-1796 regression check: with the 200k compact window no session should average past it
+    def test_a_session_averaging_over_the_lead_window_is_flagged(self):
+        # T-1797: the regression check: no session should average past the lead window (750K, T-10931)
         self.fm("init")
         cfg = os.path.join(self.tmp, "cfg")
         folder = os.path.join(cfg, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(self.repo)))
         os.makedirs(folder)
         with open(os.path.join(folder, "sess-a.jsonl"), "w") as f:
             for n in range(3):
-                f.write(json.dumps(usage(n, 380000, 1000)) + "\n")
+                f.write(json.dumps(usage(n, 800000, 1000)) + "\n")
         env = {"CLAUDE_CONFIG_DIR": cfg}
         out = self.fm("cost", "--sessions", env=env).stdout
-        self.assertIn("over 200k", out)
+        self.assertIn("over 750k", out)
         self.assertIn("fm install-user", out)
-        self.assertIn("1 session(s) average over 200k a reply", out)  # past the top 15 rows too
+        self.assertIn("1 session(s) average over 750k a reply", out)  # past the top 15 rows too
         self.assertTrue(json.loads(self.fm("cost", "--sessions", "--json", env=env).stdout)["sessions"][0]["over"])
 
     def test_subagent_replies_stay_out_of_their_parents_average(self):
@@ -106,3 +106,115 @@ class BoundaryTokens(HookCase):
             json.dump({"context_pct": 25, "context_size": 1000000}, f)  # 250k tokens, a quarter of the window
         reason = parse(self.stop("Finished the previous task."))["reason"]
         self.assertIn("250k tokens", reason)
+
+
+# T-10471: one fake token per known shape (core._SECRET_RES), each in a valid form of its own pattern, with the secret
+# value inside it: a redactor that strips only the keyword or the prefix still leaks the value, and fails here.
+REDACTION_TOKENS = {
+    "a private key": ("-----BEGIN PRIVATE KEY-----FAKEkeyBODY0123-----END PRIVATE KEY-----", "FAKEkeyBODY0123"),  # pragma: allowlist secret
+    "a JWT": ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZXNpZ25hdHVyZQ", "ZmFrZXNpZ25hdHVyZQ"),  # pragma: allowlist secret
+    "an sk-ant key": ("sk-ant-FAKEfake123", "FAKEfake123"),  # pragma: allowlist secret
+    "an sk key": ("sk-FAKEfakeFAKEfakeFAKE123456", "FAKEfakeFAKEfakeFAKE123456"),  # pragma: allowlist secret
+    "a GitHub token": ("ghp_FAKEfakeFAKEfakeFAKE123456", "FAKEfakeFAKEfakeFAKE123456"),  # pragma: allowlist secret
+    "a GitHub PAT": ("github_pat_FAKEfakeFAKEfakeFAKE123456", "FAKEfakeFAKEfakeFAKE123456"),  # pragma: allowlist secret
+    "an AWS key": ("AKIAFAKEFAKEFAKE1234", "FAKEFAKEFAKE1234"),  # pragma: allowlist secret
+    "a Slack token": ("xoxb-FAKE-fakefake12", "FAKE-fakefake12"),  # pragma: allowlist secret
+    "a GitLab token": ("glpat-FAKEfakeFAKEfakeFAKE1", "FAKEfakeFAKEfakeFAKE1"),  # pragma: allowlist secret
+    "a Google key": ("AIzaFAKEfakeFAKEfakeFAKEfakeFAKE12", "FAKEfakeFAKEfakeFAKEfakeFAKE12"),  # pragma: allowlist secret
+    "an authorization header": ("Authorization: Bearer FAKEfakeTOKEN123", "FAKEfakeTOKEN123"),
+    "a password value": ("password=FAKEfakeSECRET99", "FAKEfakeSECRET99"),
+    "a token value": ("token=FAKEfakeSECRET99", "FAKEfakeSECRET99"),
+    "a JSON secret value": ('"secret": "FAKEfakeSECRET99"', "FAKEfakeSECRET99"),
+    "a password in a URL": ("https://deployer:FAKEfakeSECRET99@git.example.test/repo.git", "FAKEfakeSECRET99"),
+    "a password with an @ in a URL": ("https://deployer:FAKEfake@SECRET99@git.example.test/repo.git", "SECRET99"),  # pragma: allowlist secret
+    "an ApiKey authorization header": ("Authorization: ApiKey FAKEfakeTOKEN123", "FAKEfakeTOKEN123"),
+}
+
+
+class EvalCaseRedaction(ForemanTestCase):
+    """T-10471: a known token of each shape, in a blocked task's title, raw request and block reason, never reaches a
+    file or a folder name that eval_case or models.shadow writes. Brief.parse feeds the token past the CLI, so the
+    writers themselves are what is proven."""
+
+    def _brief(self, token):
+        from sampo import core as c
+        return c.Brief.parse(f"---\nid: T-0042\ntype: FIX\ntier: S\nstatus: blocked\n---\n"
+                             f"# {token}\n\n## Raw request\n> export with {token} please\n\n"
+                             f"## Log\n- 2026-12-05T10:00:00Z blocked: the exporter stopped at {token}\n")
+
+    def _written(self, root):
+        """Every folder name, file name and file body under root."""
+        names, bodies = [], []
+        for dirpath, dirs, files in os.walk(root):
+            names.append(os.path.relpath(dirpath, root))
+            names.extend(dirs)
+            for n in files:
+                names.append(n)
+                with open(os.path.join(dirpath, n), encoding="utf-8") as f:
+                    bodies.append(f.read())
+        return names, bodies
+
+    def test_every_core_secret_pattern_has_a_fixture(self):
+        from sampo import core as c
+        for kind, (rx, _) in zip(c._SECRET_KINDS, c._SECRET_RES):
+            self.assertTrue(any(rx.search(x) for x, _ in REDACTION_TOKENS.values()), kind)
+
+    def test_no_token_of_a_known_shape_reaches_an_eval_case_or_a_shadow_row(self):
+        from sampo import core as c
+        from sampo import cost, models
+        self.fm("init")
+        p = c.find_project(self.repo)
+        for kind, (token, secret) in REDACTION_TOKENS.items():
+            with self.subTest(kind=kind):
+                out = os.path.join(self.tmp, "cases", re.sub(r"\W+", "-", kind))
+                folder, files = cost.eval_case(p, self._brief(token), out_dir=out)
+                names, bodies = self._written(out)
+                shadow = os.path.join(p.dir, models.SHADOW)
+                if os.path.exists(shadow):  # one row per subtest: the shadow file is appended, never reset
+                    os.remove(shadow)
+                models.shadow(p, "intake-type", f"fix the exporter for {token}", "FIX", task="T-0042")
+                with open(shadow, encoding="utf-8") as f:
+                    bodies.append(f.read())
+                self.assertIn("[REDACTED", "".join(bodies), f"{kind}: the token never reached a writer")  # not vacuous
+                # the title is the token alone, so the folder name is its whole redaction: a leak shows as no 'redacted'
+                self.assertIn("redacted", os.path.basename(folder).lower(), f"{kind}: the folder name is not redacted")
+                for text in names + bodies:
+                    for part in (token, secret):
+                        self.assertNotIn(part.lower(), text.lower(), f"{kind}: a written name or file holds the secret")
+
+    def test_a_secret_cut_at_the_description_width_leaves_no_part(self):
+        from sampo import core as c
+        from sampo import cost
+        self.fm("init")
+        p = c.find_project(self.repo)
+        token = "sk-ant-FAKEfake123"  # pragma: allowlist secret
+        head = "Regression from T-0042 (blocked: "  # the description is this, then the reason, then ')'
+        why = "a" * (cost.EVAL_DESCRIPTION - 10 - len(head)) + " " + token  # fit keeps its first 8 chars
+        b = c.Brief.parse(f"---\nid: T-0042\ntype: FIX\ntier: S\nstatus: blocked\n---\n# fix the exporter\n\n"
+                          f"## Raw request\n> export it\n\n## Log\n- 2026-12-05T10:00:00Z blocked: {why}\n")
+        out = os.path.join(self.tmp, "cut")
+        cost.eval_case(p, b, out_dir=out)
+        names, bodies = self._written(out)
+        self.assertIn("[REDACTE", "".join(bodies), "the reason's token never reached a writer")  # not vacuous: fit cuts the marker
+        for text in names + bodies:
+            self.assertNotIn(token[:8].lower(), text.lower(), "a cut left a part of the token in a written file")
+
+    def test_a_shell_form_secret_in_a_verify_command_or_a_title_never_reaches_an_eval_case(self):
+        # T-10471 review: the verify commands and the title went through prose redact, which keeps the shell forms
+        from sampo import core as c
+        from sampo import cost
+        self.fm("init")
+        p = c.find_project(self.repo)
+        secret = "FAKEfakeSECRET99"  # pragma: allowlist secret
+        cmd = f"curl -u admin:{secret} https://x"
+        b = c.Brief.parse(f"---\nid: T-0042\ntype: FIX\ntier: S\nstatus: blocked\n---\n"
+                          f"# fix the upload for {cmd}\n\n"
+                          f"## Acceptance criteria\n- [ ] the upload works — verify with `{cmd}`\n\n"
+                          f"## Raw request\n> upload it\n\n## Log\n- 2026-12-05T10:00:00Z blocked: upload failed for {cmd}\n")
+        out = os.path.join(self.tmp, "shell-form")
+        _, files = cost.eval_case(p, b, out_dir=out)
+        names, bodies = self._written(out)
+        self.assertIn("graders/ran-checks.md", files, "the verify command was not written, so the test proves nothing")
+        self.assertIn("[REDACTED", "".join(bodies), "the shell-form secret was not redacted at all")  # not vacuous
+        for text in names + bodies:
+            self.assertNotIn(secret.lower(), text.lower(), "a shell-form secret reached an eval case file or name")

@@ -36,6 +36,15 @@ TOKEN_PLACEHOLDER = re.compile(r"(?i)example|placeholder|changeme|dummy|redacted
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
 
 
+TIMED_NAME = re.compile(r"(?i)(?<![a-z])(?:expir|ttl|max|limit|count)")  # T-2450: not "account", but token_count or ttl
+
+
+def _timed_number(m):
+    """T-2450: an all-digit value under a name that says it is a time or a count (token_expires = 1893456000) is no
+    credential. A number under password, secret or a plain token is still flagged: a password can be all digits."""
+    return m.group(1).isdigit() and bool(TIMED_NAME.search(m.group(0)[:m.start(1) - m.start()]))
+
+
 def is_placeholder(value, token=False):
     """T-1273: the one rule for a fake value; the commit refusal and the close warning both ask it. A plain ISO date
     or time (token_expires = "2030-01-01") is never a credential (T-3336, T-2450's case)."""
@@ -49,18 +58,30 @@ def _fake_url_password(pw):
     return pw.lower() in URL_FAKE or is_placeholder(pw)
 
 
-def scan_text(text, config=False):
-    """[(line, kind)] for each line of text holding a secret (its first kind); allowlisted lines don't count."""
+def scan_text(text, config=False, marks=True):
+    """[(line, kind)] for each line of text holding a secret (its first kind); allowlisted lines don't count, unless marks is off (a
+    text a model wrote: nobody's yes stands behind its mark)."""
+    found = _scan_text(text, config, marks)
+    visible = c.secret_text(text)
+    if visible != text:
+        for n, kind in _scan_text(visible, config, marks).items():
+            found.setdefault(n, kind)
+    return sorted((n + 1, k) for n, k in found.items())
+
+
+def _scan_text(text, config, marks=True):
     lines, found = text.split("\n"), {}
     for rx, kind in KINDS + ([(BARE, "secret literal")] if config else []):
         for m in rx.finditer(text):
             n = text.count("\n", 0, m.start())
-            if n in found or ALLOW in lines[n] or rx in (LITERAL, BARE, TOKEN) and is_placeholder(m.group(1 if rx != TOKEN else 0), rx == TOKEN):
+            if n in found or marks and ALLOW in lines[n] or rx in (LITERAL, BARE, TOKEN) and is_placeholder(m.group(1 if rx != TOKEN else 0), rx == TOKEN):
+                continue
+            if rx in (LITERAL, BARE) and _timed_number(m):
                 continue
             if rx == URL_CRED and _fake_url_password(m.group(0)[len(m.group(1)):-1]):
                 continue
             found[n] = kind or next(k for p, k in PREFIXES if m.group(0).startswith(p))
-    return sorted((n + 1, k) for n, k in found.items())
+    return found
 
 
 def scan_diff(diff):
@@ -99,7 +120,7 @@ def staged_leaks(root, files, env=None):
     """Findings in what a commit of files would take, or None when git can't show it (fails closed). `env`: another
     index to read (T-4147: a dry probe's throwaway copy)."""
     try:
-        r = subprocess.run(["git", "--literal-pathspecs", "-C", root, *DIFF, "diff", "--cached", *DIFF_OPTS, "--", *files],
+        r = subprocess.run(c.git_argv(root, "--literal-pathspecs", *DIFF, "diff", "--cached", *DIFF_OPTS, "--", *files, env=env),
                            capture_output=True, timeout=120, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -108,11 +129,11 @@ def staged_leaks(root, files, env=None):
 
 def _tree(root):
     out = []
-    listed = c._git(root, "ls-files", "-co", "--exclude-standard", "-z", timeout=300, proc=True)
-    if listed.returncode:  # a failed listing is a finding, never a clean "no credentials found"
+    listed = c.git_names(root, "ls-files", "-co", "--exclude-standard", timeout=300)
+    if listed is None:  # a failed listing is a finding, never a clean "no credentials found"
         return [{"where": "tree", "path": ".", "kind": "couldn't list the files to scan",
-                 "note": c.fit(c.plain(listed.stderr.strip()), 200) or f"git exit {listed.returncode}"}]
-    for rel in filter(None, listed.stdout.split("\0")):
+                 "note": "git could not list the working tree's files"}]
+    for rel in listed:
         path = os.path.join(root, rel)
         if rel in PROJECT_CONFIG or os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 2_000_000:
             continue  # the project's Claude config is read as config, below
@@ -136,7 +157,7 @@ def _history(root, known):
             if (path, kind) not in known:
                 found[(path, kind)] = {"where": "history", "commit": sha, "path": path, "line": line, "kind": kind}
 
-    proc = subprocess.Popen(["git", "-C", root, *DIFF, "log", "--all", "-p", *DIFF_OPTS, "--format=%x00%h"],
+    proc = subprocess.Popen(c.git_argv(root, *DIFF, "log", "--all", "-p", *DIFF_OPTS, "--format=%x00%h"),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
     for line in proc.stdout:
         if line.startswith("\0"):
@@ -145,7 +166,9 @@ def _history(root, known):
         else:
             chunk.append(line)
     take()
-    proc.wait()
+    proc.stdout.close()
+    if proc.wait():  # as a failed listing in _tree: never a clean history
+        found[""] = {"where": "tree", "path": ".git", "kind": "couldn't read the history to scan", "note": "git could not show every commit"}
     return list(found.values())
 
 
@@ -194,8 +217,8 @@ def _claude(root, git):
         note = "the file is readable by other users" if os.stat(path).st_mode & 0o077 else ""
         if path in project and git:
             rel = os.path.relpath(path, root)
-            tracked = subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", rel], capture_output=True).returncode == 0
-            ignored = subprocess.run(["git", "-C", root, "check-ignore", "-q", rel], capture_output=True).returncode == 0
+            tracked = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", root, "ls-files", "--error-unmatch", rel], capture_output=True).returncode == 0
+            ignored = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", root, "check-ignore", "-q", rel], capture_output=True).returncode == 0
             note = "committed to git" if tracked else "" if ignored else "not git-ignored"
         out += [{"where": "claude", "path": shown(path), "key": key, "kind": kind, "note": note} for key, kind in hits]
     for path in (os.path.join(home, ".claude", ".credentials.json"), os.path.join(home, ".claude.json")):

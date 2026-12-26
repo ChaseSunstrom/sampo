@@ -1,5 +1,7 @@
-"""T-6488: the repo ships under Apache-2.0: an unmodified LICENSE and a NOTICE at the root, a license field in each
-package's metadata, a README line, and the ported MIT files keep their own licences (THIRD_PARTY_LICENSES.md)."""
+"""T-6488, T-11510: the repo ships under the PolyForm Noncommercial License 1.0.0 (the user, 2026-12-07: free for
+personal and open-source use, companies pay): an unmodified LICENSE, a NOTICE with its Required Notice line,
+COMMERCIAL.md saying who needs a paid license and how to ask, a license field in each package's metadata, a README
+line, and the ported MIT files keep their own licences (THIRD_PARTY_LICENSES.md)."""
 import glob
 import json
 import os
@@ -13,8 +15,9 @@ from sampo import lib
 ROOT = os.path.dirname(PLUGIN)
 THIRD_PARTY = "plugin/THIRD_PARTY_LICENSES.md"
 JSON_FILES = ("plugin/.claude-plugin/plugin.json", "mods/sampo-ui/.claude-plugin/plugin.json",
-              "plugins/foreman-design/.claude-plugin/plugin.json")
+              "plugins/sampo-design/.claude-plugin/plugin.json")
 CARGO = "plugin/native/crates/sampo-fast/Cargo.toml"
+SPDX = "PolyForm-Noncommercial-1.0.0"
 
 
 def read(rel):
@@ -23,41 +26,48 @@ def read(rel):
 
 
 class License(ForemanTestCase):
-    def test_root_license_is_apache_2_open_class(self):
+    def test_root_license_is_polyform_noncommercial_unmodified(self):
         text = read("LICENSE")
         head = [l.strip() for l in text.splitlines() if l.strip()][:2]
-        self.assertEqual(head, ["Apache License", "Version 2.0, January 2004"])
-        self.assertEqual(lib._licence_class(text), "open")
-        self.assertIn("END OF TERMS AND CONDITIONS", text)
-        self.assertNotIn("Permission is hereby granted, free of charge", text)  # no MIT text as the root licence
+        self.assertEqual(head, ["# PolyForm Noncommercial License 1.0.0",
+                                "<https://polyformproject.org/licenses/noncommercial/1.0.0>"])
+        for part in ("## Acceptance", "## Noncommercial Purposes", "## Personal Uses", "## Noncommercial Organizations",
+                     "## Patent Defense", "## No Liability", "## Definitions"):
+            self.assertIn(part, text)
+        self.assertNotIn("Apache License", text)
+        self.assertEqual(lib._licence_class(text), "source-available", "not an open licence: companies need a paid one")
 
-    def test_license_carries_the_patent_grant(self):
-        text = re.sub(r"\s+", " ", read("LICENSE"))
-        self.assertIn("3. Grant of Patent License. Subject to the terms and conditions of this License, each "
-                      "Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, "
-                      "royalty-free, irrevocable", text)
-        self.assertIn("4. Redistribution.", text)
-        self.assertIn("NOTICE text file", text)
-
-    def test_notice_names_the_project_and_the_third_party_record(self):
+    def test_notice_carries_the_required_notice_and_the_third_party_record(self):
         text = read("NOTICE")
-        self.assertIn("Sampo", text)
-        self.assertIn("Copyright", text)
-        self.assertIn("Sampo contributors", text)
+        self.assertRegex(text, r"(?m)^Required Notice: Copyright \d{4} the Sampo contributors")
+        self.assertIn("PolyForm Noncommercial License 1.0.0", text)
+        self.assertIn("COMMERCIAL.md", text)
         self.assertIn(THIRD_PARTY, text)
+        self.assertNotIn("Apache", text)
         self.assertTrue(os.path.isfile(os.path.join(ROOT, THIRD_PARTY)))
+        self.assertIn("PolyForm Noncommercial License 1.0.0", read(THIRD_PARTY).split("\n\n")[1])
+
+    def test_commercial_page_says_who_pays_and_how_to_ask_with_no_private_contact(self):
+        text = read("COMMERCIAL.md")
+        self.assertIn("(LICENSE)", text)
+        self.assertIn("company", text)
+        self.assertIn('"Commercial license"', text)
+        self.assertRegex(text, r"https://github\.com/[\w.-]+/[\w.-]+/issues")
+        self.assertNotRegex(text, r"[\w.+-]+@[\w-]+\.[\w.]+", "no email address: requests come through the repo")
 
     def test_metadata_carries_the_license(self):
         for rel in JSON_FILES:
-            self.assertEqual(json.loads(read(rel)).get("license"), "Apache-2.0", rel)
-        self.assertRegex(read(CARGO), r'(?m)^license = "Apache-2\.0"$')
+            self.assertEqual(json.loads(read(rel)).get("license"), SPDX, rel)
+        self.assertRegex(read(CARGO), rf'(?m)^license = "{re.escape(SPDX)}"$')
         self.assertEqual(len(re.findall(r"(?m)^license\b", read(CARGO))), 1)
 
     def test_readme_has_one_licence_line_linking_license(self):
         lines = [l for l in read("README.md").splitlines() if re.search(r"\[[^\]]*\]\(LICENSE\)", l)]
         self.assertEqual(len(lines), 1, lines)
-        self.assertIn("Apache-2.0", lines[0])
+        self.assertIn("PolyForm Noncommercial License 1.0.0", lines[0])
         self.assertIn("(plugin/THIRD_PARTY_LICENSES.md)", lines[0])
+        self.assertIn("(COMMERCIAL.md)", read("README.md"))
+        self.assertNotIn("Apache-2.0", read("README.md").split("## License", 1)[1])
 
     def test_ported_files_keep_their_own_licence(self):
         third = read(THIRD_PARTY)

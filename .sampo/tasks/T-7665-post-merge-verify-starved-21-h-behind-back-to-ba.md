@@ -48,7 +48,6 @@ lane_stop_tip: aa6917b81971d02e50e816100349b7e11a180c69
 parked_tip: 9761be576411a07c2fc3ebf189e271c9e097cce3
 parked_for: T-9767
 builder: 2026-12-03T06:01:13Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Post-merge verify starved 21 h behind back-to-back red ships: bound its total ship yield across passes, re-execs and respawns
 ## Raw request
@@ -212,7 +211,6 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/
 - 2026-11-29T18:45:19Z moved from the main checkout to lane ~/.claude/foreman/.claude/worktrees/agent-aec4f7d9aca44e4f2: its start point is now this checkout's (was 515b3a9ba); work done in the other is not in this diff
 - 2026-11-29T18:45:19Z focused
 - 2026-11-29T18:45:32Z focused
-- 2026-11-29T19:53:34Z land: parked: its change lands in plugin/lib/sampo/lanes.py::pm_verify (task T-6831 (session b6e84213)), which another lane's builder leases: wait for that lane to land or return, then the train takes it
 - 2026-11-29T20:24:57Z review round 2: fixed the three MEDIUM findings: newer-of file vs memory stamp, clear as a memory zero stamp, stamps handed over an execv in SAMPO_PM_YIELD_HANDOFF; yield_nap docstring corrected (speed rule, not 'no sleep'); sleep stays in train.py by design (SPEED_STALL)
 - 2026-11-29T20:31:06Z scope: plugin/tests/test_pm_yield_bound.py is this task's own test module (criteria 1-2, the bound across passes, execv and respawn); its edits are T-7665's, not a new scope
 - 2026-11-29T20:32:23Z decision: ship_yield's one caller is _pm_pass (lanes.py, the verify side only; grep: no builder-start path calls it), so the wait is the verify's. Its pause sits in train.yield_nap because the speed rule (T-6168, SPEED_STALL) flags a sleep in lanes.py/lanepilot.py; SPEED_STALL is not weakened

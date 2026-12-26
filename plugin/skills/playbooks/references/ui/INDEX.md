@@ -17,6 +17,26 @@ strict-by-default template: `sampo new list`, then `sampo new web|scene|panel [D
 - `references/ui/sound-design.md` — UI sound: off by default, earcons as one family, peak and repeat caps, a visual twin for every cue, a self-checked sound_check.py.
 - `references/ui/visual-qa.md` — Prove UI by looking: a seeded frame matrix (360/768/1440, light/dark, reduced motion), a receipt.
 - `references/ui/templates/scene.html` — A one-file WebGL2 scene that passes every survival clause.
+- `references/ui/templates/effect-scroll-driven.html` — Scroll-driven animation: CSS timelines under `@supports`, an observer fallback.
+- `references/ui/templates/effect-view-transition.html` — A View Transition morph from a tile to its panel, with a plain swap as fallback.
+- `references/ui/templates/effect-text-scramble.html` — A split-letter heading reveal and a seeded text scramble.
+- `references/ui/templates/effect-variable-weight-wave.html` — A variable-font weight wave along a line, driven by time or the pointer.
+- `references/ui/templates/effect-marquee-kinetic.html` — A seamless infinite marquee and a kinetic word.
+- `references/ui/templates/effect-page-intro.html` — A page-load curtain and title sequence in CSS, with the content always in the DOM.
+- `references/ui/templates/effect-svg-draw-morph.html` — SVG path draw-on and a path morph by CSS.
+- `references/ui/templates/effect-magnetic-spring.html` — Magnetic buttons and a spring-following cursor ring.
+- `references/ui/templates/effect-spotlight-border.html` — A pointer spotlight and a glowing border on cards.
+- `references/ui/templates/effect-tilt-parallax.html` — 3D tilt cards with parallax layers.
+- `references/ui/templates/effect-dot-grid.html` — A canvas dot grid that reacts to the cursor.
+- `references/ui/templates/effect-bento-grid.html` — A bento grid whose tiles each have a small micro-interaction.
+- `references/ui/templates/effect-liquid-glass.html` — A refracting glass panel from backdrop-filter and an SVG displacement.
+- `references/ui/templates/effect-horizontal-pinned.html` — Horizontal sections that slide as the page scrolls past a pinned stage.
+- `references/ui/templates/effect-sticky-stack.html` — A sticky card deck that piles and shrinks as cards are covered.
+- `references/ui/templates/effect-mesh-gradient.html` — A drifting mesh-gradient background with a grain layer.
+- `references/ui/templates/effect-ink-trail.html` — A WebGL2 ink trail that follows the pointer and dries away.
+- `references/ui/templates/effect-scroll-hero.html` — A WebGL2 raymarched object that turns with the page scroll and the pointer.
+- `references/ui/templates/effect-shader-reveal.html` — A WebGL2 image reveal around the pointer with a speed-driven ripple.
+- `references/ui/templates/effect-particle-words.html` — A WebGL2 particle field that gathers into words and parts for the pointer.
 - `references/ui/examples/` — One worked page per playbook, named on its `Example:` line: the rules applied to one small screen, passing `sampo new check`; the site's Gallery shows them all.
 - `references/ui/terminal-ui.md` — Building UI in a terminal, a Claude Code mod or a CLI: hierarchy and colour roles, display width and wide glyphs, resize, bracketed paste, the motion budget, the terminal's lifecycle, CLI product design
 

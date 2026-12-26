@@ -5,6 +5,8 @@ area: tools
 tags: [sed, awk, text, streams, shell, editing]
 detect: [ext:.awk, ext:.sed]
 related: [shell-scripting, regex, ripgrep, jq]
+verified: 2026-12-22
+verified_version: sed 4.10
 ---
 sed for line edits and awk for field-based filtering, with portable flags and safe in-place editing.
 

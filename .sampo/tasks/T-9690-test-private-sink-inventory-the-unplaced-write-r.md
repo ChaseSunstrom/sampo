@@ -13,9 +13,9 @@ asked: derived
 inferred_deps: [T-8373]
 inferred_why: T-8373: named in its request
 ---
-# test_private_sink_inventory: the unplaced-write ratchet is 249 vs cap 240 at HEAD (trunk…
+# test_private_sink_inventory: the unplaced-write ratchet is 249 vs cap N at HEAD (trunk…
 ## Raw request
-> test_private_sink_inventory: the unplaced-write ratchet is 249 vs cap 240 at HEAD (trunk red before T-8373); place or route ~9 writes or measure a new cap
+> test_private_sink_inventory: the unplaced-write ratchet is 249 vs cap N at HEAD (trunk red before T-8373); place or route ~9 writes or measure a new cap
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

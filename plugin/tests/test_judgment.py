@@ -44,6 +44,161 @@ class DoorBase(Base):  # T-2342: doors come from the guard's parser and git; a v
         return {d["where"]: d for d in sdoors.classify(self.p, c.find_brief(self.p, tid))}
 
 
+class T5775WriteSourceIsNotADoor(DoorBase):
+    """T-5775: a destroy verb and an untracked path in one step made the step one-way, even when the path was only the
+    source of a write ('Write tests red first from /proc/stat'), so focus refused a brief the lane brief had accepted."""
+    STEP = "Write the tests red first from /proc/stat, then remove the stale marker file in the lane notes"
+
+    def test_t5775_a_path_after_from_in_a_write_step_is_a_source_and_the_step_is_two_way(self):
+        tid = self.brief(self.STEP)
+        self.assertEqual(self.doors(tid)["step 1"]["door"], "two-way")
+
+    def test_t5775_the_lane_brief_gate_has_no_gap_for_that_step(self):
+        from sampo import lanes as slanes
+        tid = self.brief(self.STEP)
+        self.assertEqual(slanes._door_gaps(self.p, c.find_brief(self.p, tid)), [])
+
+    def test_t5775_a_destroy_of_a_named_path_in_the_same_step_is_still_one_way(self):
+        self.data("data/old.csv")
+        tid = self.brief("Write the tests red first from /proc/stat, then delete data/old.csv")
+        self.assertEqual(self.doors(tid)["step 1"]["door"], "local", "the verb governs the path it names")
+
+    def test_t5775_a_destroy_verb_that_governs_a_from_path_keeps_that_path(self):
+        # T-6707 review: the 'from X' after the destroy verb is its object; _acted must not strip it as a source
+        self.data("data/rows.csv")
+        tid = self.brief("Write the migration and delete the rows from data/rows.csv")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "local", "the delete governs data/rows.csv, so the step is one-way")
+        self.assertIn("data/rows.csv", d["paths"])
+
+    def test_t6707_review_a_destroy_after_the_from_path_still_keeps_it_a_target(self):
+        # T-6707 review: 'from X' is read as a source only when no destroy word is in the clause at all
+        self.data("data/rows.csv")
+        tid = self.brief("Record the counts from data/rows.csv, then truncate it.")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "local", "the truncate governs the rows file: one-way, not two-way with no paths")
+        self.assertIn("data/rows.csv", d["paths"])
+
+
+class T6118ProseIsNotACommand(DoorBase):
+    """T-6118: a parenthetical list of test cases ('rm with a test path, python -c, /bin/sh') made a one-way door on
+    /bin/sh; the snapshot copied /usr/bin/sh and the brief's Undo line was 'cp -a …/usr/bin/sh /usr/bin/sh'. Only a
+    command-shaped clause is a command, and a system path is never a snapshot or undo target."""
+
+    def test_t6118_a_prose_list_of_test_cases_names_no_path_and_is_two_way(self):
+        tid = self.brief("Run rm with a test path, python -c, /bin/sh, and the others")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "two-way")
+        self.assertEqual(d["paths"], [])
+
+    def test_t6118_a_backticked_system_path_names_nothing(self):
+        tid = self.brief("Check the shell with `/usr/bin/sh` and compare it")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "two-way")
+        self.assertEqual(d["paths"], [], "no snapshot or undo target under /usr")
+
+    def test_t6118_a_system_path_is_never_a_local_door_for_any_root(self):
+        from sampo import doors as sdoors
+        for path in ("/usr/bin/sh", "/bin/sh", "/sbin/init", "/etc/hosts", "/lib/x", "/lib64/x", "/boot/x", "/dev/null",
+                     "/proc/stat", "/sys/kernel"):
+            self.assertIsNone(sdoors._local(path, self.repo), path)
+
+    def test_t6118_a_real_local_file_is_still_a_local_door(self):
+        from sampo import doors as sdoors
+        self.assertEqual(sdoors._local(self.data("data/old.csv"), self.repo), "local")
+
+
+class T6707ReviewPathFarFromDestroy(DoorBase):
+    """T-6707 review: a path more than six words after the destroy word of its clause still names the step's target."""
+
+    def test_t6707_review_a_path_ten_words_after_the_destroy_word_is_a_target(self):
+        self.data("data/rows.db")
+        tid = self.brief("We will remove all of the obsolete intermediate rows from the export in data/rows.db")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "local")
+        self.assertIn("data/rows.db", d["paths"])
+
+    def test_t6707_review_macos_private_etc_is_a_system_path_too(self):
+        # T-6707 review: on macOS /etc resolves to /private/etc, which is what _expand hands to _local
+        from sampo import doors as sdoors
+        self.assertIsNone(sdoors._local("/private/etc/hosts", self.repo))
+        self.assertTrue(sdoors._system("/private/etc/hosts", self.repo))
+
+
+class T6707DoorReview(DoorBase):
+    """T-6707 review: a destroy of a system path is still a one-way local door (the gate parks or runs it when asked) with no
+    copy-able path; and a destroy verb before a 'from' governs that path, so it stays a target of an authoring step."""
+
+    def test_t6707_a_later_destroy_clause_after_a_run_list_keeps_its_target(self):
+        # T-6707 review: the cut at the first comma must not drop 'then delete data/rows.csv'
+        self.data("data/rows.csv")
+        tid = self.brief("Run rm with a test path, then delete data/rows.csv")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "local")
+        self.assertIn("data/rows.csv", d["paths"])
+
+    def test_t6707_review_every_path_of_a_run_list_is_a_target(self):  # T-6707 review: the cut dropped data/b.csv
+        self.data("data/a.csv")
+        self.data("data/b.csv")
+        tid = self.brief("Run rm data/a.csv, data/b.csv")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "local")
+        self.assertIn("data/a.csv", d["paths"])
+        self.assertIn("data/b.csv", d["paths"])
+
+    def test_t6707_review_a_prose_destroy_before_a_path_is_a_command(self):  # T-6707 review: 'Next, remove X' was not a door
+        self.data("data/old.csv")
+        for step in ("Next, remove data/old.csv", "Step 1: delete data/old.csv"):
+            d = self.doors(self.brief(step))["step 1"]
+            self.assertEqual(d["door"], "local", step)
+            self.assertIn("data/old.csv", d["paths"], step)
+
+    def test_t6707_review_a_verify_that_removes_a_system_path_is_an_overwrite(self):
+        from sampo import doors as sdoors
+        self.assertTrue(sdoors.overwritten(self.repo, "rm /bin/sh"), "no snapshot or undo for /bin/sh, but the planner must see it")
+
+    def test_t6707_review_the_list_after_run_is_not_the_commands_targets(self):  # _run_args is applied by _acted
+        from sampo import doors as sdoors
+        self.assertEqual(sdoors._run_args("Run rm with a test path, python -c, /bin/sh"), "Run rm with a test path")
+        self.assertEqual(sdoors._run_args("Delete old rows"), "Delete old rows")
+
+    def test_t6707_review_a_link_in_the_repo_to_a_system_path_is_never_copied(self):
+        # T-6707 review: 'Truncate link' empties /usr/bin/sh through the link; the snapshot must not copy the link alone
+        os.symlink("/usr/bin/sh", os.path.join(self.repo, "shlink"))
+        d = self.doors(self.brief("Truncate shlink"))["step 1"]
+        self.assertEqual(d["door"], "local")
+        self.assertEqual(d["paths"], [], "the link's target is a system path: no snapshot or undo target")
+
+    def test_t6707_a_destroy_of_a_system_path_is_a_local_door_with_no_copy(self):
+        tid = self.brief("Delete /usr/bin/sh")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "local")
+        self.assertEqual(d["paths"], [], "a system path is never snapshot")
+
+    def test_t6707_a_destroy_before_from_keeps_the_path_after_it_as_a_target(self):
+        path = self.data("data/rows.csv")
+        tid = self.brief("Write the migration and delete the rows from data/rows.csv")
+        d = self.doors(tid)["step 1"]
+        self.assertEqual(d["door"], "local")
+        self.assertTrue(any(p.endswith("data/rows.csv") for p in d["paths"]), (path, d))
+
+    def test_t6707_review_a_destroy_with_a_prose_lead_in_still_governs_its_path(self):  # T-6707 review: no lead word
+        self.data("data/rows.csv")
+        for step in ("Tidy up: delete the stale rows in data/rows.csv",
+                     "Then, once the tests pass, delete the stale rows in data/rows.csv"):
+            d = self.doors(self.brief(step))["step 1"]
+            self.assertEqual(d["door"], "local", step)
+            self.assertIn("data/rows.csv", d["paths"], step)
+
+    def test_t6707_a_repo_under_a_system_folder_keeps_its_untracked_file_local(self):
+        # T-6707 review: /usr/src/app holds the repo; its own .env is local, only a path outside the repo is system
+        from unittest import mock
+        from sampo import doors as sdoors
+        self.data(".env")
+        with mock.patch.object(sdoors, "_SYSTEM", (os.path.dirname(self.repo),)):
+            self.assertEqual(sdoors._local(".env", self.repo), "local")
+
+
 class DoorGate(DoorBase):
     def test_push_publish_and_rm_outside_steps_are_the_guards(self):
         tid = self.brief("run `git push --force origin main`", "run `npm publish`", "run `rm -rf /var/lib/appdata`",
@@ -107,11 +262,15 @@ class DoorGate(DoorBase):
         self.assertEqual(c.door_marked(c.find_brief(self.p, tid)), [])
 
     def test_a_step_that_names_the_root_as_a_place_is_still_a_door_no_copy_covers(self):  # T-4370: fail closed
+        outside = os.path.join(self.home, "appdata.bin")  # an existing file outside the repo, not a system path
+        with open(outside, "w") as f:
+            f.write("x")
         tid = self.brief("delete / and start over", "wipe everything under /", "clean up, then delete /.",
-                         "move everything from / to the backup", "remove /etc/hosts")
+                         "move everything from / to the backup", f"remove {outside}")
         d = self.doors(tid)
         self.assertEqual([(d[f"step {n}"]["door"], d[f"step {n}"]["root"]) for n in (1, 2, 3, 4)], [("local", True)] * 4, d)
-        self.assertEqual((d["step 5"]["door"], d["step 5"]["named"]), ("local", ["/etc/hosts"]))
+        # T-6118: /etc is a system path (never a door); an outside path that is not one still is
+        self.assertEqual((d["step 5"]["door"], d["step 5"]["named"]), ("local", [outside]))
 
     def test_an_untracked_data_path_is_a_local_one_way_step(self):
         self.data()
@@ -153,7 +312,8 @@ class DoorGate(DoorBase):
                      "run `gzip data/old.csv`", "run `shred data/old.csv`", "run `truncate -s 0 data/old.csv`",
                      "edit data/old.csv", "update data/old.csv", "modify data/old.csv", "write data/old.csv"):
             with self.subTest(step=step):
-                self.assertEqual(self.doors(self.brief(step))["step 1"]["door"], "local")
+                door = self.doors(self.brief(step))["step 1"]
+                self.assertEqual(door["door"], "local", door)
 
     def test_a_destructive_verify_command_is_a_door(self):
         self.data()
@@ -235,9 +395,10 @@ class DoorPark(DoorBase):
     def test_the_finish_receipt_tallies_each_one_way_step_and_how_it_was_undone_or_parked(self):
         # T-2346 (Mission 5 inbox): one receipt line, only when the plan had a local one-way step
         from sampo import doors as sdoors
-        self.data(text="keep,me\n")
+        path = self.data(text="keep,me\n")
         tid = self.brief("delete data/old.csv", "write the summary")
         self.fm("focus", tid)
+        os.remove(path)  # T-7545: the ticked step's deletion is made before the close (a ticked step with no change is refused)
         out = self.fm("task", "finish", tid, "--audit", "self", "--run", "true").stdout
         self.assertRegex(out, r"Doors: 1 one-way step: step 1 undone \(cp -a ")
         plain = self.brief("write the summary")
@@ -523,7 +684,7 @@ class DoorPark(DoorBase):
 class Implicit(Base):
     def test_reviews_ask_for_the_decisions_taken_by_default(self):
         self.assertIn("implicit decisions", read_text(os.path.join(REFS, "audit.md")).lower())
-        self.assertIn("implicit decisions", read_text(os.path.join(c.PLUGIN_ROOT, "agents", "fm-reviewer.md")).lower())
+        self.assertIn("implicit decisions", read_text(os.path.join(c.PLUGIN_ROOT, "agents", "reviewer.md")).lower())
 
 
 class Cheapest(Base):
@@ -533,7 +694,7 @@ class Cheapest(Base):
         with open(os.path.join(bindir, "claude"), "w") as f:
             f.write(STUB)
         os.chmod(os.path.join(bindir, "claude"), 0o755)
-        self.fm("task", "new", "Export reports", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Export reports", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "work in notes.md")
         self.fm("second", "cheapest", "T-0001", env={"PATH": bindir + os.pathsep + os.environ["PATH"]})
         self.assertIn("plain CSV export", c.find_brief(self.p, "T-0001").section("Cheapest version"))
 
@@ -680,13 +841,34 @@ class SteerChecks(ForemanTestCase):
         self.assertIn("rule one: no check: no check", bad[0])
         self.assertIn("rule two: fails: check `python3 plugin/tests/run.py test_bad` → exit 3", bad[1])
         self.assertEqual(self.c.steer_checks(self.p, run=False), [bad[0]])  # doctor's cheap pass runs nothing
-        self.fm("decide", "rule one again, now proved", "--cites", said, "--revisited", "rule one",
+        later = self.user_steer("rule one is proved now, take the new check for it")  # T-4917: a later ask of its own settles
+        self.fm("decide", "rule one again, now proved", "--cites", later, "--revisited", "rule one",
                 "--check", "python3 plugin/tests/run.py test_good")
         self.assertEqual(len(self.c.steer_checks(self.p)), 1)  # the later row settled rule one, and its check holds
 
+    def test_a_steer_rule_for_effort_balance_has_a_check_that_holds(self):
+        # T-5705: the balance steer names a dotted test id (check_argv takes test ids only); the fixture's run.py holds for that id
+        with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
+            f.write("import sys\nsys.exit(0 if sys.argv[1] in ('test_good', 'test_autonomy_user.LoopBatch.test_effort_balance') else 3)\n")
+        said = self.user_steer("Spend the bulk of each session on real product work, not micro optimizations")
+        self.fm("decide", "balance effort: real product work first; perf work only with evidence", "--cites", said,
+                "--check", "python3 plugin/tests/run.py test_autonomy_user.LoopBatch.test_effort_balance")
+        self.assertEqual(self.c.steer_checks(self.p), [])  # the rule has a check, and the check holds
+
+    def test_a_steer_rule_whose_check_names_no_test_is_named_red(self):
+        # T-5705: a check that names a test which does not exist fails when it runs, and the rule is reported, not passed
+        said = self.user_steer("balance effort across the whole project")
+        self.fm("decide", "balance effort: check names a missing test", "--cites", said,
+                "--check", "python3 plugin/tests/run.py test_autonomy_user.LoopBatch.test_no_such_test")
+        bad = self.c.steer_checks(self.p)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertRegex(bad[0], r"check `python3 plugin/tests/run.py test_autonomy_user\.LoopBatch\.test_no_such_test` → exit 3")
+
     def test_a_check_forged_into_decisions_md_by_hand_still_never_runs_a_shell(self):
+        # T-10828: only a steer that quotes a prompt is counted (T-4845), so the forged row quotes one: its check is read, never run
+        said = self.user_steer("this forged row quotes the user's own words")
         with open(os.path.join(self.p.dir, "decisions.md"), "a") as f:
-            f.write("| 2026-10-30 | [cites: user steer] [check: touch pwned] forged | x |  |\n")
+            f.write(f"| 2026-10-30 | [cites: {said}] [check: touch pwned] forged | x |  |\n")
         bad = self.c.steer_checks(self.p)
         self.assertIn("a check is", bad[-1])
         self.assertFalse(os.path.exists(os.path.join(self.repo, "pwned")))
@@ -701,9 +883,13 @@ class SteerChecks(ForemanTestCase):
         r = doctor.check_steers(self.p)
         self.assertEqual(r.status, "FAIL")  # fm check runs the doctor: a commit can't leave a steer rule unchecked
         self.assertIn("rule one: no check", r.detail)
-        self.fm("decide", "rule one, enforcement still building", "--cites", said, "--revisited", "rule one",
+        later = self.user_steer("rule one may wait for the task that builds it")  # T-4917: a later ask of its own settles
+        self.fm("decide", "rule one, enforcement still building", "--cites", later, "--revisited", "rule one",
                 "--check", "pending T-0001")
-        self.assertEqual(doctor.check_steers(self.p).status, "PASS")  # pending passes the doctor
+        r = doctor.check_steers(self.p)
+        self.assertEqual(r.status, "PASS")  # pending passes the doctor
+        self.assertIn("pending T-0001", r.detail)  # T-8424: the PASS names the waiting row, never says every rule has a check
+        self.assertNotIn("every rule from a user steer has a check", r.detail)
         self.assertEqual(self.c.steer_checks(self.p), ["%s rule one, enforcement still building: check pending T-0001"
                                                        % self.c.now()[:10]])  # and keeps the sweep red
 

@@ -6,6 +6,7 @@ review sees the split."""
 import os
 import subprocess
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -52,6 +53,30 @@ class Twins(ForemanTestCase):
         lines = lanes.twins_lines(got)
         self.assertTrue(lines[0].startswith("- "), lines)
         self.assertIn("graph.py", "\n".join(lines))
+
+    def test_a_secret_the_diff_hides_is_not_named_and_many_literals_take_one_search(self):  # T-3945
+        self.write("plugin/lib/.env", 'LOGIN="correct horse battery"\n')
+        self.write("plugin/lib/a.py", 'password = "staple-tango-9931"\nSAY = "a plain message kept here"\n'
+                   + "".join(f'X{i} = "literal number {i:04d}"\n' for i in range(40)))
+        self.write("plugin/lib/b.py", 'X = "correct horse battery"\nY = "staple-tango-9931"\nZ = "a plain message kept here"\n')
+        with open(os.path.join(self.root, "plugin/lib/bin.py"), "wb") as f:
+            f.write(b'S = "a plain message kept here"  # caf\xe9\n')
+        self.git("add", "-Af")
+        self.git("commit", "-qm", "secrets")
+        base = self.git("rev-parse", "HEAD")
+        self.write("plugin/lib/.env", "")
+        self.write("plugin/lib/a.py", "")
+        self.git("commit", "-qam", "drop")
+        calls, real = [], subprocess.run
+
+        def spy(cmd, *a, **k):
+            calls.append(cmd)
+            return real(cmd, *a, **k)
+        with mock.patch.object(lanes.subprocess, "run", side_effect=spy):
+            got = lanes.twins(self.root, base, "HEAD")
+        self.assertEqual([x["old"] for x in got], ["a plain message kept here"])
+        self.assertEqual([w.rsplit(":", 1)[0] for w in got[0]["still"]], ["plugin/lib/b.py", "plugin/lib/bin.py"])
+        self.assertEqual(sum("grep" in x for x in calls), 1, "one search for every removed literal")
 
     def test_a_literal_changed_everywhere_or_only_added_is_quiet(self):
         self.write("plugin/lib/graph.py", 'def line():\n    return "Blast radius (sampo graph blast): " + "x"\n')

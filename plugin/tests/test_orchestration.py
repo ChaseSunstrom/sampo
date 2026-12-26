@@ -83,7 +83,7 @@ class Stall(ServeCase):
     def test_a_session_whose_transcript_stops_moving_is_stopped_and_logged(self):
         self.fm("task", "new", "one", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "fix it")
         self.stub("claude", 'd="$HOME/.claude/projects/$(pwd | sed "s/[^A-Za-z0-9]/-/g")"\nmkdir -p "$d"\n'
-                            'echo "{}" > "$d/s.jsonl"\nsleep 30\n')
+                            'echo "{}" > "$d/s.jsonl"\nexec sleep 30\n')  # exec: a live child is not silence (T-10424)
         t0 = time.monotonic()
         p = self.fm("run", "--max", "1", "--stall", "0.05", check=False, env=self.env())  # 3 s
         self.assertLess(time.monotonic() - t0, 25, "stopped well before the 30 s sleep and the 60 min limit")  # wall clock: kill deadline of child sessions

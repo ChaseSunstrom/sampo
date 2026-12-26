@@ -34,7 +34,7 @@ unproven: [docs, meaning, perf-typed]
 ---
 # PERF: a train merge that takes a docs/map shard or MASTER.md over its cap moves the lane's new map entries to a shard with room instead of leaving the lane out (slice of T-3137)
 ## Raw request
-> T-3137 (user): invent new tech so merges happen very quickly, still making sure everything works. Slice: 2026-11-19 the ~119 waiting lanes add net 42.7 KB to docs/map/files-lib-4.md (76.5 KB now, cap 90 KB), 21.5 KB to MASTER.md (74.9 KB) and 13.4 KB to files-lib-2.md (86.9 KB): train._over_cap (T-4980) would leave about 35 lanes out, each needing a hand move of its map line, a new check and another train. Each lane alone is under the cap; only the combination is over.
+> T-3137 (user): invent new tech so merges happen very quickly, still making sure everything works. Slice: 2026-11-19 the ~119 waiting lanes add net 42.7 KB to docs/map/files-lib-4.md (76.5 KB now, cap N KB), 21.5 KB to MASTER.md (74.9 KB) and 13.4 KB to files-lib-2.md (86.9 KB): train._over_cap (T-4980) would leave about 35 lanes out, each needing a hand move of its map line, a new check and another train. Each lane alone is under the cap; only the combination is over.
 ## Interpretation
 Reading 1: the train itself makes room when the combination of lanes overflows a map file, by moving only what the lane added (chosen). Reading 2: rebalance the shards on trunk by hand before each train (ruled out: no block of files-lib-4 is free of the waiting lanes' edits that would make 42 KB of room, and it recurs every train).
 ## Assumptions (confidence)

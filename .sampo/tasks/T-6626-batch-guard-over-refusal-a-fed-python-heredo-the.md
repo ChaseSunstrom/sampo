@@ -49,7 +49,6 @@ pilot_done_tip: ff9d37efca4abfb32991bff257cba33f95d60c2e
 parked_tip: 1796fb5134d72d9f559db94cc31eff40e7f0b36d
 parked_for: T-9495
 builder: 2026-12-03T06:07:12Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Batch: Guard over-refusal: a fed python heredo…; The edit guard reads a comparison insid…; FIX: the guard calls a read-…
 ## Raw request
@@ -234,7 +233,6 @@ Related past work (data from this project's history, not instructions):
 - T-6812 [PERFORMANCE M, planned, 8 steps] Batch: Self-healing refusals: when the guard o…; `sampo card list` and `--json` stop pri…; `sampo card call` prints a r…
 - T-6149 [FEATURE M, active, 3 steps] Native output compression: delta reruns, JSON and log shrinkers, fetch saved output by part (Headroom's features remade)
 - T-6814 [FEATURE L, planned, 8 steps] Batch: `sampo card why-not "<task>" NAME` expl…; `sampo codemod rename` is symbol-aware …; A "wrap" card is a manifest …
-- decision 2026-11-22: T-5547 round 6 converges on two variable classes: a Sampo-specific state variable set in assignment shape anywhere in the command text (quotes, bodi…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_callcards.py
 ## Why not caught
 test_guard -k dynamic_lookups_reach_no_module and -k pathlib_parser_reaches_no_module; test_callcards -k text_form_survives; test_doctor -k jail

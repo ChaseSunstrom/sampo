@@ -1,0 +1,229 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/scene-3d.md "Shader image reveal and hover distortion".
+     Raw WebGL2 in one file, no network fetch, with the survival clauses of templates/scene.html (numbered in the comments).
+     Two pictures are painted once into 2D canvases (swap in your own with new Image() from your own origin) and uploaded as textures.
+     The fragment shader shows the first, and a noisy circle around the pointer opens onto the second; a ripple rides the pointer's speed.
+     With nobody at the pointer a slow loop plays the reveal by itself. Reduced motion has no ripple, no loop: the circle is a plain swap. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shader image reveal and hover distortion</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --scene-paper: #ede7db;
+    --scene-ink: #20283a;
+    --scene-edge: #b2431f;
+    --scene-text: #1c1f25;
+    --scene-muted: #565b65;
+    --scene-focus: #a3391c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --scene-paper: #14171d; --scene-ink: #dfe3ee; --scene-edge: #ff9468; --scene-text: #ecebe5; --scene-muted: #a2a7b0; --scene-focus: #ff9468; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--scene-paper); color: var(--scene-text); font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 64rem; margin: 0 auto; padding: .75rem 1rem 1rem; }
+  h1 { margin: 0 0 .5rem; font-size: clamp(1.1rem, 4.5vw, 1.9rem); line-height: 1.15; }
+  /* Poster first: the box has its size before any script, so the scene causes no layout shift. */
+  .scene { position: relative; margin: 0; }
+  .scene .stage { position: relative; height: clamp(9rem, calc(100svh - 7rem), 30rem); border-radius: 18px; overflow: hidden; }
+  .scene svg, .scene canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .scene canvas { opacity: 0; touch-action: pan-y; pointer-events: none; }
+  .scene[data-state="live"] canvas { opacity: 1; pointer-events: auto; transition: opacity 400ms ease-out; }
+  .scene canvas:focus-visible { outline: 2px solid var(--scene-focus); outline-offset: -3px; }
+  figcaption { margin-top: .4rem; color: var(--scene-muted); font-size: .85rem; }
+  @media (prefers-reduced-motion: reduce) { .scene[data-state="live"] canvas { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Shader image reveal and hover distortion</h1>
+  <figure class="scene" data-state="poster">
+    <div class="stage">
+      <!-- Poster: the first picture (a low sun over hills) in the same tokens. -->
+      <svg viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <rect width="160" height="100" style="fill:var(--scene-paper)"/>
+        <circle cx="104" cy="40" r="19" style="fill:var(--scene-edge)"/>
+        <path d="M0 78 C30 52 54 56 82 72 S130 76 160 58 V100 H0Z" style="fill:var(--scene-ink)" fill-opacity=".4"/>
+        <path d="M0 90 C34 70 70 82 104 86 S140 82 160 78 V100 H0Z" style="fill:var(--scene-ink)" fill-opacity=".75"/>
+      </svg>
+      <canvas role="img" aria-label="A picture of a low sun over hills that opens onto a night picture around the pointer" aria-describedby="reveal-twin"></canvas>
+    </div>
+    <figcaption id="reveal-twin">A picture of a low sun over hills. Moving the pointer over it opens a ragged circle onto a second picture, a night sky of rings and stars, and ripples the edge as the pointer moves; left alone, it plays the reveal itself.</figcaption>
+  </figure>
+</main>
+<script type="module">
+// ---- Shader. GLSL ES 3.00. One full-screen triangle; the mask, the ripple and the cover-fit all happen per pixel. ----
+const VS = `#version 300 es
+void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+const FS = `#version 300 es
+precision highp float;
+uniform sampler2D uA, uB;
+uniform vec2 uRes, uM;       // canvas size in px; the reveal point in uv (y up)
+uniform float uReveal, uTime, uVel;
+out vec4 outColor;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+void main() {
+  float asp = uRes.x / uRes.y;
+  vec2 uv = gl_FragCoord.xy / uRes, q = (uv - uM) * vec2(asp, 1.0);
+  float d = length(q);
+  vec2 disp = normalize(q + 1e-4) * sin(d * 38.0 - uTime * 5.0) * 0.014 * exp(-d * 5.0) * uVel;  // a ripple that only moves with the pointer
+  vec2 c = (uv + disp - 0.5) * (asp > 1.0 ? vec2(1.0, 1.0 / asp) : vec2(asp, 1.0)) + 0.5;        // "cover": fill the box, crop the rest
+  float edge = uReveal * 1.5 - d + (vnoise(uv * vec2(asp, 1.0) * 7.0 + uTime * 0.25) - 0.5) * 0.35;
+  float m = smoothstep(0.0, 0.07, edge);
+  vec3 col = mix(texture(uA, c).rgb, texture(uB, c).rgb, m);
+  col += smoothstep(0.045, 0.0, abs(edge - 0.035)) * step(0.001, uReveal) * 0.14;  // a pale line along the open edge
+  outColor = vec4(col + (hash(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);               // dither: no 8-bit banding
+}`;
+
+// Repeatable pictures: a seeded generator, never Math.random.
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// ---- The scene. Returns dispose(): cancels the loop, removes listeners, frees GPU resources, releases the context. ----
+function mountScene(fig) {
+  const canvas = fig.querySelector("canvas"), label = canvas.getAttribute("aria-label"), setState = s => { fig.dataset.state = s; };
+  const off = new AbortController(), on = (target, type, fn) => target.addEventListener(type, fn, { signal: off.signal });
+  // Survival 1: no WebGL2 (or only a software renderer) -> the poster and the text twin stay, nothing throws.
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: true });
+  if (!gl) return () => {};
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  let res = null, raf = 0, last = 0, stopped = false, visible = !document.hidden, onscreen = true, palette;
+  let mx = 0.5, my = 0.5, tx = 0.5, ty = 0.5, reveal = 0, tReveal = 0, vel = 0, clock = 0, quiet = 99;  // quiet: seconds since the last input
+
+  // Survival 8: any failure ends at the poster, logged once.
+  const fail = err => { if (stopped) return; stopped = true; cancelAnimationFrame(raf); console.error("reveal: showing the poster", err);
+    canvas.removeAttribute("tabindex"); canvas.setAttribute("aria-label", label); setState("failed"); };
+
+  function program(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s); gl.deleteShader(s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name] = gl.getUniformLocation(p, name); }
+    return { p, u };
+  }
+  // Palette from the CSS tokens: a 1x1 2D canvas resolves any CSS colour to sRGB bytes.
+  const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const cssColour = name => { probe.fillStyle = "#808080"; probe.fillStyle = getComputedStyle(fig).getPropertyValue(name).trim() || "#808080";
+    probe.clearRect(0, 0, 1, 1); probe.fillRect(0, 0, 1, 1); return [...probe.getImageData(0, 0, 1, 1).data.slice(0, 3)].map(v => v / 255); };
+  const readPalette = () => { palette = Object.fromEntries(["paper", "ink", "edge"].map(k => [k, cssColour(`--scene-${k}`)])); };
+  const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t), css = (c, al = 1) => `rgb(${c.map(v => Math.round(v * 255)).join(" ")} / ${al})`;
+
+  // The two pictures, 512 px square, painted from the palette. A real project would draw a loaded Image here instead.
+  function paint(kind) {
+    const S = 512, g = Object.assign(document.createElement("canvas"), { width: S, height: S }).getContext("2d"), P = palette, rnd = mulberry32(kind ? 21 : 5);
+    if (!kind) {  // day: a low sun over two hills
+      const sky = g.createLinearGradient(0, 0, 0, S); sky.addColorStop(0, css(mixc(P.paper, P.edge, 0.3))); sky.addColorStop(1, css(P.paper));
+      g.fillStyle = sky; g.fillRect(0, 0, S, S);
+      g.fillStyle = css(P.edge); g.beginPath(); g.arc(S * 0.66, S * 0.42, S * 0.15, 0, 7); g.fill();
+      for (const [y, k, a] of [[0.62, 0.3, 0.45], [0.76, 0.5, 0.8]]) {
+        g.fillStyle = css(mixc(P.paper, P.ink, k), 1); g.beginPath(); g.moveTo(0, S);
+        for (let x = 0; x <= S; x += 16) g.lineTo(x, S * (y + 0.07 * Math.sin(x / S * 5 + y * 9)));
+        g.lineTo(S, S); g.closePath(); g.globalAlpha = a; g.fill(); g.globalAlpha = 1;
+      }
+    } else {      // night: rings around a point and a seeded field of stars
+      g.fillStyle = css(mixc(P.ink, P.paper, 0.12)); g.fillRect(0, 0, S, S);
+      g.strokeStyle = css(P.edge); g.lineWidth = 3;
+      for (let r = 40; r < S; r += 46) { g.globalAlpha = 1 - r / S; g.beginPath(); g.arc(S * 0.34, S * 0.58, r, 0, 7); g.stroke(); }
+      g.globalAlpha = 1; g.fillStyle = css(P.paper);
+      for (let i = 0; i < 70; i++) { g.globalAlpha = 0.35 + rnd() * 0.65; g.fillRect(rnd() * S, rnd() * S * 0.7, 2 + rnd() * 2, 2 + rnd() * 2); }
+      g.globalAlpha = 1;
+    }
+    return g.canvas;
+  }
+  const tex = [null, null];
+  function upload() {
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    for (let i = 0; i < 2; i++) {
+      if (!tex[i]) tex[i] = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex[i]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, paint(i));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+  }
+  // Every GPU resource made here; a restored context runs it again (survival 3).
+  function init() { res = program(VS, FS); tex[0] = tex[1] = null; upload(); }
+  function free() { if (!res || gl.isContextLost()) return; gl.deleteProgram(res.p); gl.deleteTexture(tex[0]); gl.deleteTexture(tex[1]); tex[0] = tex[1] = null; res = null; }
+
+  // Draw now; the first good frame fades the canvas in over the poster (survival 2).
+  function render() {
+    if (stopped || !res || gl.isContextLost()) return;
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.useProgram(res.p);
+      gl.uniform1i(res.u.uA, 0); gl.uniform1i(res.u.uB, 1); gl.uniform2f(res.u.uRes, canvas.width, canvas.height); gl.uniform2f(res.u.uM, mx, my);
+      gl.uniform1f(res.u.uReveal, reveal); gl.uniform1f(res.u.uTime, clock); gl.uniform1f(res.u.uVel, vel);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    } catch (err) { return fail(err); }
+    if (fig.dataset.state === "live") return;
+    setState("live"); canvas.tabIndex = 0; canvas.setAttribute("aria-label", `${label}. Arrow keys move the reveal, Escape closes it.`);  // survival 7
+  }
+  function frame(now) {
+    raf = 0;
+    const dt = Math.min((now - (last || now)) / 1000, 0.1); last = now; clock += dt; quiet += dt;
+    if (quiet > 3) { tx = 0.5 + 0.3 * Math.sin(clock * 0.7); ty = 0.5 + 0.22 * Math.sin(clock * 1.1 + 1); tReveal = 0.55 + 0.45 * Math.sin(clock * 0.8); }  // nobody is here: it plays itself
+    const k = 1 - Math.exp(-dt * 8), px = mx, py = my;
+    mx += (tx - mx) * k; my += (ty - my) * k; reveal += (tReveal - reveal) * (1 - Math.exp(-dt * 5));
+    vel += (Math.min(Math.hypot(mx - px, my - py) / Math.max(dt, 1e-3), 3) - vel) * k;  // pointer speed, smoothed
+    render(); wake();
+  }
+  // Survival 9: no frames offscreen, in a hidden tab, or under reduced motion.
+  function wake() { if (!raf && !stopped && visible && onscreen && res && !reduce.matches && !gl.isContextLost()) raf = requestAnimationFrame(frame); }
+  function sleep() { cancelAnimationFrame(raf); raf = 0; last = 0; }
+  // Reduced motion: the pointer opens the circle at once and leaving closes it; no easing, no ripple.
+  function set(x, y, r) { tx = mx = x; ty = my = y; tReveal = reveal = r; vel = 0; quiet = 0; if (reduce.matches) render(); else wake(); }
+
+  // Budget: DPR capped at 2 (1.5 on touch screens); resize redraws in the same callback, so no black frame.
+  const ro = new ResizeObserver(() => {
+    const dpr = Math.min(window.devicePixelRatio || 1, matchMedia("(pointer: coarse)").matches ? 1.5 : 2);
+    canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr)); canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    render();
+  });
+  const io = new IntersectionObserver(entries => { onscreen = entries.at(-1).isIntersecting; onscreen ? wake() : sleep(); });  // oldest first
+  on(document, "visibilitychange", () => { visible = !document.hidden; visible ? wake() : sleep(); });
+  on(reduce, "change", () => { if (!res) return; sleep(); if (reduce.matches) { tReveal = reveal = 0; vel = 0; render(); } else { quiet = 99; wake(); } });
+  on(matchMedia("(prefers-color-scheme: dark)"), "change", () => { if (!res) return; readPalette(); upload(); render(); });
+  // Survival 3: preventDefault or the browser never restores; the poster covers the gap.
+  on(canvas, "webglcontextlost", e => { e.preventDefault(); sleep(); res = null; setState("lost"); });
+  on(canvas, "webglcontextrestored", () => { try { init(); } catch (err) { return fail(err); } render(); wake(); });
+  // Input: the pointer sets where the circle opens; keys do the same; Tab is never caught, so focus never traps.
+  const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height]; };
+  on(canvas, "pointermove", e => { const [x, y] = at(e); if (reduce.matches) set(x, y, 1); else { tx = x; ty = y; tReveal = 1; quiet = 0; wake(); } });
+  on(canvas, "pointerdown", e => { const [x, y] = at(e); if (reduce.matches) set(x, y, 1); else { tx = x; ty = y; tReveal = 1; quiet = 0; wake(); } });
+  on(canvas, "pointerleave", () => { if (reduce.matches) set(mx, my, 0); else { tReveal = 0; quiet = 0; wake(); } });
+  on(canvas, "pointercancel", () => { if (reduce.matches) set(mx, my, 0); else { tReveal = 0; quiet = 0; wake(); } });
+  on(canvas, "focus", () => { if (reduce.matches) set(0.5, 0.5, 1); else { tx = ty = 0.5; tReveal = 1; quiet = 0; wake(); } });
+  on(canvas, "blur", () => { if (reduce.matches) set(mx, my, 0); else { tReveal = 0; quiet = 0; wake(); } });
+  const KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+  on(canvas, "keydown", e => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "Escape") { e.preventDefault(); if (reduce.matches) set(mx, my, 0); else { tReveal = 0; quiet = 0; wake(); } return; }
+    const k = KEYS[e.key]; if (!k) return; e.preventDefault();
+    const x = Math.min(1, Math.max(0, tx + k[0] * 0.08)), y = Math.min(1, Math.max(0, ty + k[1] * 0.08));
+    if (reduce.matches) set(x, y, 1); else { tx = x; ty = y; tReveal = 1; quiet = 0; wake(); }
+  });
+
+  try { readPalette(); init(); } catch (err) { fail(err); }
+  ro.observe(canvas); io.observe(canvas); wake();
+  return () => {
+    off.abort(); ro.disconnect(); io.disconnect(); sleep(); stopped = true; free();
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    canvas.removeAttribute("tabindex"); canvas.setAttribute("aria-label", label); setState("poster");
+  };
+}
+
+// One scene, one context per page.
+window.disposeScene = mountScene(document.querySelector(".scene"));
+</script>
+</body>
+</html>

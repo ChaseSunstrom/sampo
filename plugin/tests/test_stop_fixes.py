@@ -1,7 +1,7 @@
 """T-5070 (child of T-4313): every loop-fault stop reason in localruns.RULES names a fix that has a test. The fix text
 names the test modules that guard it (test_<name>.py, under plugin/tests); each must exist, and together they must
-exercise every --flag the fix names (a guard that only exists proves nothing). The one loop fault whose fix is not
-built yet is listed by key, so a new unguarded loop fault fails here, and a stop no rule knows is listed as unclassified."""
+exercise every --flag the fix names (a guard that only exists proves nothing). Any unguarded loop fault fails here.
+A stop no rule knows is listed as unclassified."""
 import ast
 import os
 import re
@@ -14,7 +14,6 @@ from sampo import localruns  # noqa: E402
 TESTS = os.path.dirname(os.path.abspath(__file__))
 GUARD = re.compile(r"\btest_\w+\.py\b")
 FLAG = re.compile(r"--[a-z][a-z-]+")
-NOT_BUILT = {"empty"}  # loop faults whose fix is marked "not built yet": no test can guard them until it is built
 
 
 def loop_rules():
@@ -53,8 +52,6 @@ class LoopFixesNameATest(unittest.TestCase):
 
     def test_every_loop_fault_fix_names_an_existing_test_module(self):
         for key, _pat, _kind, _what, fix in loop_rules():
-            if key in NOT_BUILT:
-                continue
             names = GUARD.findall(fix)
             self.assertTrue(names, f"{key}: its fix names no test module: {fix}")
             for name in names:
@@ -63,8 +60,6 @@ class LoopFixesNameATest(unittest.TestCase):
 
     def test_every_flag_a_loop_fault_fix_names_is_exercised_by_its_guard(self):
         for key, _pat, _kind, _what, fix in loop_rules():
-            if key in NOT_BUILT:
-                continue
             names = GUARD.findall(fix)
             for flag in sorted(set(FLAG.findall(fix))):
                 self.assertTrue(uses_flag(names, flag), f"{key}: its guard never passes {flag}, the flag its fix names")
@@ -74,13 +69,9 @@ class LoopFixesNameATest(unittest.TestCase):
         self.assertTrue(uses_flag(names, "--deadline"))
         self.assertTrue(uses_flag(names, "--resume"), "the stop's fix says --resume carries on: a guard must test that too")
 
-    def test_the_not_built_loop_faults_are_exactly_the_listed_ones(self):
-        not_built = {key for key, _p, _k, _w, fix in loop_rules() if "not built yet" in fix}
-        self.assertEqual(not_built, NOT_BUILT, "a loop fault without a test must say 'not built yet' and be listed here")
-
-    def test_a_not_built_loop_fault_names_the_guard_it_will_need(self):
-        for key in NOT_BUILT:
-            self.assertTrue(GUARD.findall(fix_of(key)), f"{key}: a fix not built yet still names the guard module it needs")
+    def test_no_loop_fault_has_a_placeholder_fix(self):
+        for key, _pat, _kind, _what, fix in loop_rules():
+            self.assertNotIn("not built yet", fix, key)
 
     def test_a_flag_in_a_comment_or_docstring_does_not_pass_as_a_guard(self):
         text = '"""--resume in a docstring"""\n# --max-steps in a comment\nx = "--deadline in a string"\n'
@@ -100,6 +91,50 @@ class UnknownStopIsUnclassified(unittest.TestCase):
         report = localruns.render(localruns.score([{"arm": "qwen", "task": "t1", "passed": False, "stop": text}]))
         self.assertIn("Unclassified stop reasons", report)
         self.assertIn(text, report)
+
+
+class StopQuestion(unittest.TestCase):  # T-4183: at Stop, at most one pointed question, once, for a done claim unchecked
+    def setUp(self):
+        import tempfile
+        from sampo import implied
+        self.implied = implied
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+
+    def ask(self, reply):
+        return lambda system, user: reply
+
+    def test_a_done_claim_with_no_look_at_the_real_surface_gets_one_question(self):
+        q = self.implied.stop_question("Done: the dashboard is fixed.", looked=False, ask=self.ask(
+            "Did you load the dashboard and look at it?"), state=self.dir, sid="s1")
+        self.assertIsNotNone(q)
+        self.assertEqual(q.count("?"), 1)
+
+    def test_the_same_turn_gets_no_second_question(self):
+        args = dict(looked=False, ask=self.ask("Did you check the siblings?"), state=self.dir, sid="s1")
+        self.assertIsNotNone(self.implied.stop_question("Done: fixed.", **args))
+        self.assertIsNone(self.implied.stop_question("Done: fixed.", **args))
+
+    def test_a_reply_that_looked_at_the_surface_is_not_questioned(self):
+        self.assertIsNone(self.implied.stop_question("Done: fixed.", looked=True, ask=self.ask("Did you look?"),
+                                                     state=self.dir, sid="s2"))
+
+    def test_a_reply_with_no_done_claim_is_not_questioned(self):
+        self.assertIsNone(self.implied.stop_question("Reading the logs now.", looked=False,
+                                                     ask=self.ask("Why?"), state=self.dir, sid="s3"))
+
+    def test_no_local_model_means_no_question_and_no_error(self):
+        self.assertIsNone(self.implied.stop_question("Done: fixed.", looked=False, ask=None, state=self.dir, sid="s4"))
+
+    def test_a_mark_older_than_a_day_is_pruned_when_a_new_question_is_written(self):
+        import time
+        old = os.path.join(self.dir, "implied-q-old")
+        open(old, "w").close()
+        then = time.time() - 2 * 86400
+        os.utime(old, (then, then))
+        self.assertIsNotNone(self.implied.stop_question("Done: fixed.", looked=False, ask=self.ask("Did you check?"),
+                                                        state=self.dir, sid="s5"))
+        self.assertFalse(os.path.exists(old), "a mark from an old turn is removed, so the folder does not grow")
 
 
 if __name__ == "__main__":

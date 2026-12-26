@@ -13,8 +13,6 @@ asked: derived
 ---
 # _stamp_return stamps returned_tip "" when git cannot read the lane HEAD…
 ## Raw request
-> _stamp_return stamps returned_tip "" when git cannot read the lane HEAD (lanes.return_tip returns "" on a timeout) and returns True, so the lane is never retried with its tip. Treat an empty tip on a lane with commits as not settled (ask again).
-> (a follow-up captured on T-9685)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

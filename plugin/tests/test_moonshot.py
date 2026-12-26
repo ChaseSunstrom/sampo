@@ -309,3 +309,40 @@ class Page(_Tower):
         body = js[js.index("function moonshotTable"):js.index("function moonshotTable") + 2500]
         self.assertIn("D.moonshots", body)
         self.assertNotIn("innerHTML", body)
+
+
+class ProjectLockBusy(_Tower):  # T-5429: a project lock another run holds is Busy, never a LockTimeout that ends a grow
+    def hold_project_lock_for(self, seconds):
+        import threading
+        from sampo import core as c
+        holding = threading.Event()
+
+        def hold():  # another thread: the same thread's lock is re-entered, never waited on
+            with c.lock(self.p.dir):
+                holding.set()
+                threading.Event().wait(seconds)
+        t = threading.Thread(target=hold)
+        t.start()
+        self.addCleanup(t.join)
+        self.assertTrue(holding.wait(5))
+
+    def test_a_store_write_past_the_wait_under_a_held_project_lock_is_busy_and_writes_nothing(self):
+        from sampo import moonscale
+        self.hold_project_lock_for(1.0)
+        with self.assertRaises(moonscale.Busy):
+            moonscale.add(self.p, [], {"x": 1}, "m", 0, wait=0.1)
+        self.assertFalse(os.path.exists(os.path.join(moonscale._dir(self.p), moonscale.CANDIDATES)))
+
+    def test_a_held_project_lock_past_the_wait_is_busy_for_the_side_writes_too(self):
+        from sampo import moonscale
+        self.hold_project_lock_for(1.0)
+        with self.assertRaises(moonscale.Busy):
+            with moonscale.project_lock(self.p, wait=0.1):
+                pass
+        self.assertIsNone(moonscale.best_effort(_enter_project_lock, self.p), "a side feature a busy lock refuses returns None")
+
+
+def _enter_project_lock(p):
+    from sampo import moonscale
+    with moonscale.project_lock(p, wait=0.1):
+        return "wrote"

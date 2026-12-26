@@ -32,7 +32,7 @@ For code, write the pytest test first and run it with `uv run pytest tests/test_
 - Run one-off tools with `uvx TOOL` (for example `uvx ruff check`).
 - Declare script dependencies inline (PEP 723) and run them with `uv run script.py`.
 - Use `[tool.uv.workspace]` for monorepos with several packages.
-- Export for tools that need a requirements file: `uv export --format requirements-txt`.
+- Export for tools that need a requirements file: `uv export --format requirements.txt`.
 
 ## Avoid
 - `uv pip install` into the project as the normal path: it bypasses `pyproject.toml` and the lock. Use `uv add`.

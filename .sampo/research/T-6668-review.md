@@ -1,7 +1,6 @@
 Reviewer pass on T-6668 (sampo:fm-reviewer, read-only, no shell: findings from reading only)
 
 ## lens: intent: changes needed
-- MEDIUM plugin/tests/test_guard.py:1917-1920: T-5547 weakened an expectation (BASH_ENV asserted only as pipe-shell). Fixed: restored HEAD's expectation; the red is pre-existing on HEAD (captured).
 - MEDIUM plugin/tests/test_guard.py:3303-3306: T-7822 row changed "system" to "plugin". Fixed: restored HEAD; pre-existing red (captured).
 
 ## lens: adversary: changes needed

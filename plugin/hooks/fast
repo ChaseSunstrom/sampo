@@ -1,9 +1,10 @@
 #!/bin/sh
-# Sampo's PreToolUse entry (T-3571, protected core). plugin/native/sampo-fast answers the calls it can prove hooks/hook
+# Sampo's PreToolUse entry for Read (T-3571, protected core); hooks.json sends the tools it never decides to hooks/guard,
+# since the checks below cost each of them about 5 ms. plugin/native/sampo-fast answers the calls it can prove hooks/hook
 # allows silently and execs hooks/hook for every other one (same argv, env and stdin). It runs only when it and the
 # sha256 its installer wrote beside it (sampo-fast.sha256) are this user's own files, not links, writable by no one
-# else, and the sum matches; otherwise, or when it can't start (126/127: another platform, a broken file), hooks/hook
-# runs alone, as before.
+# else, and the sum matches; otherwise, or when it can't start (126/127: another platform, a broken file), hooks/guard
+# runs hooks/hook without it. Any other failure of the binary refuses the call (exit 2): Claude Code reads other codes as allow.
 h=${0%/*}
 b=$h/../native/sampo-fast
 ok=
@@ -19,6 +20,12 @@ fi
 if [ "$ok" ]; then
   "$b" --hook "$h/hook" "$@"
   c=$?
-  [ "$c" -eq 126 ] || [ "$c" -eq 127 ] || exit "$c"
+  case $c in
+    0 | 2) exit "$c" ;;
+    126 | 127) ;;  # it could not start: hooks/hook runs alone below
+    *) # a panic, a crash or a signal: Claude Code would read any other code as allow, so refuse the call
+      echo "sampo guard failed (exit $c): the call is refused" >&2
+      exit 2 ;;
+  esac
 fi
-exec "$h/hook" "$@"
+exec "$h/guard" "$@"  # hooks/hook as its child: any end of it but exit 0 and 2 refuses the call, as above

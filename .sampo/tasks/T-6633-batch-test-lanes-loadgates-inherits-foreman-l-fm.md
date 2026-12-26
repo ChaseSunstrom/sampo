@@ -31,7 +31,6 @@ changes_asked_tree: 4da9ec068208
 run_kept: ~/.claude/foreman.lanes/T-6633
 resume_model: sonnet
 builder: 2026-12-03T05:43:48Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_c55aabdf-f07-98
 lane_started: 2026-12-03T07:06:27Z
 dead_ask_said: b6e7a54970ffb84e31107fa6373bf4863050b661
@@ -44,18 +43,6 @@ hold_started: 6ac938ccb0e60bff09c47d54361bfbb576e7db83:52d370569bfbd8255ba6fb615
 ---
 # Batch: test_lanes.LoadGates inherits FOREMAN_L…; fmguard.py:7059` and `_script_verdict` …; - `core.py:830` removes stam…
 ## Raw request
-> T-3299: test_lanes.LoadGates inherits FOREMAN_LOAD_GATE from the caller: a sampo task finish run with FOREMAN_LOAD_GATE=0 fails its criteria though the code is fine (2026-11-06, T-3297 refused three times). Tests of the load gate should pop FOREMAN_LOAD_GATE in setUp, and run.py's child_env could drop it
-> T-4942: fmguard.py:7059` and `_script_verdict` are the single place the guard reads a script. The new `_run_file_text` should reuse it rather than add a second reader
-> (a follow-up captured on T-3288)
-> T-4944: - `core.py:830` removes stamp files older than 7 days only when a switch prompt is handled. A lone stamp directory can grow if no switch is ever typed. Prune in `stamp_typed
-> (a follow-up captured on T-3288)
-> T-4945: the fallback private root is never swept (`core.py:1848`); worth a task if kept
-> (a follow-up captured on T-3288)
-> T-5539: sampo task finish warns when a close's CHANGELOG field runs over 80 words or LESSON over 50 (readme.close_findings), never refusing (T-4914 deferred option 3; Sampo's own CHANGELOG.md has 7 entries over 80 words today, lines 6, 7, 9, 429, 430, 493, 615)
-> (a follow-up captured on T-3268)
-> T-5940: Thread p.root through stage and next_action so plan_gaps and waits_on_user never fall back to os.getcwd() for a git read's folder (T-5916 follow-up)
-> T-6453: sampo lane land --dry is not dry: run as 'sampo lane land --dry --json' it ran 'sampo task finish T-6184 --audit "sampo lane land: ..."' as its child (pid tree 3501887 -> 82759, 2026-11-25 11:03). A dry land must never close, merge or write state; test that a dry land leaves tasks and branches untouched.
-> T-6539: sampo task finish (no --commit) writes its CHANGELOG line and leaves it uncommitted ('Landed: not committed (1 file uncommitted)'), twice this session (T-6521, T-6533): the close should commit its own CHANGELOG line, as the land's closes do
 ## Interpretation
 Reading 1: do T-3299, T-4942, T-4944, T-4945, T-5539, T-5940, T-6453, T-6539 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-6633. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
@@ -150,7 +137,6 @@ Approaches:
 - Core/fmguard cluster: thread `p.root` through `stage`/`next_action` so `plan_gaps` and `waits_on_user` use it for the git read folder; move 7-day stamp pruning into `plugin/lib/sampo/core.py` `stamp_typed`; reuse `fmguard.py`’s script reader for `_run_file_text`.
 - Non-blocking warning cluster: in the close-findings path referenced by `readme.close_findings`, count CHANGELOG and LESSON words and emit warnings at >80 and >50 without changing exit status.
 Failure modes:
-- Dry land still closes because `--dry` is evaluated after the `sampo task finish` child in `plugin/lib/sampo/lanes.py`, so a T-6184-style finish/audit run happens under `--json`.
 - Finish close commits the wrong scope: without `--commit` it either leaves the CHANGELOG line uncommitted or commits unrelated dirty files instead of only the new CHANGELOG line.
 - Environment leak persists: `LoadGates` pops `FOREMAN_LOAD_GATE`, but `plugin/tests/run.py` `child_env` still copies the caller’s value into the task-finish child, reproducing T-3297-style failures.
 - Refactor drift: `_run_file_text` uses a second reader instead of `fmguard.py:_script_verdict`, or `p.root` threading misses a `os.getcwd()` call in `plan_gaps`/`waits_on_user`; stamp pruning also misses the `core.py:1848` fallback root.

@@ -1,9 +1,10 @@
-"""T-5516: a stopped fm-reviewer's report records its own lens audits. An approve (or approve with nits) report records one
+"""T-5516: a stopped reviewer's report records its own lens audits. An approve (or approve with nits) report records one
 audit per `## lens:` heading for the task it names: how = the reviewer and its agent id, result = its verdict and the
 finding count under that lens. A 'changes needed' report records none and marks the task, so the lead is told the
 builder must act. A report with no lens heading records nothing (the lead records audits by hand, as before)."""
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -36,6 +37,15 @@ CHANGES = """**Verdict** — changes needed.
 
 NO_HEADINGS = "**Verdict** — approve. Nothing found in the diff.\n"
 
+MEDIUM_APPROVE = """**Verdict** — approve.
+
+## lens: edge
+- MEDIUM — `plugin/lib/sampo/lanes.py:2262` — the cap is missed when the list is empty — guard it — medium
+- MEDIUM — `plugin/lib/sampo/hooks.py:7641` — the log drops the lens name — keep it — medium
+
+**Noticed:** none
+"""
+
 
 class ReviewerAudits(ForemanTestCase):
     def setUp(self):
@@ -56,7 +66,7 @@ class ReviewerAudits(ForemanTestCase):
 
     def stop(self, msg, agent_id="a1", prompt=None, transcript=True):
         """A reviewer's stop. Its transcript's first user turn is the prompt it was briefed with (default: self.tid's brief)."""
-        pl = {"agent_id": agent_id, "agent_type": "sampo:fm-reviewer", "last_assistant_message": msg}
+        pl = {"agent_id": agent_id, "agent_type": "sampo:reviewer", "last_assistant_message": msg}
         if transcript:
             path = os.path.join(self.tmp, f"{agent_id}.jsonl")
             text = prompt if prompt is not None else self.review_prompt(self.tid)
@@ -81,7 +91,7 @@ class ReviewerAudits(ForemanTestCase):
         self.stop(APPROVE)
         self.assertEqual([lens for lens, _, _ in self.brief().audits()], ["intent", "adversary"])
         rows = self.audit_rows()
-        self.assertIn("sampo:fm-reviewer a1", rows[0])  # how: the reviewer and its agent id
+        self.assertIn("sampo:reviewer a1", rows[0])  # how: the reviewer and its agent id
         self.assertIn("approve with nits, 1 finding", rows[0])  # result: the verdict and the finding count
         self.assertIn("approve with nits, 0 findings", rows[1])
 
@@ -144,6 +154,82 @@ class ReviewerAudits(ForemanTestCase):
         self.assertIn("a1 asked for changes on " + self.tid, out)
         self.assertIn("trusts the payload text", out, "the findings travel with the relay, not in a separate command")
 
+    def test_reviewer_audits_next_names_the_focused_tasks_relay_past_two_others(self):
+        # T-11991: sampo next shows at most two relays in task-name order, which hid the newest ask (T-11991's own)
+        def planned():
+            tid = self.other_task()
+            self.fm("task", "step", tid, "add", "fix")
+            self.fm("task", "ac", tid, "add", "works", "--verify", "pytest")
+            return tid
+
+        others = [planned(), planned()]
+        focused = planned()  # named last, so the two others list first
+        self.fm("focus", focused)  # focusing parks the others: they are marked active (a lane's task) after it
+        for k, tid in enumerate(others + [focused]):  # the focused task's ask is the newest
+            b = self.brief_of(tid)
+            b.meta.update(changes_asked="lane-pilot", changes_asked_at=c.iso(time.time() - 100 + 50 * k))
+            if tid != focused:
+                b.meta["status"] = "active"
+            c.save_brief(c.find_project(self.repo), b)
+        out = self.fm("next").stdout
+        self.assertIn("relay: lane-pilot asked for changes on " + focused, out)
+
+    def test_two_relays_share_one_read_but_filter_each_review_at_its_own_second(self):
+        from types import SimpleNamespace
+        from sampo import cli
+        def ask(n, at):
+            return SimpleNamespace(id=n, meta={"changes_asked": "reviewer", "changes_asked_at": at})
+
+        first = ask("T-1", "2026-12-14T18:15:05Z")
+        second = ask("T-2", "2026-12-14T18:15:09Z")
+        old = ask("T-3", "2026-11-01T08:00:12Z")
+        events = [
+            dict(task="T-1", ts="2026-12-14T18:15:04Z", data={"text": "prior review"}),
+            dict(task="T-1", ts="2026-12-14T18:15:05.010Z", data={"text": "first request"}),
+            dict(task="T-2", ts="2026-12-14T18:15:06Z", data={"text": "stale finding"}),
+            dict(task="T-2", ts="2026-12-14T18:15:09Z", data={"text": "current finding"})]
+
+        def read(p, kinds, since=""):
+            self.assertEqual(kinds, ["finding"])
+            return [e for e in events if e["ts"] >= since]
+
+        p = c.find_project(self.repo)
+        with mock.patch.object(c, "ledger_events", side_effect=read) as scan:
+            shown = list(cli._changes_relays(p, [first, old, second]))
+            self.assertEqual(len(shown), 2)
+            self.assertIn("current finding", shown[0])
+            self.assertIn("first request", shown[1])
+            self.assertNotIn("stale finding", str(shown))
+            self.assertNotIn("prior review", str(shown))
+            self.assertEqual(scan.call_count, 1)
+            self.assertEqual(scan.call_args.kwargs["since"], "2026-12-14T18:15:04Z")
+            self.assertEqual(list(cli._changes_relays(p, [])), [])
+            self.assertEqual(scan.call_count, 1)
+
+    def test_a_request_is_not_relayed_again_once_the_pilot_settled_on_an_exception_at_this_tip(self):  # T-7004
+        from types import SimpleNamespace
+        from sampo import cli, pilotsig
+        p = c.find_project(self.repo)
+        ask = SimpleNamespace(id="T-1", meta={"changes_asked": "pilot", "changes_asked_at": "2026-12-14T18:15:05Z",
+                                              "pilot_outcome": "exception", "pilot_done_tip": "a" * 40})
+        with mock.patch.object(c, "ledger_events", return_value=[]), mock.patch.object(pilotsig, "lane_tip") as tip:
+            for now, outcome, relayed in (("a" * 40, "exception", 0), ("b" * 40, "exception", 1), ("a" * 40, "changes", 1)):
+                ask.meta["pilot_outcome"], tip.return_value = outcome, now
+                self.assertEqual(len(list(cli._changes_relays(p, [ask]))), relayed, (now[:1], outcome))
+            self.assertEqual(tip.call_count, 2, "the tip is read for an exception alone")
+
+    def test_an_undated_ask_keeps_the_full_history_and_each_call_is_fresh(self):
+        from types import SimpleNamespace
+        from sampo import cli
+        p = c.find_project(self.repo)
+        ask = SimpleNamespace(id="T-1", meta={"changes_asked": "reviewer"})
+        rows = [{"task": "T-1", "ts": "2025-01-01T10:00:00Z", "data": {"text": "older finding"}}]
+        with mock.patch.object(c, "ledger_events", side_effect=[rows, []]) as scan:
+            self.assertIn("older finding", list(cli._changes_relays(p, [ask]))[0])
+            self.assertEqual(scan.call_args.kwargs["since"], "")
+            self.assertIn("no finding text", list(cli._changes_relays(p, [ask]))[0])
+            self.assertEqual(scan.call_count, 2)
+
     def test_reviewer_audits_next_names_no_relay_once_cleared(self):
         self.stop(CHANGES, agent_id="a1")
         self.stop(APPROVE, agent_id="a1")
@@ -176,7 +262,7 @@ class ReviewerAudits(ForemanTestCase):
         path = os.path.join(self.tmp, "slow.jsonl")
         with open(path, "w", encoding="utf-8") as f:
             f.write(json.dumps({"type": "user", "message": {"role": "user", "content": self.review_prompt(self.tid)}}) + "\n")
-        pl = {"agent_id": "a1", "agent_type": "sampo:fm-reviewer", "last_assistant_message": CHANGES,
+        pl = {"agent_id": "a1", "agent_type": "sampo:reviewer", "last_assistant_message": CHANGES,
               "agent_transcript_path": path, "cwd": self.repo, "session_id": "sess-1"}
         with mock.patch.dict(os.environ, {"FOREMAN_NOW": "2030-01-01T00:00:00Z"}), \
                 mock.patch.object(slanes, "review_tree", slow_tree), mock.patch("sampo.tripwire.start"):
@@ -223,9 +309,112 @@ class ReviewerAudits(ForemanTestCase):
         self.stop(APPROVE, transcript=False)  # the focused task is only a guess: no audit lands on it
         self.assertEqual(self.brief().audits(), [])
 
-    def test_reviewer_audits_a_report_naming_the_task_binds_it_without_a_prompt(self):
+    def test_reviewer_audits_a_report_naming_the_task_binds_nothing_without_a_prompt(self):
+        # T-8608: only the brief path in the prompt binds; the report's ids never do, so the verdict is kept unbound
         self.stop(f"{self.tid} reviewed.\n" + APPROVE, transcript=False)
+        self.assertEqual(self.brief().audits(), [], "the report names the task, but no prompt binds it")
+        rows = [e for e in c.ledger_events(c.find_project(self.repo), kinds=["reviewer_unbound"])
+                if isinstance(e.get("data"), dict) and e["data"].get("agent_id") == "a1"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(sorted(rows[0]["data"].get("lenses", {})), ["adversary", "intent"])
+
+    # T-8608 review: a brief path for a task this project has no brief for binds nothing: no reviewer_bound, no finding
+    def test_reviewer_audits_a_prompt_naming_no_brief_here_binds_and_records_nothing(self):
+        ghost = "T-9990"
+        self.stop(APPROVE, prompt=self.review_prompt(ghost))
+        self.assertEqual(self.brief().audits(), [])
+        events = c.ledger_events(c.find_project(self.repo), kinds=["reviewer_bound", "finding"])
+        self.assertEqual([e for e in events if e.get("task") == ghost], [], "nothing is logged under the missing task")
+        unbound = c.ledger_events(c.find_project(self.repo), kinds=["reviewer_unbound"])
+        self.assertTrue(any(ghost in str(e.get("data", {}).get("why", "")) for e in unbound), "the why names the task")
+
+    # T-8608: the brief path in the prompt binds in any wording, not only the template's own sentence
+    def test_PromptBindsAnyWording_the_brief_path_binds_in_any_wording(self):
+        other, third = self.other_task(), self.other_task()
+        self.fm("task", "step", third, "add", "fix")
+        self.fm("task", "ac", third, "add", "works", "--verify", "pytest")
+        self.fm("focus", third)  # the focus is a third task; the report names a fourth
+        prompt = f"Review {os.path.join(self.tmp, 'audits', f'{self.tid}.review.md')} for the lenses."
+        self.stop(f"{other} reviewed.\n" + APPROVE, prompt=prompt)
         self.assertEqual([lens for lens, _, _ in self.brief().audits()], ["intent", "adversary"])
+        self.assertEqual(self.brief_of(other).audits(), [], "the report's task is no binding for a briefed prompt")
+        self.assertEqual(self.brief_of(third).audits(), [], "nor is the focused task")
+
+    # T-8608: a prompt whose first line is longer than one read is still that turn, and its brief path binds
+    def test_PromptBindsAnyWording_a_first_line_past_one_read_still_binds(self):
+        other, third = self.other_task(), self.other_task()
+        self.fm("task", "step", third, "add", "fix")
+        self.fm("task", "ac", third, "add", "works", "--verify", "pytest")
+        self.fm("focus", third)
+        prompt = f"Review {os.path.join(self.tmp, 'audits', f'{self.tid}.review.md')} for the lenses. " + "x" * 300_000
+        self.stop(f"{other} reviewed.\n" + APPROVE, prompt=prompt)
+        self.assertEqual([lens for lens, _, _ in self.brief().audits()], ["intent", "adversary"])
+        self.assertEqual(self.brief_of(other).audits(), [])
+
+    def test_PromptBindsAnyWording_two_brief_paths_bind_neither_review(self):
+        other = self.other_task()
+        prompt = f"Compare audits/{other}.review.md with audits/{self.tid}.review.md and review both."
+        self.stop(f"{other} reviewed.\n" + APPROVE, prompt=prompt)
+        self.assertEqual(self.brief().audits(), [])
+        self.assertEqual(self.brief_of(other).audits(), [])
+        p = c.find_project(self.repo)
+        self.assertFalse(c.ledger_events(p, kinds=["reviewer_bound"]))
+        rows = c.ledger_events(p, kinds=["reviewer_unbound"])
+        self.assertEqual(len(rows), 1)
+        self.assertIn("prompt names", rows[0]["data"]["why"])
+
+    def test_UnboundVerdictKept_a_blocking_lens_is_preserved_without_an_audit(self):
+        self.stop(CHANGES, agent_id="a9", transcript=False)
+        self.assertEqual(self.brief().audits(), [])
+        row, = c.ledger_events(c.find_project(self.repo), kinds=["reviewer_unbound"])
+        d = row["data"]
+        self.assertEqual((d["agent_id"], d["verdict"]), ("a9", "changes needed"))
+        self.assertNotIn("adversary", d["lenses"])
+        self.assertTrue(any(f[1] == "HIGH" and "trusts the payload text" in f[3] for f in d["findings"]))
+        self.assertFalse(d.get("findings_truncated"))
+
+    def test_UnboundVerdictKept_bounds_nested_text_and_marks_omissions(self):
+        issue = "x" * 9000
+        body = "\n".join(f"- LOW — `a{i}.py:1` — issue {i} {issue if not i else ''} — fix {i} — low" for i in range(40))
+        self.stop("**Verdict** — approve.\n\n## lens: intent\n" + body, transcript=False)
+        row, = c.ledger_events(c.find_project(self.repo), kinds=["reviewer_unbound"])
+        d = row["data"]
+        self.assertLessEqual(len(d["excerpt"]), 2000)
+        self.assertEqual(d["lenses"], {"intent": 40})
+        self.assertEqual(len(d["findings"]), c.FINDING_LOG_CAP)
+        self.assertTrue(d.get("findings_truncated"))
+        self.assertLessEqual(len(d["findings"][0][3]), c.LEDGER_STR_CAP)
+        self.assertTrue(d["findings"][0][3].endswith("…"))
+
+    # T-8608: a verdict no brief path binds is kept on its reviewer_unbound row, never dropped
+    def test_UnboundVerdictKept_a_verdict_no_brief_binds_is_kept_on_its_row(self):
+        other = self.other_task()
+        self.stop(f"{other} reviewed.\n" + APPROVE, transcript=False)  # no brief path; report and focus disagree
+        self.assertEqual(self.brief().audits(), [])
+        rows = [e for e in c.ledger_events(c.find_project(self.repo), kinds=["reviewer_unbound"])
+                if isinstance(e.get("data"), dict) and e["data"].get("agent_id") == "a1"]
+        self.assertEqual(len(rows), 1, "one row for the unbound reviewer")
+        data = rows[0]["data"]
+        self.assertEqual(data.get("verdict"), "approve with nits")
+        self.assertEqual(sorted(data.get("lenses", {})), ["adversary", "intent"], "its lens verdicts ride the row")
+        self.assertTrue(any("a name is vague" in f[3] for f in data.get("findings", [])), "its findings ride the row")
+        self.assertIn(f"{other} reviewed", data.get("excerpt", ""), "a bounded excerpt of its report rides the row")
+
+    def medium_captures(self):
+        """T-5663: the inbox captures a reviewer's MEDIUM findings filed (their titles name the task and the lens)."""
+        return [b for b in c.load_briefs(c.find_project(self.repo), include_archive=True) if "review MEDIUM" in b.title]
+
+    def test_reviewer_audits_medium_filed_once_per_finding(self):
+        self.stop(MEDIUM_APPROVE)
+        filed = self.medium_captures()
+        self.assertEqual(len(filed), 2, "one inbox capture per MEDIUM finding, not one per report")
+        titles = " | ".join(b.title for b in filed)
+        self.assertIn(self.tid, titles, "each capture names the task the review was of")
+        self.assertIn("edge", titles, "each capture names the lens")
+        self.assertIn("plugin/lib/sampo/lanes.py:2262", titles, "each capture names the file")
+        self.assertIn("plugin/lib/sampo/hooks.py:7641", titles, "each capture names the file")
+        self.stop(MEDIUM_APPROVE)  # a second hook run on the same report adds none
+        self.assertEqual(len(self.medium_captures()), 2)
 
 
 class ReviewerVerdictAndLenses(unittest.TestCase):

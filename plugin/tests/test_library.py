@@ -4,7 +4,9 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import time
+import unittest
 
 from helpers import ForemanTestCase, headless_chrome
 
@@ -108,6 +110,22 @@ class LibraryCards(ForemanTestCase):
         self.assertEqual(len([p for p in problems if "npx-known.txt" in p]), 1, problems)
 
 
+class VerifiedStamp(unittest.TestCase):  # T-14524: a verified: stamp names the day and the version it was checked on
+    def test_a_stamp_names_a_date_and_a_version(self):
+        stamped = []
+        for dirpath, _, files in os.walk(lib.CARDS):
+            for name in files:
+                if not name.endswith(".md"):
+                    continue
+                with open(os.path.join(dirpath, name), encoding="utf-8") as f:
+                    head = f.read().split("\n---", 1)[0]  # the front matter only
+                if re.search(r"(?m)^verified:", head):
+                    stamped.append(name)
+                    self.assertRegex(head, r"(?m)^verified: \d{4}-\d{2}-\d{2}$", name)
+                    self.assertRegex(head, r"(?m)^verified_version: \S+ \d\S*$", name)
+        self.assertGreaterEqual(len(stamped), 13, "each was run against the installed version it names")
+
+
 class LibrarySuggest(ForemanTestCase):
     def test_each_fixture_repo_gets_its_stack_cards(self):
         for kind, files in FIXTURES.items():
@@ -206,6 +224,7 @@ class LibrarySearch(ForemanTestCase):
             self.assertIn(w, words)
 
     def test_search_ranks_cards_and_installed_plugins_skills_together(self):
+        self.fm("init")
         cfg = os.path.join(self.tmp, "claude")
         plug = os.path.join(self.tmp, "plug")
         os.makedirs(os.path.join(plug, "skills", "fastapi-patterns"))
@@ -222,6 +241,7 @@ class LibrarySearch(ForemanTestCase):
         shown = self.fm("lib", "show", "kit:fastapi-patterns", env={"CLAUDE_CONFIG_DIR": cfg}).stdout
         self.assertIn(os.path.join(plug, "skills", "fastapi-patterns", "SKILL.md"), shown)
         self.assertIn("## Verify", self.fm("lib", "show", "fastapi").stdout)
+        self.assertEqual([r["card"] for r in self.fm_json("lib", "stats")], ["fastapi"])
 
     def test_show_takes_the_group_prefix(self):
         # T-1521: briefs name cards as group/name (web/three-js); show resolved only the bare name
@@ -653,6 +673,20 @@ def _oklch_ch(h):
     return math.hypot(a, bb), math.degrees(math.atan2(bb, a)) % 360
 
 
+class LibGapLocalSpecs(unittest.TestCase):
+    """A file:, link: or workspace: dependency is the project's own package (or a build artifact), so `sampo lib gaps`
+    never asks for a card for it; a registry version still counts."""
+
+    def test_a_local_spec_is_left_out_and_a_registry_version_is_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "package.json")
+            with open(p, "w") as f:
+                json.dump({"dependencies": {"volt-geo": "file:projects/volt/x.tgz", "mine": "workspace:*",
+                                            "rel": "../rel", "left-pad": "^1.3.0"},
+                           "imports": {"#internal/*": "./src/*"}}, f)
+            self.assertEqual(sorted(lib._deps_of(p)), ["#internal/*", "left-pad"])
+
+
 class Looks(ForemanTestCase):
     """T-1498: the style shelf, twenty named looks that extend design-direction.md's bank without repeating it."""
     BANK = {"broadsheet", "instrument", "gallery", "toybox", "raw", "blueprint", "field-guide", "civic", "night-arcade",
@@ -914,3 +948,69 @@ document.getElementById("out").textContent = gl ? JSON.stringify(r) : "NO-WEBGL2
                      re.sub(r'(<rect[^>]*?) width="\d+"', r'\1 width="100%"', sample),  # reported, not a crash
                      '<!DOCTYPE svg [<!ENTITY a "aaaa">]>\n' + sample):
             self.assertNotEqual(scope["check"](slip), [], slip)
+
+
+class LibStatsReads(ForemanTestCase):  # T-14523: a read of a library card is an event that `fm lib stats` counts
+    def test_lib_stats_honors_history_and_days_across_rotation_and_busy_tail(self):
+        self.fm("init")
+        project = c.find_project(self.repo, create=False)
+        archive = os.path.join(project.dir, "archive")
+        os.makedirs(archive, exist_ok=True)
+        with open(os.path.join(archive, "ledger-2020-01.jsonl"), "w") as f:
+            print(json.dumps(dict(ts="2020-01-01T00:00:00Z", event="lib", data={"cards": ["pytest"]})), file=f)
+        c.log_event(project, "lib", data={"cards": ["python"]})
+        c.log_event(project, "enforce", data={"card": "python", "kind": "card_injected"})
+        with open(os.path.join(project.dir, "ledger.jsonl"), "a") as f:
+            f.write('{"event":"unrelated"}\n' * 20001)
+        def counts(*args):
+            return {r["card"]: (r["reads"], r["injected"]) for r in self.fm_json("lib", "stats", *args)}
+        self.assertEqual(counts(), {"python": (1, 1), "pytest": (1, 0)})
+        self.assertEqual(counts("--days", "2"), {"python": (1, 1)})
+
+    def test_explicit_project_uses_the_callers_lane_focus_or_no_task_outside(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import cli
+        self.fm("init")
+        p = c.find_project(self.repo)
+        lane = c.Project(p.slug, self.repo, p.dir, "builder")
+        args = SimpleNamespace(project=p.slug, section=[])
+        with mock.patch.object(cli, "resolve", return_value=p), \
+                mock.patch.object(c, "find_project", side_effect=[lane, None]), \
+                mock.patch.object(c, "active_brief_fast", return_value=SimpleNamespace(id="T-0042")) as focus, \
+                mock.patch.dict(os.environ, FOREMAN_DRIVE_TASK=""):
+            lib._log_use(args, ["python"])
+            lib._log_use(args, ["pytest"])
+        focus.assert_called_once_with(lane, "builder")
+        self.assertEqual([e.get("task") for e in c.ledger_events(p, ["lib"])], ["T-0042", None])
+
+    def test_lib_show_counts_every_returned_card_past_the_ledger_chunk_boundary(self):
+        self.fm("init")
+        names = ["python"] * (c.LEDGER_LIST_CAP + 1) + ["pytest"]
+        self.fm("lib", "show", *names, "--section", "verify")
+        rows = self.fm_json("lib", "stats")
+        self.assertEqual({r["card"]: r["reads"] for r in rows}, {"python": c.LEDGER_LIST_CAP + 1, "pytest": 1})
+        events = c.ledger_events(c.find_project(self.repo, create=False), ["lib"])
+        self.assertEqual([len(e["data"]["cards"]) for e in events], [c.LEDGER_LIST_CAP, 2])
+        self.assertTrue(all(e["data"]["section"] == ["verify"] for e in events))
+
+    def test_a_group_alias_and_a_bare_name_count_as_the_same_card_and_misses_do_not_count(self):
+        self.fm("init")
+        self.fm("lib", "show", "web/three-js", "three-js", "no-such-card")
+        rows = self.fm_json("lib", "stats")
+        self.assertEqual({r["card"]: r["reads"] for r in rows}, {"three-js": 2})
+
+    def test_a_lib_show_is_counted_by_stats_as_a_read_of_that_card(self):
+        self.fm("init")
+        self.fm("lib", "show", "python")
+        rows = self.fm_json("lib", "stats")
+        got = {r["card"]: r for r in rows}
+        self.assertEqual(got.get("python", {}).get("reads"), 1, rows)
+        self.assertIn("1 read", self.fm("lib", "stats").stdout)
+
+    def test_an_injection_and_a_read_of_one_card_count_apart(self):
+        self.fm("init")
+        self.fm("lib", "show", "python")
+        self.fm("lib", "show", "python")
+        row = {r["card"]: r for r in self.fm_json("lib", "stats")}["python"]
+        self.assertEqual((row["reads"], row["injected"]), (2, 0), row)

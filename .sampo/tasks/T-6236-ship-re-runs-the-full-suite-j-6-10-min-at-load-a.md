@@ -10,15 +10,13 @@ source: discovered
 created: 2026-11-23T07:04:53Z
 updated: 2026-11-27T04:24:50Z
 asked: derived
-inferred_deps: [T-6184]
-inferred_why: T-6184: named in its request
+inferred_deps: []
 batched_in: T-6714
 verified: weak
 unproven: [meaning]
 ---
 # Ship re-runs the full suite (-j 6, ~10 min at load) after every land while the baseline…
 ## Raw request
-> Ship re-runs the full suite (-j 6, ~10 min at load) after every land while the baseline is known red (refused 00:23, 01:04 on the same 25 classes, 'baseline already open as T-6184'): with an open baseline task, the ship first runs only the last refusal's red classes on the new tip (seconds) and stops there if any is still red; the full suite runs only once they pass
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

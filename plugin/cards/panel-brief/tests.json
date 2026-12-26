@@ -1,0 +1,194 @@
+[
+ {
+  "name": "the sample data draws a dark and a light panel",
+  "inputs": {
+   "out": "img/p",
+   "title": "brief",
+   "data": {
+    "asked": "keep the train report in step with the gate",
+    "criteria": [
+     {
+      "text": "land line names its time",
+      "met": true
+     },
+     {
+      "text": "park line carries the hour",
+      "met": true
+     },
+     {
+      "text": "tests pass in the gate",
+      "met": false
+     }
+    ],
+    "steps": [
+     {
+      "text": "failing test over two trains",
+      "state": "done"
+     },
+     {
+      "text": "format each train line",
+      "state": "current"
+     },
+     {
+      "text": "format each park line",
+      "state": "todo"
+     },
+     {
+      "text": "close with evidence",
+      "state": "todo"
+     }
+    ],
+    "confidence": 85,
+    "stages": [
+     "asked",
+     "planned",
+     "built",
+     "audited",
+     "done"
+    ],
+    "stage": 2
+   }
+  },
+  "expect": "applied"
+ },
+ {
+  "name": "one criterion and one step fill the panel",
+  "inputs": {
+   "out": "img/one",
+   "title": "brief",
+   "data": {
+    "asked": "fix one thing",
+    "criteria": [
+     {
+      "text": "it works",
+      "met": false
+     }
+    ],
+    "steps": [
+     {
+      "text": "do it",
+      "state": "current"
+     }
+    ],
+    "confidence": 0,
+    "stages": [
+     "asked",
+     "done"
+    ],
+    "stage": 0
+   }
+  },
+  "expect": "applied"
+ },
+ {
+  "name": "known-bad input: a step state that isn't one is named",
+  "inputs": {
+   "out": "img/p",
+   "title": "brief",
+   "data": {
+    "asked": "keep the train report in step with the gate",
+    "criteria": [
+     {
+      "text": "land line names its time",
+      "met": true
+     },
+     {
+      "text": "park line carries the hour",
+      "met": true
+     },
+     {
+      "text": "tests pass in the gate",
+      "met": false
+     }
+    ],
+    "steps": [
+     {
+      "text": "failing test over two trains",
+      "state": "bogus"
+     },
+     {
+      "text": "format each train line",
+      "state": "current"
+     },
+     {
+      "text": "format each park line",
+      "state": "todo"
+     },
+     {
+      "text": "close with evidence",
+      "state": "todo"
+     }
+    ],
+    "confidence": 85,
+    "stages": [
+     "asked",
+     "planned",
+     "built",
+     "audited",
+     "done"
+    ],
+    "stage": 2
+   }
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "data.steps[0].state"
+  ]
+ },
+ {
+  "name": "known-bad input: a field that isn't one is named",
+  "inputs": {
+   "out": "img/p",
+   "title": "brief",
+   "data": {
+    "asked": "keep the train report in step with the gate",
+    "criteria": [
+     {
+      "text": "land line names its time",
+      "met": true
+     },
+     {
+      "text": "park line carries the hour",
+      "met": true
+     },
+     {
+      "text": "tests pass in the gate",
+      "met": false
+     }
+    ],
+    "steps": [
+     {
+      "text": "failing test over two trains",
+      "state": "done"
+     },
+     {
+      "text": "format each train line",
+      "state": "current"
+     },
+     {
+      "text": "format each park line",
+      "state": "todo"
+     },
+     {
+      "text": "close with evidence",
+      "state": "todo"
+     }
+    ],
+    "confidence": 85,
+    "stages": [
+     "asked",
+     "planned",
+     "built",
+     "audited",
+     "done"
+    ],
+    "stage": 2,
+    "bogus": 1
+   }
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "data.bogus"
+  ]
+ }
+]

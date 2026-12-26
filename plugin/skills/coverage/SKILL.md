@@ -7,7 +7,7 @@ description: Use whenever you plan a task or are asked for "all", "every" or "a 
 
 Loaded at the plan of an M or L task, and on a request for everything. The first three items that come to mind are the likeliest and the least useful. Map the space, then choose from it; and cover what the user did not say, because the unasked need is where a finished task most often fails them.
 
-The checklist behind step 3, the stopping rules and the habits are in `references/procedure.md`. Read it at the plan, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps the core.
+Read `references/procedure.md` at planning time. To resume after a compaction, re-read only the `##` section that holds your step (`grep -n '^## '`).
 
 ## The core
 

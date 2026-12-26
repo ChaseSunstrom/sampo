@@ -1,0 +1,29 @@
+[
+  {"name": "shell=True, os.system, eval and exec each come back with their line",
+   "files": {"run.py": "import os\nimport subprocess\nsubprocess.run('ls', shell=True)\nos.system('rm x')\neval('1')\nexec('x=1')\n"},
+   "inputs": {"path": "run.py"},
+   "expect": "facts",
+   "facts": {"path": "run.py", "count": 4, "sinks": [
+     {"line": 3, "kind": "shell=True", "text": "subprocess.run('ls', shell=True)"},
+     {"line": 4, "kind": "os.system", "text": "os.system('rm x')"},
+     {"line": 5, "kind": "eval", "text": "eval('1')"},
+     {"line": 6, "kind": "exec", "text": "exec('x=1')"}]}},
+  {"name": "pickle, yaml without a safe loader, verify=False and md5 or sha1 are listed; the safe forms are not",
+   "files": {"load.py": "import pickle, yaml, hashlib, requests\npickle.loads(b'')\nyaml.load(open('c'))\nyaml.load(open('c'), Loader=yaml.SafeLoader)\nyaml.safe_load(open('c'))\nrequests.get('u', verify=False)\nhashlib.md5(b'x')\nhashlib.sha1(b'x')\nhashlib.sha256(b'x')\n"},
+   "inputs": {"path": "load.py"},
+   "expect": "facts",
+   "facts": {"path": "load.py", "count": 5, "sinks": [
+     {"line": 2, "kind": "pickle.loads", "text": "pickle.loads(b'')"},
+     {"line": 3, "kind": "yaml.load", "text": "yaml.load(open('c'))"},
+     {"line": 6, "kind": "verify=False", "text": "requests.get('u', verify=False)"},
+     {"line": 7, "kind": "hashlib.md5", "text": "hashlib.md5(b'x')"},
+     {"line": 8, "kind": "hashlib.sha1", "text": "hashlib.sha1(b'x')"}]}},
+  {"name": "a clean file reports no sink",
+   "files": {"clean.py": "def add(a, b):\n    return a + b\n"},
+   "inputs": {"path": "clean.py"},
+   "expect": "facts",
+   "facts": {"path": "clean.py", "count": 0, "sinks": []}},
+  {"name": "known-bad input: a file that doesn't parse is refused",
+   "files": {"broken.py": "def f(:\n"},
+   "inputs": {"path": "broken.py"}, "expect": "generator_failed", "error_has": ["does not parse"]}
+]

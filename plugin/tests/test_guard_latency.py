@@ -8,7 +8,8 @@ import time
 import unittest
 from unittest import mock
 
-from test_guard import GuardCase
+from helpers import cpu_scale
+from test_guard_writer_index import IsolatedSource
 
 import fmguard as g
 
@@ -36,7 +37,16 @@ def cases():
     }
 
 
-class Latency(GuardCase):
+class Latency(IsolatedSource):
+    # A concurrent CLI import can add bytecode during a cold build. Measure the same
+    # source inventory using the stable copy shared with the writer-index fixtures.
+    def test_source_inventory_matches_the_checkout(self):
+        import os
+        checkout = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "sampo")
+        self.assertNotEqual(os.path.realpath(g._index_root()), os.path.realpath(checkout))
+        self.assertCountEqual([name for name, _ in g._index_files(checkout)],
+                              [name for name, _ in g._index_files(g._index_root())])
+
     def cpu(self, cmd, fn=None):
         fn = fn or g.check
         t = time.process_time()
@@ -47,10 +57,11 @@ class Latency(GuardCase):
         # T-4906: the first command naming Sampo builds the writer index (once per tree, then read from its cache):
         # built here and held to its own bar, so a case's time is the gate's alone, not whichever case came first
         g._INDEX_MEMO.clear()
+        scale = cpu_scale()
         t = time.process_time()
         g._writer_index()
         build = time.process_time() - t
-        self.assertLess(build, INDEX_BAR, f"the writer index took {build:.2f}s CPU to build")
+        self.assertLess(build, INDEX_BAR, f"the writer index took {build:.2f}s CPU to build (this machine is {scale:.1f}x a quiet one)")
         times = {name: self.cpu(cmd) for name, cmd in cases().items()}
         worst = max(times, key=times.get)
         print(f"\nguard latency worst: {worst} {times[worst]:.3f}s (bar {BAR}s); index build {build:.3f}s; all: "
@@ -58,6 +69,15 @@ class Latency(GuardCase):
         for name, t in times.items():
             with self.subTest(case=name):
                 self.assertLess(t, BARS.get(name, BAR), f"{name} took {t:.2f}s CPU")
+
+    def test_the_index_walks_the_nodes_ast_walks(self):
+        import ast
+        with open(g.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        every = [tree]
+        for n in every:
+            every += g._node_kids(n, ast)
+        self.assertEqual([id(n) for n in every], [id(n) for n in ast.walk(tree)])
 
     def test_planted_quadratic_fails(self):
         real, base = g.check, max(self.cpu("echo hi"), 0.001)

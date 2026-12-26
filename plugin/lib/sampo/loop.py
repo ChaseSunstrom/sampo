@@ -116,6 +116,11 @@ def _brief(p, n, since):
     lines += [f"- {b.id} {b.title}" for b in done[:25]] or ["- nothing closed since the last round"]
     if len(done) > 25:
         lines.append(f"- … {len(done) - 25} more")
+    mix = effort_balance(b.type for b in done)  # T-5705: the user's rule, said where the next work is chosen
+    if len(done) >= BALANCE_MIN and not mix["ok"]:
+        lines.append(f"Effort is off balance: {mix['product']:.0%} of these are features and fixes, {mix['micro']:.0%} are "
+                     "performance work. Queue features and fixes first this round; take a performance idea only with a "
+                     "measured cost someone notices.")
     if commits:
         lines += ["", f"Commits ({len(commits)}):"] + [f"- {x}" for x in commits[:15]]
     try:
@@ -129,7 +134,9 @@ def _brief(p, n, since):
         f"2. fm mission --request \"forever loop round {n}: improve past everything shipped\", add the review to "
         "the pack, then:", f"   fm ideas --pack <pack> --rounds 2 --deepen 2 {seen_args}".rstrip()]
     left = lag(p)
-    areas = c.plain(", ".join(c._git(p.root, "ls-tree", "--name-only", "HEAD", timeout=10).splitlines()[:30]))  # not a list: text for a model, not a screen
+    listed = c.git_paths(c._git(p.root, "ls-tree", "--name-only", "-z", "HEAD", timeout=10, fail=None))
+    top = listed[:30] if listed is not None else []  # a display: an unread tree names no area
+    areas = c.plain(", ".join(top))  # not a list: text for a model, not a screen
     lines += ["", f"Surfaces: every area of this repo ({areas or 'its top-level folders and docs'}), and every way its "
               "user meets it (commands, docs, site, demo, UI, install, CI). Files recent work left behind (git history):",
               *(["- unknown: git history unavailable"] if left is None else left
@@ -143,7 +150,7 @@ def _brief(p, n, since):
               "1. Review what shipped above as its user would: what is weak, missing, slow or confusing now; "
               "then each surface: one gap each, and a task for every file listed (or fm decide why it stays).",
               *fan,
-              "3. Cluster and ground every idea against the code (fm-recon for a big set); keep what is real and new.",
+              "3. Cluster and ground every idea against the code (recon for a big set); keep what is real and new.",
               "4. Queue every grounded idea with one fm intake block, then work the queue.",
               f"5. fm loop yield <how many you queued> — fewer than {DRY_YIELD} is a dry round; {DRY_STOP} dry rounds "
               "in a row end the loop" + ("; with optional work dropped, a small round isn't counted dry (T-1990)."
@@ -242,3 +249,31 @@ def cmd_loop(args):
         + (f" · {s['reason']}" if not s.get("on") and s.get("reason") else "")
         + (f" · {done}" if (done := tally(p, s)) else "") if s else "")
     return cli.out(args, view(p) or {"on": False}, text)
+
+
+# ---------------------------------------------------------------- the batch's drive rules (T-3358, T-5705, T-6422)
+
+PRODUCT = ("FEATURE", "FIX")  # the work the user sees: cards, features, fixes
+MICRO = ("PERF", "PERFORMANCE")  # micro-optimisation: capped, so analysis never crowds out product work (a brief says PERFORMANCE)
+BALANCE_MIN = 8               # finished tasks below which a round's split says nothing
+MICRO_MAX = 0.25              # share of tasks that may be micro-optimisation
+PRODUCT_MIN = 0.5             # share of tasks that must be product work for the effort to count as balanced
+
+
+def effort_balance(types):
+    """T-5705: how the tasks' types split: the product share, and whether it is balanced (a product share of at least
+    PRODUCT_MIN and a micro-optimisation share of at most MICRO_MAX)."""
+    types = [str(t).upper() for t in types or ()]
+    n = len(types) or 1
+    product = sum(t in PRODUCT for t in types) / n
+    micro = sum(t in MICRO for t in types) / n
+    return {"product": round(product, 2), "micro": round(micro, 2),
+            "ok": bool(types) and product >= PRODUCT_MIN and micro <= MICRO_MAX}
+
+
+def sweep_class(fix, open_tasks):
+    """T-6422: a fix's class is the rest of its module: the open tasks whose files share a directory with the fix's. The
+    review round sweeps these in the same round, so a logic error is prevented across the class, not patched once."""
+    dirs = {os.path.dirname(f) for f in fix.get("scope") or ()} - {""}  # a root-level file names no module
+    return [t.get("id") for t in open_tasks or ()
+            if t.get("id") != fix.get("id") and dirs & {os.path.dirname(f) for f in t.get("scope") or ()}]

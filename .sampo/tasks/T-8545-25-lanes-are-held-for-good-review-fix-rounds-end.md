@@ -26,7 +26,6 @@ unproven: [meaning]
 ---
 # 25 lanes are held for good: review fix rounds end with no commit (the fixer says it…
 ## Raw request
-> FIX: 25 lanes are held for good: review fix rounds end with no commit (the fixer says it cannot read the task's audit brief and asks for a grant, e.g. T-6841; others stop at 60 turns), the pilot records exception, and after 3 tries at one tip train.py _review_ask never asks again. Fixers get the brief text in their prompt; a no-commit end counts as a failed fix round, not an exception; a held lane gets a way out (T-7619, T-5379, T-3935: pilot_exc_tries 3, code f763ae50c11c)
 ## Interpretation
 The lane pilot's headless fix runs (pilotsig._headless: review changes, stopped lane, merge conflict) are told to Read state/projects/<p>/audits/T-N.builder.md, but they only get --add-dir <lane>; the brief is outside, so the run cannot read it, asks for a grant nobody can give, ends with no commit, and after 3 exception outcomes at one tip the lane is held for good (25 lanes). The fix: the prompt names a copy of the brief inside the lane's git-ignored .fm-scratch/briefs folder, which the run can read.
 ## Assumptions (confidence)

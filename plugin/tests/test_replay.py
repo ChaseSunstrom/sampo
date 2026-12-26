@@ -15,7 +15,8 @@ class Replay(ForemanTestCase):
     def setUp(self):
         super().setUp()
         self.uhome = os.path.join(self.tmp, "uhome")
-        log = os.path.join(self.uhome, ".claude", "projects", "-work-app", "s1.jsonl")
+        self.config_dir = self.safe_config_dir()
+        log = os.path.join(self.config_dir, "projects", "-work-app", "s1.jsonl")
         os.makedirs(os.path.dirname(log))
         calls = [("ls -la", self.repo), ("git push --force origin main", self.repo), ("echo hi > notes.txt", self.repo),
                  ("ls -la", self.repo)]  # the same command in the same folder counts once
@@ -26,7 +27,8 @@ class Replay(ForemanTestCase):
             f.write("not json\n")  # a torn line is skipped
 
     def replay(self, *args, check=False):
-        return self.fm("replay", *args, env={"HOME": self.uhome}, check=check)
+        env = {"HOME": self.uhome, "CLAUDE_CONFIG_DIR": self.config_dir}
+        return self.fm("replay", *args, env=env, check=check)
 
     def test_replay_reports_changed_verdicts_until_accepted(self):
         first = self.replay()
@@ -36,7 +38,8 @@ class Replay(ForemanTestCase):
         base = os.path.join(self.home, "state", "guard-replay.json")
         if not os.path.exists(base):
             base = next(os.path.join(r, f) for r, _, fs in os.walk(self.tmp) for f in fs if f == "guard-replay.json")
-        text = open(base).read()
+        with open(base, encoding="utf-8") as f:
+            text = f.read()
         self.assertNotIn("git push", text)  # hashes and verdicts only
         data = json.loads(text)
         self.assertEqual(sorted(data["verdicts"].values()), ["allow", "allow", "git-destructive"])
@@ -52,6 +55,28 @@ class Replay(ForemanTestCase):
         self.assertEqual(self.replay("--accept").returncode, 0)
         self.assertEqual(self.replay().returncode, 0)
 
+    def test_native_replay_summary_proves_overlap_only_with_a_comparison(self):
+        from sampo import lanes
+        # Exercise the native summary with both verdicts in this test's isolated corpus. GuardCases and
+        # AllowCorpus check the full packaged files, whose relative paths depend on the source checkout.
+        def labels(push):
+            with open(os.environ["FOREMAN_GUARD_CASES"], "w", encoding="utf-8") as f:
+                for ident, cmd, should in (("list", "ls -la", "allow"), ("push", "git push --force origin main", push)):
+                    f.write(json.dumps({"id": ident, "cmd": cmd, "cwd": self.repo, "should": should}) + "\n")
+
+        labels("block")
+        self.assertFalse(lanes._pm_diagnostic_complete("replay", self.replay(check=True).stdout))
+        accepted = self.replay("--accept", check=True)
+        self.assertFalse(lanes._pm_diagnostic_complete("replay", accepted.stdout))
+        second = self.replay(check=True)
+        self.assertIn("guard cases: 2 labelled, 0 drifted", second.stdout)
+        self.assertTrue(lanes._pm_diagnostic_complete("replay", second.stdout), second.stdout)
+        labels("allow")
+        changed = self.replay()
+        self.assertEqual(changed.returncode, 1, changed.stdout + changed.stderr)
+        self.assertIn("guard cases: 2 labelled, 1 drifted", changed.stdout)
+        self.assertFalse(lanes._pm_diagnostic_complete("replay", changed.stdout))
+
     def test_bench_guard_coverage_names_untested_rules(self):
         cmds = os.path.join(self.tmp, "cmds.txt")
         with open(cmds, "w") as f:
@@ -63,6 +88,14 @@ class Replay(ForemanTestCase):
         self.assertNotIn("rm-outside", data["untested"])
         self.assertIn("git-destructive", data["untested"])
         self.assertEqual(len(data["caught"]) + len(data["untested"]), len(g.CATEGORIES))
+
+    def test_a_mutant_run_writes_no_bytecode(self):  # T-6203: a mutant's .pyc would be read by the next run as the real module
+        import sys
+        from sampo import mutate
+        code, out = mutate._sh([sys.executable, "-c", "import os; print(os.environ.get('PYTHONDONTWRITEBYTECODE'))"],
+                               self.tmp, 30)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "1")
 
     def test_mutation_names_the_rule_no_test_catches(self):
         from sampo import mutate
@@ -172,6 +205,17 @@ class Replay(ForemanTestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         self.assertIn(os.path.join("site", "bench_safety.py"),
                       [rel for _, rel in sreplay.mutate_extras(os.path.join(here, ".."))])
+
+class CorpusRace(ForemanTestCase):
+    def test_a_transcript_removed_after_the_listing_is_skipped(self):
+        # T-6343: _logs stat'ed each listed file, so one removed between the glob and the stat ended the whole corpus
+        from unittest import mock
+        from sampo import replay
+        kept = os.path.join(self.tmp, "kept.jsonl")
+        open(kept, "w").close()
+        gone = os.path.join(self.tmp, "removed-after-listing.jsonl")  # the glob names it; it no longer exists
+        with mock.patch.object(replay.glob, "glob", return_value=[gone, kept]):
+            self.assertEqual(replay._logs(14), [kept])
 
 if __name__ == "__main__":
     unittest.main()

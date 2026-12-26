@@ -1,0 +1,26 @@
+{
+  "name": "ops-rollback-runbook",
+  "kind": "template",
+  "deterministic": true,
+  "purpose": "Write a rollback runbook: record the running version, check out or redeploy the target version, restart the services, verify the version and health, and roll forward again if the rollback itself fails.",
+  "examples": [
+    "write a rollback runbook",
+    "undo the last deploy",
+    "rollback runbook: return to the previous tag",
+    "how do we go back to the previous version",
+    "runbook to revert a bad deploy to tag v1.2.0"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["out", "artifact"],
+    "additionalProperties": false,
+    "properties": {
+      "out": {"type": "string", "format": "newpath", "maxLength": 160, "default": "docs/runbooks/rollback.md",
+              "description": "the runbook file to write, relative to the worktree"},
+      "artifact": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$", "maxLength": 120,
+                   "description": "the git tag or commit to roll back to"}
+    }
+  },
+  "render": {"$out": "runbook.md.tmpl"},
+  "creates": ["$out"]
+}

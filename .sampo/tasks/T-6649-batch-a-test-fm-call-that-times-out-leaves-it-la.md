@@ -55,7 +55,6 @@ resume_why: the land parked the lane: red_after_merge
 parked_tip: 3a7ca949f063fc89a360146b1db768921fbdf140
 parked_for: T-10259
 builder: 2026-12-03T05:34:42Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_c55aabdf-f07-94
 lane_started: 2026-12-03T06:46:36Z
 ---
@@ -258,9 +257,7 @@ CHANGELOG.md Everything-else line corrected: T-4870 is pinned by a regression te
 - [captured T-9236] FIX: FIX: exam gen's Claude author children (louhi.py child paths via ideas.run_child) and genesis's Claude children are not gated: the ideas child_cmd exemption covers them; decide whether scenario authoring counts as a paid eval (T-5584 follo… (f-c9d6fa7d discovered) — whole text: audits/T-6649.finding-c9d6fa7d.md
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6831 [PERFORMANCE M, active, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesson…
 - T-6710 [FEATURE M, active, 8 steps] Batch: Catch it earlier (T-3974): the T-2878 t…; Catch it earlier (T-3119): the train al…; Catch it earlier (T-4029): T… — lesson: A …
-- T-6681 [FIX M, active, 9 steps] Batch: Train smart blame (T-3602) blamed T-365…; FIX: merge train 4 left T-3931 out on a…; test_left_out prints a Resou… — lesson: Mod te…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_core.py, plugin/tests/test_louhi.py, plugin/tests/test_mint.py, plugin/tests/test_rename_scan.py, plugin/tests/test_selfgate.py
 ## Preflight

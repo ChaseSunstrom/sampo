@@ -29,7 +29,7 @@ class Base(ForemanTestCase):
 
     def mid(self, title="Sync", *steps, tier="M", focus=True):
         self.fm("task", "new", title, "--type", "FEATURE", "--tier", tier, "--interpretation", "Reading 1: a. Reading 2: b.", "--approach",
-                "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--ac", "syncs :: grep -q ok p.txt", *[a for s in steps or ["s"] for a in ("--step", s)],
+                "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--ac", "syncs :: grep -q ok p.txt", *[a for s in steps or ["work in p.txt"] for a in ("--step", s)],
                 *(["--focus"] if focus else []))
         return c.load_briefs(self.p)[-1].id
 
@@ -61,7 +61,7 @@ class Replan(Base):
 
 class Bind(Base):
     def test_a_false_assumption_names_the_steps_that_cite_it(self):
-        tid = self.mid("Sync", "Read the config", "Fetch every page (A1)")
+        tid = self.mid("Sync", "Read the config in p.txt", "Fetch every page in sync.py (A1)")
         self.fm("task", "assume", tid, "add", "the API paginates")
         self.fm("task", "assume", tid, "verify", "1", "--run", "false", check=False)
         out = self.next()
@@ -85,12 +85,12 @@ class Roles(Base):
 
 class Order(Base):
     def test_focus_flags_an_unknown_explored_after_a_step_hard_to_undo(self):
-        self.mid("Schema", "Deploy the new schema", "Spike: measure the query latency", focus=False)
+        self.mid("Schema", "Deploy the new schema in schema.sql", "Spike: measure the query latency in latency.md", focus=False)
         self.assertIn("unknowns first", self.fm("focus", "T-0001").stdout)
 
     def test_the_right_order_is_quiet(self):
-        self.mid("Schema", "Spike: measure the query latency", "Add a dropdown", "Prototype the filter",
-                 "Deploy the new schema", focus=False)
+        self.mid("Schema", "Spike: measure the query latency in latency.md", "Add a dropdown in menu.html",
+                 "Prototype the filter in filter.py", "Deploy the new schema in schema.sql", focus=False)
         self.assertNotIn("unknowns first", self.fm("focus", "T-0001").stdout)
 
 

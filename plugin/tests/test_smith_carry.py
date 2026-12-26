@@ -20,6 +20,8 @@ def back_and_forth(n):
 
 
 class Progressing(Budget):
+    NEEDS_BWRAP = True
+
     def test_progressing_writes_that_keep_changing_carry_past_the_cap_with_a_note(self):
         # the plan is turn 1; eight new drafts (turns 2-9) pass the cap of 6; the edit and the verify close the step
         f, r = self.go(*writes(8), SRC_EDIT, VERIFY, extra=("--max-steps", "6", "--deadline", "600"))

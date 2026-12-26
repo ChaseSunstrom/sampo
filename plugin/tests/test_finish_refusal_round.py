@@ -15,7 +15,9 @@ from test_smith_small import DONE, FIX_EDIT
 BAD_DOC = "Notes: see `calc.py/missing_note.txt` for the detail.\n"  # a path under a file: no such file
 DOC_NOTES = json.dumps({"intent": "calc.add adds, as asked", "adversary": "negative numbers add too",
                         "docs": "README.md: a note", "lesson": "none: a one-character bug",
-                        "why_not_caught": "none: test_calc.py is the test that catches it"})
+                        "why_not_caught": "none: test_calc.py is the test that catches it",
+                        "cause": "add used the operator of subtract", "sites_checked": "calc.py has no other add",
+                        "callers_tested": "none: nothing else calls add"})
 CLOSE_DOCS = {"text": DOC_NOTES}
 WRITE_BAD = call("write", file="README.md", content="# app\n\n" + BAD_DOC)
 WRITE_GOOD = call("write", file="README.md", content="# app\n\nNotes: the detail is in calc.py.\n")

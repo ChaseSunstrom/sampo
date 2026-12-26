@@ -1,6 +1,7 @@
 """T-3501: auto-evidence (R6, T-0063) matches the same check run another way: a cd to the root, nice, timeout or
 env prefix, or a run naming a superset of the criterion's test modules. A narrower run records nothing."""
 import json
+from pathlib import Path
 import unittest
 
 from test_hooks import HookCase
@@ -16,6 +17,12 @@ class SameCheckRunAnotherWay(HookCase):
         super().setUp()
         self.fm("init")
         self.tid = self.task()  # its criterion 1 is `pytest`
+        # The hook receives pre-recorded tool output. Declare real runner and module paths at plan time.
+        folder = Path(self.repo) / "plugin" / "tests"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "run.py").write_text("import unittest\nunittest.main(module=None)\n")
+        for name in ("test_a", "test_b", "test_c"):
+            (folder / (name + ".py")).write_text("import unittest\nclass Case(unittest.TestCase):\n    def test_x(self): pass\n")
 
     def ac(self, verify):
         self.fm("task", "ac", self.tid, "add", "suite passes", "--verify", verify)

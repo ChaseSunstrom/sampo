@@ -72,19 +72,24 @@ class Sandbox(ForemanTestCase):
         args = types.SimpleNamespace(**{"permission_mode": None, "sandbox": False, "no_sandbox": False, **kw})
         p = c.find_project(self.repo)
         with mock.patch.object(serve, "_sandbox_available", lambda: avail), \
-                mock.patch.object(serve, "_prompt", lambda *a: "x"):
-            return serve._claude_cmd(p, types.SimpleNamespace(tier="S"), args, {})
+                mock.patch.object(serve, "_prompt", lambda *a, **k: "x"):
+            return serve._claude_cmd(p, types.SimpleNamespace(id="T-0001", tier="S"), args, {})
 
     def test_opt_in_only(self):
         self.assertNotIn("--settings", self.cmd())
         self.assertIn("--settings", self.cmd(sandbox=True))
-        self.assertNotIn("--settings", self.cmd(False, sandbox=True))
+
+    def test_a_host_without_the_sandbox_refuses_the_worker_it_asks_for(self):
+        # T-12934: a sandbox that is wanted on a host that can't run it refuses the worker (fail closed), never runs it bare
+        with self.assertRaises(c.PolicyError):
+            self.cmd(False, sandbox=True)
 
     def test_project_setting_and_opt_out(self):
         self.fm("sandbox", "on")
         self.assertIn("--settings", self.cmd())
         self.assertNotIn("--settings", self.cmd(no_sandbox=True))
         self.fm("sandbox", "off")
+        serve._SANDBOX_SETTING.clear()  # the setting is read once per run process (SettingReadOnce); a new process reads the off
         self.assertNotIn("--settings", self.cmd())
 
     def test_settings_allow_domains_and_writes(self):

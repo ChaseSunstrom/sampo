@@ -16,17 +16,10 @@ inferred_deps: [T-6815, T-8288, T-8457, T-9870, T-9871]
 inferred_why: T-6815: named in its request; T-8288: named in its request; T-8457: named in its request; T-9870: named in its request; T-9871: named in its request
 builder: 2026-12-04T01:00:18Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 ---
 # Why did the concerns repeat pass not catch a concern said again and again? (3 steers in…
 ## Raw request
-> Why did the concerns repeat pass not catch a concern said again and again? (3 steers in 7 days)
-> CONTEXT: steer-recur K-1A281B 2026-W49: 3 avoidable steers of the concern K-1A281B between 2026-12-01T03:12:39Z and 2026-12-02T01:55:02Z; the mechanism that should have caught it is the concerns repeat pass (sampo concerns act, run by sampo steers --tick), which files or reopens a task when a concern is said again.
-> CONTEXT: its last 3 firings in the ledger (kinds capture): 2026-12-02T02:59:07Z capture T-9870 {"deferred_from": "T-6815", "findings": 3, "source": "discovered"}; 2026-12-02T02:59:23Z capture T-9871 {"deferred_from": "T-8457", "findings": 3, "source": "discovered"}; 2026-12-02T03:01:45Z capture T-9872 {"about": ["T-8288"], "source": "discovered", "type": "SECURITY"}
-> CONTEXT: the thoughts the agent skipped, as the meter read them: proactively deploy available subagents to handle pending fixes to maximize throughput instead of waiting for the current single runner | the standing instructions explicitly demanded the complete, ambitious version and using subagents for speed, so the delay was a violation o… | automate the 34 manual closes with a script or subagents instead of doing them by hand
-> CONTEXT: the fix is to that mechanism (why it did not act, or acted on the wrong thing), never a new one beside it.
 ## Interpretation
-Reading 1 (chosen): the steer-recur meta-task for concern K-1A281B asks why the concerns repeat pass did not act. Read from the ledgers: the pass wrote no repeat event for K-1A281B until 20.6 h after its third steer because the unlinked-concern trigger had not landed on trunk yet (it landed later the same day and then acted at once, filing T-10248), so the pass itself is fixed and T-10248 now carries the concern's own work. What is still wrong in the mechanism that filed this task (plugin/lib/sampo/steerrecur.py, data/steer-mechanisms.json): for a concern group it shows as the pass's 'last firings' any three discovered captures in the whole ledger (unrelated review-finding captures T-9870..T-9872), never the pass's own repeat events for that concern in concerns.jsonl, so the task points the fixer at the wrong evidence; and it still files a meta-task for a concern the pass already acted on, a second task about the same concern beside the one the pass filed. Reading 2 (ruled out): re-fix concerns.repeated() or add another trigger: repeated() already handles said, open, closed, proof and remeasure, and the group's pass acted once the code landed; the instruction says fix the mechanism, never add one beside it. Reading 3 (ruled out): fix lane landing delay: a different task family.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] a concern group's meta-task shows the concern's own repeat events as the pass's firings, not unrelated discovered captures, and says the pass did not act when it wrote none — verify with `python3 plugin/tests/run.py test_steer_recur -k ConcernOwnFirings`

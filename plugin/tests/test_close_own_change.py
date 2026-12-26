@@ -1,7 +1,7 @@
 """T-4625: a close's linked-test set comes from the task's own change. A task that is on the trunk (a `Merge T-ID:` commit,
 or commits whose subject ends `(T-ID)`) is judged by the diff those commits brought in (first parent to commit), plus
 what is still uncommitted and what it touched or claims, not by everything other lanes landed since its recorded base
-(T-4607: about 480 modules for a change to two test files and helpers.py). A task nothing landed is selected as before."""
+(T-4607: about 480 modules for a change to two test files and helpers.py). T-14795 keeps unlabelled edits for unlanded tasks."""
 # map-links: plugin/lib/sampo/cli.py, plugin/lib/sampo/core.py
 import os
 import shutil
@@ -21,6 +21,8 @@ TEST = ("import os, sys, unittest\nsys.path.insert(0, os.path.dirname(os.path.di
 
 
 class OwnChange(ForemanTestCase):
+    RUNS_TEST_RUNNER = True
+
     def setUp(self):
         super().setUp()
         self.fm("init")
@@ -121,16 +123,31 @@ class OwnChange(ForemanTestCase):
         self.direct("T-0997", "Later lane", ["m3.py"])
         self.assertEqual(self.chosen(tid)[0], ["test_calc.py", "test_extra.py"])
 
+    def test_later_merge_cannot_hide_a_file_in_the_actual_landing(self):
+        tid = self.task()
+        self.direct(tid, "Change calc with a companion", ["calc.py", "extra.py"])
+        self.merge("T-0997", "Follow-up on the companion", ["extra.py", "m3.py"], self.head())
+        tests, changed = self.chosen(tid)
+        self.assertEqual(changed, ["calc.py", "extra.py"])
+        self.assertEqual(tests, ["test_calc.py", "test_extra.py"])
+
+    def plain_edit(self):
+        # T-14795: this unlabelled edit keeps m0 due. Only other tasks changed m1 through m3.
+        self.write("m0.py", "VALUE = 3\n")
+        self.git("commit", "-qam", "Plain trunk edit")
+
     def test_a_task_nothing_landed_is_selected_from_its_base_as_before(self):
         tid, _ = self.trunk_moved()
+        self.plain_edit()
         self.write("calc.py", "VALUE = 1\n# edit\n")
-        self.assertEqual(self.chosen(tid)[0], sorted(f"test_{m}.py" for m in ["calc", *OTHERS[:4]]))  # the merge is left out
+        self.assertEqual(self.chosen(tid), (["test_calc.py", "test_m0.py"], ["calc.py", "m0.py"]))  # the merge is left out
 
     def test_another_tasks_merge_titled_with_this_id_is_not_this_tasks_landing(self):
         tid, base = self.trunk_moved()
         self.merge("T-0997", f"Mentions {tid}", ["extra.py"], base)
+        self.plain_edit()
         self.write("calc.py", "VALUE = 1\n# edit\n")
-        self.assertEqual(self.chosen(tid)[0], sorted(f"test_{m}.py" for m in ["calc", *OTHERS[:4]]))
+        self.assertEqual(self.chosen(tid), (["test_calc.py", "test_m0.py"], ["calc.py", "m0.py"]))
 
     def test_the_closing_run_runs_only_the_tasks_own_module(self):
         # other lanes land as merges here: the close's scope check (a separate path, T-3968) leaves those out, so the

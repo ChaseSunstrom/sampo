@@ -35,6 +35,15 @@ class Classify(ForemanTestCase):
         for text in CLOSED:
             self.assertEqual(selfaware.classify(text), "closed", text)
 
+    def test_every_class_has_a_pattern_and_the_classes_are_the_fixed_set(self):
+        """T-8268 step 1 (T-3123 part 1): a class no pattern can produce is a dead check; every name in CLASSES has a
+        PATTERNS row, and an unknown name never comes back from classify."""
+        from sampo import selfaware
+        produced = {cls for cls, _ in selfaware.PATTERNS}
+        for cls in selfaware.CLASSES:
+            self.assertIn(cls, produced, cls)
+        self.assertIsNone(selfaware.classify("did you look at the gpu box lately", lambda t: "not-a-class"))
+
     def test_a_long_one_line_paste_is_classified_fast(self):
         """T-3327 review: the closed pattern's lookahead re-scanned the line from every start, so a big one-line paste
         (minified JSON) cost its length squared in the prompt hook; only the message's start is read now."""
@@ -255,6 +264,20 @@ class TurnEnd(ForemanTestCase):
             c.log_event(self.p, "lane_merge", task=f"T-91{i:02d}", data={})
         self.assertIsNone(self.run_check(self.sc.backlog_rate), "9 in 3 days clears 6 in 2")
 
+    def test_two_missed_checks_flag_only_a_still_running_builder_since_its_last_resume(self):
+        from sampo import hooks
+        running = {"quiet": ago(30), "resumed": ago(2), "working": ago(25)}
+        events = [dict(ts=ago(minutes), kind="tool", tool="Bash", agent_id=agent, project=self.p.slug)
+                  for agent, minutes in (("quiet", 21), ("working", 19), ("resumed", 25), ("ended", 22))]
+        with open(os.path.join(c.state_dir(), "events.jsonl"), "w") as f:
+            f.writelines(json.dumps(event) + "\n" for event in events)
+        with mock.patch.object(hooks, "_running", side_effect=lambda sid, **kw: kw["every"].update(running) or []):
+            hit = self.run_check(self.sc.silent_jobs)
+        self.assertIn("quiet (21 min)", hit)
+        self.assertIn("foreground", hit)
+        for agent in ("working", "resumed", "ended"):
+            self.assertNotIn(agent, hit)
+
     def test_a_running_builder_silent_for_30_minutes_is_named_and_another_project_s_is_not(self):
         from sampo import hooks
 
@@ -266,7 +289,7 @@ class TurnEnd(ForemanTestCase):
         running = {"quiet1": ago(120), "busy22": ago(120), "other3": ago(120)}
         with mock.patch.object(hooks, "_running", side_effect=lambda sid, **kw: kw["every"].update(running) or []):
             hit = self.run_check(self.sc.silent_jobs)
-        self.assertIn("1 running builder silent 30+ min", hit)
+        self.assertIn("1 running builder silent 20+ min", hit)
         self.assertIn("quiet1 (45 min)", hit)
         self.assertNotIn("busy22", hit)
         self.assertNotIn("other3", hit)

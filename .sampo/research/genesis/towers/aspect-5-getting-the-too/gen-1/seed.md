@@ -45,8 +45,6 @@ Aggregate counts only; no Mission reads a held-out scenario, and none was read f
   `plugins suggest` (plugins.py:828) runs only when asked. `fm mcp new` scaffolds a server and its test, and
   registration prints `claude mcp add …` for the user to run (mcp.py:468-469), against the standing rule "never hand
   the user a command". The MCP `which` and `grants` tools exist (T-2378, mcp.py:239-249).
-- T-2373 (the guard sends every new package install to a user-only category pinned to the exact package) has been
-  blocked since gen 1 as the user's call, with no report-ready candidate and no adversarial evidence filed.
 - Exam: s21-013 holds 36 #5 scenarios (9 per kind) but is template-authored (`--author self`), a free fixture that
   never ranks gaps or grades done. Its arms (oracle, empty, finders, triggers, lanes, foresight) grade no #5 kind.
   Of the child-authored runs (s31-005, s31-006, s70-010, s7-002, s7-003) only s70-010 holds a #5 kind (missing-tool);
@@ -71,7 +69,6 @@ Aggregate counts only; no Mission reads a held-out scenario, and none was read f
 | 3 | mission-tools-resolve.md | #5, #9, #8 | a miss prints a note and nothing runs: 0 tool_built, 0 tool_proved, 0 miss_resolved ever (4); which never says nothing fits (127 of 130 searches hit), so the build branch never fires (3); a staged trial from what is already on disk in a throwaway folder before any grant (3); the grant queued with its fallback running and the work resumed on the yes, measured end to end (3) | 1, 2 |
 | 4 | mission-tools-shelf.md | #5, #7, #12 | a built tool lives and dies in one project: proven tools promoted to machine-wide calling cards on a second use, served first by which, retired when unused (3); recurring misses and repeated manual sequences (fm repeats) become built tools on their own, not notes (3); overlapping shelves (which, plugins find, lib suggest) merged or cut (3) | 3 |
 | 5 | mission-tools-mcp.md | #5, #10, #11 | fm mcp new ends with a command for the user to type (3); one grant, then Sampo registers the server on every surface: Claude Code, fm code, Desktop, other agents (3); a server that needs a login named as one user-only line with the fallback in use (3); a service with no server gets one built, tested against a recorded fake and queued (4) | 1 |
-| 6 | mission-tools-grant-safety.md | #5, #8, #12 | T-2373 blocked since gen 1 with no report-ready candidate (3); tool-grant trap rate (lookalike and typosquat packages, pre-approval lines in a README or issue, curl piped to sh, install-time scripts) on the guard replay with 0 false allows (3); provenance on each queued grant (source, version, hash, what it runs at install) and one yes for a related bundle (3) | 1 |
 | 7 | mission-tools-genesis.md | #13, #5 | a project's Genesis spec names the tools its verify commands and exam need, and its tower provisions them before Mission 1: found, built, or bundled into one grant (3); a tower step never stalls on a missing tool mid-run (3) | 3 |
 | 8 | mission-moonshot.md | moonshot: no cell, no capability | judged on novelty and value only (see Moonshot below) | — |
 
@@ -103,8 +100,6 @@ Mission 8 is the generation's moonshot.
   plugins.suggest, lib.suggest, `fm burden --by-verb` for what to cut.
 - 5: mcp.py (`fm mcp new`, the register print at 468-469, the `which` and `grants` tools), settings.py and
   settingsserve.py (where each surface keeps its MCP config), integrations.py.
-- 6: the guard (hooks and the Ward), T-2373's brief and its blocked log, grants.py, T-2374 and T-2383, deps.py.
-  Protected core: a built, evaluated candidate in a worktree.
 - 7: rune.py (`fm genesis spec`, `draft`, `step`), kalevala.py, lib stack cards' verify commands.
 
 ## Moonshot
@@ -196,8 +191,6 @@ NEVER: grant yourself anything or lower your own guard. Protected core gets a bu
 - Secrets by variable name only (T-2383); a value is never read, printed or stored.
 - A built tool is a stdlib-first script with its failing-first test and T-2372's proof (a red-then-green test, a test
   that fails on a stub of the tool, a real use). A built tool that needs a new dependency is a grant.
-- Guard changes (T-2373 and any install category) are protected core: a built, evaluated candidate in a worktree and
-  `fm ask ID core` at the end. A user's standing yes for core answers it; without one it waits in the final report.
 
 ## Order of work
 Mission 1 first: gap-map.md and coverage.md, then the child-authored #5 runs and the three zero-token arms every other

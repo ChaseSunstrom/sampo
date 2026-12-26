@@ -11,8 +11,7 @@ created: 2026-11-26T01:51:27Z
 updated: 2026-11-28T16:04:06Z
 asked: derived
 batch: [T-5489, T-5490, T-5491, T-5492, T-5801, T-5804, T-6245, T-6301]
-inferred_deps: [T-6184]
-inferred_why: T-6184: named in its request
+inferred_deps: []
 planned_by: run-plan
 plan_verify: [python3 -m pytest plugin/tests/test_verify_check.py -q, python3 -m pytest plugin/tests/test_verifying.py -q]
 base: f0c3c405f3065c832aded13899bac4434b16cdeb
@@ -42,14 +41,6 @@ lane_stop: merged 2026-11-28T16:04:04Z
 ---
 # Batch: Re-verify failed for T-3333 (a6202a): p…; Re-verify failed for T-3929 (7e0bbb): p…; Re-verify failed for T-3929 …
 ## Raw request
-> T-5489: Re-verify failed for T-3333 (a6202a): python3 plugin/tests/run.py test_kalevala (now ✗ exit 1 · Ran 23 tests in 25.6s (3 jobs, 16 at a time; slowest: Landed 6s, KalevalaCapabilities 2s, KalevalaBirths 2s; cpu 13.7 s; waited 6 s of 26 s wall for a slot (22%), 11 s summed over jobs); 137 more green in the cache / FAILED (1 c…; queued by 8e709c079… KalevalaWatch's unreadable tower is a gen folder this user can't list: a list as a train id no longer crashes the reade…)
-> T-5490: Re-verify failed for T-3929 (7e0bbb): python3 plugin/tests/run.py test_night… (now ✗ exit 1 · Ran 50 tests in 40.8s (16 jobs, 16 at a time; slowest: Landed 5s, KalevalaNight 3s, NightInstall.test_night_doctor_names_staged_timers_waiting_and_units_of_another_home 2s; cpu 21.5 s; waited 7 s of 41 s wall for a slot (18%), 6…; queued by 8e709c079… KalevalaWatch's unreadable tower is a gen folder this user can't list: a list as a train id no longer crashes the reade…)
-> T-5491: Re-verify failed for T-3929 (f9672c): python3 plugin/tests/run.py test_night (now ✗ exit 1 · Ran 14 tests in 12.9s (4 jobs, 16 at a time; slowest: KalevalaNight 2s, GuardCases 0s, Draft 0s; cpu 9.3 s); 86 more green in the cache / FAILED (1 classes: test_night.KalevalaNight); queued by 8e709c079… KalevalaWatch's unreadable tower is a gen folder this user can't list: a list as a train id no longer crashes the reade…)
-> T-5492: Re-verify failed for T-3082 (140658): python3 plugin/tests/run.py test_kalevala test_night (now ✗ exit 1 · Ran 42 tests in 33.5s (21 jobs, 16 at a time; slowest: Landed 5s, NightTimers 3s, KalevalaNight 3s; cpu 23.6 s; waited 9 s of 34 s wall for a slot (27%), 97 s summed over jobs); 220 more green in the cache / FAILED (2 classes: t…; queued by 8e709c079… KalevalaWatch's unreadable tower is a gen folder this user can't list: a list as a train id no longer crashes the reade…)
-> T-5801: Re-verify failed for T-4062 (99a190): python3 plugin/tests/run.py test_lane_land (now ✗ exit 1 · Ran 13 tests in 23.0s (5 jobs, 16 at a time; slowest: CloseFields 4s, ShipDirectCommits 2s, PushHold 0s; cpu 20.3 s; left free slots to others: a priority run 1 s of 23 s wall); 59 more green in the cache / FAILED (1 classes: te…; queued by d5bd27ca9… The panels help counts 29 kinds (T-3737))
-> T-5804: Re-verify failed for T-3454 (8ba10a): python3 plugin/tests/run.py test_cli… (now ✗ exit 1 · Ran 40 tests in 107.6s (20 jobs, 16 at a time; slowest: BoardVerbs.test_release_check_runs_doctor_and_demo_in_a_temporary_home 5s, TaskErgonomics 5s, Journey 2s; cpu 44.8 s; waited 72 s of 108 s wall for a slot (67%), 406 s summ…; queued by aa6bace68… Board bigs_more joins the test part set, is kept 5 s and documented (T-5027))
-> T-6245: Re-verify failed for T-6011 (ffec72): python3 plugin/tests/run.py test_lanepilot… (now ✗ exit 1 · Ran 35 tests in 25.7s (10 jobs, 16 at a time; slowest: LensDepth 5s, Hardened 3s, SpendCap 3s; cpu 36.6 s); 365 more green in the cache / FAILED (1 classes: test_pilotsig.KillGroupPid); queued by 18c8429ee… Reviewer effort lifts one level once a low-effort review class escapes more than its earlier reviews (T-6165))
-> T-6301: Re-verify failed for T-5997 (b1a2dc): python3 plugin/tests/run.py… (now ✗ exit 1 · not run class: test_smith_budget.Looking.test_looking_a_read_and_a_search_count_as_before / not run class: test_smith_budget.Carry.test_carry_turns_running_out_with_edits_in_the_tree_carries_on_once; queued by b95de0119… The stale-runner sweep signals a runner by its start-time record, as killpg_other (T-6184))
 ## Interpretation
 Reading 1: do T-5489, T-5490, T-5491, T-5492, T-5801, T-5804, T-6245, T-6301 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-6804. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
@@ -149,7 +140,6 @@ none: test-only isolation fix; no doc describes the land test setup
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6831 [PERFORMANCE M, blocked, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesso…
 - T-6632 [FEATURE M, done, 2 steps] Batch: MASTER.md and docs/map/*.md one-line en…; T-5513 part 2: shared registries confli… — lesson: A batch criterion that passes on th…
 - T-6748 [CLEAN M, blocked, 3 steps] Batch: CLEAN: the friction digest carries nois…; CLEAN: plugin/tests/run.py joins anothe…; CLEAN: panelkit's layers kin… — lesson: a r…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …

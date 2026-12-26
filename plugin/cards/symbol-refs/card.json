@@ -1,0 +1,30 @@
+{
+  "name": "symbol-refs",
+  "kind": "py",
+  "kinds": ["exam:bug"],
+  "read": true,
+  "deterministic": true,
+  "purpose": "Find where a bare name is defined, called, tested and documented. Count uses per file across code and docs. Group references by lexical rules, treating other code hits as calls. Check skipped files and omitted sites before a rename.",
+  "examples": ["where is parse_config defined, called, tested and documented", "every reference to total in the tests and docs",
+               "count the uses of retry_limit per file", "what mentions ParseError outside the code", "all sites of the helper in src and docs"],
+  "inputs": {"type": "object", "additionalProperties": false, "required": ["terms", "globs"], "properties": {
+    "terms": {"type": "array", "minItems": 1, "maxItems": 8,
+              "items": {"type": "string", "pattern": "[A-Za-z_][A-Za-z0-9_]*", "maxLength": 100},
+              "description": "bare names, one per symbol: parse, not app.parse or Cart.total"},
+    "globs": {"type": "array", "minItems": 1, "maxItems": 20,
+              "items": {"type": "string", "format": "glob", "maxLength": 200},
+              "description": "the files to search, as globs from the worktree root: **/*.py, plugin/**, docs/*.md (narrow it: over 3000 files is refused)"},
+    "whole_word": {"type": "boolean", "default": true,
+                   "description": "true: the name only as a whole word; false: any occurrence, inside longer words too"},
+    "mode": {"enum": ["refs", "counts"], "default": "refs",
+             "description": "refs lists sites with line numbers. counts gives per-file counts only."},
+    "cap": {"type": "integer", "minimum": 1, "maximum": 200, "default": 30,
+            "description": "maximum sites per group within the 64 KiB result limit. cut counts omitted sites. Counts cover all readable UTF-8 files."}
+  }},
+  "suggest": false,
+  "files": ["$globs"],
+  "hand_patterns": [
+    "(?<![-\\w])grep(?=[ \\t])[^|;&'\"\\n]*[ \\t]-[A-Za-z]{0,16}[rRc][A-Za-z]{0,16}(?=[ \\t]|$)",
+    "(?<![-\\w])git[ \\t]{1,16}grep(?=[ \\t])[^|;&'\"\\n]*[ \\t]-[A-Za-z]{0,16}n[A-Za-z]{0,16}(?=[ \\t]|$)"
+  ]
+}

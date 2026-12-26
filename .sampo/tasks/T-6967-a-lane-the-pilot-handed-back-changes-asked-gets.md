@@ -30,8 +30,7 @@ pilot_outcome: accepted
 pilot_done_for: 2026-11-26T22:47:36Z
 pilot_done_tip: 1f8ff4e83f828b7920aeae3e3114143017437721
 lane_stop: merged 2026-11-29T06:35:17Z
-inferred_deps: [T-5378, T-5960, T-6149, T-6159, T-6161]
-inferred_why: T-5378: named in its request; T-5960: named in its request; T-6149: named in its request; T-6159: named in its request; T-6161: named in its request
+inferred_deps: [T-5960, T-6149, T-6159, T-6161]
 changes_asked: lane-pilot
 changes_asked_at: 2026-11-29T04:54:35Z
 changes_asked_tree: a19605167692
@@ -47,7 +46,6 @@ pilot_reason:
 ---
 # A lane the pilot handed back changes_asked gets no fix round: the relay is only a sampo next line for the lead
 ## Raw request
-> Split from T-6966 class A. Live 2026-11-26: 17 finished lanes (T-5378 T-5960 T-6149 T-6159 T-6161 T-6187 T-6231 T-6237 T-6238 T-6300 T-6308 T-6311 T-6342 T-6343 T-6361 T-6387 T-6524) sit at 'not reviewed at this tip': lanepilot._hand_back set changes_asked=lane-pilot and returned exception; lanes.stop_causes reports them no_report (changes_asked needs _changes_asked_ended, pilot-only commits); pilotsig.tick only resolves uncommitted and merge_conflict; nothing starts a fix round.
 ## Interpretation
 Reading 1 (chosen): a quiet lane the pilot marked changes_asked=lane-pilot, with no live builder and no pilot held, gets one headless fix round automatically from pilotsig.tick (fm-builder, the review's findings as data), whose commit re-arms the review; after RESOLVE_TRIES it reports stuck once. Reading 2 (ruled out): leave it to the lead's sampo next relay line, which is what stalls today.
 ## Assumptions (confidence)

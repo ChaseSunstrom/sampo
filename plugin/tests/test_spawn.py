@@ -13,9 +13,9 @@ from sampo import core as c
 from sampo import spawn
 
 AGENTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agents")
-HAIKU = ("fm-scout", "fm-resolver", "Explore", "claude-code-guide", "Plan")  # fm-resolver follows its agent file (haiku)
-# The fm-* agents and Plan all default to haiku now (T-6101): their files and the TABLE say so.
-AGENT_FILES = ("fm-builder", "fm-reviewer", "fm-recon", "fm-fixer", "fm-reproducer")
+HAIKU = ("scout", "resolver", "Explore", "claude-code-guide", "Plan")  # resolver follows its agent file (haiku)
+# Sampo's agents and Plan all default to haiku now (T-6101): their files and the TABLE say so.
+AGENT_FILES = ("builder", "reviewer", "recon", "fixer", "reproducer")
 
 
 def spawn_of(type_=None, prompt="Where is cmd_x defined?", **more):
@@ -43,20 +43,20 @@ class Fill(unittest.TestCase):
 
     def test_fill_reads_sampo_and_foreman_namespaced_types(self):
         for ns in ("sampo", "foreman"):
-            self.assertEqual(spawn.fill(spawn_of(ns + ":fm-scout"))["model"], "haiku")
-            self.assertEqual(spawn.fill(spawn_of(ns + ":fm-builder"))["model"], "haiku")
-        self.assertEqual(spawn.model_for("sampo:fm-scout"), "haiku")
-        self.assertEqual(spawn.model_for("fm-scout"), "haiku")
+            self.assertEqual(spawn.fill(spawn_of(ns + ":scout"))["model"], "haiku")
+            self.assertEqual(spawn.fill(spawn_of(ns + ":builder"))["model"], "haiku")
+        self.assertEqual(spawn.model_for("sampo:scout"), "haiku")
+        self.assertEqual(spawn.model_for("scout"), "haiku")
 
     def test_fill_leaves_an_explicit_model_alone(self):
         for model in ("opus", "sonnet", "haiku", "claude-opus-4-1"):
-            tin = spawn_of("fm-scout", model=model)
+            tin = spawn_of("scout", model=model)
             out = spawn.fill(tin)
             self.assertEqual(out["model"], model)
             self.assertEqual(out, tin)
 
     def test_fill_keeps_the_other_fields_and_never_changes_its_input(self):
-        tin = spawn_of("fm-scout", run_in_background=True)
+        tin = spawn_of("scout", run_in_background=True)
         before = dict(tin)
         out = spawn.fill(tin)
         self.assertEqual(tin, before, "the input stays as it came")
@@ -69,27 +69,27 @@ class Fill(unittest.TestCase):
                 self.assertNotIn("model", tin)
 
     def test_fill_a_blank_model_counts_as_none(self):
-        self.assertEqual(spawn.fill(spawn_of("fm-scout", model=""))["model"], "haiku")
-        self.assertEqual(spawn.fill(spawn_of("fm-scout", model=None))["model"], "haiku")
+        self.assertEqual(spawn.fill(spawn_of("scout", model=""))["model"], "haiku")
+        self.assertEqual(spawn.fill(spawn_of("scout", model=None))["model"], "haiku")
 
     def test_fill_off_switch_returns_the_input_untouched(self):
         for off in ("off", "OFF", "0", "false"):
             with mock.patch.dict(os.environ, {"SAMPO_SPAWN_TABLE": off}):
-                tin = spawn_of("fm-scout")
+                tin = spawn_of("scout")
                 self.assertFalse(spawn.enabled())
                 self.assertIs(spawn.fill(tin), tin)
                 self.assertNotIn("model", tin)
         with mock.patch.dict(os.environ, {"SAMPO_SPAWN_TABLE": "on"}):
             self.assertTrue(spawn.enabled())
-            self.assertEqual(spawn.fill(spawn_of("fm-scout"))["model"], "haiku")
+            self.assertEqual(spawn.fill(spawn_of("scout"))["model"], "haiku")
         self.assertTrue(spawn.enabled(), "unset: on")
 
     def test_fill_malformed_input_never_raises(self):
-        for bad in (None, "x", 7, [], [1], {"subagent_type": 5}, {"subagent_type": ["fm-scout"]},
-                    {"subagent_type": "a:b:c:fm-scout"}):
+        for bad in (None, "x", 7, [], [1], {"subagent_type": 5}, {"subagent_type": ["scout"]},
+                    {"subagent_type": "a:b:c:scout"}):
             with self.subTest(bad=bad):
                 self.assertIs(spawn.fill(bad), bad)
-        self.assertEqual(spawn.fill({"subagent_type": "fm-scout", "model": 5})["model"], "haiku",
+        self.assertEqual(spawn.fill({"subagent_type": "sampo:scout", "model": 5})["model"], "haiku",
                          "a non-string model names none (T-6308): the table fills it, so it can't reach the harness as it came")
         self.assertEqual(spawn.fill({})["model"], "haiku", "an empty launch is untyped: haiku (T-6308)")
         self.assertEqual(spawn.fill({"subagent_type": None})["model"], "haiku", "a None type is untyped (T-6308)")
@@ -99,7 +99,7 @@ class Fill(unittest.TestCase):
             self.assertIn(m, ("haiku", "sonnet", "opus"), t)
         self.assertIsNone(spawn.model_for("general-purpose"))
         self.assertIsNone(spawn.model_for(None))
-        self.assertIsNone(spawn.model_for(["fm-scout"]))
+        self.assertIsNone(spawn.model_for(["scout"]))
 
 
 def frontmatter_model(path):
@@ -156,7 +156,7 @@ class AgentFiles(unittest.TestCase):
                 self.assertEqual(spawn.fill(spawn_of("fm-x"))["model"], "opus")
                 tin = spawn_of("fm-nomodel")
                 self.assertIs(spawn.fill(tin), tin, "a body line is no frontmatter")
-                tin = spawn_of("fm-scout")
+                tin = spawn_of("scout")
                 self.assertIs(spawn.fill(tin), tin, "an agent the folder lacks has no row")
             spawn.reset()
 
@@ -170,11 +170,11 @@ class AgentFiles(unittest.TestCase):
                     spawn.reset()
                     self.assertEqual(spawn.fill(spawn_of("Explore"))["model"], "haiku")
                     self.assertEqual(spawn.fill(spawn_of("Plan"))["model"], "haiku")
-                    tin = spawn_of("fm-scout")
+                    tin = spawn_of("scout")
                     self.assertIs(spawn.fill(tin), tin)
-                    self.assertIsNone(spawn.model_for("fm-builder"))
-                    self.assertIsNone(spawn.lookup_refusal(spawn_of("fm-scout")))
-                    self.assertIn("fm-scout", spawn.lookup_refusal(spawn_of(None, prompt="Where is x?")))
+                    self.assertIsNone(spawn.model_for("builder"))
+                    self.assertIsNone(spawn.lookup_refusal(spawn_of("scout")))
+                    self.assertIn("scout", spawn.lookup_refusal(spawn_of(None, prompt="Where is x?")))
 
     def test_fill_a_binary_or_odd_agent_file_never_raises(self):
         with tempfile.TemporaryDirectory() as d:
@@ -201,9 +201,9 @@ class AgentFiles(unittest.TestCase):
         with mock.patch.object(os, "listdir", counting):
             spawn.reset()
             for _ in range(5):
-                spawn.fill(spawn_of("fm-scout"))
+                spawn.fill(spawn_of("scout"))
                 spawn.lookup_refusal(spawn_of(None))
-                spawn.model_for("fm-builder")
+                spawn.model_for("builder")
         self.assertEqual(len([c for c in calls if c == spawn.AGENTS_DIR]), 1)
 
 
@@ -224,7 +224,7 @@ class Lookup(unittest.TestCase):
                 with self.subTest(p=p, t=t):
                     msg = spawn.lookup_refusal(spawn_of(t, prompt=p))
                     self.assertIsInstance(msg, str)
-                    self.assertIn("fm-scout", msg)
+                    self.assertIn("scout", msg)
 
     def test_lookup_a_build_or_research_prompt_passes(self):
         for p in ("Implement a retry in sampo/ci.py and add a test", "Find and fix the off-by-one in budget.py",
@@ -240,7 +240,7 @@ class Lookup(unittest.TestCase):
         self.assertIsNone(spawn.lookup_refusal(spawn_of(None, prompt=long)))
 
     def test_lookup_a_typed_agent_passes(self):
-        for t in ("fm-scout", "sampo:fm-scout", "fm-recon", "Explore", "Plan", "fm-builder", c.ns_names("fm-reviewer")[-1], "some:thing"):
+        for t in ("scout", "sampo:scout", "recon", "Explore", "Plan", "builder", c.ns_names("reviewer")[-1], "some:thing"):
             with self.subTest(t=t):
                 self.assertIsNone(spawn.lookup_refusal(spawn_of(t, prompt="Where is cmd_x defined?")))
 
@@ -256,13 +256,13 @@ class Lookup(unittest.TestCase):
 
     def test_lookup_the_refusal_names_the_namespaced_agent_to_call(self):
         msg = spawn.lookup_refusal(spawn_of("general-purpose", prompt="Which files touch the ledger?"))
-        self.assertIn("sampo:fm-scout", msg)
+        self.assertIn("sampo:scout", msg)
         self.assertLess(len(msg), 600)
 
 
 class UntypedHaiku(unittest.TestCase):
     """T-6308: an untyped or general-purpose Agent launch that names no model inherits the session's Opus. The table fills it
-    haiku (opus only with a purpose: ui or design stamp in its prompt) in bypassPermissions; any other mode denies it with
+    haiku (opus only with a ledger grant for its brief's task, T-6147) in bypassPermissions; any other mode denies it with
     the one-line fix that names the model to add, instead of passing it on. A Workflow stage that names no type or model
     is refused in every mode with a fix that names haiku."""
 
@@ -282,15 +282,29 @@ class UntypedHaiku(unittest.TestCase):
             with self.subTest(t=t):
                 self.assertEqual(spawn.fill(spawn_of(t))["model"], "haiku")
 
-    def test_fill_a_purpose_ui_or_design_stamp_is_opus(self):
+    def test_fill_a_purpose_ui_or_design_stamp_alone_is_haiku_and_a_ledger_grant_is_opus(self):  # T-6147: the stamp grants nothing
         for stamp in ('purpose: ui', 'purpose: "design"'):
             with self.subTest(stamp=stamp):
-                self.assertEqual(spawn.fill(spawn_of(None, prompt=f"{stamp}\n\nbuild the panel"))["model"], "opus")
+                self.assertEqual(spawn.fill(spawn_of(None, prompt=f"{stamp}\n\nbuild the panel"))["model"], "haiku")
+                self.assertEqual(spawn.fill(spawn_of(None, prompt=f"{stamp}\n\nbuild the panel"), ("opus",))["model"], "opus")
 
-    def test_an_explicit_opus_with_a_purpose_stamp_keeps_opus_and_without_one_goes_haiku(self):
+    def test_an_explicit_opus_is_kept_only_for_a_grant_and_a_stamp_is_no_grant(self):  # T-6147
         self.assertEqual(spawn.haiku(spawn_of(None, model="opus", prompt="purpose: ui\n\nlay it out"), "haiku")["model"],
-                         "opus")
+                         "haiku")
+        self.assertEqual(spawn.haiku(spawn_of(None, model="opus", prompt="purpose: ui\n\nlay it out"), "haiku", ("opus",))
+                         ["model"], "opus")
         self.assertEqual(spawn.haiku(spawn_of(None, model="opus", prompt="lay it out"), "haiku")["model"], "haiku")
+
+    def test_an_escalated_stamp_is_no_grant_and_a_sonnet_grant_keeps_sonnet(self):  # T-6147
+        tin = spawn_of(None, model="sonnet", prompt="escalated: sonnet (2 failed rounds). build it")
+        self.assertEqual(spawn.haiku(tin, "haiku")["model"], "haiku")
+        self.assertEqual(spawn.haiku(tin, "haiku", ("sonnet",))["model"], "sonnet")
+        self.assertEqual(spawn.haiku(tin, "haiku", ("opus",))["model"], "haiku")  # an opus grant keeps no sonnet launch
+
+    def test_brief_task_reads_the_task_a_brief_launch_names(self):  # T-6147
+        self.assertEqual(spawn.brief_task('prompt: "Read X (the brief of task T-6147)."'), "T-6147")
+        self.assertIsNone(spawn.brief_task("Task text: escalated: sonnet and purpose: ui"))
+        self.assertIsNone(spawn.brief_task(None))
 
     def test_a_typed_spawn_or_a_model_named_is_not_filled_as_untyped(self):
         tin = spawn_of("some-plugin:thing")
@@ -304,9 +318,9 @@ class UntypedHaiku(unittest.TestCase):
                 self.assertEqual(out["permissionDecision"], "allow")
                 self.assertEqual(out["updatedInput"]["model"], "haiku")
 
-    def test_bypass_a_purpose_stamp_keeps_opus_in_the_hook(self):
+    def test_bypass_a_purpose_stamp_alone_gets_haiku_in_the_hook(self):  # T-6147: only a ledger grant keeps opus
         out = self.rule(spawn_of(None, prompt="purpose: ui\n\nbuild the panel"))
-        self.assertEqual(out["updatedInput"]["model"], "opus")
+        self.assertEqual(out["updatedInput"]["model"], "haiku")
 
     def test_outside_bypass_an_untyped_spawn_is_denied_with_the_one_line_fix(self):
         for mode in ("default", "acceptEdits", "plan"):
@@ -317,13 +331,13 @@ class UntypedHaiku(unittest.TestCase):
                     self.assertIn('model: "haiku"', out["permissionDecisionReason"])
                     self.assertNotIn("\n", out["permissionDecisionReason"])
 
-    def test_outside_bypass_a_purpose_stamp_names_opus_in_the_fix(self):
+    def test_outside_bypass_a_purpose_stamp_alone_names_haiku_in_the_fix(self):  # T-6147: the stamp is no grant
         out = self.rule(spawn_of(None, prompt="purpose: ui\n\nbuild the panel"), "default")
         self.assertEqual(out["permissionDecision"], "deny")
-        self.assertIn('model: "opus"', out["permissionDecisionReason"])
+        self.assertIn('model: "haiku"', out["permissionDecisionReason"])
 
     def test_outside_bypass_a_typed_or_model_named_spawn_is_left_alone(self):
-        self.assertIsNone(self.rule(spawn_of("fm-scout"), "default"))
+        self.assertIsNone(self.rule(spawn_of("scout"), "default"))
         self.assertIsNone(self.rule(spawn_of("general-purpose", model="sonnet", prompt="Build the parser."), "default"))
 
     def test_a_workflow_stage_with_no_type_or_model_is_refused_naming_haiku(self):
@@ -355,20 +369,21 @@ class UntypedHaiku(unittest.TestCase):
         self.assertEqual(spawn.untyped_model(spawn_of("sampo: general-purpose", prompt="Build it.")), "haiku")
         self.assertFalse(spawn.untyped_type("some-plugin: general-purpose"))
 
-    def test_a_blank_or_non_string_model_names_no_model_but_inherit_is_a_named_model(self):
-        # an empty or non-string model names none: the table fills it (haiku in bypass, a deny elsewhere). `inherit` is a
-        # string the launch named, as it was before T-6308: the call goes on as it came
+    def test_an_untyped_launch_that_says_inherit_or_nothing_names_no_model_and_a_typed_one_keeps_inherit(self):
+        # T-6308: an empty or non-string model names none: the table fills it (haiku in bypass, a deny elsewhere). T-7129: so
+        # does `inherit` or a blank one on an untyped launch (it is the session's Opus either way); a typed launch keeps it
         build = "Build the parser for the ledger."
-        for model in ("", None, False, 0, []):
+        for model in ("", None, False, 0, [], "inherit", " Inherit ", " "):
             with self.subTest(model=model):
                 self.assertEqual(spawn.fill(spawn_of(None, model=model, prompt=build))["model"], "haiku")
                 self.assertEqual(spawn.untyped_model(spawn_of(None, model=model, prompt=build)), "haiku")
                 self.assertEqual(self.rule(spawn_of(None, model=model, prompt=build), "default")["permissionDecision"],
                                  "deny")
                 self.assertEqual(self.rule(spawn_of(None, model=model, prompt=build))["updatedInput"]["model"], "haiku")
+        self.assertIsNone(self.rule(spawn_of(None, model="claude-inherit-9", prompt=build), "default"), "another name stands")
         for model in ("inherit", "Inherit", " "):
             with self.subTest(model=model):
-                tin = spawn_of(None, model=model, prompt=build)
+                tin = spawn_of("Explore", model=model, prompt=build)
                 self.assertTrue(spawn.names_model(model))
                 self.assertIs(spawn.fill(tin), tin)
                 self.assertIsNone(spawn.untyped_model(tin))
@@ -389,6 +404,17 @@ class UntypedHaiku(unittest.TestCase):
             ch = chr(i)
             self.assertEqual(ch in spawn._BLANK, ch.isspace() or ch == "﻿", hex(i))
 
+    def test_the_blank_set_is_spelt_out_and_a_blank_type_logs_one_label(self):  # T-7129
+        from sampo import hooks
+        with open(spawn.__file__, encoding="utf-8") as f:  # no invisible character sits in the source: escapes only
+            self.assertTrue(f.read().isascii())
+        labels = []
+        for tin in (spawn_of("   ", prompt="Build it."), spawn_of("   ", model="haiku", prompt="Build it.")):
+            with mock.patch.object(hooks, "_event") as ev:
+                hooks._spawn_rule({"tool_input": tin, "permission_mode": "default", "session_id": "s1"})
+            labels.append([c[0][0]["type"] for c in ev.call_args_list])
+        self.assertEqual(labels, [["general-purpose"], ["general-purpose"]])  # the denied path and the logged path agree
+
     def test_every_spelling_of_an_untyped_type_is_untyped(self):
         # blank, any case of general-purpose, and the general type under either plugin namespace in any case: all filled haiku
         # in bypass and denied elsewhere (a non-string type is malformed and stays as it came: Fill's malformed test)
@@ -401,7 +427,7 @@ class UntypedHaiku(unittest.TestCase):
 
     def test_a_typed_spawn_in_any_case_or_namespace_is_not_untyped(self):
         build = "Build the parser for the ledger."
-        for t in ("Explore", "some-plugin:general-purpose", "sampo:fm-scout"):
+        for t in ("Explore", "some-plugin:general-purpose", "sampo:scout"):
             with self.subTest(t=t):
                 self.assertIsNone(spawn.untyped_model(spawn_of(t, prompt=build)))
                 self.assertIsNone(self.rule(spawn_of(t, prompt=build), "default"))
@@ -448,11 +474,11 @@ class UntypedHaiku(unittest.TestCase):
         self.assertIn("Sampo's table fills its model when its check runs", note)
         self.assertNotIn("runs on the session's Opus", note)
         self.assertIn("table fills", hooks.fit_flag(spawn_of("general-purpose", model=False, prompt="Build it.")))
-        self.assertNotIn("table fills", hooks.fit_flag(spawn_of("general-purpose", model="inherit", prompt="Build it.")))
+        self.assertIn("table fills", hooks.fit_flag(spawn_of("general-purpose", model="inherit", prompt="Build it.")))  # T-7129
         self.assertIn("and no model, so it runs on the session's Opus", hooks.fit_flag(spawn_of(5, prompt="Build it.")),
                       "a malformed type is not filled: its note says Opus runs it")
-        self.assertNotIn("and no model", hooks.fit_flag(spawn_of("general-purpose", model=" ", prompt="Build it.")),
-                         "a blank model names one, as spawn.fill reads it")
+        self.assertNotIn("and no model", hooks.fit_flag(spawn_of("general-purpose", model="sonnet", prompt="Build it.")))
+
 
     def test_a_typed_spawn_outside_bypass_logs_the_table_answer_as_not_filled(self):  # T-6308 review: the log as before
         from sampo import hooks
@@ -478,6 +504,39 @@ class UntypedHaiku(unittest.TestCase):
             with self.subTest(mode=mode), mock.patch.object(hooks, "_event"):
                 with mock.patch("sampo.budget.subagent_pause", return_value="pace"):
                     self.assertIsNone(hooks._subagent_route({"tool_input": tin, "permission_mode": mode, "cwd": "."}))
+
+
+class StaleRole(unittest.TestCase):  # T-6016: a session gives its agents the role files it read when it began
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp)
+        self.role = os.path.join(self.tmp, "builder.md")
+        with open(self.role, "w") as f:
+            f.write("---\nname: builder\n---\n")
+        for patch in (mock.patch.object(spawn, "AGENTS_DIR", self.tmp), mock.patch.object(c, "state_dir", return_value=self.tmp)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def at(self, began, changed):
+        os.utime(self.role, (changed, changed))
+        with mock.patch("sampo.live._started", side_effect=lambda pid: began):
+            return spawn.stale_note("builder", pid=4242)
+
+    def test_a_role_changed_after_the_session_began_is_said_once_per_change(self):
+        self.assertIsNone(self.at(1000, 900), "read at its start: nothing to say")
+        self.assertIn("/reload-plugins", self.at(1000, 1100))
+        self.assertIsNone(self.at(1000, 1100), "said already")
+        self.assertIn("builder's role file changed", self.at(1000, 1200))
+        self.assertIsNone(self.at(1300, 1200), "the session was started anew")
+        with mock.patch.object(spawn, "stale_note", side_effect=["old text", None]):
+            self.assertEqual((spawn.stale_line("builder"), spawn.stale_line("builder")), ("\nnote: old text", ""))
+
+    def test_it_never_fails_a_launch(self):
+        self.assertIsNone(spawn.stale_note("no-such-role", pid=4242))
+        with open(os.path.join(self.tmp, "agents-told.json"), "w") as f:
+            f.write("[1]")
+        self.assertIsNone(self.at(None, 1100), "a process whose start can't be read")
+        self.assertIn("/reload-plugins", self.at(1000, 1100), "a record of another shape is written anew")
 
 
 if __name__ == "__main__":

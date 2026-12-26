@@ -41,7 +41,6 @@ unproven: [meaning]
 ---
 # Trunk red: test_lanepilot.LaneBusyHooks setUp makedirs fails on the .git/hooks that git init made
 ## Raw request
-> test_lanepilot.LaneBusyHooks is red on foreman/build since the T-6845 merge (fe0e0cbcdf): setUp calls os.makedirs(githooks) at plugin/tests/test_lanepilot.py:3046, and git init already made .git/hooks, so FileExistsError. Blocks T-7740 and every lane whose gate runs test_lanepilot.
 ## Interpretation
 Reading 1 (chosen): the test's own setup is wrong; git init creates .git/hooks (with sample hooks), so makedirs must tolerate it. Reading 2 (ruled out): the code under test should create the hooks dir; ruled out because the failure is in setUp before any code under test runs.
 ## Assumptions (confidence)

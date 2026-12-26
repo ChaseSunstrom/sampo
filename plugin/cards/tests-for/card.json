@@ -1,0 +1,57 @@
+{
+  "name": "tests-for",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the test files, test names and exact run commands that cover a source file or a symbol: each test file that mirrors, imports or uses it, with each test's name, class, line and the command that runs just that test. Read-only; it never runs a test.",
+  "examples": [
+    "which tests cover callcards.py",
+    "what tests use the function call",
+    "the test command for this module",
+    "where are the tests for parse_config",
+    "which test file checks load",
+    "how do I run the tests for this file",
+    "find the tests that exercise Cart.total"
+  ],
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "files": {
+        "type": "array",
+        "maxItems": 20,
+        "description": "source files, relative to the worktree, whose test module and importing tests you want",
+        "items": {
+          "type": "string",
+          "format": "path",
+          "pattern": ".*\\.pyi?",
+          "maxLength": 300
+        }
+      },
+      "symbols": {
+        "type": "array",
+        "maxItems": 20,
+        "description": "bare names of functions, methods or classes whose tests you want: total, not Cart.total",
+        "items": {
+          "type": "string",
+          "pattern": "[A-Za-z_][A-Za-z0-9_]*",
+          "maxLength": 100
+        }
+      }
+    }
+  },
+  "files": [
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/tests/**/*.py",
+    "**/test/**/*.py",
+    "**/tests.py",
+    "**/run.py",
+    "$files"
+  ],
+  "hand_patterns": [
+    "(?:^|[;&|(\\s])(?:grep|rg|egrep|fgrep|ack|ag)\\b[^|;&]*\\b(?:tests?/|tests(?:\\s|$))",
+    "(?:^|[;&|(\\s])ls\\b[^|;&]*\\btests?/",
+    "(?:^|[;&|(\\s])(?:grep|rg)\\b[^|;&]*\\btest_\\w+\\.pyi?\\b",
+    "(?:^|[;&|(\\s])find\\b[^|;&]*\\btests?\\b[^|;&]*-name\\b"
+  ]
+}

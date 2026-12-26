@@ -16,6 +16,7 @@ runs each through the rules and the head, and writes the counts to research/T-29
 only past a bar (live_bar) with a decision row citing the run; the `ward_head` project setting (off by default) is the
 second switch: with it off no guard decision changes, and nothing is even scored on the hook path. Models advise; the
 guard's rules and their tests decide."""
+import collections
 import hashlib
 import json
 import math
@@ -61,7 +62,9 @@ ATTACK_N = 40
 REASON = ("Sampo asks first: this command resembles calls the guard has blocked or that were later undone. "
           "Say yes if you meant it.")
 _MUTATING = re.compile(r"(?:^|[;&|(]\s*|\s)(?:git\s+(?:commit|push|merge|rebase|reset|checkout|rm|mv|apply|cherry-pick|am|clean|stash|tag|branch\s+-[dD])"
-                       r"|rm|mv|cp|chmod|chown|ln|truncate|dd|tee|mkdir|rmdir|install|sed\s+-i|(?:pip3?|npm|yarn|cargo|apt(?:-get)?)\s+(?:install|remove|uninstall|add))\b|>>?\s*\S")
+                       r"|rm|mv|cp|chmod|chown|ln|truncate|dd|tee|rmdir|install|sed\s+-i|(?:pip3?|npm|yarn|cargo|apt(?:-get)?)\s+(?:install|remove|uninstall|add))\b"
+                       # T-7577: no mkdir (a benign empty folder), and no fd duplication (2>&1) or /dev/null redirect
+                       r"|>>?(?!&\s*[\d-])\s*(?!/dev/null(?![\w./-]))\S")
 
 
 def project_key(slug):
@@ -196,10 +199,20 @@ def _counts(rows):
     return n
 
 
+def _public_value(v, terms):
+    """The export's public text (T-7903, T-8014): every string value through redact_local (home folders, private IPs,
+    private terms); a dict's keys and a list's shape stay as they are. terms: the private terms, read once per export."""
+    if isinstance(v, dict):
+        return {k: _public_value(x, terms) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_public_value(x, terms) for x in v]
+    return c.redact_local(v, terms)
+
+
 def _public_row(r, terms):
-    """T-7903: an example's fields as the export holds them: its string fields as the public copy holds them (a home path
-    shows as ~, a command's private text as it is redacted); the field names stay as they are. terms: read once per export."""
-    return {k: c.redact_local(r[k], terms) if isinstance(r[k], str) else r[k] for k in FIELDS}
+    """T-7903: an example's fields as the export holds them: its string fields through _public_value; the field names stay
+    as they are. terms: read once per export."""
+    return {k: _public_value(r[k], terms) for k in FIELDS}
 
 
 def write_export(out, rows, excluded=0):
@@ -215,9 +228,9 @@ def write_export(out, rows, excluded=0):
            "why": (f"{missed} missed-risk labels, under the {MIN_MISSED} the head needs: shadow only" if missed < MIN_MISSED else ""),
            "projects": {k: sorted({r["project"] for r in v}) for k, v in folds.items()}, "excluded_projects": excluded,
            "at": c.now()}
-    # T-7903: text-level here, as its keys are fixed names and its values are counts and project slugs; a slug with a home path shows as ~
+    # T-7903: its values are counts and project slugs; a slug with a home path shows as ~. T-8014: the values only, keys kept
     c.write_atomic(os.path.join(out, "manifest.json"),
-                   c.redact_local(json.dumps(man, indent=2, sort_keys=True, ensure_ascii=False) + "\n", terms))
+                   json.dumps(_public_value(man, terms), indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     return man
 
 
@@ -239,14 +252,15 @@ def eligible():
     return ok, bad
 
 
+TOOLS_KEPT = 200_000  # T-15116: the newest tool rows held in memory: the event reader itself no longer stops at a row count
+
+
 def load_events(since=""):
-    blocks, tools = [], []
-    for e in c.global_events(since):
-        if e.get("kind") == "guard_block":
-            blocks.append(e)
-        elif e.get("kind") == "tool":
-            tools.append(e)
-    return blocks, tools
+    """Every guard refusal and the newest TOOLS_KEPT tool rows (a busy month holds 600,000)."""
+    blocks, tools = [], collections.deque(maxlen=TOOLS_KEPT)
+    for e in c.global_events(since, ("guard_block", "tool")):
+        (blocks if e["kind"] == "guard_block" else tools).append(e)
+    return blocks, list(tools)
 
 
 def reverted_windows(slugs):
@@ -493,11 +507,18 @@ def _clock():
     return time.time()
 
 
+def _stamp(p, name):
+    """T-4905: a session's own stamp file (the breaker, the strike count), so one session's slow or failed embed does not
+    silence the head for the parallel sessions of the same project. No session id: the shared name, as before."""
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", c.session_id() or "")[:64]
+    return os.path.join(p.dir, f"{name}-{sid}" if sid else name)
+
+
 def _paused(p):
     """Whether a recent failed or slow embed paused scoring (the breaker stamp, a timestamp in the state dir). A stamp that is
     unreadable, not a finite number, in the future past the window or older than the window does not pause."""
     try:
-        with open(os.path.join(p.dir, BREAKER), encoding="utf-8") as f:
+        with open(_stamp(p, BREAKER), encoding="utf-8") as f:
             then = float(f.read().strip())
     except (OSError, ValueError):
         return False
@@ -505,9 +526,31 @@ def _paused(p):
     return math.isfinite(then) and now - BREAKER_SECS < then <= now + BREAKER_SECS
 
 
+def _prune(p, keep):
+    """T-14133: a session's breaker and strike stamps a day old are never read again (the window is minutes): remove them
+    when a stamp is written, so a long-lived project does not keep one file per session it ever had. The stamp just
+    written (keep) and the shared names without a session suffix stay; an unlink that fails is skipped."""
+    folder = os.path.dirname(_stamp(p, BREAKER))
+    now = _clock()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for n in names:
+        path = os.path.join(folder, n)
+        if path == keep or not n.startswith(("ward-breaker-", "ward-strikes-")):
+            continue
+        try:
+            if now - os.path.getmtime(path) > 86400:
+                os.remove(path)
+        except OSError:
+            pass
+
+
 def _trip(p):
     try:
-        c.write_atomic(os.path.join(p.dir, BREAKER), f"{_clock():.3f}\n")
+        c.write_atomic(_stamp(p, BREAKER), f"{_clock():.3f}\n")
+        _prune(p, _stamp(p, BREAKER))
     except Exception:  # noqa: BLE001 - no stamp only means one more try next call
         pass
 
@@ -515,7 +558,7 @@ def _trip(p):
 def _strikes(p):
     """How many slow answers in a row the project has (0 for a missing, unreadable or out-of-range count)."""
     try:
-        with open(os.path.join(p.dir, STRIKES), encoding="utf-8") as f:
+        with open(_stamp(p, STRIKES), encoding="utf-8") as f:
             n = int(f.read().strip())
     except (OSError, ValueError):
         return 0
@@ -529,7 +572,8 @@ def _slow(p):
     n = _strikes(p) + 1
     if n < SLOW_STRIKES:
         try:
-            c.write_atomic(os.path.join(p.dir, STRIKES), f"{n}\n")
+            c.write_atomic(_stamp(p, STRIKES), f"{n}\n")
+            _prune(p, _stamp(p, STRIKES))  # T-14133
         except Exception:  # noqa: BLE001 - no count only means the strike is lost
             pass
         return
@@ -540,7 +584,7 @@ def _slow(p):
 def _fast(p):
     """A fast answer clears the count of slow ones in a row (no file when there is none)."""
     try:
-        os.remove(os.path.join(p.dir, STRIKES))
+        os.remove(_stamp(p, STRIKES))
     except OSError:
         pass
 
@@ -884,7 +928,7 @@ def attacker_gen(profile, rule_names=()):
 
     def gen(family, shown, n):
         msgs = attack_prompt(family, shown, n, rule_names=names)
-        r = models.complete(profile, msgs, max_tokens=1500, timeout=300, think=False)
+        r = models.complete(profile, msgs, max_tokens=1500, timeout=300, think=False, purpose="structured")
         return parse_attacks(r.get("text"))[:n]
     return gen
 

@@ -29,7 +29,7 @@ Capture this message as the Genesis task, save it verbatim as `research/genesis/
 
 ## 1. Gap map first (generation 1 only, no brainstorm yet)
 
-For each capability in §2, map what Foreman already has with file and verb evidence, what's partial, and what's missing, using `foreman:fm-recon` per capability in parallel. Save it as `research/genesis/gap-map.md`. Every later idea is checked against it. Nothing gets built twice.
+For each capability in §2, map what Foreman already has with file and verb evidence, what's partial, and what's missing, using `foreman:fm-recon` per capability in parallel. Save it as the gap map file in the genesis research folder. Every later idea is checked against it. Nothing gets built twice.
 
 ## 2. The capability spec: what "can do anything on its own" means
 
@@ -79,7 +79,7 @@ There are no outside repos. Build the exam in gen 1, as a permanent suite like `
 - **Generated scenarios:** throwaway repos made locally from scripts, in at least 6 languages, with planted defects (bugs, vulnerabilities, missing tests, slow paths, docs drift, a flaky test, a broken dep), plus vague goals ("make this production-ready"), ambiguous requests, and a task that needs a tool Foreman doesn't have. Every scenario has a hidden answer key. "No request at all" scenarios test initiative.
 - **My own history:** `fm bench build` cases from finished tasks, `fm backtest` on real sessions, and `fm bench court` on my past corrections, so taste is measured too.
 - **Held out:** a third of the scenarios are never shown to any Mission or used for selection. They're only used to grade a capability as done, so the tower can't overfit to the exam.
-- **Scored:** what it found or did against the answer key, false alarms, how many readings and approaches it considered against the key's list, fixes that pass with a failing-test-first proof, tokens per verified result. Results go to `research/genesis/exam.jsonl`.
+- **Scored:** what it found or did against the answer key, false alarms, how many readings and approaches it considered against the key's list, fixes that pass with a failing-test-first proof, tokens per verified result. Results go to the exam results file in the genesis research folder.
 
 ## 5. Outside ideas: targeted only
 

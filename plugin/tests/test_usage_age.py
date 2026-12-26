@@ -7,9 +7,10 @@ import importlib.util
 import json
 import os
 import time
+from unittest import mock
 
 from helpers import HOOK, SampoTestCase
-from test_fast_equiv import Base
+from test_fast_equiv import Base, SPAWN_KEYS, host_has_room
 
 from sampo import budget as bud
 from sampo import core as c
@@ -39,7 +40,7 @@ class Readers(SampoTestCase):
 
     def test_forecast_of_a_stale_reading_is_unknown(self):
         self.read(FRESH, seven_day=(90, 6 * 86400), five_hour=(60, 4 * 3600))
-        self.assertEqual(sorted(bud.forecast()), ["five_hour", "seven_day"])
+        self.assertEqual(sorted(bud.forecast()), ["seven_day"], "T-14913: the 5-hour window is not read")
         self.read(STALE, seven_day=(90, 6 * 86400), five_hour=(60, 4 * 3600))
         self.assertEqual(bud.forecast(), {}, "a reading older than READ_STALE_S is not the usage now")
 
@@ -82,9 +83,9 @@ class Readers(SampoTestCase):
         self.assertEqual(doctor.check_usage_burn().status, "PASS")
 
     def test_the_lane_wall_needs_a_reading_that_stands(self):
-        self.read(FRESH, five_hour=(100, 600))
+        self.read(FRESH, seven_day=(100, 600))
         self.assertIsNotNone(lanes._usage_wall())
-        self.read(STALE, five_hour=(100, 600))
+        self.read(STALE, seven_day=(100, 600))
         self.assertIsNone(lanes._usage_wall(), "a full window read 6 h ago is not a wall now")
 
     def test_until_reset_refuses_a_stale_reading_naming_its_age(self):
@@ -94,7 +95,7 @@ class Readers(SampoTestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("last read 6 h ago", p.stderr + p.stdout)
 
-    # ---- the weekly line of `sampo budget`, and watch's 5-hour figure
+    # ---- the weekly line of `sampo budget`; watch shows no 5-hour figure
 
     def test_budget_says_unknown_with_the_age_not_no_reading(self):
         self.read(STALE, seven_day=(90, 6 * 86400))
@@ -104,14 +105,13 @@ class Readers(SampoTestCase):
         self.read(FRESH, seven_day=(90, 6 * 86400))
         self.assertIn("weekly: 90% used", self.fm("budget").stdout)
 
-    def test_watch_shows_a_stale_five_hour_figure_as_unknown(self):
+    def test_watch_shows_no_five_hour_figure(self):  # T-14913: the board reads no 5-hour window, fresh or stale
         p = c.find_project(self.repo)
-        self.read(FRESH, five_hour=(55, 3600))
-        self.assertIn("5h 55%", "\n".join(watch.render(watch.gather(p))))
-        self.read(STALE, five_hour=(55, 3600))
-        text = "\n".join(watch.render(watch.gather(p)))
-        self.assertNotIn("55%", text)
-        self.assertIn("5h unknown (read 6 h ago)", text)
+        for age in (FRESH, STALE):
+            self.read(age, five_hour=(55, 3600))
+            text = "\n".join(watch.render(watch.gather(p)))
+            self.assertNotIn("55%", text)
+            self.assertNotIn("5h ", text)
 
     # ---- the statusline's countdown
 
@@ -137,23 +137,36 @@ class RustMirror(Base):
         os.utime(path, (time.time() - ago, time.time() - ago))
 
     def test_stale_and_fresh_readings_decide_alike(self):
+        # helpers sets permissive spawn thresholds for fixtures. The native hook defers any override
+        # to Python, so only the real defaults can exercise its usage reader (as in test_fast_equiv.Agents).
+        self.enterContext(mock.patch.dict(os.environ, dict.fromkeys(SPAWN_KEYS, "")))
         far = 9e9
         agent = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "description": "x",  # T-5837/T-5497: only a
-                                                                    "subagent_type": "sampo:fm-scout", "model": "haiku"}}}  # typed call with its model is native
+                                                                    "subagent_type": "sampo:scout", "model": "haiku"}}}  # typed call with its model is native
         full5 = {"five_hour": {"used_percentage": 95, "resets_at": far}}
         over7 = {"seven_day": {"used_percentage": 92, "resets_at": far}}
         for name, ago, limits, native in [
-            ("5-hour full, read just now: Python waits", 60, full5, False),
-            ("5-hour full, read past the window: unknown, runs", STALE, full5, True),
+            ("5-hour full, read just now: neither reads that window (T-14913), runs", 60, full5, True),
             ("week over the bar, read just now: waits", 60, over7, False),
             ("week over the bar, read past the window: unknown, runs", STALE, over7, True),
-            ("just inside the window still counts", bud.READ_STALE_S - 120, full5, False),
-            ("no reset time, fresh: counts", 60, {"five_hour": {"used_percentage": 95}}, False),
-            ("no reset time, stale: unknown", STALE, {"five_hour": {"used_percentage": 95}}, True),
+            ("just inside the window still counts", bud.READ_STALE_S - 120, over7, False),
+            ("no reset time, fresh: counts", 60, {"seven_day": {"used_percentage": 95}}, False),
+            ("no reset time, stale: unknown", STALE, {"seven_day": {"used_percentage": 95}}, True),
             ("millisecond reset, fresh: counts", 60,
-             {"five_hour": {"used_percentage": 95, "resets_at": far * 1000}}, False),
-            ("a passed reset reads 0, stale or not", STALE, {"five_hour": {"used_percentage": 95, "resets_at": 1}}, True),
+             {"seven_day": {"used_percentage": 95, "resets_at": far * 1000}}, False),
+            ("a passed reset reads 0, stale or not", STALE, {"seven_day": {"used_percentage": 95, "resets_at": 1}}, True),
         ]:
             with self.subTest(name):
                 self.read(ago, **limits)
-                self.assertEqual(self.pair(**agent), native, f"{name}: sampo-fast should {'decide' if native else 'defer'}")
+                expected = native and host_has_room()
+                self.assertEqual(self.pair(**agent), expected, f"{name}: sampo-fast should {'decide' if expected else 'defer'}")
+
+    def test_a_spawn_override_defers_even_after_the_snapshot_expires(self):
+        self.read(STALE, seven_day={"used_percentage": 95, "resets_at": 9e9})
+        agent = {"tool_name": "Agent", "tool_input": {"prompt": "look", "description": "x",
+                                                       "subagent_type": "sampo:scout", "model": "haiku"}}
+        for key in SPAWN_KEYS:
+            with self.subTest(override=key):
+                env = dict.fromkeys(SPAWN_KEYS, "")
+                env[key] = "0.001" if key.endswith("_MEM_GB") else "1000"
+                self.assertFalse(self.pair(agent, env=env))

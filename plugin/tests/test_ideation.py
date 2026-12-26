@@ -10,7 +10,10 @@ from sampo import core as c
 from sampo import ideas as sideas
 
 STUB = r'''#!/usr/bin/env python3
-import json, os, sys
+import atexit, io, json, os, sys
+said, out = io.StringIO(), sys.stdout
+sys.stdout = said  # the answer goes out as claude's one result line, which tells its cost
+atexit.register(lambda: out.write(json.dumps({"type": "result", "result": said.getvalue(), "total_cost_usd": 0}) + "\n"))
 args = sys.argv[1:]
 prompt = sys.stdin.read()
 if "--append-system-prompt-file" in args:  # T-1265: the pack comes in the shared system text
@@ -119,3 +122,21 @@ class ChildFolder(ForemanTestCase):
                     self.assertEqual((st.st_uid, stat.S_IMODE(st.st_mode), os.path.dirname(d)), (os.getuid(), 0o700, root))
             self.assertEqual(os.listdir(root), [], "removed after the run")
         self.assertFalse(hasattr(sideas, "_child_dir"), "the shared folder is gone")
+
+
+class RecursiveAsk(ForemanTestCase):
+    def test_a_request_to_brainstorm_recursively_is_exhaustive(self):
+        for text in ("Explore layouts via recursive brainstorming", "Recursively brainstorm layouts",
+                     "run a recursive research pass", "super-recursive brainstorm",
+                     "recursively research alternatives", "super brainstorm"):
+            with self.subTest(text=text):
+                self.assertTrue(c.is_exhaustive(text))
+                self.assertFalse(c.is_broad(text))
+
+    def test_a_recursive_bug_or_question_is_not_exhaustive(self):
+        for text in ("fix the recursive brainstorm crash", "why is the recursive brainstorm slow?",
+                     "don't recursively research this", "do not run a recursive brainstorm",
+                     "fix a bug with recursive brainstorming", "stop using recursive research",
+                     "walk the tree recursively", "research recursive functions"):
+            with self.subTest(text=text):
+                self.assertFalse(c.is_exhaustive(text))

@@ -1,0 +1,11 @@
+[
+  {"name": "writes a rollback runbook to a named tag",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/rollback.md", "artifact": "v1.2.0"}, "expect": "applied"},
+  {"name": "known-bad input: a target with spaces is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/rollback.md", "artifact": "v1.2.0 final"}, "expect": "bad_input"},
+  {"name": "known-bad input: a target that starts with a dash is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/rollback.md", "artifact": "--force"}, "expect": "bad_input"}
+]

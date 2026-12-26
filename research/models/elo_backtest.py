@@ -47,6 +47,8 @@ for m in ladder:
     print('  %-16s elo %7.1f  closed %d/%d  infra-timeouts %d' % (m, rating[m], sum(v), len(v), latest[m]['infra']))
 excluded = [m for m in sorted(latest) if m not in eligible]
 print('  not rated (too few valid outcomes): %s' % ', '.join(excluded))
+if not ladder:  # T-8223: no model has enough valid train outcomes to rate, so there is no top to score
+    raise SystemExit('LADDER: no model is rated (each needs >=%d valid outcomes): nothing to score' % MIN_TRAIN)
 top = ladder[0]
 tot = 0.0; n = 0; dec = 0; dec_w = 0
 for m in ladder:

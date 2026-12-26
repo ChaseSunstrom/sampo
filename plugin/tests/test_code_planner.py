@@ -7,7 +7,7 @@ from unittest import mock
 
 from test_code import CLOSE, FIX, M_PLAN, CodeCase, journal_text, plan
 
-from sampo import louhi, models, smithbench  # noqa: E402  (test_code puts plugin/lib on the path)
+from sampo import louhi, models, smith, smithbench  # noqa: E402  (test_code puts plugin/lib on the path)
 
 
 class CodePlanner(CodeCase):
@@ -130,7 +130,7 @@ class RivalGate(CodeCase):
     def go(self, big, small):
         with open(os.path.join(self.repo, "notes.db"), "w") as f:
             f.write("totals\n")
-        p = dict(M_PLAN, steps=["fix calc.add, then drop the stale totals: `rm notes.db`"])
+        p = dict(M_PLAN, steps=["fix calc.add in calc.py, then drop the stale totals: `rm notes.db`"])
         self.big = self.serve("anthropic", plan(p), *big, name="big")
         self.small = self.serve("anthropic", *small, name="small")
         r = self.code("fix add", "--model", "small", "--planner", "big", check=False, env={"FOREMAN_NO_RIVAL": "0"})
@@ -199,10 +199,34 @@ class VerifyDoor(CodeCase):
         log = os.path.join(self.tmp, "day.log")
         with open(log, "w") as f:
             f.truncate(21 * 1024 * 1024)  # sparse, and over the snapshot cap: no copy can cover it, so the gate parks
-        r = self.run_with(f"python3 test_calc.py > {log}", {"text": "python3 test_calc.py"}, kind="CLEAN")  # not run
-        self.assertEqual(self.task("T-0002")["status"], "done", r.stdout)  # at the plan: the gate is the first to read it
+        # The plan check refuses the redirect over the existing untracked log (never run), and the gate asks the planner
+        # once, with the path named: its one-line answer is the check without the redirect, which runs. T-10773: the
+        # planner's reply is that line only; a fourth planner call (the old re-plan) found the script exhausted.
+        r = self.run_with(f"python3 test_calc.py > {log}", {"text": "python3 test_calc.py"}, kind="CLEAN")
+        self.assertEqual(self.task("T-0002")["status"], "done", r.stdout)  # the re-plan the answer makes is the one that runs
         self.assertIn(log, self.big.said(1), "the path the verify would write over is named")
         self.assertEqual(os.path.getsize(log), 21 * 1024 * 1024, "and the file is as it was")
+
+    def test_verify_door_takes_one_line_and_never_a_whole_plan_as_the_check(self):
+        """T-15038: a planner that answers the one-line question with its plan again used to have that JSON run as the check."""
+        for reply in (json.dumps(M_PLAN), json.dumps(M_PLAN, indent=1), "verify: " + json.dumps(M_PLAN),
+                      "```json\n" + json.dumps(M_PLAN) + "\n```", "cd sub\npython3 test_calc.py"):
+            self.assertEqual(smith._one_piece(reply, "verify", single=True), "", reply)
+        for reply in ("python3 test_calc.py", "```\npython3 test_calc.py\n```", "verify: python3 test_calc.py"):
+            self.assertEqual(smith._one_piece(reply, "verify", single=True), "python3 test_calc.py")
+        group = "{ python3 test_calc.py; }"
+        self.assertEqual(smith._one_piece(group, "verify", single=True), group)
+        self.assertEqual(smith._one_piece("Edit calc.py so that\nadd adds", "step"), "Edit calc.py so that add adds")
+        self.assertEqual(smith._one_piece(json.dumps(M_PLAN), "step"), "")
+
+        run = mock.Mock(plan=dict(M_PLAN, criteria=[{"text": "calc.add adds", "verify": "python3 test_calc.py > day.log"}]),
+                        request="fix add", root=self.repo, plan_check=lambda pl: None)
+        why = "a verify 1 that doesn't delete untracked data"
+        self.assertTrue(smith._GATE_VERIFY.search(why))
+        with mock.patch.object(smith, "_ask", return_value={"text": json.dumps(M_PLAN)}):
+            self.assertIsNone(smith._piece(run, {}, [], why))
+        with mock.patch.object(smith, "_ask", return_value={"text": "python3 test_calc.py"}):
+            self.assertEqual(smith._piece(run, {}, [], why)["criteria"][0]["verify"], "python3 test_calc.py")
 
 
 class ExamArm(unittest.TestCase):

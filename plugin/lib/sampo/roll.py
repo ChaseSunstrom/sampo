@@ -18,10 +18,12 @@ from sampo import design
 from sampo import page
 
 
-def roll(seed, folder=None):
-    """{seed, look, title, line, roles, type [{class, lead, stack}], motion, texture} for this seed."""
+def roll(seed, folder=None, skip=()):
+    """{seed, look, title, line, roles, type [{class, lead, stack}], motion, texture} for this seed. skip: card names
+    never picked (T-12269: the looks the user turned down), unless no other is left."""
     rng = random.Random(seed)
-    card = rng.choice(page.look_cards(folder))
+    cards = page.look_cards(folder)
+    card = rng.choice([k for k in cards if k["name"] not in skip] or cards)
     type_ = []
     for cls in card["faces"]:
         stack = [f.strip() for f in page.FACES[cls].split(",")]
@@ -146,6 +148,7 @@ def undo_roll(out, undo):
 
 
 def cmd_roll(args, cli):
+    from sampo import taste
     try:
         if args.apply and args.undo:
             raise ValueError("--apply or --undo, not both")
@@ -160,10 +163,10 @@ def cmd_roll(args, cli):
                     undo_roll(out, undo)
                     cli.out(args, {"out": out, "undone": True}, f"design roll: {out} is back as it was")
                     return 0
-                look = roll(secrets.randbelow(10 ** 6) if args.seed is None else args.seed)
+                look = roll(secrets.randbelow(10 ** 6) if args.seed is None else args.seed, skip=taste.rejected())
                 apply(out, look, undo)
         else:
-            look = roll(secrets.randbelow(10 ** 6) if args.seed is None else args.seed)
+            look = roll(secrets.randbelow(10 ** 6) if args.seed is None else args.seed, skip=taste.rejected())
         tail = (f"→ {out} (## Look; fm design roll --undo takes it back)" if args.apply else
                 "(--apply writes it into DESIGN.md)")
         cli.out(args, dict(look, out=out, applied=args.apply),

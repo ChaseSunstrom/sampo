@@ -1,0 +1,13 @@
+{
+  "name": "layering-check",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Report every Python and JavaScript import in the worktree that reaches a layer further out than its importing file's own layer (an upward dependency), given the layer names ordered outermost first.",
+  "examples": ["check layering api,service,data", "find imports that go upward across the layers", "which files import from a more outer layer than their own", "audit dependency direction between api, service and data", "list upward dependencies for layers web,core,store", "does anything in data import from service or api"],
+  "inputs": {"type": "object", "required": ["layers"], "properties": {
+    "layers": {"type": "string", "pattern": "^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)+$", "maxLength": 300, "description": "layer directory names, comma-separated, outermost first, at least two (e.g. api,service,data)"}
+  }},
+  "files": ["**/*.py", "**/*.js", "**/*.mjs", "**/*.cjs", "**/*.ts", "**/*.jsx", "**/*.tsx"],
+  "creates": []
+}

@@ -26,7 +26,7 @@ DEP_DIRS = (".venv", "venv", "node_modules")  # T-2987: untracked deps linked in
 LANG = {".py": "python", ".js": "js", ".jsx": "js", ".mjs": "js", ".ts": "ts", ".tsx": "ts", ".rb": "ruby",
         ".rs": "rust", ".c": "c"}
 DEFS_KEY = {"js": "js", "ts": "ts", "ruby": "rb", "rust": "rs", "c": "c"}  # louhi.DEFS, by language
-TEST_PATH = re.compile(r"(^|/)(tests?|spec|__tests__)/|(^|/)(test_\w*|\w*_test|\w*\.test|\w*\.spec)\.\w+$")
+TEST_PATH = re.compile(r"(^|/)(tests?|spec|__tests__)/|(^|/)(test_\w*|\w*_test|\w*\.test|\w*\.spec)\.\w+$|" + c.RUST_TESTS)
 CMP = {"<": ("<=", ">"), "<=": ("<", ">="), ">": (">=", "<"), ">=": (">", "<="), "==": ("!=",), "!=": ("==",),
        "===": ("!==",), "!==": ("===",)}
 TOK_CMP = re.compile(r"(?<=\s)(===|!==|<=|>=|==|!=|<|>)(?=\s)")  # spaced on both sides: no generics, no arrows
@@ -43,7 +43,7 @@ def _sha(s):
 
 
 def _git(src, *args):
-    r = subprocess.run(["git", "-C", src, *args], capture_output=True, text=True, timeout=300)
+    r = subprocess.run(c.git_argv(src, *args), capture_output=True, text=True, timeout=300)
     if r.returncode:
         raise ValueError(f"git {' '.join(args)} failed in {src}: {(r.stderr or r.stdout).strip()[:200]}")
     return r.stdout
@@ -142,8 +142,11 @@ def _candidates(rel, text):
     return out
 
 
-def _apply(path, x):
-    """Rewrite one token of one line in place; the old token must be where the candidate says."""
+def _apply(path, x, root=None):
+    """Rewrite one token of one line in place; the old token must be where the candidate says. T-14434: with root, a path
+    that is a link or resolves outside the copy is refused, never written through."""
+    if root is not None and (os.path.islink(path) or not os.path.realpath(path).startswith(os.path.realpath(root) + os.sep)):
+        raise ValueError(f"{x['rel']} resolves outside the copy: not rewritten")
     with open(path, encoding="utf-8", newline="") as f:
         lines = f.read().split("\n")
     line = lines[x["line"] - 1]
@@ -156,22 +159,22 @@ def _apply(path, x):
 
 def _unwrap(cmd):
     """T-2987: `uv run X` and its kin would re-sync the linked venv (repointing an editable install at the copy):
-    run X itself, which the venv's bin, first on PATH, resolves."""
-    return re.sub(r"^(?:uv|poetry|pipenv|pdm|hatch) run\s+", "", cmd)
+    run X itself, which the venv's bin, first on PATH, resolves. The wrapper's own flags (--no-sync) go with it."""
+    return re.sub(r"^(?:uv|poetry|pipenv|pdm|hatch) run\s+(?:--?[\w-]+(?:=\S+)?\s+)*", "", cmd)
 
 
 def _deps(src, clean, target, files):
     """T-2987: real projects keep their deps out of git. Link the source's dependency dirs into the clean copy (every
-    copy keeps the link; nothing installs, and a run that links them is confined: _confine refuses a write through the
-    link), put a linked venv's bin first on PATH, the copy's src and root first on PYTHONPATH (relative, so they name
-    whichever copy runs: a mutant shadows an editable install), no bytecode written into the user's venv, and one cargo
+    copy keeps the link; nothing installs, and a run that links them is confined: landlock.confine refuses a write
+    through the link), put a linked venv's bin first on PATH, the copy's src and root first on PYTHONPATH (relative to the copy;
+    at_root makes them absolute for the one that runs: a mutant shadows an editable install), no bytecode written into the user's venv, and one cargo
     target for the run so a mutant rebuilds only its crate. The env, which grading uses too (the key's env)."""
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
     for d in DEP_DIRS:
         if os.path.isdir(os.path.join(src, d)) and not os.path.lexists(os.path.join(clean, d)):
             os.symlink(os.path.join(src, d), os.path.join(clean, d))
             if os.path.isdir(os.path.join(src, d, "bin")):
-                env["PATH"] = os.path.join(src, d, "bin") + os.pathsep + os.environ.get("PATH", "")
+                env["PATH"] = os.path.join(src, d, "bin") + os.pathsep + env.get("PATH", os.environ.get("PATH", ""))  # T-14434: both venvs stay
                 env["VIRTUAL_ENV"] = os.path.join(src, d)
     if any(f.endswith(".py") for f in files):
         env["PYTHONPATH"] = "src:."
@@ -180,13 +183,24 @@ def _deps(src, clean, target, files):
     return env
 
 
+def at_root(env, root):
+    """T-14434: env with each relative PYTHONPATH entry under root, the copy that runs. A key keeps them relative, since every
+    grading run has a copy of its own; relative in the run itself, they named another folder as soon as a test changed its cwd."""
+    path = env.get("PYTHONPATH")
+    if not path:
+        return env
+    return {**env, "PYTHONPATH": os.pathsep.join(os.path.normpath(os.path.join(root, d)) for d in path.split(os.pathsep))}
+
+
 def _verdict(cmd, cwd, extra=None, pre=None):
     """True when the repo's test command passes, False when it fails, None when it gives no verdict (a time cap
     or a launch error): a mutant with no verdict is skipped, never kept. pre: the child's confinement, if any."""
     from sampo import bench, louhi  # the code run here is the repo's own: no forge, cloud or registry credentials
+    env = {**louhi._model_env(bench), **at_root(extra or {}, cwd)}
+    if pre:  # T-11115: a confined suite may not write in the machine's temp folder: it gets one beside its copy
+        env["TMPDIR"] = tempfile.mkdtemp(prefix="t-", dir=os.path.dirname(cwd))
     try:
-        r = subprocess.run(shlex.split(cmd), cwd=cwd, env={**louhi._model_env(bench), **(extra or {})},
-                           capture_output=True, timeout=CAP_S, stdin=subprocess.DEVNULL, preexec_fn=pre)
+        r = subprocess.run(shlex.split(cmd), cwd=cwd, env=env, capture_output=True, timeout=CAP_S, stdin=subprocess.DEVNULL, preexec_fn=pre)
     except (subprocess.TimeoutExpired, OSError):
         return None
     return r.returncode == 0
@@ -197,7 +211,7 @@ def _scenario(p, run, i, x, clean, cmd, src, head, env=None, confined=False):
     sid = f"{run}-m{i:02d}"
     base = os.path.join(louhi.root(p), run, sid)
     shutil.copytree(clean, os.path.join(base, "repo"), symlinks=True)
-    _apply(os.path.join(base, "repo", x["rel"]), x)
+    _apply(os.path.join(base, "repo", x["rel"]), x, os.path.join(base, "repo"))
     shutil.copytree(clean, os.path.join(base, "hidden", "clean"), symlinks=True)
     split = "holdout" if louhi.holdout(sid) else "train"
     key = {"id": sid, "kind": "bug", "lang": LANG[os.path.splitext(x["rel"])[1]], "split": split, "origin": "minted",
@@ -269,11 +283,12 @@ def gen(p, repo, n=6, seed=0, test_cmd=None, only=None):
         if linked:  # the user's own deps are linked in: a run writes only in its copy, so the source's venv stays as it is
             try:
                 rs, pre = landlock.confine(writes)
-            except OSError as e:
-                raise ValueError(f"{src} links its deps from the source, which the mint runs only confined: {e}")
+            except OSError as e:  # T-14434: no bound, so no run: an empty mint that says why, where the whole call raised
+                mint["reason"] = f"not run: {src} links its deps from the source, which the mint runs only confined: {e}"
         mint["command"] = cmd
-        green = [_verdict(cmd, _copy(clean, tmp, f"green{i}"), env, pre) for i in range(GREEN_RUNS)]
-        if not all(green):
+        if mint["reason"]:
+            pass  # nothing of the repo's is started without its bound
+        elif not all([_verdict(cmd, _copy(clean, tmp, f"green{i}"), env, pre) for i in range(GREEN_RUNS)]):
             mint["reason"] = "red or flaky at HEAD: the unmutated tests don't pass twice"
         else:
             cands, seen = [], set()
@@ -300,7 +315,7 @@ def gen(p, repo, n=6, seed=0, test_cmd=None, only=None):
                 if mint["kept"] >= n or mint["tried"] >= SAMPLE:
                     break
                 w = _copy(clean, tmp, f"w{mint['tried']}")
-                _apply(os.path.join(w, x["rel"]), x)
+                _apply(os.path.join(w, x["rel"]), x, w)
                 mint["tried"] += 1
                 v = _verdict(cmd, w, env, pre)
                 shutil.rmtree(w, ignore_errors=True)

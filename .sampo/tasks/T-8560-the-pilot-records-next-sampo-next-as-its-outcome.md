@@ -34,7 +34,7 @@ lane_stop: merged 2026-12-02T14:59:47Z
 # The pilot records "Next: sampo next" as its outcome reason (26 times in two days): the…
 ## Raw request
 > FIX: the pilot records "Next: sampo next" as its outcome reason (26 times in two days): the reason parser takes the last line of a verb's output, which is the Next footer. It reads the verb's real refusal line, or the JSON reason, and never the footer.
-> CONTEXT: the user, 2026-11-29: "How can we make it so fix rounds dont need as much, and everything gets one shot more, etc. and how can we have more builders running? Etc." Ledger since 2026-11-22: 558 lanes landed, 59% in one shot; 605 of 691 pilot fix rounds were followed by another changes request (88%); 835 of 930 fix answers said "no shell, nothing run"; 68 lanes that took 3+ review rounds cost USD 185 in review against USD 43 for 380 one-shot lanes; review spend about USD 187 a day.
+> CONTEXT: the user, 2026-11-29: "How can we make it so fix rounds dont need as much, and everything gets one shot more, etc. and how can we have more builders running? Etc." Ledger since 2026-11-22: 558 lanes landed, 59% in one shot; 605 of 691 pilot fix rounds were followed by another changes request (88%); 835 of 930 fix answers said "no shell, nothing run"; 68 lanes that took 3+ review rounds cost USD N in review against USD N for 380 one-shot lanes; review spend about USD N a day.
 > DONE-WHEN: a test feeds the parser output that ends with a Next footer and gets the refusal line as the reason.
 ## Interpretation
 Reading 1: the pilot's reason parser takes the verb output's last line, which is the Next footer; read the refusal line or JSON reason instead. Reading 2: change every verb to print its reason last: ruled out because it touches every verb for one parser's sake.
@@ -97,7 +97,6 @@ none: not stated by the builder
 - 2026-12-02T06:56:42Z done
 - 2026-12-02T06:56:52Z committed 8eebbeee2e (5 files)
 - 2026-12-02T06:58:04Z fm run: its session returned; the lane pilot reviews it
-- 2026-12-02T07:36:30Z land: parked: its change lands in plugin/tests/test_lanepilot_trigger.py::setUp (task T-7740 (session 9764ff2a)), which another lane's builder leases: wait for that lane to land or return, then the train takes it
 - 2026-12-02T08:36:36Z set scope=['plugin/lib/sampo/lanepilot.py', 'plugin/lib/sampo/outcomes.py', 'plugin/tests/test_lanepilot_trigger.py', 'plugin/tests/test_lanepilot.py', 'plugin/tests/test_pilotsig.py', 'CHANGELOG.md']
 - 2026-12-02T08:38:23Z blocked: fix committed at e3212e1a98 and all criteria pass (ReasonNotFooter 4 OK; pilot pair 153 OK; trigger 129 OK), but the close is refused: the newest full sampo check (fm doctor) FAILs on an unrelated item, 'steer checks': a 2026-12-01 decision on lane file sizes has no --check. Closing needs a user-steer citation I cannot supply from this lane: fix it with sampo decide ... --cites ... --check CMD, then sampo task finish T-8560
 - 2026-12-02T10:59:11Z land: parked: conflicts with foreman/build: plugin/tests/test_lanepilot_trigger.py (not a pure insertion on both sides that compiles with no repeated name)

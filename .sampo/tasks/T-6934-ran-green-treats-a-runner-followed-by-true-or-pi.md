@@ -10,12 +10,10 @@ source: discovered
 created: 2026-11-26T17:30:25Z
 updated: 2026-12-03T06:46:20Z
 asked: derived
-inferred_deps: [T-5862]
-inferred_why: T-5862: named in its request
+inferred_deps: []
 ---
 # ran_green treats a runner followed by '; true' or piped into '| tail' as a green run:…
 ## Raw request
-> ran_green treats a runner followed by '; true' or piped into '| tail' as a green run: the evidence exit 0 hides the failed test (same class as concerns.py:1277, T-5862 review)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

@@ -64,5 +64,132 @@ class Marks(ForemanTestCase):
             self.assertIn("fontTools", p.stderr + p.stdout)
 
 
+class LogoMarks(unittest.TestCase):
+    """T-6517: seeded marks (monogram, geometric, pixel, emblem, wordmark, abstract glyph) built from a name and its
+    meaning, many variants per run, each checked at favicon (16) and hero (256) size, in colour and mono, in both
+    themes; the best of N is judged."""
+
+    def test_every_kind_builds_valid_svg_from_a_name_and_meaning(self):
+        for kind in marks.MARK_KINDS:
+            svg = marks.seeded_mark("Atlas", "a map of the night sky", seed=1, kind=kind)
+            root = ET.fromstring(svg)
+            self.assertEqual(root.tag, SVG + "svg", kind)
+            self.assertIsNotNone(root.get("viewBox"), kind)
+
+    def test_the_same_seed_gives_the_same_mark_and_another_seed_a_variant(self):
+        for kind in marks.MARK_KINDS:
+            a = marks.seeded_mark("Atlas", "a map of the night sky", seed=7, kind=kind)
+            self.assertEqual(a, marks.seeded_mark("Atlas", "a map of the night sky", seed=7, kind=kind), kind)
+            variants = {marks.seeded_mark("Atlas", "a map of the night sky", seed=s, kind=kind) for s in range(1, 9)}
+            self.assertGreater(len(variants), 1, kind)
+
+    def test_the_name_and_meaning_shape_the_mark(self):
+        a = marks.seeded_mark("Atlas", "a map of the night sky", seed=1, kind="geometric")
+        self.assertNotEqual(a, marks.seeded_mark("Beacon", "a lighthouse on the coast", seed=1, kind="geometric"))
+        self.assertNotEqual(a, marks.seeded_mark("Atlas", "a map of the night sky", seed=1, kind="pixel"))
+
+    def test_every_variant_passes_favicon_hero_mono_and_both_themes(self):
+        for kind in marks.MARK_KINDS:
+            for seed in range(1, 6):
+                svg = marks.seeded_mark("Atlas", "a map of the night sky", seed=seed, kind=kind)
+                self.assertEqual(marks.checks(svg), [], (kind, seed))
+                self.assertEqual(marks.checks(svg, mono=True), [], (kind, seed, "mono"))
+
+    def test_the_checks_refuse_a_mark_that_is_illegible(self):
+        pale = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="#f4f4f5"/>'
+                '</svg>')
+        self.assertIn("light", " ".join(marks.checks(pale)))  # a near-white mark vanishes on the light page
+        thin = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 12h20" stroke="#000" '
+                'stroke-width="0.2"/></svg>')
+        self.assertIn("16", " ".join(marks.checks(thin)))  # a hairline under a pixel at favicon size
+
+    def test_a_colour_inherited_from_a_group_is_measured(self):
+        grouped = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#f4f4f5">'
+                   '<path d="M2 2h20v20H2z"/></g></svg>')
+        self.assertIn("light", " ".join(marks.checks(grouped)))
+
+    def test_a_style_attribute_or_stylesheet_is_refused_as_unmeasured(self):
+        styled = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" '
+                  'style="fill:#f4f4f5"/></svg>')
+        sheeted = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>path{fill:#f4f4f5}</style>'
+                   '<path d="M2 2h20v20H2z"/></svg>')
+        self.assertNotEqual(marks.checks(styled), [])
+        self.assertNotEqual(marks.checks(sheeted), [])
+
+    def test_a_zero_size_ground_does_not_hide_a_white_element_on_the_ground(self):
+        hidden_ground = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+                         '<rect data-role="ground" width="0" height="0" fill="#000000"/>'
+                         '<path d="M2 2h20v20H2z" fill="#ffffff" data-on="ground"/></svg>')
+        self.assertNotEqual(marks.checks(hidden_ground), [])
+
+    def test_best_of_n_returns_a_passing_mark_and_its_judgement(self):
+        best = marks.best_of("Atlas", "a map of the night sky", n=8, seed=3, kind="emblem")
+        self.assertEqual(best["candidates"], 8)
+        self.assertEqual(best["checks"], [])
+        self.assertTrue(best["svg"].startswith("<svg"))
+        self.assertGreaterEqual(best["score"], 0)
+        self.assertEqual(best, marks.best_of("Atlas", "a map of the night sky", n=8, seed=3, kind="emblem"))
+
+    def test_best_of_by_default_is_not_one_kind(self):
+        kinds = {marks.best_of("Atlas", "a map of the night sky", seed=s)["kind"] for s in range(1, 11)}
+        self.assertGreater(len(kinds), 1, kinds)
+
+    def test_the_meaning_alone_changes_every_kind(self):
+        base = "a map of the night sky"
+        family = marks._hash("meaning", base) % 3
+        other = next(m for m in ("a lighthouse on the coast", "a loom", "a tide table", "a seed bank")
+                     if marks._hash("meaning", m) % 3 != family)  # the meaning's only input is its shape family
+        for kind in marks.MARK_KINDS:
+            a = marks.seeded_mark("Atlas", base, seed=1, kind=kind)
+            self.assertNotEqual(a, marks.seeded_mark("Atlas", other, seed=1, kind=kind), kind)
+
+    def test_a_meaning_in_the_same_family_gives_the_same_mark(self):
+        base = "a map of the night sky"
+        family = marks._hash("meaning", base) % 3
+        same = next(m for m in ("a lighthouse on the coast", "a loom", "a tide table", "a seed bank", "a fern")
+                    if marks._hash("meaning", m) % 3 == family)
+        for kind in marks.MARK_KINDS:
+            self.assertEqual(marks.seeded_mark("Atlas", base, seed=1, kind=kind),
+                             marks.seeded_mark("Atlas", same, seed=1, kind=kind), kind)
+
+    def test_a_name_with_control_characters_still_makes_valid_svg(self):
+        for kind in marks.MARK_KINDS:
+            ET.fromstring(marks.seeded_mark("A\x01B", seed=1, kind=kind))  # XML 1.0 forbids the control character
+
+    def test_an_unknown_or_empty_kind_and_no_candidates_are_refused(self):
+        for kind in ("nope", ""):
+            with self.assertRaises(ValueError, msg=kind):
+                marks.seeded_mark("Atlas", seed=1, kind=kind)
+        with self.assertRaises(ValueError):
+            marks.best_of("Atlas", n=0)
+
+    def test_the_wordmark_is_wide_enough_for_its_name(self):
+        name = "W" * 40
+        root = ET.fromstring(marks.seeded_mark(name, seed=1, kind="wordmark"))
+        self.assertGreaterEqual(float(root.get("viewBox").split()[2]), 56 + 0.6 * 26 * len(name))
+
+    def test_the_checks_measure_colour_inherited_from_a_group_or_set_by_style(self):
+        grouped = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#f4f4f5">'
+                   '<path d="M2 2h20v20H2z"/></g></svg>')
+        self.assertNotEqual(marks.checks(grouped), [])  # the path's fill is the group's near-white
+        styled = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+                  '<path d="M2 2h20v20H2z" style="fill:#f4f4f5"/></svg>')
+        self.assertNotEqual(marks.checks(styled), [])  # a style attribute can hide any colour
+        sheeted = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>path{fill:#f4f4f5}</style>'
+                   '<path d="M2 2h20v20H2z" fill="#0b0d12"/></svg>')
+        self.assertNotEqual(marks.checks(sheeted), [])  # a stylesheet can override the attribute
+
+    def test_a_zero_size_ground_does_not_hide_a_white_element(self):
+        flat = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
+                '<rect data-role="ground" x="0" y="0" width="0" height="0" fill="#0b0d12"/>'
+                '<text data-on="ground" x="24" y="33" fill="#ffffff">A</text></svg>')
+        self.assertNotEqual(marks.checks(flat), [])  # the ground is not drawn, so white on it is on the light page
+
+    def test_the_checks_refuse_a_viewbox_that_is_not_a_size(self):
+        nan = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 nan nan"><path d="M2 12h20" stroke="#6b7280" '
+               'stroke-width="1000"/></svg>')  # a colour that clears 3:1 on both pages, so only the size is wrong
+        self.assertNotEqual(marks.checks(nan), [])
+
+
 if __name__ == "__main__":
     unittest.main()

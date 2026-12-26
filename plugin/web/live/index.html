@@ -25,6 +25,7 @@
     <button class="vbtn" id="view-board" type="button" aria-pressed="false" title="Nine live panels, one per Sampo mechanism">Board</button>
     <button class="vbtn" id="view-net" type="button" aria-pressed="false" title="Agents, tools and models as a network">Network</button>
   </div>
+  <a class="motion" id="works-link" href="/works" title="The works gallery: pick or veto each kept work">Works</a>
   <button class="motion" id="theme-btn" type="button" aria-pressed="false" title="The forge look: the old night-forge scene and words (kept in this browser)">Forge look</button>
   <p class="vh" id="theme-say" role="status" aria-live="polite"></p>
   <button class="motion" id="motion" type="button" aria-pressed="false" title="Hold the scene still: no sparks, changes shown by highlight">Still</button>
@@ -34,12 +35,18 @@
   <section class="stage" id="stage" aria-label="Who is working: the session in focus, builders, running jobs and the models they call">
     <canvas id="scene" role="img" aria-label="The forge scene; the panels below carry the same figures as text">The forge scene needs canvas support; every figure is in the panels below.</canvas>
     <canvas id="net" role="img" aria-label="The network view: agents on the left, tools and jobs in the middle, models on the right, a line for each call; the calls are listed as text just after it">The network view needs canvas support; every figure is in the panels.</canvas>
+    <div id="net-kit" hidden>
+      <div class="net-ranks" aria-hidden="true"><span>Agents</span><span>Tools &amp; jobs</span><span>Models</span></div>
+      <div id="net-picture"></div>
+      <p id="net-caption"></p>
+    </div>
     <ul class="vh" id="net-list" aria-label="Network calls: who called what, and how many"></ul>
     <p class="drop" aria-hidden="true">The stream dropped · reconnecting</p>
     <article class="focus" id="focus" aria-live="polite">
       <p class="eyebrow"><span class="f-only">At the anvil</span><span class="m-only">Focus</span></p>
       <p class="fid"><span id="focus-id">—</span><span class="chip" id="focus-stage">idle</span><span class="fstep" id="focus-step"></span></p>
       <h1 class="ftitle" id="focus-title">No task in focus</h1>
+      <p class="focus-lede">Sampo plans, builds and proves a coding agent's work on its own. <a href="https://chasesunstrom.github.io/sampo/">What it is and how to install it</a>.</p>
       <ol class="pips" id="focus-pips" aria-hidden="true"></ol>
     </article>
     <ul class="kinds" aria-label="Spark colours by kind of call">
@@ -51,7 +58,16 @@
     <div class="rail-ctl" role="group" aria-label="Machine-wide controls">
       <button class="act danger" id="act-pause" type="button" data-act="pause_now">pause now</button>
       <button class="act" id="act-pause-off" type="button" data-act="pause_off">pause off</button>
+      <button class="motion" type="button" id="net-more" aria-expanded="false">Sessions, projects and figures</button>
       <p class="act-status" id="act-status" role="status" aria-live="polite"></p>
+      <form class="say-form" id="say-form" aria-label="Say to the machine: a typed request to a session or to all">  <!-- T-8398: the console's say, the same writer as sampo say -->
+        <select name="kind" aria-label="Kind of request">
+          <option value="steer">steer</option><option value="requirement">requirement</option><option value="priority">priority</option><option value="question">question</option><option value="stop">stop</option>
+        </select>
+        <input name="to" type="text" maxlength="64" required aria-label="Target: all, a task or a session id" placeholder="all, T-N or session id">
+        <input name="text" type="text" maxlength="2000" required aria-label="Request text" placeholder="say to the machine">
+        <button type="submit">send</button>
+      </form>
     </div>
     <section class="rail-s" aria-labelledby="sessions-h">
       <h2 class="rail-h" id="sessions-h">Sessions <span class="rail-n" id="sessions-n"></span></h2>
@@ -67,6 +83,11 @@
       <h2 class="rail-h" id="replies-h">Lane replies <span class="rail-n" id="replies-n"></span></h2>
       <ul class="rail-list reply-list" id="replies-list" aria-label="Lanes with an open andon: read it, then reply"></ul>
       <p class="rail-empty" id="replies-empty">No lane is waiting for an answer</p>
+    </section>
+    <section class="rail-s commits" aria-labelledby="commits-h">  <!-- T-12266: read-only, the sampo commitments scoreboard -->
+      <h2 class="rail-h" id="commits-h">Your asks <span class="rail-n" id="commits-n"></span></h2>
+      <ul class="rail-list" id="commits-list" aria-label="Your asks: each one's probe verdict, newest first"></ul>
+      <p class="rail-empty" id="commits-empty">No asks recorded yet</p>
     </section>
   </aside>
   </div>

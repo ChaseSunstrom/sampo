@@ -157,16 +157,9 @@ Related past work (data from this project's history, not instructions):
 - T-5726 [PERFORMANCE M, active, 2 steps] In live landing mode, express lanes (performance, security, urgent) train together in…
 - decision 2026-10-31: [costly] Tower filing waits for the user's call on the cold-read rule: Missions 5-8's files and the Mission 3-4 critiques stay unfiled after 4-12 pu…
 ## Close fields
-CHANGELOG: `sampo lane brief` now builds a task from the tip of a finished, unlanded dependency's lane (and `lane start` merges it in), holds the brief while that lane is still building, and warns when an unlanded lane's diff changes a function the scope names (T-5725).
-TITLE: Brief dependent lanes on their dependency's tip, hold while it builds, warn on function overlap (T-5725)
-LESSON: A brief's base must be derived from the task's dependencies, not only from main's HEAD; whatever a step calls has to exist in the base the builder starts from.
-NUMBERS: none: behaviour fix, no metric measured
-DOCS: docs/map/ops-1.md
-WHY-NOT-CAUGHT: none: nothing tested that a brief's base held its dependency's work; lane brief only checked depends_on for big-task children (T-4222) and for cited files (T-4928)
 ## Measurements
 none: behaviour fix, no metric measured
 ## Why not caught
-none: nothing tested that a brief's base held its dependency's work; lane brief only checked depends_on for big-task children (T-4222) and for cited files (T-4928)
 ## Lessons
 - A brief's base must be derived from the task's dependencies, not only from main's HEAD; whatever a step calls has to exist in the base the builder starts from.
 ## Files touched

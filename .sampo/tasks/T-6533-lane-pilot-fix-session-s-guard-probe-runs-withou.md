@@ -75,7 +75,6 @@ verified: strong
 - (audit intent) `fm audit run (claude -p reviewer)` → ok [tree 8110dd00845b] (2026-11-25T20:55:12Z)
 - (audit adversary) `fm audit run (claude -p reviewer)` → ok [tree 8110dd00845b] (2026-11-25T20:55:12Z)
 - (audit edge) `fm audit run (claude -p reviewer)` → ok [tree d0ac32db902f] (2026-11-25T21:12:36Z)
-- (audit adversary) `two fm-reviewer passes (e1374491, 03b40865a) plus the automated security review; read widening, sampo-fast read bypass, brace/tilde glob escapes and over-broad briefs fixed in 03b40865a and 4b1f4bbdf with tests` → fixed; residuals filed as T-6535 [tree 767ab4e35130] (2026-11-25T21:19:11Z)
 - (audit intent) `fm-reviewer: probe env matches the session env, bypass only for the drive task's own done lane, dontAsk otherwise` → met [tree 767ab4e35130] (2026-11-25T21:19:11Z)
 - (audit edge) `fm audit run (claude -p reviewer)` → ok [tree 767ab4e35130] (2026-11-25T21:23:55Z)
 - (audit operator) `fm audit run (claude -p reviewer)` → ok [tree 767ab4e35130] (2026-11-25T21:23:56Z)

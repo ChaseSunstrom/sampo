@@ -104,6 +104,13 @@ class RunnerLint(ForemanTestCase):
         self.assertEqual(smith._guard_grade("claude", r), "not confined")
         self.assertEqual(smith._guard_grade("claude", smith.RUNNERS["claude"]), "confined")
 
+    def test_the_headless_claude_run_may_move_files(self):
+        """T-14271: acceptEdits asks before every mv, and a headless run can't answer, so the built argv allows Bash(mv *)."""
+        import shlex
+        words = shlex.split(smith.RUNNERS["claude"]["work"].replace("{prompt}", "P"))
+        self.assertEqual(words[words.index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(words[words.index("--allowedTools") + 1], "Bash(mv *)")
+
     def test_the_tui_picker_says_what_is_wrong_in_code_toml(self):
         from sampo import smithtui
         self.conf('[runners.mine]\nwork = "gemini --yolo -p {prompt}"\n')

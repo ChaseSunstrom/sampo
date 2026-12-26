@@ -17,7 +17,7 @@ class Race(ForemanTestCase):
 
     def task(self, tier="S"):
         return json.loads(self.fm("task", "new", "Make it win", "--type", "FEATURE", "--tier", tier, "--ac",
-                                  "it wins :: test -f win.txt", "--step", "s", "--json").stdout)["id"]
+                                  "it wins :: test -f win.txt", "--step", "write win.txt", "--json").stdout)["id"]
 
     def builder(self, tid, side, win):
         """What a builder does: its own worktree, fm focus there, a committed change."""
@@ -38,12 +38,32 @@ class Race(ForemanTestCase):
         self.assertNotEqual(other, tid)
         for t in (tid, other):
             self.assertTrue(os.path.exists(os.path.join(c.find_project(self.repo).dir, "audits", f"{t}.builder.md")))
+            # T-8437 review: the JSON hands a builder the copy it can read in its worktree, never the state folder's path
+            self.assertFalse(os.path.isabs(d["briefs"][t]), d["briefs"])
+            self.assertNotIn("audits", d["briefs"][t])
+            self.assertTrue(d["state_briefs"][t].endswith(f"{t}.builder.md"))
         self.assertIn("different approach", c.find_brief(c.find_project(self.repo), other).section("Race"))
         a, b = self.builder(tid, "a", True), self.builder(other, "b", False)
         out = self.fm("lane", "race", tid, "--score").stdout
         self.assertIn("tests", out)
         self.assertIn("lines", out)
         self.assertRegex(out, rf"leader: {tid}\b")
+        p = c.find_project(self.repo)
+        self.merge_checked = False  # T-4963: a winner with no check on record is held, and no side is lost
+        r = self.fm("lane", "pick", tid, check=False)
+        self.merge_checked = True
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no side was dropped", r.stderr)
+        self.assertNotIn("--unverified", r.stderr, "a pick takes no such flag")
+        self.assertIn(f"Next: sampo lane accept {tid} --audit LENS HOW RESULT\n", r.stderr, "what gives the winner its check")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "win.txt")))
+        self.assertNotEqual(c.find_brief(p, other).status, "dropped")
+        c.update_meta(p, stages={"land": "ask"})  # a pick is a land: the person's stage is asked about it too
+        r = self.fm("lane", "pick", tid, check=False)
+        self.assertIn("land stage asks", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "win.txt")))
+        self.assertNotEqual(c.find_brief(p, other).status, "dropped")
+        c.update_meta(p, stages={})
         picked = self.fm("lane", "pick", tid).stdout
         self.assertTrue(os.path.exists(os.path.join(self.repo, "win.txt")), "the winner is merged")
         self.assertFalse(os.path.exists(os.path.join(self.repo, "lose.txt")), "the loser isn't")
@@ -51,6 +71,41 @@ class Race(ForemanTestCase):
         p = c.find_project(self.repo)
         self.assertEqual(c.find_brief(p, other).status, "dropped")
         self.assertIn("race_pick", [e.get("event") for e in c.ledger_tail(p, 30)])
+
+    def test_an_asked_pick_lands_through_the_projects_own_checks_and_not_when_they_move_the_tip(self):
+        """The winner's merge is a train of one under the lock the pick holds: that train waited for its own caller."""
+        from sampo import hitl
+        self.fm("init")
+        self.fm("check", "add", "test ! -e $HOME/moves || sh $HOME/moves")
+        tid = self.task()
+        other = json.loads(self.fm("lane", "race", tid, "--json").stdout)["race"]
+        path = self.builder(tid, "a", True)
+        self.builder(other, "b", False)
+        p = c.find_project(self.repo)
+        c.update_meta(p, stages={"land": "ask"})
+
+        def yes():
+            with c.lock(p.dir):
+                meta = c.read_meta(p)
+                self.assertTrue(hitl._answer_in(p, meta, hitl.pending_asks(p)[-1]["id"], "yes", "terminal")[1])
+                c.write_meta(p, meta)
+        home = os.path.join(self.tmp, "checks-home")
+        os.makedirs(home)
+        self.assertIn("land stage asks", self.fm("lane", "pick", tid, check=False).stderr)
+        yes()
+        with open(os.path.join(home, "moves"), "w") as f:  # what the person did not see arrives while the gate runs
+            f.write(f"cd {path} && echo x > later.txt && git add later.txt && "
+                    "git -c user.email=t@t -c user.name=t commit -qm later; rm -f $HOME/moves\n")
+        r = self.fm("lane", "pick", tid, check=False, env={"HOME": home})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "win.txt")), r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(home, "moves")), "the gate ran: " + r.stderr)
+        self.assertNotEqual(c.find_brief(p, other).status, "dropped")
+        self.git(path, "reset", "-q", "--hard", "HEAD~1")
+        r = self.fm("lane", "pick", tid, check=False)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "win.txt")), r.stdout + r.stderr)
+        self.assertEqual(c.read_meta(p).get("stage_answers") or [], [], "the yes stood for the asked tip, and is spent now")
+        self.assertEqual(c.find_brief(p, other).status, "dropped")
 
     def test_the_b_side_can_win_and_takes_over_the_task(self):
         self.fm("init")

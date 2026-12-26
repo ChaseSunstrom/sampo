@@ -25,6 +25,12 @@ class VerifierGate(ForemanTestCase):
 
 
 class StepEvidence(HookCase):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)  # T-7342: a verify reading a file the repo lacks is refused
+        with open(os.path.join(self.repo, "tests", "run.py"), "w") as f:
+            f.write("print('ok')\n")
+
     def ran(self, cmd, env=None, out=OK):
         self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_response": out}, env=env)
         return c.find_brief(self.project(), self.tid)
@@ -84,7 +90,7 @@ class StepEvidence(HookCase):
 class FinishGaps(HookCase):
     def test_one_refusal_names_every_gap(self):
         self.fm("init")
-        tid = self.task(type_="FEATURE", tier="M", steps=("build it",))
+        tid = self.task(type_="FEATURE", tier="M", steps=("build it in calc.py",))
         r = self.fm("task", "finish", tid, "--audit", "self review", "--lens", "edge: fine", check=False)
         self.assertNotEqual(r.returncode, 0)
         for gap in ("step 1", "intent", "docs", "lesson"):
@@ -107,13 +113,13 @@ class FinishGaps(HookCase):
     def test_a_red_step_names_its_failed_run_and_the_command_while_a_bare_one_keeps_the_old_message(self):
         # T-1272: 'no verify command or evidence' was wrong for a step that had a (failed) run
         self.fm("init")
-        tid = self.task(type_="FEATURE", tier="M", steps=("build it", "wire it"))
+        tid = self.task(type_="FEATURE", tier="M", steps=("build it in calc.py", "check the wiring"))
         e = self.fm("task", "evidence", tid, "--step", "1", "--run", "false", check=False)
         self.assertNotEqual(e.returncode, 0, e.stdout + e.stderr)
         r = self.fm("task", "finish", tid, "--audit", "self review", check=False)
         out = r.stderr + r.stdout
         self.assertNotIn("its last run failed", out)  # T-1844: the close re-runs it, so it's no gap
-        self.assertIn("step 2 (wire it) has no verify command or evidence of its own", out)
+        self.assertIn("step 2 (check the wiring) has no verify command or evidence of its own", out)
         self.assertNotIn("step 1 (build it) has no verify", out)
 
     def test_a_red_step_is_re_run_at_close_and_closes_once_its_command_passes(self):
@@ -134,7 +140,7 @@ class FinishGaps(HookCase):
     def test_a_criterion_whose_runs_matched_no_test_can_be_fixed_and_a_real_failure_cannot(self):  # T-2606
         self.fm("init")
         self.fm("task", "new", "t", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 plugin/tests/run.py test_nope",
-                "--step", "s", "--focus")
+                "--step", "write plugin/tests/run.py", "--focus")
         p = c.find_project(self.repo)
         b = c.find_brief(p, "T-0001")
         b.add_evidence("python3 plugin/tests/run.py test_nope", c.run_result(1, "run.py: no test matches test_nope"),
@@ -152,7 +158,7 @@ class FinishGaps(HookCase):
         # T-4111: the criterion named test_louhi_loo (no such module); the right command's passes were recorded under it
         self.fm("init")
         self.fm("task", "new", "t", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 plugin/tests/run.py test_nope",
-                "--step", "s", "--focus")
+                "--step", "write plugin/tests/run.py", "--focus")
         p = c.find_project(self.repo)
         b = c.find_brief(p, "T-0001")
         b.add_evidence("python3 plugin/tests/run.py test_nope", c.run_result(1, "run.py: no test matches test_nope"),
@@ -169,7 +175,7 @@ class FinishGaps(HookCase):
         # exception is a negated probe (`… && ! tool -h`) that passed: its absence line is the probe's own output
         self.fm("init")
         self.fm("task", "new", "t", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 test_calc.py",
-                "--step", "s", "--focus")
+                "--step", "write test_calc.py", "--focus")
         b = c.find_brief(c.find_project(self.repo), "T-0001")
         b.add_evidence("python3 test_calc.py", c.run_result(1, "AssertionError: -1"), ac=1, ran=True)
         b.add_evidence("python3 test_calc.py", c.run_result(0, "/usr/bin/python3: No module named zzdetour"), ac=1, ran=True)
@@ -179,10 +185,27 @@ class FinishGaps(HookCase):
         b.add_evidence(probe, c.run_result(0, "/usr/bin/python3: No module named zzdetour"), ac=1, ran=True)
         self.assertEqual(b.red_green_cmd(), probe, "the negated probe's pass is its own output")
 
+    def test_a_negated_import_probe_is_a_pass_for_its_own_missing_module_only(self):  # T-7024: the -c form, and its prefix
+        self.fm("init")
+        self.fm("task", "new", "t", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 test_calc.py",
+                "--step", "write test_calc.py", "--focus")
+        self.fm("task", "new", "u", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 test_calc.py",
+                "--step", "write test_calc.py")
+        p = c.find_project(self.repo)
+        probe = 'python3 test_calc.py && ! python3 -c "import zzdetour"'
+        b = c.find_brief(p, "T-0001")
+        b.add_evidence(probe, c.run_result(1, "AssertionError: -1"), ac=1, ran=True)
+        b.add_evidence(probe, c.run_result(0, "ModuleNotFoundError: No module named 'zzdetour'"), ac=1, ran=True)
+        self.assertEqual(b.red_green_cmd(), probe, "the negated import probe's pass is its own output")
+        other = c.find_brief(p, "T-0002")
+        other.add_evidence(probe, c.run_result(1, "AssertionError: -1"), ac=1, ran=True)
+        other.add_evidence(probe, c.run_result(0, "ModuleNotFoundError: No module named 'zzother'"), ac=1, ran=True)
+        self.assertIsNone(other.red_green_cmd(), "the same probe naming another module is no pass")
+
     def test_a_missing_module_the_test_itself_names_is_no_pass_beside_a_negated_probe(self):  # T-6869 review
         self.fm("init")
         self.fm("task", "new", "t", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 test_calc.py",
-                "--step", "s", "--focus")
+                "--step", "write test_calc.py", "--focus")
         b = c.find_brief(c.find_project(self.repo), "T-0001")
         probe = "python3 test_calc.py && ! python3 -m zzdetour -h"
         b.add_evidence(probe, c.run_result(1, "AssertionError: -1"), ac=1, ran=True)
@@ -192,7 +215,7 @@ class FinishGaps(HookCase):
     def test_a_bang_inside_an_argument_is_no_negated_probe(self):  # T-6869 self-review: the probe is a `! ` command segment
         self.fm("init")
         self.fm("task", "new", "t", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 test_calc.py",
-                "--step", "s", "--focus")
+                "--step", "write test_calc.py", "--focus")
         b = c.find_brief(c.find_project(self.repo), "T-0001")
         odd = "python3 test_calc.py --name 'wow! '"
         b.add_evidence(odd, c.run_result(1, "AssertionError: -1"), ac=1, ran=True)

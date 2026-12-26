@@ -7,7 +7,6 @@ import os
 import re
 import time
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
 
 from sampo import core as c
 
@@ -93,6 +92,7 @@ def scan(main, branches):
     tried, untried = refs[:BRANCHES_MAX + 1], names[BRANCHES_MAX:]
     jobs = [(la, ra, lb, rb) for i, (la, ra) in enumerate(tried) for lb, rb in tried[i + 1:]]
     deadline = time.monotonic() + BUDGET_S
+    from concurrent.futures import ThreadPoolExecutor  # T-11056: lazy, the hook's next action never runs a scan
     with ThreadPoolExecutor(WORKERS) as pool:
         answers = list(pool.map(lambda j: _pair(main, j[1], j[3], deadline), jobs))
     why = []

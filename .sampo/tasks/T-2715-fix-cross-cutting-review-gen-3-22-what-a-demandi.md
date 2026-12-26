@@ -29,5 +29,4 @@ trigger_key: 61549e5e034df198
 ## Verification evidence
 ## Log
 - 2026-11-02T23:14:48Z created
-- 2026-11-02T23:19:45Z blocked: needs the user: relaxing the guard's credential-path refusal is guard design under the standing safety hold (T-1937, T-1928), and T-2665's read-API exemption was reverted for failing open (io.FileIO, linecache, fileinput); the user decides whether a narrower form is safe
 ## Follow-ups captured

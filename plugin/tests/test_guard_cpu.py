@@ -81,3 +81,34 @@ class ColdWriteTargets(unittest.TestCase):
         self.assertEqual(out[:-1], [str(x) for x in (
             ["build/out"], ["log.txt"], ["b.txt"], ["notes.md"], ["out.log"], ["conf.ini"], ["notes.rb"],
             ["out.txt", "both.log"], ["made.txt", "err.log"], ["out.md"], ["when.txt"])])
+
+
+class PythonStateScan(GuardCase):
+    def test_one_walk_for_both_read_only_and_written_names(self):
+        import ast
+        import fmguard as g
+        state = self.fhome + "/state/tasks"
+        source = f"STATE = {state!r}\nif name.startswith(STATE): pass\n"
+        for extra, blocked in (("", False), ("open(STATE, 'w')\n", True)):
+            with self.subTest(blocked=blocked), mock.patch.object(ast, "walk", wraps=ast.walk) as walk:
+                findings = g._py_state_writes(source + extra, self.repo, self.ctx())
+                self.assertEqual([kind for kind, _ in findings], ["state-direct"] if blocked else [])
+                self.assertEqual(walk.call_count, 1)
+
+    def test_bare_names_share_only_the_current_scan_directory_check(self):
+        import fmguard as g
+        code = "print('one', 'two', 'three')"
+        ctx = self.ctx()
+        with mock.patch.object(g, "classify_write", wraps=g.classify_write) as classify:
+            self.assertEqual(g._py_state_writes(code, self.repo, ctx), [])
+            self.assertEqual([call.args[0] for call in classify.call_args_list], [self.repo])
+        state = self.fhome + "/state"
+        self.assertEqual(len(g._py_state_writes(code, state, ctx)), 3)
+        self.assertEqual(g._py_state_writes(code, self.repo, ctx), [])
+        with mock.patch.object(g, "classify_write", side_effect=OSError):
+            self.assertEqual(len(g._py_state_writes(code, self.repo, ctx)), 3)
+
+
+def setUpModule():  # a state folder for the plain TestCases here: never the user's own
+    from helpers import module_state
+    module_state()

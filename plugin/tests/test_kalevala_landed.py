@@ -74,9 +74,9 @@ class Landed(ForemanTestCase):
         """Gen 1 judged (the baseline), then gen 2 with a GIANT carrying `kids`, its scores graded, not yet selected."""
         from sampo import kalevala
         p = self.project()
+        kalevala.gen(p)
         for t, s in before:
             self.grade(t, "r1", s)
-        kalevala.gen(p)
         kalevala.select(p, 1)
         kalevala.gen(p)
         self.record(2, self.giant(kids))
@@ -136,6 +136,16 @@ class Landed(ForemanTestCase):
         r = kalevala.select(p, 1)
         self.assertEqual(r["verdict"], "baseline")
         self.assertIn("Landed: no GIANT task recorded for gen 1", self.select_md(1))
+
+    def test_a_recorded_giant_without_children_is_distinct_from_a_missing_task(self):
+        from sampo import kalevala
+        p = self.project()
+        self.grade("memory", "r1", ["a"])
+        kalevala.gen(p)
+        gid = self.giant([])
+        self.record(1, gid)
+        kalevala.select(p, 1)
+        self.assertIn(f"Landed: GIANT {gid} has no children yet for gen 1", self.select_md(1))
 
     def test_a_missing_giant_or_missing_child_brief_is_named_and_never_fails_select(self):
         from sampo import kalevala

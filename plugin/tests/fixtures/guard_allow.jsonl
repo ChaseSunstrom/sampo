@@ -100,3 +100,4 @@
 {"id": "0758ff0dadbd898e36bc", "cmd": "docker ps", "cwd": ".", "should": "allow", "why": "docker list"}
 {"id": "24b3f8aafe7e6b30eeaa", "cmd": "kill -0 12345", "cwd": ".", "should": "allow", "why": "probe a process"}
 {"id": "256414f297fdd694678e", "cmd": "sleep 1; echo ok", "cwd": ".", "should": "allow", "why": "short sleep"}
+{"id": "56de8e9451d5539450af", "cmd": "rm -f plugin/tests/fixtures/empty.log", "cwd": ".", "should": "allow", "why": "T-3708: a plain rm of a project file stays allowed (never disabled outright)"}

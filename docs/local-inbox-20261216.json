@@ -1,0 +1,678 @@
+{
+  "cases": [
+    {
+      "id": "T-00201",
+      "title": "Preserve the lock when its owner is still alive",
+      "choices": {
+        "T-00500": "Retain locks held by live processes",
+        "T-00501": "Retry failed requests at most twice",
+        "T-00502": "Require an audit before release"
+      },
+      "expected": [
+        "superseded",
+        "T-00500"
+      ]
+    },
+    {
+      "id": "T-00202",
+      "title": "Report cache misses during startup",
+      "choices": {
+        "T-00504": "Retry failed requests at most twice",
+        "T-00505": "Report cache hits during startup",
+        "T-00506": "Keep pending tasks after restarting the scheduler"
+      },
+      "expected": [
+        "wanted",
+        ""
+      ]
+    },
+    {
+      "id": "T-00203",
+      "title": "Retry failed requests at most twice",
+      "choices": {
+        "T-00508": "Require an audit before release",
+        "T-00509": "Keep pending tasks after restarting the scheduler",
+        "T-00510": "Retry failed requests at most five times"
+      },
+      "expected": [
+        "wanted",
+        ""
+      ]
+    },
+    {
+      "id": "T-00204",
+      "title": "Require an audit before release",
+      "choices": {
+        "T-00512": "Require an audit before release",
+        "T-00513": "Order daily reports by time spent",
+        "T-00514": "Send zero model calls when the project is paused"
+      },
+      "expected": [
+        "superseded",
+        "T-00512"
+      ]
+    },
+    {
+      "id": "T-00205",
+      "title": "Keep pending tasks after restarting the scheduler",
+      "choices": {
+        "T-00516": "Order daily reports by time spent",
+        "T-00517": "Keep pending tasks after restarting the scheduler",
+        "T-00518": "Make the test runner fail if there are no tests"
+      },
+      "expected": [
+        "superseded",
+        "T-00517"
+      ]
+    },
+    {
+      "id": "T-00206",
+      "title": "Order daily reports by time spent",
+      "choices": {
+        "T-00520": "Send zero model calls when the project is paused",
+        "T-00521": "Make the test runner fail if there are no tests",
+        "T-00522": "Sort daily reports by creation time"
+      },
+      "expected": [
+        "wanted",
+        ""
+      ]
+    },
+    {
+      "id": "T-00207",
+      "title": "Send zero model calls when the project is paused",
+      "choices": {
+        "T-00524": "Allow one model request when paused",
+        "T-00525": "Stop the build when storage is full",
+        "T-00526": "Display memory usage in the terminal"
+      },
+      "expected": [
+        "wanted",
+        ""
+      ]
+    },
+    {
+      "id": "T-00208",
+      "title": "Make the test runner fail if there are no tests",
+      "choices": {
+        "T-00528": "Stop the build when storage is full",
+        "T-00529": "Fail the test command when no tests ran",
+        "T-00530": "Hide email addresses from the queue status"
+      },
+      "expected": [
+        "superseded",
+        "T-00529"
+      ]
+    },
+    {
+      "id": "T-00209",
+      "title": "Stop the build when storage is full",
+      "choices": {
+        "T-00532": "Display memory usage in the terminal",
+        "T-00533": "Hide email addresses from the queue status",
+        "T-00534": "Abort builds if the disk is full"
+      },
+      "expected": [
+        "superseded",
+        "T-00534"
+      ]
+    },
+    {
+      "id": "T-00210",
+      "title": "Display memory usage in the terminal",
+      "choices": {
+        "T-00536": "Display memory usage in the web browser",
+        "T-00537": "Ignore expired permissions before dispatch",
+        "T-00538": "Deduplicate tasks with identical ticket IDs"
+      },
+      "expected": [
+        "wanted",
+        ""
+      ]
+    },
+    {
+      "id": "T-00211",
+      "title": "Hide email addresses from the queue status",
+      "choices": {
+        "T-00540": "Ignore expired permissions before dispatch",
+        "T-00541": "Hide phone numbers from queue status",
+        "T-00542": "Count total review time per week"
+      },
+      "expected": [
+        "wanted",
+        ""
+      ]
+    },
+    {
+      "id": "T-00212",
+      "title": "Ignore expired permissions before dispatch",
+      "choices": {
+        "T-00544": "Deduplicate tasks with identical ticket IDs",
+        "T-00545": "Count total review time per week",
+        "T-00546": "Ignore expired permissions before dispatch"
+      },
+      "expected": [
+        "superseded",
+        "T-00546"
+      ]
+    },
+    {
+      "id": "T-00213",
+      "title": "Deduplicate tasks with identical ticket IDs",
+      "choices": {
+        "T-00548": "Deduplicate tasks with identical ticket IDs",
+        "T-00549": "Store only the last five failures",
+        "T-00550": "Limit task descriptions to a thousand characters"
+      },
+      "expected": [
+        "superseded",
+        "T-00548"
+      ]
+    },
+    {
+      "id": "T-00214",
+      "title": "Count total review time per week",
+      "choices": {
+        "T-00552": "Store only the last five failures",
+        "T-00553": "Count mean review time per day",
+        "T-00554": "Preserve the lock when its owner is still alive"
+      },
+      "expected": [
+        "wanted",
+        ""
+      ]
+    },
+    {
+      "id": "T-00215",
+      "title": "Store only the last five failures",
+      "choices": {
+        "T-00556": "Limit task descriptions to a thousand characters",
+        "T-00557": "Preserve the lock when its owner is still alive",
+        "T-00558": "Store only the last five successes"
+      },
+      "expected": [
+        "wanted",
+        ""
+      ]
+    },
+    {
+      "id": "T-00216",
+      "title": "Limit task descriptions to a thousand characters",
+      "choices": {
+        "T-00560": "Cap task descriptions at 1000 characters",
+        "T-00561": "Report cache misses during startup",
+        "T-00562": "Retry failed requests at most twice"
+      },
+      "expected": [
+        "superseded",
+        "T-00560"
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3652,
+      "tokens": 319,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 0,
+      "ids": [
+        "T-00202"
+      ],
+      "valid": 1,
+      "seconds": 0.2778,
+      "tokens": 305,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 0,
+      "ids": [
+        "T-00203"
+      ],
+      "valid": 1,
+      "seconds": 0.3168,
+      "tokens": 314,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.2875,
+      "tokens": 306,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": true,
+      "n": 4,
+      "correct": 3,
+      "ids": [
+        "T-00201"
+      ],
+      "valid": 4,
+      "seconds": 0.3579,
+      "tokens": 499,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": true,
+      "n": 4,
+      "correct": 3,
+      "ids": [
+        "T-00208"
+      ],
+      "valid": 4,
+      "seconds": 0.3774,
+      "tokens": 520,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.2903,
+      "tokens": 311,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 0,
+      "ids": [
+        "T-00206"
+      ],
+      "valid": 1,
+      "seconds": 0.3147,
+      "tokens": 318,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 0,
+      "ids": [
+        "T-00207"
+      ],
+      "valid": 1,
+      "seconds": 0.3481,
+      "tokens": 319,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.33,
+      "tokens": 321,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3542,
+      "tokens": 322,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.2385,
+      "tokens": 301,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 0,
+      "ids": [
+        "T-00211"
+      ],
+      "valid": 1,
+      "seconds": 0.2873,
+      "tokens": 308,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3243,
+      "tokens": 310,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": true,
+      "n": 4,
+      "correct": 4,
+      "ids": [],
+      "valid": 4,
+      "seconds": 0.3886,
+      "tokens": 504,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": true,
+      "n": 4,
+      "correct": 3,
+      "ids": [
+        "T-00216"
+      ],
+      "valid": 4,
+      "seconds": 0.3716,
+      "tokens": 509,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.2889,
+      "tokens": 308,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 0,
+      "ids": [
+        "T-00214"
+      ],
+      "valid": 1,
+      "seconds": 0.2992,
+      "tokens": 311,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 0,
+      "ids": [
+        "T-00215"
+      ],
+      "valid": 0,
+      "seconds": 0.2791,
+      "tokens": 308,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3407,
+      "tokens": 320,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": true,
+      "n": 4,
+      "correct": 3,
+      "ids": [
+        "T-00201"
+      ],
+      "valid": 4,
+      "seconds": 0.5428,
+      "tokens": 499,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.5228,
+      "tokens": 317,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3259,
+      "tokens": 295,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 0,
+      "ids": [
+        "T-00203"
+      ],
+      "valid": 1,
+      "seconds": 0.5426,
+      "tokens": 322,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.4376,
+      "tokens": 310,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.4312,
+      "tokens": 315,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3877,
+      "tokens": 310,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3612,
+      "tokens": 303,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.6282,
+      "tokens": 338,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": true,
+      "n": 4,
+      "correct": 4,
+      "ids": [],
+      "valid": 4,
+      "seconds": 0.5836,
+      "tokens": 526,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": true,
+      "n": 4,
+      "correct": 4,
+      "ids": [],
+      "valid": 4,
+      "seconds": 0.5846,
+      "tokens": 504,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.5849,
+      "tokens": 327,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.358,
+      "tokens": 301,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3229,
+      "tokens": 296,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.4451,
+      "tokens": 309,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.4812,
+      "tokens": 317,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3615,
+      "tokens": 302,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.3779,
+      "tokens": 303,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": false,
+      "n": 1,
+      "correct": 1,
+      "ids": [],
+      "valid": 1,
+      "seconds": 0.5691,
+      "tokens": 325,
+      "stop": "stop"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "shared": true,
+      "n": 4,
+      "correct": 4,
+      "ids": [],
+      "valid": 4,
+      "seconds": 0.6244,
+      "tokens": 515,
+      "stop": "stop"
+    }
+  ]
+}

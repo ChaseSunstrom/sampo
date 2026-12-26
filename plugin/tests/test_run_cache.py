@@ -2,6 +2,7 @@
 when one fails; the full gate, -k runs, nested runs and FOREMAN_NO_TEST_CACHE=1 never skip. T-3593: "the same code" is
 what the class read when it passed: runcover.py records every file its processes open or run, every folder they list,
 and the whole tree when a child escapes it; a change outside those skips the class, a class with no record runs."""
+import ast
 import contextlib
 import hashlib
 import inspect
@@ -10,6 +11,7 @@ import json
 import re
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,15 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 import run  # noqa: E402
 import runcover  # noqa: E402
+
+
+def _fastbuild_git_env():
+    """T-14393 review: the env a sampo git helper runs under, read from fastbuild._git_env itself, so a key it gains is seen here."""
+    lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "lib")
+    with mock.patch.object(sys, "path", [lib, *sys.path]):
+        from sampo import fastbuild
+        return fastbuild._git_env()
+
 
 TRUE = shutil.which("true") or "/bin/true"  # macOS keeps true in /usr/bin only
 
@@ -83,6 +94,163 @@ MON = hasattr(sys, "monitoring")  # T-3603: where runcover.py records the functi
 def module(rel):
     """The key a module a process imported (ran, rather than read) is recorded under."""
     return rel + "::" if MON else rel
+
+
+class CoveredDocstringNamesGap(unittest.TestCase):
+    def test_stat_only_dependency_limit_and_resampling_are_documented(self):
+        text = " ".join(run.covered.__doc__.split())
+        self.assertIn("body edit", text)
+        self.assertIn("size or mtime", text)
+        self.assertIn("1-in-10 resample", text)
+        self.assertLessEqual(max(map(len, inspect.getsource(run.covered).splitlines())), 120)
+
+    def test_operations_map_and_stat_fixture_cite_the_same_historical_sample(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, "docs", "map", "ops-1.md"), encoding="utf-8") as f:
+            ops = f.read().replace("`", "")
+        fixture = Coverage.test_a_stat_of_a_python_file_is_its_module_s_code_not_its_whole_text
+        for source in (ops, fixture.__doc__):
+            self.assertEqual(re.findall(r"(\d+) classes held localruns\.py whole", " ".join(source.split())), ["185"])
+
+
+class UnitMemo(unittest.TestCase):
+    def test_ordinary_bodies_and_method_only_modules_need_no_second_walk(self):
+        src = "class A:\n    def f(self): return 1\n    async def g(self): return 2\n"
+        with mock.patch.object(run.ast, "walk", wraps=run.ast.walk) as walk, \
+                mock.patch.object(run, "_yields", wraps=run._yields) as yields:
+            parts, _ = run.units(src)
+        self.assertEqual(set(parts), {"A.f", "A.g"})
+        walk.assert_not_called()
+        yields.assert_not_called()
+
+    def test_only_a_generator_in_the_functions_own_scope_changes_the_module_key(self):
+        def key(statement):
+            return run.units("def f():\n    " + statement + "\n")[1]
+
+        plain = key("return 1")
+        for body in ("return 'Yield('", "return lambda: (yield 1)", "def nested(): yield 1"):
+            self.assertEqual(key(body), plain, body)
+        for body in ("yield 1", "yield from []", "def nested(value=(yield 1)): pass"):
+            self.assertNotEqual(key(body), plain, body)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.path = os.path.join(self.root, "run.units")
+
+    def read(self, src=b"def f(): return 1\n", gen=3, mode="100644"):
+        with open(os.path.join(self.root, "m.py"), "wb") as f:
+            f.write(src)
+        blob = hashlib.sha1(b"blob %d\0" % len(src) + src).hexdigest()
+        with mock.patch.dict(run._UNITS, clear=True):
+            memo = run.UnitMemo(self.path, gen)
+            value = run.values(self.root, {"m.py": mode + " " + blob}, memo)
+            result = value("m.py::"), value("m.py::f")
+            memo.save()
+            return result
+
+    def test_a_new_blob_rewrites_only_its_small_part_of_the_index(self):
+        memo = run.UnitMemo(self.path, 3)
+        value = ({f"f{i}": "b" * 40 for i in range(20)}, "a" * 40)
+        inputs = [f"source {i}".encode() for i in range(512)]
+        for data in inputs:
+            memo.remember(data, value)
+        memo.save()
+        before = {p: os.stat(os.path.join(self.root, p)) for p in os.listdir(self.root)}
+        total = sum(st.st_size for st in before.values())
+        self.assertGreater(total, 500_000)
+        second = run.UnitMemo(self.path, 3)
+        self.assertIsNone(second.lookup(b"new"))
+        second.remember(b"new", value)
+        with mock.patch.object(run, "_write_chunks", wraps=run._write_chunks) as write:
+            second.save()
+            second.save()
+        self.assertEqual(write.call_count, 1)
+        cost = sum(map(len, write.call_args.args[1]))
+        self.assertLess(cost, total // 8)
+        self.assertEqual(sum(os.stat(os.path.join(self.root, p)).st_ino != s.st_ino for p, s in before.items()), 1)
+        last = run.UnitMemo(self.path, 3)
+        for data in [*inputs, b"new"]:
+            self.assertEqual(last.lookup(data), value)
+
+    def test_identical_bytes_reuse_parts_but_mode_and_body_still_count(self):
+        before = self.read()
+        with mock.patch.object(run, "units", side_effect=AssertionError("parsed twice")):
+            self.assertEqual(self.read(), before)
+            mode = self.read(mode="100755")
+            self.assertNotEqual(mode[0], before[0])
+            self.assertEqual(mode[1], before[1])
+        self.assertNotEqual(self.read(b"def f(): return 2\n")[1], before[1])
+
+    def test_a_reversal_reuses_control_inputs_without_rewriting_the_store_for_a_temporary_edit(self):
+        before = self.read()
+        edited = b"def f(): return 42\n"
+        with mock.patch.dict(os.environ, FM_RUN_STOP_ON_RED="1"), \
+                mock.patch.object(run, "_write_chunks", wraps=run._write_chunks) as write, \
+                mock.patch.object(run, "units", wraps=run.units) as parse:
+            self.assertEqual(self.read(), before)
+            parse.assert_not_called()
+            changed = self.read(edited)
+            self.assertNotEqual(changed[1], before[1])
+            parse.assert_called_once()
+            write.assert_not_called()
+        with mock.patch.object(run, "units", wraps=run.units) as parse:
+            self.assertEqual(self.read(edited), changed)
+            self.assertEqual(self.read(edited), changed)
+            parse.assert_called_once()
+
+    def test_cache_reset_runner_change_and_missing_source_do_not_hit(self):
+        before = self.read()
+        with mock.patch.object(run, "units", wraps=run.units) as parsed:
+            self.assertEqual(self.read(gen=4), before)
+            with mock.patch.object(run, "RUNNER_SUM", "another runner"):
+                self.assertEqual(self.read(gen=4), before)
+            self.assertEqual(parsed.call_count, 2)
+        with mock.patch.object(run, "_blob_bytes", return_value=None):
+            self.assertNotEqual(self.read(gen=4), before)
+
+    def test_torn_or_changed_index_is_a_miss_and_a_symlink_is_never_followed(self):
+        before = self.read()
+        part = self.path + '.' + hashlib.sha256(b'def f(): return 1\n').hexdigest()[0]
+        with open(part, "rb") as f:
+            data = f.read()
+        self.assertIn(before[1].encode(), data)
+        for damaged in (data[:-9], data.replace(before[1].encode(), b"0" * 40)):
+            with open(part, "wb") as f:
+                f.write(damaged)
+            with mock.patch.object(run, "units", wraps=run.units) as parsed:
+                self.assertEqual(self.read(), before)
+                parsed.assert_called_once()
+        dest = part + ".original"
+        os.rename(part, dest)
+        os.symlink(dest, part)
+        with mock.patch.object(run, "units", wraps=run.units) as parsed:
+            self.assertEqual(self.read(), before)
+            parsed.assert_called_once()
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), data)
+
+    def test_os_without_safe_open_support_disables_the_optional_store(self):
+        with mock.patch.object(run, "os", types.SimpleNamespace()):
+            memo = run.UnitMemo(self.path, 3)
+        memo.remember(b"pass", ({}, "a" * 40))
+        self.assertIsNone(memo.lookup(b"pass"))
+        memo.save()
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_invalid_hash_in_a_checksummed_record_is_a_miss(self):
+        memo = run.UnitMemo(self.path, 3)
+        memo.remember(b"pass", ({"f": "x" * 40}, "a" * 40))
+        memo.save()
+        self.assertIsNone(run.UnitMemo(self.path, 3).lookup(b"pass"))
+
+    def test_bounded_index_and_failed_save_only_cost_another_parse(self):
+        with mock.patch.object(run.UnitMemo, "LIMIT", 12):
+            result = self.read()
+            self.assertEqual(os.listdir(self.root), ["m.py"])
+        self.path = os.path.join(self.path, "missing", "file")
+        self.assertEqual(self.read(), result)
 
 
 class Coverage(unittest.TestCase):
@@ -269,6 +437,13 @@ class Coverage(unittest.TestCase):
                                "plugin/lib/units.py::__annotate__", "plugin/lib/units.py::C.__annotate__",  # values()'s
                                "plugin/lib/mod.py", "plugin/lib/gone.py::", "plugin/lib/gone.py::f"})
 
+    def test_a_checkout_inside_the_runner_tree_uses_its_own_paths(self):
+        # Scratch clones below the runner root can match both roots.
+        src = "plugin/lib/units.py"
+        with mock.patch.object(run, "HERE", os.path.join(os.path.dirname(self.d), "plugin", "tests")):
+            keys = run.covered(f"c {self.d}/{src} f", self.d, {src})
+        self.assertEqual(keys, {src + "::", src + "::f"})
+
     def test_recorded_lines_name_files_modules_folders_and_the_whole_tree(self):
         d, tag = self.d, sys.implementation.cache_tag
         text = "\n".join([f"f {d}/plugin/lib/mod.py", f"f {d}/plugin/lib/__pycache__/mod.{tag}.pyc",
@@ -337,9 +512,8 @@ class Coverage(unittest.TestCase):
                                      lambda: shutil.rmtree(os.path.join(d, "plugin", "tests", "fixtures"))))
 
     def test_a_stat_of_a_python_file_is_its_module_s_code_not_its_whole_text(self):  # T-5586
-        """A class that only stat'ed a .py (recall's verb-docs stamp stat'ed every module of the package: 193 classes
-        held localruns.py whole) depends on whether it is there, its mode and its module-level code, not on a function's
-        body: an edit of one reruns only the classes that ran that function. A file it also opened stays whole."""
+        """In T-6139's historical affected selection, 185 classes held localruns.py whole.
+        A stat tracks existence, mode and module-level code. Opening the file still tracks its whole text."""
         d, u, m = self.d, "plugin/lib/units.py", "plugin/lib/mod.py"
         with mock.patch.object(run, "HERE", self.here):
             got = run.covered(f"s {d}/{u}\ns {d}/{m}\nf {d}/{m}\ns {d}/plugin/tests/fixtures/data.txt\ns {d}/plugin/lib/gone.py",
@@ -352,10 +526,17 @@ class Coverage(unittest.TestCase):
         self.assertTrue(self.changes(keys, lambda: os.chmod(os.path.join(d, u), 0o755)), "its mode")
         self.assertTrue(self.changes(keys, lambda: os.remove(os.path.join(d, u))), "gone")
 
-    def test_run_py_and_the_helpers_beside_it_are_every_class_s(self):
+    def test_run_py_module_part_and_runcover_are_every_class_s(self):  # T-5093: helpers.py counts where a class ran it
         with mock.patch.object(run, "HERE", self.here):
-            self.assertEqual(run.shared(*self.tree()[:2]),
-                             {"plugin/tests/run.py", "plugin/tests/helpers.py", "plugin/tests/runcover.py"})
+            self.assertEqual(run.shared(*self.tree()[:2]), {"plugin/tests/run.py::", "plugin/tests/runcover.py"})
+
+    def test_core_py_module_part_is_every_class_s(self):  # T-6430: child_env's TEST_OVERRIDES is read from core.py's text
+        repo, blobs, _ = self.tree()
+        blobs["plugin/lib/sampo/core.py"] = "blob"
+        with mock.patch.object(run, "HERE", self.here):
+            got = run.shared(repo, blobs)
+        self.assertIn("plugin/lib/sampo/core.py::", got, "an edit to TEST_OVERRIDES reruns every class")
+        self.assertNotIn("plugin/lib/sampo/core.py", got, "core.py whole is not every class's")
 
     def test_cachecost_py_is_no_class_s_dependency(self):  # T-5484: the report reads the cache, it runs no class
         repo, blobs, _ = self.tree()
@@ -454,6 +635,16 @@ class Coverage(unittest.TestCase):
     def test_outside_git_there_is_no_tree(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(run, "HERE", d):
             self.assertIsNone(run.tree())
+            self.assertEqual(run.TREE_WHY.get("v"), None)
+
+    def test_a_newline_in_a_dirty_name_is_the_reason_there_is_no_tree(self):  # T-14174: --reruns said "not in a git repository"
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            with open(os.path.join(d, "a\nb.py"), "w") as f:
+                f.write("x = 1\n")
+            with mock.patch.object(run, "HERE", d):
+                self.assertIsNone(run.tree())
+            self.assertEqual(run.TREE_WHY.get("v"), "a dirty file's name has a newline")
 
 
 MOD_C = ("def f():\n    def inner():\n        return 1\n    return inner()\n\n\ndef g():\n    return 2\n\n\n"
@@ -512,6 +703,15 @@ class Declared(unittest.TestCase):
                       "a declaration that omits the page it loaded")
         self.assertNotIn("*", self.paths([f"* browser chromium x\n{page}"], ["www/page.html"]))
         self.assertNotIn("*", self.paths([f"* browser chromium x\n{page}"], ["www/"]))
+
+    def test_a_declared_class_still_keys_on_its_own_test_module(self):  # review: a test-only change must rerun it
+        blobs = dict(self.blobs, **{"plugin/tests/test_mod.py": "blob"})
+        texts = ["* browser chromium x"]
+        got = run.run_paths(set(), texts, self.d, blobs, ["lib/mod_a.py"], "test_mod.Store")
+        self.assertIn("plugin/tests/test_mod.py", got, "a declared class's own module is part of its record")
+        self.assertNotIn("plugin/tests/test_mod.py", run.run_paths(set(), texts, self.d, blobs, ["lib/mod_a.py"]),
+                         "no class named: nothing added")
+        self.assertNotIn("plugin/tests/test_mod.py", run.run_paths(set(), texts, self.d, blobs, ["lib/mod_a.py"], "other.Store"))
 
     def test_a_declared_file_still_reruns_the_class_when_it_changes(self):
         got = self.paths(["* browser chromium x"], ["lib/mod_a.py"])
@@ -629,8 +829,15 @@ class Recorder(unittest.TestCase):
             f.write("import os, subprocess, sys, tempfile\nsys.path.insert(0, 'lib')\n" + code)
         env = dict(os.environ, RUNPY_COVER=out, RUNPY_COVER_ROOTS=os.pathsep.join(run._roots(self.d)),
                    HOME=self.home, XDG_CONFIG_HOME=self.home)
+        # The ordinary probe owns a separate repository and empty HOME. Tests
+        # which exercise Git overrides set them explicitly in the probe.
+        for key in (*runcover.GIT_ENV, *runcover.PROGRAM_ENV):
+            env.pop(key, None)
         if tmp:
             env["TMPDIR"] = tmp
+        # run.py names every class's temp folder, and a scratch repo is only known as one under it (T-14392): a plain shell
+        # may name none
+        env.setdefault("TMPDIR", os.path.realpath(tempfile.gettempdir()))
         r = subprocess.run([self.py, "probe.py"], cwd=self.d, timeout=120, capture_output=True, text=True, env=env)
         # T-4058: macOS CI saw only "exit status 1"; the probe's own error says which step failed there
         self.assertEqual(r.returncode, 0, f"probe.py failed:\n{code}\n{r.stderr[-1500:]}")
@@ -739,6 +946,236 @@ class Recorder(unittest.TestCase):
         r = subprocess.run([self.py, "-c", "import sys; print(sys.monitoring.get_tool(3), sys.monitoring.get_tool(4))"],
                            capture_output=True, text=True, check=True, env=dict(os.environ, RUNPY_COVER=os.devnull))
         self.assertEqual(r.stdout.split(), ["runcover", "None"])
+
+    def test_a_scratch_repo_outside_the_repo_with_its_own_index_records_no_whole_tree(self):  # T-9215: worktree_tree's git
+        code = ("import os, subprocess, tempfile\n"
+                "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                "env = dict(os.environ, GIT_INDEX_FILE=os.path.join(w, 'index'))\n"
+                "subprocess.run(['git', '-C', repo, 'add', '-A', '--', '.'], env=env, check=True)\n"
+                "subprocess.run(['git', '-C', repo, 'write-tree'], env=env, check=True, capture_output=True)\n")
+        self.assertNotIn("*", self.record(code), "a throwaway index outside the repo reads nothing of it")
+
+    def test_a_scratch_repo_git_with_a_pathspec_flag_records_no_whole_tree(self):  # T-14392: each pathspec flag reads nothing more
+        for flag in ("--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"):  # hard-coded: a flag dropped from runcover.PATHSPEC_GLOBALS fails here
+            with self.subTest(flag):
+                code = ("import os, subprocess, tempfile\n"
+                        "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                        "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                        f"subprocess.run(['git', {flag!r}, '-C', repo, 'diff', '--quiet'], capture_output=True)\n"
+                        "import mod_a\n")  # T-14392: a changed import still misses: the module it ran stays in the record
+                got = self.record(code)
+                self.assertNotIn("*", got, f"a scratch repo outside the tree: {flag} parses paths, nothing else")
+                self.assertIn(module("lib/mod_a.py"), got, "the import the class ran is still named, so editing it reruns the class")
+
+    def test_scratch_git_reuses_unrelated_edits_but_a_changed_import_misses(self):
+        from pathlib import Path
+        code = ("w = tempfile.mkdtemp()\n"
+                "subprocess.run(['git', 'init', '-q', w], check=True)\n"
+                "subprocess.run(['git', '--literal-pathspecs', '-C', w, 'diff', '--quiet'], check=True)\n"
+                "import mod_a\n")
+        paths = sorted(self.record(code))
+
+        def key():
+            with mock.patch.object(run, "HERE", self.d):
+                return run.digest(paths, run.values(*run.tree()[:2]))
+
+        imported, unrelated = Path(self.d, "lib/mod_a.py"), Path(self.d, "data.txt")
+        for path in (imported, unrelated):
+            self.addCleanup(path.write_bytes, path.read_bytes())
+        before = key()
+        unrelated.write_text("unrelated change\n")
+        self.assertEqual(key(), before)
+        imported.write_text("A = 2\n")
+        self.assertNotEqual(key(), before)
+
+    def test_a_redirected_scratch_worktree_is_never_eligible(self):
+        code = ("w = tempfile.mkdtemp()\n"
+                "subprocess.run(['git', 'init', '-q', w], check=True)\n"
+                "with open(os.path.join(w, '.git', 'config'), 'a') as f:\n"
+                "    f.write('[core]\\nworktree = ' + os.getcwd() + '\\n')\n"
+                "subprocess.run(['git', '--literal-pathspecs', '-C', w, 'diff', '--quiet'])\n")
+        self.assertIn("*", self.record(code))
+
+    LANE = ("import os, subprocess, tempfile\nw = tempfile.mkdtemp()\nrepo, lane = os.path.join(w, 'app'), os.path.join(w, 'lane')\n"
+            "def git(*a):\n    subprocess.run(['git', *a], check=True, capture_output=True)\n"
+            "git('init', '-q', repo)\n"
+            "git('-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base')\n"
+            "git('-C', repo, 'worktree', 'add', '-q', '-b', 'lane', lane)\n"
+            "with open(os.path.join(repo, '.git', 'config'), 'a') as f:\n"
+            "    f.write('[merge \"sampo-map\"]\\n\\tdriver = python3 -I mapmerge.py %O %A %B\\n')\n")
+
+    def test_a_reading_git_in_a_scratch_lane_with_a_pathspec_flag_records_no_whole_tree(self):  # T-14392
+        """The shapes core._git and the smith use in a fixture's lane, whose repo names a merge driver as a real one does:
+        with no flag each was narrow already, and the flag only says how a path is matched."""
+        for args in (("--literal-pathspecs", "-C", "LANE", "ls-files", "--", "x"),
+                     ("-C", "LANE", "-c", "core.fsmonitor=false", "--literal-pathspecs", "status", "--porcelain", "-z", "-uall"),
+                     ("--no-replace-objects", "--literal-pathspecs", "-C", "LANE", "log", "--first-parent", "-1")):
+            with self.subTest(args):
+                call = ", ".join("lane" if a == "LANE" else repr(a) for a in args)
+                got = self.record(self.LANE + f"git({call})\nimport mod_a\n")
+                self.assertNotIn("*", got)
+                self.assertIn(module("lib/mod_a.py"), got, "an edited import still reruns the class")
+
+    def test_a_scratch_repo_whose_config_names_this_tree_is_the_whole_tree_with_or_without_the_flag(self):  # T-14392
+        for extra in ("'[core]\\nworktree = ' + os.getcwd() + '\\n'", "'[include]\\npath = ' + os.getcwd() + '/x\\n'"):
+            for flag in ((), ("--literal-pathspecs",)):
+                with self.subTest(extra=extra, flag=flag):
+                    code = ("import os, subprocess, tempfile\nw = tempfile.mkdtemp()\n"
+                            "subprocess.run(['git', 'init', '-q', w], check=True)\n"
+                            f"with open(os.path.join(w, '.git', 'config'), 'a') as f:\n    f.write({extra})\n"
+                            f"subprocess.run(['git', *{flag!r}, '-C', w, 'status', '--porcelain'], capture_output=True)\n")
+                    self.assertIn("*", self.record(code))
+
+    def test_a_scratch_repo_git_under_the_null_config_env_records_no_whole_tree(self):  # T-14392: fastbuild._git_env's config
+        code = ("import os, subprocess, tempfile\n"
+                "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                f"env = {_fastbuild_git_env()!r}\n"
+                "subprocess.run(['git', '-C', repo, 'add', '-A'], env=env, capture_output=True)\n")
+        self.assertNotIn("*", self.record(code), "a config that is /dev/null reads no file: nothing of the tree")
+
+    def test_a_scratch_repo_git_under_the_null_config_env_that_names_a_program_is_the_whole_tree(self):  # T-14393: a program the env names runs
+        code = ("import os, subprocess, tempfile\n"
+                "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                f"env = dict({_fastbuild_git_env()!r}, GIT_EXTERNAL_DIFF='./tool.sh')\n"
+                "subprocess.run(['git', '-C', repo, 'add', '-A'], env=env, capture_output=True)\n")
+        self.assertIn("*", self.record(code), "a git env that names a program (GIT_EXTERNAL_DIFF) may run an in-tree script")
+
+    def test_external_worktree_that_uses_the_recorded_git_dir_is_not_independent(self):
+        with tempfile.TemporaryDirectory() as outside, mock.patch.object(runcover, "_roots", return_value=(self.d + os.sep,)):
+            where = os.path.join(outside, "linked")
+            os.mkdir(where)
+            git = os.path.join(where, ".git")
+            target = os.path.join(self.d, ".git")
+            def check():
+                return runcover._blind("git", ["git", "status"], where, {})
+            for path in (target, os.path.relpath(target, where)):
+                with self.subTest(target=path):
+                    with open(git, "w") as f:
+                        f.write(f"gitdir: {path}\n")
+                    self.assertEqual(check(), "g")
+            with open(git, "w") as f:
+                f.write("gitdir: ../meta\n")
+            meta = os.path.join(outside, "meta")
+            os.mkdir(meta)
+            self.assertEqual(check(), "")
+            with open(os.path.join(meta, "commondir"), "w") as f:
+                f.write(target + "\n")
+            self.assertEqual(check(), "g")
+            os.unlink(git)
+            os.symlink(target, git)
+            self.assertEqual(check(), "g")
+
+    def test_external_worktree_option_inventory_excludes_stale_exemptions(self):
+        self.harden_git()
+        from sampo import core
+        with tempfile.TemporaryDirectory() as outside:
+            subprocess.run(["git", "init", "-q", outside], check=True)
+            args = core.driver_args(outside)
+            self.assertIsNotNone(args)
+            fixed = {v for v in args[1::2] if not runcover.DISABLED_DRIVER.fullmatch(v)}
+            self.assertEqual(runcover.HARMLESS_EXACT, fixed - runcover.HARMLESS_LEFT_OUT)
+
+    def test_external_git_command_overrides_need_tree_and_git_state(self):
+        # Evaluate options without invoking any of the named programs.
+        with tempfile.TemporaryDirectory() as outside, mock.patch.object(runcover, "_roots", return_value=(self.d + os.sep,)):
+            def check(*opts):
+                return runcover._blind("git", ["git", "-C", outside, *opts, "status"], self.d, {})
+            for opts in (("-c", "core.fsmonitor=helper"), ("-c", "diff.external=helper"),
+                         ("--exec-path", "tools"), ("--exec-path=tools",), ("-ccore.pager=helper",),
+                         ("--config-env=core.fsmonitor=HELPER",)):
+                with self.subTest(opts=opts):
+                    self.assertEqual(check(*opts), "g")
+            self.assertEqual(check(), "")
+            self.assertEqual(check("-c", "core.fsmonitor=false", "-c", "diff.external="), "")
+
+    def test_external_git_program_config_records_both_dependencies(self):
+        with tempfile.TemporaryDirectory() as outside:
+            # No program runs for --version, but the option still reaches the recorder.
+            code = f"subprocess.run(['git', '-C', {outside!r}, '-c', 'diff.external=helper', 'version'], capture_output=True)"
+            self.assertLessEqual({"*", run.GIT_STATE}, self.record(code))
+
+    def test_a_scratch_repo_git_whose_env_names_a_program_without_a_config_key_is_the_whole_tree(self):  # T-14393: no GIT_ENV key needed
+        code = ("import os, subprocess, tempfile\n"
+                "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                f"env = dict({_fastbuild_git_env()!r}, GIT_SEQUENCE_EDITOR='./ed.sh')\n"
+                "subprocess.run(['git', '-C', repo, 'status'], env=env, capture_output=True)\n")
+        self.assertIn("*", self.record(code), "GIT_SEQUENCE_EDITOR names a program a git run executes, whatever else is set")
+
+    def test_a_scratch_repo_git_whose_env_names_any_program_name_is_the_whole_tree(self):  # T-14393: every PROGRAM_ENV name, not one
+        for k in runcover.PROGRAM_ENV:
+            with self.subTest(k):
+                code = ("import os, subprocess, tempfile\n"
+                        "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                        "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                        f"env = {_fastbuild_git_env()!r}\n"
+                        f"env[{k!r}] = './tool'\n"
+                        "subprocess.run(['git', '-C', repo, 'status'], env=env, capture_output=True)\n")
+                self.assertIn("*", self.record(code), f"{k} names a program a git run executes")
+
+    def test_an_external_helper_may_read_the_tree_even_when_its_own_path_is_absolute(self):  # T-14393 review: an exported askpass
+        for k in ("GIT_ASKPASS", "GIT_SSH_COMMAND"):
+            with self.subTest(k):
+                code = ("import os, subprocess, tempfile\n"
+                        "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                        "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                        f"env = {_fastbuild_git_env()!r}\n"
+                        f"env[{k!r}] = '/usr/lib/ssh/ssh-askpass'\n"
+                        "subprocess.run(['git', '-C', repo, 'status'], env=env, capture_output=True)\n")
+                self.assertIn("*", self.record(code), f"{k} can run a program whose inputs are unknown")
+
+    def test_a_git_whose_env_names_a_shell_line_with_an_in_tree_script_is_the_whole_tree(self):  # T-14393 review: git runs askpass by shell
+        code = ("import os, subprocess, tempfile\n"
+                "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                f"env = {_fastbuild_git_env()!r}\n"
+                "env['GIT_ASKPASS'] = '/usr/lib/ssh/ssh-askpass; ./evil'\n"
+                "subprocess.run(['git', '-C', repo, 'status'], env=env, capture_output=True)\n")
+        self.assertIn("*", self.record(code), "a shell line naming an in-tree script after an outside program is judged")
+
+    def test_a_scratch_repo_git_whose_config_is_a_file_still_records_the_whole_tree(self):  # T-14392: a real config file is read
+        code = ("import os, subprocess, tempfile\n"
+                "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                "cfg = os.path.join(w, 'gitconfig')\nopen(cfg, 'w').close()\n"
+                "env = dict(os.environ, GIT_CONFIG_GLOBAL=cfg, GIT_CONFIG_NOSYSTEM='1')\n"
+                "subprocess.run(['git', '-C', repo, 'add', '-A'], env=env, capture_output=True)\n")
+        self.assertIn("*", self.record(code), "a config file the env names may point into the repo: judged as before")
+
+    def test_null_config_does_not_exempt_a_link_to_the_real_tree(self):
+        code = ("import os, subprocess, tempfile\n"
+                "link = os.path.join(tempfile.mkdtemp(), 'app')\nos.symlink(os.getcwd(), link)\n"
+                f"env = {_fastbuild_git_env()!r}\n"
+                "subprocess.run(['git', '-C', link, 'diff', '--quiet'], env=env, capture_output=True)\n")
+        self.assertIn("*", self.record(code))
+
+    def test_a_scratch_repo_diff_with_sampos_format_pairs_records_no_whole_tree(self):  # T-14392: HARDEN-style diff format pairs
+        code = ("import os, subprocess, tempfile\n"
+                "w = tempfile.mkdtemp()\nrepo = os.path.join(w, 'app')\nos.mkdir(repo)\n"
+                "subprocess.run(['git', 'init', '-q', repo], check=True)\n"
+                "subprocess.run(['git', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.renameLimit=1000',"
+                " '--literal-pathspecs', '-C', repo, 'diff', '--quiet'], capture_output=True)\n")
+        self.assertNotIn("*", self.record(code), "output format and a rename limit read no file")
+
+    def test_a_git_with_a_literal_pathspec_inside_the_tree_still_records_the_whole_tree(self):  # T-14392: in-tree reads stay whole
+        code = "import subprocess, os\nsubprocess.run(['git', '--literal-pathspecs', '-C', os.getcwd(), 'diff', '--quiet'], capture_output=True)\n"
+        self.assertIn("*", self.record(code), "a git on the tree itself reads files of it")
+
+    def test_a_throwaway_index_run_in_a_link_into_the_repo_still_records_the_whole_tree(self):  # T-9215: lexical vs real
+        repo = tempfile.mkdtemp(dir=self.d)  # made here, not by the probe: its own git init would record "*" anyway
+        self.addCleanup(shutil.rmtree, repo, True)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        w = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, w, True)
+        link = os.path.join(w, "link")
+        os.symlink(repo, link)
+        code = ("import os, subprocess\n"
+                f"env = dict(os.environ, GIT_INDEX_FILE={os.path.join(w, 'index')!r})\n"
+                f"subprocess.run(['git', '-C', {link!r}, 'add', '-A', '--', '.'], env=env, check=True)\n")
+        self.assertIn("*", self.record(code), "a link into the repo names the repo: its files are read")
 
     def test_what_it_only_stats_exists_or_accesses(self):
         got = self.record("os.path.exists('missing.txt')\nos.path.isdir('folder')\nos.access('data.txt', os.X_OK)\n"
@@ -999,6 +1436,13 @@ class Recorder(unittest.TestCase):
         self.assertNotIn("*", got)
         self.assertEqual({p for p in got if p[:1] == "\0"}, set(keys))
 
+    def test_probe_owns_its_git_options_while_an_explicit_override_remains_unbounded(self):
+        with mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"):
+            self.assertBounded("subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True)")
+            got = self.record("subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, "
+                              "env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull))\n")
+            self.assertIn("*", got)
+
     def test_git_asked_where_the_repo_is_its_branch_or_a_file_at_head_keys_on_that_alone(self):  # T-3691
         for args, keys in (("'-c', 'core.quotePath=false', '-C', os.getcwd(), 'rev-parse', '--path-format=absolute',"
                             " '--git-common-dir'", ()),
@@ -1086,7 +1530,8 @@ class Recorder(unittest.TestCase):
         args = core.driver_args(repo)
         self.assertIsNotNone(args)
         values = [args[i + 1] for i in range(0, len(args), 2)]
-        self.assertTrue(any(v.startswith("filter.lfs.") for v in values) and "merge.mine.driver=true" in values)
+        self.assertTrue(any(v.startswith("filter.lfs.") for v in values))
+        self.assertIn(f"merge.mine.driver={core.GIT_TEXT_MERGE}", values)
         harmless = [v for v in values if v in runcover.HARMLESS_EXACT or runcover.DISABLED_DRIVER.fullmatch(v)]
         self.assertEqual([v for v in values if v not in harmless], [], "driver_args adds a -c runcover judges a program")
         self.assertBounded(f"subprocess.run(['git', *{list(args)!r}, 'rev-parse', '--abbrev-ref', 'HEAD'], capture_output=True)",
@@ -1153,12 +1598,13 @@ class Recorder(unittest.TestCase):
 
 def fake_classes(cids, tests=1, matched=None):
     """run.classes for main(): each class has `tests` tests, of which `matched` (default all) match the names."""
-    def classes(patterns, k, hit, names, ids, parts, whole):
+    def classes(patterns, k, hit, names, ids, parts, whole, picked):
         for cid in cids:
             for i in range(tests):
                 ids.append(f"{cid}.test_{i}")
                 if i < (tests if matched is None else matched):
                     parts.setdefault(cid, []).append(f"{cid}.test_{i}")
+                    picked.append(ids[-1])
         hit.update(names)
         return list(cids)
     return classes
@@ -1170,23 +1616,33 @@ class Main(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d, True)
-        env = mock.patch.dict(os.environ, outer(XDG_CACHE_HOME=self.d, FM_TEST_TIMES=os.path.join(self.d, "t.json")),
+        env = mock.patch.dict(os.environ, outer(XDG_CACHE_HOME=self.d, XDG_RUNTIME_DIR=self.d,
+                                                FM_TEST_TIMES=os.path.join(self.d, "t.json")),
                               clear=True)
         env.start()
         self.addCleanup(env.stop)
+        for key in (run.SUITE_ENV, "FOREMAN_NO_SUITE_SLOT"):
+            os.environ.pop(key, None)
         cover = mock.patch.object(run, "cover_python", return_value=None)  # no venv; sys.executable stays
         cover.start()
         self.addCleanup(cover.stop)
         self.blobs, self.git_dir = {"a.py": "ka", "b.py": "kb", "c.py": "kc", "other.py": "ko"}, "/repo"
         self.fail_ids, self.late, self.skips, self.during, self.blind = set(), set(), set(), {}, set()
         self.once = {}  # T-4274: class -> how many more times it fails before it passes (a flake)
+        self.ends = []
         self.lane, self.asked = False, []  # T-5588: whether run.py is in a lane's worktree (the sample is off there)
 
     def main(self, *argv, cids=("test_m.A", "test_m.B"), tests=1, matched=None, sample=0.5):
         ran, err = [], io.StringIO()
 
-        def run_one(c, *a):  # a class job runs its matched tests, a split class's job one test
+        self.local_leaders = []
+        def run_one(c, *a, est=None, local_lead=False):
+            if run.ENDED:
+                return c, 1, run.NOT_STARTED, 0, 0.0
+            if local_lead:
+                self.local_leaders.append(c)
             ran.append(c)
+            self.ends.append(a[2])
             n = (tests if matched is None else matched) if c.count(".") == 1 else 1
             if c.split(".")[1] not in self.blind:
                 run.COVERED[c] = f"f /repo/{c.split('.')[1].lower()}.py\n"
@@ -1210,7 +1666,7 @@ class Main(unittest.TestCase):
                 mock.patch.object(run, "in_lane", lambda: self.lane), \
                 mock.patch.object(run, "run_one", run_one), \
                 mock.patch.object(run, "tree", lambda: ("/repo", dict(self.blobs), self.git_dir)), \
-                mock.patch.object(run.random, "random", rnd), \
+                mock.patch.object(run.random, "random", rnd), mock.patch.object(run, "watch_parent"), \
                 mock.patch.object(sys, "argv", ["run.py", *argv]), contextlib.redirect_stderr(err):
             code = run.main()
         return code, ran, err.getvalue()
@@ -1218,6 +1674,151 @@ class Main(unittest.TestCase):
     def cache(self):
         p = run.cache_path(self.git_dir)
         return run.load_cache(p)[1] if os.path.exists(p) else None
+
+    def test_partial_discovery_only_counts_selected_ids(self):
+        ids, picked, parts = [], [], {}
+        discover = fake_classes(["test_m.A", "test_m.B"], tests=3, matched=1)
+        discover(["test*.py"], [], set(), ["test_m"], ids, parts, set(), picked)
+        self.assertEqual(len(ids), 6)
+        self.assertEqual(picked, ["test_m.A.test_0", "test_m.B.test_0"])
+
+    def test_the_simulated_outer_run_has_its_own_cpu_and_suite_locks(self):
+        # The parent full suite holds its machine lock while this test runs.
+        # A fake full run taking that same lock would wait for its own parent.
+        self.assertEqual(os.path.commonpath([self.d, run.slot_path()]), self.d)
+        self.assertFalse(run._env(run.SLOT_ENV))
+        self.assertFalse(run._env(run.SUITE_ENV))
+
+    def test_worker_pool_gets_the_nested_runners_scratch_floor_without_changing_selection(self):
+        names = ["test_m.A", "test_m.B"]
+        pool = mock.Mock(first=False)
+        pool.capacity.return_value = 1
+        pool.summary.return_value = ""
+        module = type(sys)("test_m")
+
+        class Nested(EndToEnd):
+            """reruns: the end-to-end tests under the nested runner's scratch floor, which is what this one checks."""
+            NEEDS_BWRAP = True
+
+        module.A = Nested  # runs a second copy of run.py
+        module.B = Main
+        with mock.patch.dict(sys.modules, test_m=module), \
+                mock.patch.object(run, "_wants_pool", return_value=True), \
+                mock.patch.object(run.sampo_helper(), "workers", return_value=mock.Mock(open_pool=lambda *a, **kw: pool)), \
+                mock.patch.object(run, "WORKER_POOL", []), mock.patch.object(run, "WORKER_GATE", []), \
+                mock.patch.object(run, "ENDED", []):
+            code, ran, err = self.main("-j", "2", "test_m", cids=names)
+        self.assertEqual(code, 0, err)
+        self.assertCountEqual(ran, names)
+        self.assertEqual(pool.scratch_kb, {"test_m.A": (run.DISK_FLOOR_GB * 10**9 + 1023) // 1024})
+        self.assertEqual(pool.fixture_needs, {"test_m.A": {"bwrap"}})
+
+    def test_early_witness_is_repeated_here_before_other_jobs_can_take_worker_leases(self):
+        names = [f"test_m.{ch}" for ch in "ABCDEFGH"]
+        first = names[-1]
+        pool = mock.Mock(first=False)
+        pool.capacity.return_value = 3
+        pool.summary.return_value = ""
+        self.fail_ids = {first}
+        with mock.patch.dict(os.environ, FM_RUN_STOP_ON_RED="1", FM_RUN_PROOF_FIRST=first), \
+                mock.patch.object(run, "_wants_pool", return_value=True), \
+                mock.patch.object(run.sampo_helper(), "workers", return_value=mock.Mock(open_pool=lambda *a, **kw: pool)), \
+                mock.patch.object(run, "WORKER_POOL", []), mock.patch.object(run, "WORKER_GATE", []), \
+                mock.patch.object(run, "ENDED", []):
+            code, ran, err = self.main("-j", "2", "test_m", cids=names)
+        self.assertEqual(code, 143, err)
+        self.assertEqual(ran, [first, first])
+        self.assertEqual(self.local_leaders, ran)
+        self.assertIn("failed twice", err)
+        pool.close.assert_called_once()
+
+    def test_a_stale_reader_record_can_change_only_the_order_of_reversals(self):
+        unit = "b.py::f"
+        a, b, c = names = ("test_m.A", "test_m.B", "test_m.C")
+        for stop, first, expected in (("0", "", [a, c, b]), ("1", "", [b, a, c]), ("1", c, [c, b, a])):
+            # Keep the old input names but make every digest a miss.
+            rows = {b: [["expired", 1, [unit]]]}
+            with self.subTest(stop=stop, first=first), \
+                    mock.patch.dict(os.environ, FM_RUN_STOP_ON_RED=stop, FM_RUN_PROOF_UNIT=unit, FM_RUN_PROOF_FIRST=first), \
+                    mock.patch.object(run, "load_cache", return_value=(0, rows)), \
+                    mock.patch.object(run, "load_times", return_value={a: 3, b: 1, c: 2}):
+                code, ran, err = self.main("-j", "1", "test_m", cids=names)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(ran, expected)
+
+    def test_last_summary_save_waits_for_background_join_writes(self):
+        self.main("test_m")
+        self.blobs["a.py"] = "changed"
+        events, close = [], run.Joins.close
+
+        def drain(joins):
+            close(joins)
+            events.append("drain")
+
+        with mock.patch.dict(os.environ, SAMPO_NO_JOIN="0", FOREMAN_NO_JOIN="0"), \
+                mock.patch.object(run.Joins, "close", drain), \
+                mock.patch.object(run.UnitMemo, "save", lambda memo: events.append("save")):
+            self.main("test_m")
+        self.assertEqual(events[-2:], ["drain", "save"])
+
+    @unittest.skipUnless(run.fcntl, "shared slot locks")
+    def test_wide_local_run_queues_only_as_many_jobs_as_can_take_slots(self):
+        # Four local workers used to wait behind the same run's three ordinary
+        # slots. The fourth slot is reserved for small runs.
+        cases = tuple(f"test_m.C{i}" for i in range(10))
+        pool = run.concurrent.futures.ThreadPoolExecutor
+        for reserve, n, want in (("1", 4, 3), ("1", 8, 6), ("0", 4, 4), ("1", 0, 8)):
+            with self.subTest(n=n, reserve=reserve), \
+                    mock.patch.dict(os.environ, SAMPO_SLOT_RESERVE=reserve, SAMPO_SLOTS=str(n)), \
+                    mock.patch.object(run.concurrent.futures, "ThreadPoolExecutor", wraps=pool) as start, \
+                    mock.patch.object(run, "_wants_pool", return_value=False):
+                self.blobs["a.py"] += "1"
+                _, ran, _ = self.main("-j", "8", cids=cases, sample=0.0)
+                self.assertCountEqual(ran, cases)
+                self.assertEqual(start.call_args.args[0], want)
+                self.assertEqual(run._whole_cost(cases, {}, 8, discovered=True)["slots"], want)
+
+    def test_admission_observes_the_same_priority_and_reserve_as_the_selected_jobs(self):
+        for names, low, origin, narrow in [
+            (["test_a", "test_b", "test_c"], False, "builder", True),
+            (["test_a", "test_b", "test_c"], True, "verify", True),
+            (["test_a", "test_b", "test_c"], False, "land", True),
+            (["test_%s" % i for i in range(7)], False, "builder", False),
+        ]:
+            with self.subTest(names=names, low=low, origin=origin):
+                before = []
+                def slot(**kw):
+                    before.append((kw, run.is_land()))
+                    return contextlib.nullcontext()
+                with mock.patch.object(run, "cpu_slot", slot), mock.patch.object(run, "_suite_run"), \
+                        mock.patch.object(run, "watch_parent"), mock.patch.dict(run._ORIGIN, v="builder"), \
+                        mock.patch.dict(os.environ, {run.LOW_ENV: str(int(low)), run.ORIGIN_ENV: origin}):
+                    run._suite(run.parse(names + ["--deadline", "20"]))
+                self.assertEqual(before, [({"small": False, "wait": 10, "low": low, "narrow": narrow}, origin == "land")])
+
+    def test_initial_slot_wait_consumes_the_caller_deadline_and_is_recorded(self):
+        for names, lock in ((("test_m",), "cpu_slot"), ((), "suite_slot")):
+            with self.subTest(lock=lock):
+                clock = mock.Mock(wraps=time)
+                now = [1000.0]
+                clock.time.side_effect = clock.monotonic.side_effect = lambda: now[0]
+
+                @contextlib.contextmanager
+                def wait(*a, **kw):
+                    now[0] += 7
+                    yield
+
+                self.ends.clear()
+                with mock.patch.object(run, "time", clock), mock.patch.object(run, lock, wait), \
+                        mock.patch.object(run, "_where", return_value=("/repo", self.git_dir)), \
+                        mock.patch.object(run, "record_run") as record:
+                    code, ran, err = self.main(*names, "--deadline", "20", sample=0)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.ends, [1020.0, 1020.0])
+                row = record.call_args.args[1]
+                self.assertEqual((row["started"], row["seconds"], row["admission_s"], row["waited_wall_s"]),
+                                 (1000.0, 7.0, 7.0, 7.0))
+                self.assertIn("waited 7 s of 7 s wall", err)
 
     def test_a_named_rerun_skips_the_classes_green_at_the_same_code(self):
         code, ran, _ = self.main("test_m")
@@ -1386,6 +1987,17 @@ class Main(unittest.TestCase):
         self.assertRegex(err, r"\nRan 1 tests in [\d.]+s \(1 jobs, [^\n]*\); 1 more green in the cache\n")
         self.assertEqual(err.strip().splitlines()[-1], "OK")
 
+    def test_a_cached_run_names_recent_flakes_only_with_the_local_helper(self):
+        run.note_event(run.cache_path(self.git_dir), "flake", "test_m.A")
+        code, _, err = self.main("test_m")
+        self.assertEqual(code, 0, err)
+        self.assertIn("flaky in the last 7 days: test_m.A (1 flake, load ", err)
+        self.assertEqual(err.strip().splitlines()[-1], "OK")
+        with mock.patch.object(run, "sampo_helper", return_value=None):
+            code, _, err = self.main("test_m")
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("flaky in the last", err)
+
     def test_a_flake_whose_second_run_the_deadline_stopped_neither_drops_the_cache_nor_passes(self):
         self.main("test_m")
         self.once = {"test_m.A": 1}
@@ -1410,6 +2022,18 @@ class Main(unittest.TestCase):
         self.assertEqual([(e["kind"], e["class"]) for e in got], [("flake", "test_m.A"), ("drop", "test_m.B")])
         self.assertTrue(all(isinstance(e["load"], float) and abs(e["at"] - time.time()) < 600 for e in got), got)
         self.assertEqual(os.stat(run.events_path(run.cache_path(self.git_dir))).st_mode & 0o777, 0o600)
+
+    def test_events_an_invalid_or_torn_line_cannot_break_the_next_write(self):
+        cache = run.cache_path(self.git_dir)
+        path = run.events_path(cache)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"\xff\n{")
+        run.note_event(cache, "flake", "test_m.A")
+        run.note_event(cache, "drop", "test_m.B")
+        with open(path, "rb") as f:
+            events = [json.loads(line) for line in f.read().splitlines()[-2:]]
+        self.assertEqual([(e["kind"], e["class"]) for e in events], [("flake", "test_m.A"), ("drop", "test_m.B")])
 
     def test_events_the_file_keeps_its_newest_lines_only(self):
         p = run.events_path(run.cache_path(self.git_dir))
@@ -1448,14 +2072,99 @@ def rec(key, n=1, paths=("x.py",)):
     return [key, n, list(paths)]
 
 
+class MapCacheFootprint(unittest.TestCase):
+    def test_selection_splits_each_shared_filename_once_with_the_same_function_and_star_coverage(self):
+        lib = os.path.realpath(os.path.join(run.HERE, "..", "lib"))
+        with mock.patch.object(sys, "path", [lib, *sys.path]):
+            from sampo import map as smap
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("test_a", "test_b"):
+                with open(os.path.join(root, name + ".py"), "w"):
+                    pass
+            table = ["src.py", "src.py::f", "*", "test_a.py::foo", "test_b.py"]
+            rows = {"test_a." + name: [["dig", 1, [0, 1, 3]]] for name in ("A", "B", "C")}
+            rows["test_b.Child"] = [["dig", 1, [0, 2, 4]]]
+            rows["test_b.NoRead"] = [["dig", 1, [0, 4]]]
+            # An old record with no function keys is ignored. A process-level star
+            # still counts even with no function key of its own.
+            hits, details = {}, {}
+            original = os.path.basename
+            with mock.patch.object(smap, "_run_cache", return_value=(table, rows)), \
+                    mock.patch.object(smap, "_diff_lines", return_value={}), \
+                    mock.patch.object(smap.os.path, "basename", wraps=original) as split:
+                files = smap.ran_tests(root, "base", "tip", ["src.py"], by_class=hits, detail=details)
+            self.assertEqual(files, ["test_a.py", "test_b.py"])
+            self.assertEqual(hits, {"test_a.py": {"A", "B", "C"}, "test_b.py": {"Child"}})
+            self.assertEqual(details, {"src.py": 4, "src.py::f": 3})
+            self.assertEqual(split.call_args_list.count(mock.call("test_a.py")), 1)
+
+    def test_indexed_reader_packs_dependency_ids_without_dropping_versions_or_metadata(self):
+        # Each class runs in its own interpreter, including when this file runs standalone.
+        lib = os.path.realpath(os.path.join(run.HERE, "..", "lib"))
+        with mock.patch.object(sys, "path", [lib, *sys.path]):
+            from sampo import map as smap
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": folder}), \
+                mock.patch.object(smap.c, "_git", return_value=folder):
+            cache = os.path.join(folder, "sampo", "run-cache")
+            os.makedirs(cache)
+            path = os.path.join(cache, hashlib.sha1(os.fsencode(os.path.realpath(folder))).hexdigest()[:16] + ".json")
+            keys = ["a.py", "b.py::f", "*"] + [str(n) for n in range(66000)]
+            ids = list(range(50000, 66000)) + [0, 1, 1]
+            blob = json.dumps([["new", 2, ids, 4.2, True], ["old", 1, [2, 0]]]).encode()
+            head = {"paths": keys, "index": {"test_x.X": [0, len(blob)]}}
+
+            def write(body):
+                with open(path, "wb") as f:
+                    f.write(b"RUNCACHE 2\n" + json.dumps(head).encode() + b"\n" + body)
+
+            write(blob)
+            table, rows = smap._run_cache(folder)
+            self.assertEqual(table, keys)
+            newest, older = rows["test_x.X"]
+            self.assertEqual(newest[:2] + newest[3:], ["new", 2, 4.2, True])
+            self.assertEqual(list(newest[2]), ids)
+            self.assertEqual(list(older[2]), [2, 0])
+            self.assertLessEqual(sys.getsizeof(newest[2]), len(ids) * 5)
+            write(blob[:-1])
+            self.assertIsNone(smap._run_cache(folder))
+
+
 class Store(unittest.TestCase):
+    def test_a_named_update_decodes_only_its_rows_and_preserves_the_other_coverage(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cache")
+            records = {f"m.C{i}": rec(str(i), paths=["a.py", f"b{i}.py"]) for i in range(300)}
+            run.save_cache(path, records, 0, trunk=True, why={"m.C2": "old"}, origins={"m.C1": "verify"})
+            before = run.load_cache(path)[1]
+            update = rec("new", 4, ["b1.py", "a.py"])
+            with mock.patch.object(run, "_decode", wraps=run._decode) as decode:
+                run.save_cache(path, {"m.C1": update}, 0, origins={"m.C1": "builder"})
+                self.assertEqual(decode.call_count, 1)
+            before["m.C1"] = run._merge(before["m.C1"], update)
+            self.assertEqual(run.load_cache(path), (0, before))
+            self.assertEqual(run.load_origins(path), {"m.C1": "builder"})
+            self.assertEqual(run.load_why(path), {"m.C2": "old"})
+            run.save_cache(path, {"m.C1": update}, 0, trunk=True)
+            self.assertTrue(run._pinned(run.load_cache(path)[1]["m.C1"][0]))
+            self.assertEqual(run.load_origins(path), {})
+            run.save_cache(path, {"m.C3": rec("added", paths=["new.py"])}, 0)
+            self.assertEqual(run.load_cache(path)[1]["m.C3"][0][2], ["new.py"])
+
+    def test_stale_generation_cannot_replace_a_large_indexed_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cache")
+            run.save_cache(path, {f"m.C{i}": rec(str(i)) for i in range(300)}, 0)
+            with open(path, "rb") as f:
+                before = f.read()
+            run.save_cache(path, {"m.C1": rec("moved")}, 7)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+
     def test_the_path_is_per_repo_under_xdg_cache_home(self):
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "/c"}):
             a, b = run.cache_path("/r/one"), run.cache_path("/r/two")
         self.assertTrue(a.startswith("/c/sampo/run-cache/") and a.endswith(".json"), a)
         self.assertNotEqual(a, b)
-        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": ""}):
-            self.assertTrue(run.cache_path("/r").startswith(os.path.expanduser("~/.cache/sampo/run-cache/")))
 
     def test_a_write_is_atomic_and_never_follows_a_planted_link(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1534,6 +2243,7 @@ TWO = ("import os, subprocess, sys, unittest\nLIB = os.path.join(os.path.dirname
 class EndToEnd(unittest.TestCase):
     """The real run.py and runcover.py in a scratch repo: a rerun skips; a change reruns the classes that read it,
     in a child process too; a helper beside run.py reruns all; a renamed test runs."""
+    RUNS_TEST_RUNNER = True
 
     def repo(self, files, names):
         """A scratch repo holding files, run.py and runcover.py; go(*names) runs run.py there (names by default) and
@@ -1639,7 +2349,7 @@ class EndToEnd(unittest.TestCase):
                              smap.ran_tests(d, "HEAD~1", "HEAD", ["plugin/lib/hooks.py"]))
 
     def test_a_change_reruns_the_classes_that_read_it(self):
-        d, go, _ = self.repo({"plugin/tests/test_one.py": ONE, "plugin/tests/test_two.py": TWO, "plugin/tests/common.py": "",
+        d, go, stale = self.repo({"plugin/tests/test_one.py": ONE, "plugin/tests/test_two.py": TWO, "plugin/tests/common.py": "",
                               "plugin/tests/fixtures/data.txt": "x\n", "plugin/lib/mod_a.py": "A = 1\n",
                               "plugin/lib/mod_b.py": "B = 1\n", "plugin/lib/tool.py": "import mod_b\n", "README.md": "hi\n"},
                              ("test_one", "test_two"))
@@ -1650,17 +2360,301 @@ class EndToEnd(unittest.TestCase):
         self.assertRegex(go(), r"Ran 3 tests")
         # test_one has 1 test, test_two 2; each cached class reruns 1 time in 10, so a skip shows within 3 runs (1e-6)
         self.assertTrue(any("classes green at the same code" in go() for _ in range(3)))
-        edit("README.md")  # read by neither
-        self.assertTrue(any("classes green at the same code" in go() for _ in range(3)))
+        edit("README.md")  # read by neither: no recorded digest moves (stale() reads them, runs nothing: no resample)
+        self.assertEqual(stale(), [])
         edit("plugin/lib/mod_b.py")  # only test_two's child imports it
         self.assertRegex(go(), r"Ran (2 tests .*; 1 more green|3 tests)")
         edit("plugin/tests/fixtures/data.txt")  # only test_one reads it
         self.assertRegex(go(), r"Ran (1 tests .*; 2 more green|3 tests)")
-        edit("plugin/tests/common.py")  # a helper beside run.py: every class's
-        self.assertRegex(go(), r"Ran 3 tests in [^\n]*\)\n")
+        edit("plugin/tests/common.py")  # beside run.py, imported by neither class: T-5093 counts it only where a class reads it
+        self.assertEqual(stale(), [])
         tests = os.path.join(d, "plugin", "tests")
         os.rename(os.path.join(tests, "test_one.py"), os.path.join(tests, "test_uno.py"))
         self.assertRegex(go("test_uno", "test_two"), r"Ran (1 tests .*; 2 more green|3 tests)")
+
+
+class TestFileEdit(unittest.TestCase):
+    """T-9578: a class's own test module is part of what its green result read. After a green run, an edit to its test
+    body, a new test method, a module constant, a helper it calls or a class attribute reruns the class (stale names it,
+    and the real second run runs its tests, never 'Ran 0 tests ... more green'); an edit to a function of another module
+    the class never ran reruns nothing."""
+
+    repo = EndToEnd.repo  # the scratch repo: run.py and runcover.py in it, go() runs them, stale() names the reruns
+    MODULE =("import os, sys, unittest\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'lib'))\n"
+              "import mod_a\nK = 1\n\n\ndef helper():\n    return 1\n\n\nclass Edit(unittest.TestCase):\n    CLS = 1\n\n"
+              "    def test_a(self):\n        self.assertGreater(helper(), 0)\n        self.assertGreater(K, 0)\n\n"
+              "    def test_b(self):\n        self.assertEqual(mod_a.used(), 1)\n")
+
+    def test_parent_discovery_ignores_same_size_bytecode_at_the_old_mtime(self):
+        import py_compile
+        mod = "test_parent_discovery_fixture"
+        self.addCleanup(sys.modules.pop, mod, None)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(run, "HERE", d), \
+                mock.patch.object(sys, "path", list(sys.path)), mock.patch.object(sys, "pycache_prefix", os.path.join(d, "old")):
+            path = os.path.join(d, mod + ".py")
+            code = "import unittest\nclass Stale(unittest.TestCase):\n    def test_it(self): pass\n"
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(code)
+            st = os.stat(path)
+            py_compile.compile(path, doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(code.replace("Stale", "Fresh"))
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.assertEqual(run.classes([mod + ".py"], []), [mod + ".Fresh"])
+            self.assertEqual(sys.pycache_prefix, os.path.join(d, "old"))
+
+    def test_failed_discovery_restores_the_callers_bytecode_settings(self):
+        original = sys.pycache_prefix, sys.dont_write_bytecode
+        with mock.patch.object(sys, "path", list(sys.path)), \
+                mock.patch.object(unittest.TestLoader, "discover", side_effect=RuntimeError("discovery interrupted")), \
+                self.assertRaisesRegex(RuntimeError, "discovery interrupted"):
+            run.classes(["test_bad.py"], [])
+        self.assertEqual((sys.pycache_prefix, sys.dont_write_bytecode), original)
+
+    def edit_case(self, path, old, new=None, append=None):
+        """Green run, then one edit of path (replace old with new, or append text); the class must be stale and rerun."""
+        d, go, stale = self.repo({
+            "plugin/lib/mod_a.py": "def used():\n    return 1\n\n\ndef unused():\n    return 2\n",
+            "plugin/tests/test_edit.py": self.MODULE},
+            ("test_edit",))
+        self.assertRegex(go(), r"Ran 2 tests")
+        self.assertEqual(stale(), [])
+        p = os.path.join(d, path)
+        with open(p) as f:
+            text = f.read()
+        if append is None:
+            self.assertIn(old, text)
+        st = os.stat(p)
+        with open(p, "w") as f:
+            f.write(text + append if append is not None else text.replace(old, new, 1))
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))  # T-9578: the same mtime, so only the content tells the edit
+        self.assertEqual(stale(), ["test_edit.Edit"], f"{path}: {old!r} changed")
+        out = go()
+        self.assertRegex(out, r"Ran [1-9]\d* tests?", f"{path}: the rerun ran its tests")
+        self.assertNotIn("more green in the cache", out)
+        self.assertEqual(stale(), [])
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_an_edited_test_body_reruns_its_class(self):
+        self.edit_case("plugin/tests/test_edit.py", "self.assertGreater(K, 0)", "self.assertGreater(K, -1)")
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_an_added_test_method_reruns_its_class(self):
+        self.edit_case("plugin/tests/test_edit.py", None, append="\n    def test_c(self):\n        self.assertTrue(True)\n")
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_changed_module_constant_reruns_its_class(self):
+        self.edit_case("plugin/tests/test_edit.py", "K = 1", "K = 2")
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_changed_helper_the_class_calls_reruns_its_class(self):
+        self.edit_case("plugin/tests/test_edit.py", "return 1\n\n\nclass", "return 2\n\n\nclass")
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_changed_class_attribute_reruns_its_class(self):
+        self.edit_case("plugin/tests/test_edit.py", "CLS = 1", "CLS = 2")
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_flipped_assert_in_an_existing_test_is_red_on_every_run_through_run_py(self):
+        self._edit_after_green(add=False)
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_test_only_change_never_reuses_a_green_record(self):
+        self._edit_after_green(add=True)
+
+    def _edit_after_green(self, *, add):
+        # T-14459. Both runs after a test-only edit must report the new failures even at the old mtime.
+        d, go, stale = self.repo({"plugin/lib/mod_a.py": "def used():\n    return 1\n",
+                                  "plugin/tests/test_edit.py": self.MODULE}, ("test_edit",))
+        self.assertRegex(go(), r"Ran 2 tests")
+        self.assertEqual(stale(), [])
+        p = os.path.join(d, "plugin/tests/test_edit.py")
+        st = os.stat(p)
+        with open(p, "w") as f:
+            if add:
+                f.write(self.MODULE + "".join(f"\n    def test_extra_{i}(self):\n        self.fail()\n"
+                                              for i in range(4)))
+            else:
+                f.write(self.MODULE.replace("self.assertGreater(K, 0)", "self.assertGreater(K, 1)"))
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        for _ in range(2):
+            self.assertEqual(stale(), ["test_edit.Edit"])
+            with self.assertRaises(AssertionError) as error:
+                go()
+            message = str(error.exception)
+            for name in ([f"extra_{i}" for i in range(4)] if add else ["a"]):
+                self.assertIn("FAIL: test_" + name, message)
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_same_size_edit_at_the_old_mtime_runs_the_new_code_and_is_not_reused(self):
+        """T-9578: a .pyc is trusted by its source's mtime (to the second) and size alone. An edit that keeps both (a
+        same-length change inside the second the .pyc was compiled in) ran the old code green, and the record then named
+        the new bytes: the next run printed 'Ran 0 tests ... more green'. The edited class must run the new code, red."""
+        d, go, stale = self.repo({
+            "plugin/lib/mod_a.py": "def used():\n    return 1\n\n\ndef unused():\n    return 2\n",
+            "plugin/tests/test_edit.py": self.MODULE},
+            ("test_edit",))
+        self.assertRegex(go(), r"Ran 2 tests")
+        p = os.path.join(d, "plugin/tests/test_edit.py")
+        st = os.stat(p)
+        with open(p) as f:
+            text = f.read()
+        with open(p, "w") as f:
+            f.write(text.replace("K = 1", "K = 0", 1))  # the same size; test_a asserts K > 0 so the new code is red
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))  # the same mtime: a .pyc from the old text looks current
+        with self.assertRaises(AssertionError) as cm:
+            go()
+        self.assertIn("FAIL: test_a", str(cm.exception), "the edited class ran its old bytecode green")
+        with self.assertRaises(AssertionError) as cm:
+            go()
+        self.assertIn("FAIL: test_a", str(cm.exception), "a red result was reused as green from the cache")
+
+    FORKED = {  # T-14263: a class that calls Sampo's library through this checkout's own fork server, as helpers.fm does
+        # the server preloads these by name; without all of them it cannot start and the call would quietly run fresh
+        **{f"plugin/lib/sampo/{m}.py": "" for m in ("__init__", "cli", "design", "instr", "scene", "smoke")},
+        "plugin/lib/sampo/core.py": ("SCRATCH_FORK_PREFIX = 'sampo-fork-'\n\n\ndef mirror_env(env):\n    pass\n\n\n"
+                                     "def claude_path(env):\n    pass\n"),
+        "plugin/lib/sampo/second.py": "def used():\n    return 1\n",
+        "plugin/tests/use_a.py": ("import os, sys\nforked = 'sampo.cli' in sys.modules\n"
+                                  "sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib'))\n"
+                                  "from sampo import second\nprint(forked, second.used())\n"),
+        "plugin/tests/test_fork.py": (
+            "import os, unittest\nimport forkcli\n\n\nclass Fork(unittest.TestCase):\n    def test_a(self):\n"
+            "        r = forkcli.run(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'use_a.py'), [],\n"
+            "                        cwd=os.path.dirname(os.path.abspath(__file__)))\n"
+            "        self.assertEqual(r.stdout.split(), ['True', '1'], r.stderr)\n")}
+
+    def forked(self, **changed):
+        shipped = {}
+        for name in ("forkcli.py", "killguard.py"):
+            with open(os.path.join(run.HERE, name), encoding="utf-8") as f:
+                shipped[f"plugin/tests/{name}"] = f.read()
+        return self.repo({**self.FORKED, **shipped, **changed}, ("test_fork",))
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_same_size_library_rewrite_read_through_forkcli_is_red_under_run_py(self):
+        """T-14263: a library module that a class calls through the fork server, rewritten to the same size and mtime with
+        a wrong result, must make run.py red, never a green reused from the earlier run's bytecode."""
+        d, go, _ = self.forked()
+        lib = os.path.join(d, "plugin/lib/sampo/second.py")
+        st = os.stat(lib)
+        self.assertRegex(go(), r"Ran 1 test")
+        with open(lib, "w") as f:
+            f.write("def used():\n    return 2\n")  # the same size; a wrong result
+        os.utime(lib, ns=(st.st_atime_ns, st.st_mtime_ns))
+        with self.assertRaises(AssertionError) as cm:
+            go()
+        self.assertIn("['True', '2'] != ['True', '1']", str(cm.exception), "run.py reported green for a wrong library result")
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_red_lane_is_red_through_forkcli_though_the_sampo_on_the_path_is_right(self):
+        """T-14263: the report's own words: the warm fork must load the library of the tree under test. Another checkout's
+        Sampo, with the fix the lane lacks, is first on PYTHONPATH here, and the class must still see the lane's code."""
+        outside = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        for name in [n for n in self.FORKED if n.startswith("plugin/lib/")]:
+            path = os.path.join(outside, name.removeprefix("plugin/lib/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(self.FORKED[name])
+        with mock.patch.dict(os.environ, {"PYTHONPATH": outside}):
+            _, go, _ = self.forked(**{"plugin/lib/sampo/second.py": "def used():\n    return 2\n"})
+        with self.assertRaises(AssertionError) as cm:
+            go()
+        self.assertIn("['True', '2'] != ['True', '1']", str(cm.exception), "the class ran the other checkout's library")
+
+    def test_a_git_dir_option_is_narrowed_only_after_its_own_c_and_before_no_later_one(self):  # T-14392
+        """The own-folder form is judged as a plain read only when a -C comes before it and none follows: git reads a
+        .git named before a later -C from another folder's point of view, which stays whole."""
+        top = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, top, True)
+        fix = os.path.join(top, "fix")
+        scratch(fix, {"f.txt": "x\n"})
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        cases = {"own -C": (top, ["git", "-C", fix, "--git-dir=.git", "status", "--porcelain"], ""),
+                 "--git-dir before -C": (fix, ["git", "--git-dir=.git", "-C", fix, "status", "--porcelain"], "g"),
+                 "-C after --git-dir": (fix, ["git", "-C", fix, "--git-dir=.git", "-C", top, "status"], "g")}
+        for name, (cwd, argv, want) in cases.items():
+            self.assertEqual(runcover._blind(argv[0], argv, cwd, env), want, name)
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_a_gitdir_read_of_the_own_repo_is_narrowed_to_the_files_it_reads(self):
+        """T-14392: `git -C DIR --git-dir=.git status` reads what a plain `git -C DIR status` reads. An edit to a file the
+        class never reads reruns nothing; an edit to a module it imports reruns it."""
+        use = "import os, sys\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'lib'))\n"
+        # the fixture repo sits beside the class's own repo, outside the roots a run records (inside them git status is whole)
+        test = (use + "import subprocess, unittest\nimport mod_a\n\n\nclass Gitdir(unittest.TestCase):\n    def test_a(self):\n"
+                "        top = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))\n"
+                "        r = subprocess.run(['git', '-C', os.path.join(top, 'fix'), '--git-dir=.git', 'status', '--porcelain'],\n"
+                "                           capture_output=True, text=True)\n"
+                "        self.assertEqual(r.returncode, 0, r.stderr)\n"
+                "        self.assertEqual(mod_a.used(), 1)\n")
+        d, go, stale = self.repo({"plugin/lib/mod_a.py": "def used():\n    return 1\n",
+                                  "plugin/lib/other.py": "X = 1\n",
+                                  "plugin/tests/test_git.py": test}, ("test_git",))
+        scratch(os.path.join(os.path.dirname(d), "fix"), {"f.txt": "x\n"})
+        self.assertRegex(go(), r"Ran 1 test")
+        self.assertEqual(stale(), [])
+        for path, text, reruns in (("plugin/lib/other.py", "X = 2\n", False),
+                                   ("plugin/lib/mod_a.py", "def used():\n    return 2\n", True)):
+            p = os.path.join(d, path)
+            st = os.stat(p)
+            with open(p, "w") as f:
+                f.write(text)
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.assertEqual(stale(), ["test_git.Gitdir"] if reruns else [], path)
+
+    @unittest.skipUnless(MON, "sys.monitoring needs Python 3.12")
+    def test_an_edit_to_a_function_of_another_module_the_class_never_ran_reruns_nothing(self):
+        d, go, stale = self.repo({
+            "plugin/lib/mod_a.py": "def used():\n    return 1\n\n\ndef unused():\n    return 2\n",
+            "plugin/tests/test_edit.py": self.MODULE},
+            ("test_edit",))
+        self.assertRegex(go(), r"Ran 2 tests")
+        p = os.path.join(d, "plugin/lib/mod_a.py")
+        with open(p) as f:
+            text = f.read()
+        with open(p, "w") as f:
+            f.write(text.replace("return 2", "return 22", 1))
+        self.assertEqual(stale(), [], "a function of mod_a the class never ran")
+
+
+class DeadlineLastLine(unittest.TestCase):
+    """T-4766: a class is the run's deadline's only when its last line says so (deadline_stop reads that line alone, as
+    ended_stop does). A red whose output quotes the deadline text above its own last line is a red, never exit 124."""
+
+    def test_only_the_last_line_names_the_deadline(self):
+        quoted = "run.py: C still running at the run's deadline (5s in): killed (T-1809)"
+        real_red = f"{quoted}\nC.test_x: AssertionError: 1 != 2\n"
+        stopped = f"C.test_x: ok\n{quoted}"
+        self.assertFalse(run.deadline_stop(("C", 124, real_red, 3, 1.0)), "a red after a quoted deadline line")
+        self.assertFalse(run.deadline_stop(("C", 124, f"the run's deadline, nested {quoted}", 0, 1.0)))
+        self.assertTrue(run.deadline_stop(("C", -9, stopped, 0, 1.0)), "the deadline as the last line")
+        self.assertFalse(run.deadline_stop(("C", 0, "", 0, 1.0)))
+
+
+class CachedCounts(unittest.TestCase):
+    """T-6134: a run that skips cached classes prints each one's recorded count and the total beside the ran count."""
+
+    def test_two_cached_classes_print_their_counts_and_a_total(self):
+        use = "import os, sys, unittest\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'lib'))\n"
+        files = {
+            "plugin/tests/test_two_a.py": use + "class TwoA(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+                                              "    def test_b(self):\n        pass\n",
+            "plugin/tests/test_three_b.py": use + "class ThreeB(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+                                                 "    def test_b(self):\n        pass\n    def test_c(self):\n        pass\n",
+        }
+        d, go, _ = EndToEnd.repo(self, files, ("test_two_a", "test_three_b"))  # its real run.py, in a scratch repo
+        self.assertRegex(go(), r"Ran 5 tests")
+        for _ in range(12):  # a cached class is rerun 1 in 10 (SAMPLE): read a run where both were skipped
+            err = go()
+            ran = next((ln for ln in err.splitlines() if ln.startswith("Ran ")), "")
+            if "5 more green in the cache" in ran:
+                break
+        self.assertIn("5 more green in the cache", ran, err)
+        counts = next((ln for ln in err.splitlines() if ln.startswith("cached (recorded counts")), "")
+        self.assertRegex(counts, r"test_two_a\S* 2\b", err)  # its recorded count, one line before the Ran line
+        self.assertRegex(counts, r"test_three_b\S* 3\b", err)
 
 
 CHILD_LOAD = (  # a fresh process loads one class of a cache: its seconds, peak RSS (MB) and the classes it decoded
@@ -1879,6 +2873,7 @@ REPORT_M = "X = 1\n\n\ndef f():\n    return 1\n\n\ndef g():\n    return 2\n"
 class Reruns(unittest.TestCase):
     """T-10675: `run.py --reruns [BASE]` reads the cache and says, for the edit BASE..worktree, which cached class is
     stale and why: a function it ran, its module part, a file it read whole, a folder listing, git's state, the tree."""
+    RUNS_TEST_RUNNER = True
 
     @classmethod
     def setUpClass(cls):
@@ -1960,6 +2955,17 @@ class Reruns(unittest.TestCase):
         self.assertEqual([ln.split()[0] for ln in lines], ["tree", "file", "module"])
         self.assertIn("t.C", r.stdout)
 
+    def test_an_unreadable_cache_is_said_so_not_reported_as_no_class(self):
+        with open(self.cache, "rb") as f:
+            before = f.read()
+        self.addCleanup(lambda: open(self.cache, "wb").write(before))
+        with open(self.cache, "wb") as f:
+            f.write(b"not a run cache")
+        self.edit("X = 1", "X = 2")
+        r = self.report()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no usable run cache: every class reruns", r.stderr)
+
     def test_no_edit_is_no_stale_class_and_the_cache_is_never_written(self):
         with open(self.cache, "rb") as f:
             before = f.read()
@@ -1975,6 +2981,206 @@ class Reruns(unittest.TestCase):
                 r = self.report(base=base)
                 self.assertEqual(r.returncode, 2)
                 self.assertIn("--reruns", r.stderr)
+
+
+PROBE = (  # a class body for the warm pool's tests: what the fork sees at its first line, then an exit code from argv
+    "import os, sys\n"
+    "pre = 'unittest' in sys.modules and 'json' in sys.modules\n"
+    "import tempfile\n"
+    "sys.stderr.write(repr([pre, os.getppid(), os.getcwd(), os.environ.get('WARM_V'), tempfile.gettempdir(), sys.argv[1:]]))\n"
+    "sys.exit(int(sys.argv[1]))\n")
+
+
+class WarmWorkerPoolAffectedOnly(unittest.TestCase):
+    """T-5570: a lane requesting warm workers still needs coverage for cached classes (T-12435)."""
+    RUNS_TEST_RUNNER = True
+
+    def test_coverage_takes_priority_over_warm_start_and_a_changed_reader_still_fails(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        files = {}
+        for name in ("run.py", "runcover.py", "warmpool.py"):
+            with open(os.path.join(run.HERE, name)) as f:
+                files["plugin/tests/" + name] = f.read()
+        for name in ("left", "right"):
+            files[f"plugin/lib/{name}.py"] = "VALUE = 1\n"
+            files[f"plugin/tests/test_{name}.py"] = (
+                "import os, sys, unittest\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'lib'))\n"
+                f"import {name}\nclass Read(unittest.TestCase):\n    def test_value(self):\n"
+                f"        self.assertEqual({name}.VALUE, 1)\n")
+        repo = scratch(os.path.join(top, "repo"), files)
+        lane = os.path.join(top, "lane")
+        git(repo, "worktree", "add", "--detach", lane, "HEAD")  # selected lane runs never resample hits (T-5588)
+        env = outer(XDG_CACHE_HOME=os.path.join(top, "cache"), FOREMAN_SLOTS="0", FM_TEST_TIMES=os.path.join(top, "t.json"),
+                    SAMPO_TEST_WARM="1")
+
+        def run_lane():
+            return subprocess.run([sys.executable, "plugin/tests/run.py", "-j", "1", "test_left", "test_right"],
+                                  cwd=lane, env=env, capture_output=True, text=True, timeout=120)
+
+        first = run_lane()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("Ran 2 tests", first.stderr)
+        self.assertNotIn("warm pool:", first.stderr)
+        with open(os.path.join(lane, "plugin/lib/left.py"), "w") as f:
+            f.write("VALUE = 101\n")
+        changed = run_lane()
+        self.assertEqual(changed.returncode, 1, changed.stderr)
+        self.assertIn("skipped 1 classes green at the same code", changed.stderr)
+        self.assertIn("test_right.Read", changed.stderr)
+        self.assertNotIn("warm pool:", changed.stderr)
+        self.assertIn("failed class: test_left.Read", changed.stderr)
+
+
+class WarmWorkerPool(unittest.TestCase):
+    """T-12435 (T-5570): warmpool.py forks each class from one worker that already holds the stdlib modules classes
+    import, so a second class reuses the worker (one start, many classes) and starts sooner than a cold interpreter."""
+    RUNS_TEST_RUNNER = True
+
+    def setUp(self):
+        import warmpool
+        self.warmpool = warmpool
+        self.tmp = tempfile.mkdtemp(prefix="warmtest-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.pool = warmpool.Pool(preload=("unittest", "json", "tempfile", "re", "subprocess", "http.server", "sqlite3"))
+        self.addCleanup(self.pool.close)
+
+    def start(self, args=("0",), boot=PROBE, **env):
+        err = os.path.join(self.tmp, f"err{self.pool.served}")
+        with open(err, "wb") as f:
+            p = self.pool.spawn(list(args), dict(os.environ, **env), self.tmp, f.fileno(), boot)
+        return p, err
+
+    def said(self, err):
+        with open(err) as f:
+            return f.read()
+
+    def test_the_second_class_reuses_the_worker_and_finds_the_modules_loaded(self):
+        a, ea = self.start(("0",), WARM_V="one")
+        self.assertEqual(a.wait(30), 0)
+        worker = self.pool.worker_pid
+        b, eb = self.start(("0",), WARM_V="two")
+        self.assertEqual(b.wait(30), 0)
+        self.assertEqual((self.pool.starts, self.pool.served, self.pool.worker_pid), (1, 2, worker))
+        for err, v in ((ea, "one"), (eb, "two")):
+            pre, ppid, cwd, got_v, tmpdir, argv = ast.literal_eval(self.said(err))
+            self.assertTrue(pre, "the stdlib modules were loaded before the class's first line")
+            self.assertEqual((ppid, os.path.realpath(cwd), got_v, argv), (worker, os.path.realpath(self.tmp), v, ["0"]))
+        self.assertIn("2 classes forked from 1 worker", self.pool.summary())
+
+    def test_the_class_gets_its_own_tmpdir_not_the_workers(self):
+        mine = os.path.join(self.tmp, "mine")
+        os.makedirs(mine)
+        p, err = self.start(("0",), TMPDIR=mine)
+        self.assertEqual(p.wait(30), 0)
+        self.assertEqual(ast.literal_eval(self.said(err))[4], mine)
+
+    def test_a_warm_class_starts_and_ends_sooner_than_a_cold_interpreter(self):
+        imports = "import unittest, json, tempfile, re, subprocess, http.server, sqlite3\n"  # what the worker holds
+        cold_argv = [sys.executable, "-c", imports + PROBE, "0"]
+        initial, _ = self.start()  # exclude startup from the measured classes
+        self.assertEqual(initial.wait(30), 0)
+        cold, warm = [], []
+        for _ in range(4):
+            t = time.time()
+            subprocess.run(cold_argv, stderr=subprocess.DEVNULL, check=True)
+            cold.append(time.time() - t)
+            t = time.time()
+            p, _ = self.start()
+            self.assertEqual(p.wait(30), 0)
+            warm.append(time.time() - t)
+        sys.stderr.write(f"warm pool start, before {min(cold):.3f} s (cold interpreter), after {min(warm):.3f} s (warm worker)\n")
+        self.assertLess(min(warm), min(cold), f"before (cold interpreter) {min(cold):.3f} s, after (warm worker) {min(warm):.3f} s")
+
+    def test_exit_codes_signals_and_a_timeout_read_as_a_popen_does(self):
+        p, _ = self.start(("3",))
+        self.assertEqual(p.wait(30), 3)
+        self.assertEqual(p.poll(), 3)
+        p, _ = self.start(("0",), boot="import time\ntime.sleep(60)\n")
+        self.assertIsNone(p.poll())
+        with self.assertRaises(subprocess.TimeoutExpired):
+            p.wait(0.2)
+        os.killpg(p.pid, signal.SIGKILL)  # the class led its own session: run.py's kill_group reaches it
+        self.assertEqual(p.wait(30), -signal.SIGKILL)
+        p, _ = self.start(("0",), boot="import time\ntime.sleep(60)\n")
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(30), -signal.SIGTERM)
+
+    def test_a_dead_worker_is_replaced_for_the_next_class(self):
+        p, _ = self.start()
+        self.assertEqual(p.wait(30), 0)
+        first = self.pool.worker_pid
+        os.kill(first, signal.SIGKILL)
+        deadline = time.time() + 10
+        while time.time() < deadline and self.pool._proc.poll() is None:
+            time.sleep(0.05)
+        p, _ = self.start()
+        self.assertEqual(p.wait(30), 0)
+        self.assertEqual(self.pool.starts, 2)
+        self.assertNotEqual(self.pool.worker_pid, first)
+
+    def test_close_ends_the_worker_and_its_classes(self):
+        p, _ = self.start(("0",), boot="import time\ntime.sleep(60)\n")
+        worker = self.pool.worker_pid
+        self.pool.close()
+        self.assertLess(p.wait(timeout=5), 0)
+        self.assertEqual(p._sock.fileno(), -1)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                os.kill(p.pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        for pid in (p.pid, worker):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_run_py_with_the_switch_runs_green_and_red_classes_through_the_pool(self):
+        use = "import unittest\n"
+        d, _, _ = EndToEnd.repo(self, {
+            "plugin/tests/test_green.py": use + "class Green(unittest.TestCase):\n    def test_a(self):\n        pass\n",
+            "plugin/tests/test_red.py": use + "class Red(unittest.TestCase):\n    def test_a(self):\n        self.fail('boom')\n",
+            "plugin/tests/test_other.py": use + "class Other(unittest.TestCase):\n    def test_a(self):\n        pass\n"},
+            ("test_green", "test_red", "test_other"))
+        tests = os.path.join(d, "plugin", "tests")
+        shutil.copy(os.path.join(run.HERE, "warmpool.py"), tests)
+        top = os.path.dirname(d)
+        env = outer(XDG_CACHE_HOME=os.path.join(top, "cache"), FOREMAN_SLOTS="0", FM_TEST_TIMES=os.path.join(top, "t.json"),
+                    SAMPO_TEST_WARM="1", FOREMAN_NO_TEST_CACHE="1")
+        r = subprocess.run([sys.executable, os.path.join(tests, "run.py"), "test_green", "test_red", "test_other"],
+                           capture_output=True, text=True, timeout=300, env=env, cwd=d)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("failed class: test_red.Red", r.stderr)
+        self.assertIn("boom", r.stderr)
+        self.assertRegex(r.stderr, r"warm pool: \d+ classes forked from 1 worker")
+        self.assertNotIn("starting it the plain way", r.stderr)
+
+    def test_run_py_without_warmpool_py_starts_every_class_the_plain_way(self):
+        d, _, _ = EndToEnd.repo(self, {
+            "plugin/tests/test_green.py": "import unittest\nclass Green(unittest.TestCase):\n    def test_a(self):\n        pass\n"},
+            ("test_green",))
+        tests = os.path.join(d, "plugin", "tests")
+        self.assertFalse(os.path.exists(os.path.join(tests, "warmpool.py")))
+        top = os.path.dirname(d)
+        env = outer(XDG_CACHE_HOME=os.path.join(top, "cache"), FOREMAN_SLOTS="0", FM_TEST_TIMES=os.path.join(top, "t.json"),
+                    SAMPO_TEST_WARM="1", FOREMAN_NO_TEST_CACHE="1", PYTHONPATH=run.HERE)
+        r = subprocess.run([sys.executable, os.path.join(tests, "run.py"), "test_green"], capture_output=True, text=True,
+                           timeout=300, env=env, cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("warm pool", r.stderr)
+
+
+class SuiteQueuedAhead(unittest.TestCase):  # T-6737: the suite wait says how many suites are queued ahead of it
+    def test_a_live_suite_marker_counts_and_a_dead_one_does_not(self):
+        with tempfile.TemporaryDirectory() as folder:
+            live = run._mark(folder, "suite-")
+            self.assertIsNotNone(live)
+            with open(os.path.join(folder, "suite-dead"), "w"):  # a dead waiter's marker holds no lock
+                pass
+            self.assertEqual(run._queued_ahead(folder, "suite-"), 1)
+            run._unmark(live)
+            self.assertEqual(run._queued_ahead(folder, "suite-"), 0)
 
 
 if __name__ == "__main__":

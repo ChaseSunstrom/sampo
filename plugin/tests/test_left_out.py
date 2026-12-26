@@ -2,9 +2,11 @@
 join(...[:N]) in fmcli with no 'more', 'left out' or 'len(' on its line, the one before or the two after,
 unless the line says `# not a list: <why>`."""
 import glob
+import hashlib
 import os
 import re
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -13,18 +15,50 @@ from sampo import core as c
 LIBDIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
 
 
+def file_sites(text):
+    """T-10737: only the findings depend on content. A rename must still report the current file name."""
+    lines = text.split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        if "join(" not in line or not re.search(r"join\(.*\[:[0-9]+\]\)", line) or "# not a list:" in line:
+            continue
+        near = " ".join(lines[max(0, i - 1):i + 3])
+        if not any(k in near for k in ("more(", "left out", "len(")):
+            out.append((i + 1, line.strip()[:120]))
+    return tuple(out)
+
+
+_SITES = {}  # one test process only. Never accept findings from disk.
+
+
 def silent_sites():
     out = []
     for f in sorted(glob.glob(os.path.join(LIBDIR, "fm*.py")) + glob.glob(os.path.join(LIBDIR, "sampo", "*.py"))):
         with open(f, encoding="utf-8") as fh:
-            lines = fh.read().split("\n")
-        for i, l in enumerate(lines):
-            if not re.search(r"join\(.*\[:[0-9]+\]\)", l) or "# not a list:" in l:
-                continue
-            near = " ".join(lines[max(0, i - 1):i + 3])
-            if not any(k in near for k in ("more(", "left out", "len(")):
-                out.append("%s:%d: %s" % (os.path.basename(f), i + 1, l.strip()[:120]))
+            text = fh.read()
+        key = hashlib.sha256(text.encode()).digest()
+        if key not in _SITES:
+            _SITES[key] = file_sites(text)
+        for n, line in _SITES[key]:
+            out.append("%s:%d: %s" % (os.path.basename(f), n, line))
     return out
+
+
+class ScanCache(unittest.TestCase):
+    def test_unchanged_content_scanned_once_and_new_findings_never_skipped(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d, mock.patch(__name__ + ".LIBDIR", d), \
+                mock.patch(__name__ + ".file_sites", wraps=file_sites) as scan, mock.patch.dict(_SITES, clear=True):
+            a = Path(d) / "fma.py"
+            a.write_text("join(xs[:2])", encoding="utf-8")
+            self.assertEqual(silent_sites(), ["fma.py:1: join(xs[:2])"])
+            a.rename(Path(d) / "fmb.py")
+            self.assertEqual(silent_sites(), ["fmb.py:1: join(xs[:2])"])
+            self.assertEqual(scan.call_count, 1)
+            a.write_text("join(xs[:3])", encoding="utf-8")
+            self.assertEqual(silent_sites(), ["fma.py:1: join(xs[:3])", "fmb.py:1: join(xs[:2])"])
+            self.assertEqual(scan.call_count, 2)
 
 
 class LeftOut(ForemanTestCase):

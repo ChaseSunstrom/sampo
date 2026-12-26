@@ -1,6 +1,8 @@
 """T-5247: the capture-place bench reads what happened to each capture (merge or duplicate under a host, child of a big
 task, join with its step kept, new on its own), scores the rule and a model on the same rows, and adopt writes
 model-live or model-shadow for the capture-place use. Planted ledger events and briefs; no model is asked."""
+import json
+import os
 import re
 from unittest import mock
 
@@ -11,6 +13,7 @@ from sampo import models
 from sampo import placebench as pb
 
 RUN = "m20261125-171500123"  # an exam run id in the form adopt takes
+CAPTURE_AT = "2026-06-01T00:00:00Z"  # when the planted captures land: after the 2020 closes, before the 2999 ones
 
 
 def placed(new, text, rule, model=None, cleared=True):
@@ -53,6 +56,7 @@ class Placebench(ForemanTestCase):
         super().setUp()
         self.fm("init")
         self.p = c.find_project(self.repo)
+        self.plant_run(RUN, backend="local-a")
         self.open_host = self.mk("Add the parser cache layer")
         self.done_host = self.mk("Render the settings dialog")
         self.big = self.mk("Refactor the importer")
@@ -71,12 +75,23 @@ class Placebench(ForemanTestCase):
 
     def close(self, tid, ts):
         b = c.find_brief(self.p, tid)
-        b.append_log("done", ts=ts)
+        b.append_log("done", ts=ts, close=True)
         b.meta.update(status="done")
         c.save_brief(self.p, b, touch=False)
+        self.stage(tid, "done", ts)  # what a close writes to the ledger (cli mutate: a stage event per status change)
 
-    def log(self, task, placed_rec):
-        c.log_event(self.p, "capture", task=task, data={"source": "user", "type": "FEATURE", "placed": placed_rec})
+    def stage(self, tid, to, ts):
+        c.log_event(self.p, "stage", task=tid, data={"from": "executing", "to": to}, ts=ts)
+
+    def plant_run(self, run, **row):
+        """an exam run the bench saved: one row carrying its id (graded when a decision row answered n briefs)."""
+        path = c.bench_path(self.p)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        c.append_line(path, json.dumps({"run": run, "at": c.now(), "use": pb.USE, "arm": "decision", "n": 12,
+                                        **row}) + "\n")
+
+    def log(self, task, placed_rec, at=CAPTURE_AT):
+        c.log_event(self.p, "capture", task=task, data={"source": "user", "type": "FEATURE", "placed": placed_rec}, ts=at)
 
     def test_truth_comes_from_what_happened_to_each_capture(self):
         merge = self.mk("Merge one")
@@ -167,11 +182,8 @@ class Placebench(ForemanTestCase):
 
     def test_a_host_closed_again_after_the_capture_was_done_at_the_capture(self):
         host = self.mk("Reclosed host")
-        b = c.find_brief(self.p, host)
-        b.append_log("done", ts="2020-01-03T00:00:00Z")  # closed before the capture
-        b.append_log("done", ts="2999-01-01T00:00:00Z")  # closed again after it: the first close was in force then
-        b.meta.update(status="done")
-        c.save_brief(self.p, b, touch=False)
+        self.close(host, "2020-01-03T00:00:00Z")  # closed before the capture
+        self.close(host, "2999-01-01T00:00:00Z")  # closed again after it: the first close was in force then
         new = self.mk("Reclosed dup")
         self.edit(new, status="done", done_in=host)
         self.log(new, placed(new, "reclosed dup", "merge"))
@@ -185,7 +197,11 @@ class Placebench(ForemanTestCase):
         self.edit(new, status="done", done_in=host)
         fake = [{"ts": "2026-11-28T10:00:00Z", "task": self.open_host,
                  "data": {"placed": placed(new, "offset dup", "merge")}}]
-        with mock.patch.object(c, "ledger_events", return_value=fake):
+        real = c.ledger_events  # the captures are planted; the host's stage events are the real ones the close wrote
+
+        def events(p, kinds=None, since=""):
+            return fake if kinds == ("capture",) else real(p, kinds=kinds, since=since)
+        with mock.patch.object(c, "ledger_events", side_effect=events):
             (r,) = pb.rows(self.p)
         self.assertEqual(r.truth, "duplicate")
 
@@ -246,6 +262,32 @@ class Placebench(ForemanTestCase):
             pb.adopt(self.p, RUN)
         rows_mock.assert_called_once_with(self.p)
 
+    def test_a_backdated_log_line_cannot_flip_a_capture(self):
+        # T-7021: the host really closed after the capture (its stage event); a hand-written Log line dates a close before it
+        host = self.mk("Backdated host")
+        self.close(host, "2999-01-01T00:00:00Z")
+        b = c.find_brief(self.p, host)
+        b.append_log("done", ts="2020-01-01T00:00:00Z", close=True)
+        c.save_brief(self.p, b, touch=False)
+        cap = self.mk("Backdated one")
+        self.edit(cap, status="done", done_in=host)
+        self.log(cap, placed(cap, "backdated one", "merge"))
+        (r,) = pb.rows(self.p)
+        self.assertEqual(r.truth, "merge")  # open at the capture: not a duplicate
+
+    def test_a_host_reopened_before_the_capture_is_open_at_it(self):
+        # T-7021 edge: closed in 2020, reopened before the capture (no Log line), closed again after it
+        host = self.mk("Reopened host")
+        self.close(host, "2020-01-01T00:00:00Z")
+        self.edit(host, status="planned")
+        self.stage(host, "ready", "2020-06-01T00:00:00Z")
+        self.close(host, "2999-01-01T00:00:00Z")
+        cap = self.mk("Reopened one")
+        self.edit(cap, status="done", done_in=host)
+        self.log(cap, placed(cap, "reopened one", "merge"))
+        (r,) = pb.rows(self.p)
+        self.assertEqual(r.truth, "merge")
+
     def adopt(self, rs, run):
         """adopt over planted rows: rows(p) is patched to return rs, the path a real ledger read takes."""
         with mock.patch.object(pb, "rows", return_value=list(rs)):
@@ -253,3 +295,45 @@ class Placebench(ForemanTestCase):
 
     def decision_rows(self):
         return [r for r in c._decision_rows(self.p) if "capture-place" in r[2]]
+
+
+class AdoptRefusesUnknownRun(ForemanTestCase):  # T-7021: adopt cites only an exam run the bench saved and graded
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_adopt_refuses_a_run_that_does_not_exist(self):
+        rows_that_win = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        self.plant_run(RUN)  # another run is saved; the one adopt is given is not
+        with mock.patch.object(pb, "rows", return_value=rows_that_win), self.assertRaises(ValueError):
+            pb.adopt(self.p, "m20991231-235959999")
+        self.assertFalse(models.live(self.p, pb.USE))
+
+    def test_adopt_refuses_a_run_that_was_not_graded(self):
+        rows_that_win = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        self.plant_run(RUN, arm="skipped", n=0)  # a busy or cut row: the run exists but answered nothing
+        with mock.patch.object(pb, "rows", return_value=rows_that_win), self.assertRaises(ValueError):
+            pb.adopt(self.p, RUN)
+        self.assertFalse(models.live(self.p, pb.USE))
+
+    def test_adopt_refuses_a_run_whose_only_rows_are_the_no_model_baselines(self):
+        rows_that_win = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        self.plant_run(RUN, backend="majority")  # written before any model was asked: a skipped model leaves only these
+        self.plant_run(RUN, backend="orchestrator")
+        with mock.patch.object(pb, "rows", return_value=rows_that_win), self.assertRaises(ValueError):
+            pb.adopt(self.p, RUN)
+        self.assertFalse(models.live(self.p, pb.USE))
+
+    def test_adopt_refuses_a_graded_run_saved_for_another_use(self):  # T-7021 review: an intake-type exam is no capture-place evidence
+        rows_that_win = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        self.plant_run(RUN, use="intake-type")  # graded, a model answered, but for another decision
+        with mock.patch.object(pb, "rows", return_value=rows_that_win), self.assertRaises(ValueError):
+            pb.adopt(self.p, RUN)
+        self.assertFalse(models.live(self.p, pb.USE))
+
+    def plant_run(self, run, **row_):
+        path = c.bench_path(self.p)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        c.append_line(path, json.dumps({"run": run, "at": c.now(), "use": pb.USE, "arm": "decision", "n": 12,
+                                        **row_}) + "\n")

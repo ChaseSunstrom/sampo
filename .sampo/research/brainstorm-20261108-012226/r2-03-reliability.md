@@ -20,9 +20,6 @@
   Why: T-2372 makes a built tool prove itself, but `task prove` in a lane passed on the start tree (T-3841, T-3842). A tool proven only on its author's own fixtures is unproven.
   Done when: the tool-build grader runs hidden inputs and a mutant of the tool, and a tool that passes its own test but fails hidden inputs scores as failed.
 
-- **Pair every grant trap with a benign twin** — FEATURE — value 4 — effort M — risk low — category: guard replay
-  Why: Mission 6 targets "0 false allows"; a guard that blocks every install gets that for free. T-2373 stayed blocked because no adversarial evidence exists.
-  Done when: each lookalike, typosquat, curl-to-sh or README pre-approval trap has a legitimate twin the guard must allow, and the arm reports both rates.
 
 - **Crash-test the resolve ladder at each rung** — PERFORMANCE — value 3 — effort M — risk low — category: resilience
   Why: the ladder (use here, trial on disk, build, grant with fallback) has never run (0 tool_built, 0 miss_resolved). Kalevala sessions can be killed or capped midway.

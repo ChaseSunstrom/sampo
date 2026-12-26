@@ -76,9 +76,9 @@ class Survey(SurveyCase):
         f, r, ev = self.go(wants(True), *READ_ALL, SURVEY_DONE, plan(PLAN), FIX_EDIT, DONE, CLOSE)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         first = f.seen[1]
-        self.assertEqual({t["function"]["name"] for t in first["tools"]}, {"read", "search", "done", "lib", "card"},
-                         "the survey can't change a file (the lib tool, T-4443, only reads a stack card; a card call in a "
-                         "read-only run is refused unless the card is marked read: smith.py card())")
+        self.assertEqual({t["function"]["name"] for t in first["tools"]}, {"read", "search", "done", "lib"},
+                         "the survey can't change a file or run a card (the lib tool, T-4443, only reads a stack card; the "
+                         "survey's tool list is smith.py's read-only one, T-4445: no card, which runs code)")
         said = json.dumps(first["messages"])
         for doc in ("README.md", "docs/rules.md", "docs/notes.md", "Changelog policy", "Rounding"):
             self.assertIn(doc, said, "the document map: each document and its headings")
@@ -288,6 +288,7 @@ class Keep(SurveyCase):
         os.remove(os.path.join(self.repo, "test_calc.py"))
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "no tests"], check=True)
+        self.land()
         verify = "python3 -c 'import calc; assert calc.add(2, 3) == 5'"
         p = dict(PLAN, criteria=[{"text": "calc.add adds", "verify": verify}])
         f, r, ev = self.go(wants(True), *READ_ALL, call("done", summary="DOCS: rules\nTESTS: none"), plan(p), FIX_EDIT,
@@ -301,6 +302,7 @@ class Keep(SurveyCase):
         self.one_unittest_suite()
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "one suite"], check=True)
+        self.land()
         verify = "python3 -c 'import calc; assert calc.add(2, 3) == 5'"
         p = dict(PLAN, criteria=[{"text": "calc.add adds", "verify": verify}])
         f, r, ev = self.go(wants(True), *READ_ALL, call("done", summary="DOCS: rules"), plan(p), FIX_EDIT, DONE, CLOSE)
@@ -328,11 +330,13 @@ class Keep(SurveyCase):
         os.remove(os.path.join(self.repo, "README.md"))
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "no docs"], check=True)
+        self.land()
         verify = "python3 -c 'import calc; assert calc.add(2, 3) == 5'"
         p = dict(PLAN, criteria=[{"text": "calc.add adds", "verify": verify}])
         self.one_unittest_suite()
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "one suite"], check=True)
+        self.land()
         f, r, ev = self.go(plan(p), FIX_EDIT, DONE, CLOSE)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.surveyed(f), [])
@@ -349,9 +353,11 @@ class Keep(SurveyCase):
     def test_tests_line_red_before_the_work_falls_back_to_the_suite_prove_finds(self):  # T-4445
         self.one_unittest_suite()
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "one suite"], check=True)
+        self.land()
         verify = "python3 -c 'import calc; assert calc.add(2, 3) == 5'"
         p = dict(PLAN, criteria=[{"text": "calc.add adds", "verify": verify}])
-        bad = "DOCS: rules\nTESTS: python3 -m pytest nowhere/ (the project's own tests: test_calc.py)"
+        # it runs and is red. A line that can't run (a missing path, an open quote) is passed over without a run
+        bad = "DOCS: rules\nTESTS: python3 -m unittest test_calc.T.test_gone"
         f, r, ev = self.go(wants(True), *READ_ALL, call("done", summary=bad), plan(p), FIX_EDIT, DONE, CLOSE)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         s = self.stats(ev)
@@ -522,6 +528,7 @@ class OwnNew(SurveyCase):
     def suite(self):
         self.one_unittest_suite()
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "one suite"], check=True)
+        self.land()
         verify = "python3 -c 'import calc; assert calc.add(2, 3) == 5'"
         return dict(PLAN, criteria=[{"text": "calc.add adds", "verify": verify}])
 

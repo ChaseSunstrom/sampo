@@ -17,6 +17,15 @@ from sampo import lanes as slanes
 first = lambda text: json.JSONDecoder().raw_decode(text)[0]
 
 
+class RevertDepth(unittest.TestCase):
+    def test_an_unread_tail_is_neither_proof_of_delivery_nor_proof_of_a_revert(self):
+        # Twelve known reversals plus a possible thirteenth must stay undecided.
+        answers = [subprocess.CompletedProcess([], 0, stdout=f"{i:040x}\n") for i in range(1, 14)]
+        with (unittest.mock.patch.object(slanes, "_pm_anc", return_value=True),
+              unittest.mock.patch.object(slanes, "_git", side_effect=answers) as log):
+            self.assertIsNone(slanes._pm_in_effect("repo", "0" * 40))
+            self.assertEqual(log.call_count, 12)
+
 class PmReopen(ForemanTestCase):
     # red while bad.txt holds a line "a": the merge that brings it is the red one
     SUITE = "grep -qx a bad.txt 2>/dev/null && echo 'FAIL: t (m.B.t)' && exit 1; exit 0"
@@ -61,9 +70,18 @@ class PmReopen(ForemanTestCase):
     def rec(self, sha):
         return slanes.pm_records(self.p)[sha]
 
-    def test_a_verify_revert_of_a_done_tasks_merge_reopens_it_with_the_reason(self):
-        sha = self.land("bad.txt", "a\n")
+    def take_back(self, sha):
+        """The verify finds the merge red and keeps it on trunk; then a person takes it back, at their own terminal."""
+        before = self.brief().status
         slanes.pm_run(self.p, self.repo)
+        self.assertEqual((self.rec(sha)["state"], self.brief().status), ("kept", before), "a red check takes nothing back")
+        with unittest.mock.patch("sampo.hitl.agent_session", return_value=""), \
+                unittest.mock.patch.object(slanes.sys, "stdin", unittest.mock.Mock(isatty=lambda: True)):
+            slanes.pm_revert_asked(self.p, self.repo, sha[:12])
+
+    def test_a_red_merge_taken_back_by_a_person_reopens_its_done_task_with_the_reason(self):
+        sha = self.land("bad.txt", "a\n")
+        self.take_back(sha)
         self.assertEqual(self.rec(sha)["state"], "reverted")
         b = self.brief()
         self.assertEqual(b.status, "planned", "the feature left trunk: the task is open again")
@@ -79,7 +97,7 @@ class PmReopen(ForemanTestCase):
                                                              postmerge_red="x", postmerge_sha="b" * 40,
                                                              postmerge_at=c.now()), None)
         sha = self.land("bad.txt", "a\n")
-        slanes.pm_run(self.p, self.repo)
+        self.take_back(sha)
         self.assertEqual(self.rec(sha)["state"], "reverted")
         meta = self.brief().meta
         self.assertEqual(self.brief().status, "planned")
@@ -90,7 +108,7 @@ class PmReopen(ForemanTestCase):
     def test_a_task_that_is_not_done_keeps_its_status_through_a_revert(self):
         self.status("planned")
         sha = self.land("bad.txt", "a\n")
-        slanes.pm_run(self.p, self.repo)
+        self.take_back(sha)
         self.assertEqual(self.rec(sha)["state"], "reverted")
         self.assertEqual(self.brief().status, "planned")
         self.assertNotIn("reopened", self.brief().section("Log"))
@@ -134,6 +152,20 @@ class PmReopen(ForemanTestCase):
         slanes._pm_cover(self.p, self.repo, [gone, newest], newest)
         self.assertEqual(self.rec(gone)["state"], "reverted")
         self.assertEqual(self.brief().status, "planned")
+
+    def test_a_hand_revert_whose_read_fails_waits_for_the_next_pass_and_is_not_settled_reverted(self):  # T-13937
+        gone = self.land("rv1.txt")
+        self.git("revert", "-m", "1", "--no-edit", gone)
+        newest = self.land("rv2.txt")
+        other = first(self.fm("task", "new", "Other", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                              "--step", "s", "--json").stdout)["id"]
+        slanes.pm_set(self.p, newest, task=other)
+        # the reverts' own read (not _pm_reverted's one-line read) fails: git could not say whether the merge is off trunk
+        with self.git_fails(124, lambda a: "log" in a and "-1" not in a and any(x.startswith("--grep") for x in a)):
+            slanes._pm_cover(self.p, self.repo, [gone, newest], newest)
+        self.assertEqual((self.rec(gone)["state"], self.brief().status), ("pending", "done"))
+        slanes._pm_cover(self.p, self.repo, [gone, newest], newest)  # git reads again: now it settles, and reopens
+        self.assertEqual((self.rec(gone)["state"], self.brief().status), ("reverted", "planned"))
 
     def test_a_verified_merge_reverted_by_hand_later_reopens_its_task_once(self):
         sha = self.land("fine.txt")
@@ -257,10 +289,10 @@ class PmReopen(ForemanTestCase):
         slanes.pm_wait(self.p, self.repo)
         self.assertEqual((self.rec(sha)["reopen_due"], self.brief().status), (False, "planned"))
 
-    def test_the_verifys_own_revert_that_hit_a_busy_lock_is_retried_too(self):
+    def test_a_persons_revert_that_hit_a_busy_lock_is_retried_too(self):
         fails = self.busy_once()
         sha = self.land("bad.txt", "a\n")
-        slanes.pm_run(self.p, self.repo)
+        self.take_back(sha)
         self.assertEqual((self.rec(sha)["state"], self.brief().status), ("reverted", "done"))
         self.assertTrue(self.rec(sha)["reopen_due"])
         fails["on"] = False
@@ -282,7 +314,8 @@ class PmReopen(ForemanTestCase):
             slanes.pm_set(self.p, s, state="green")
         slanes.pm_wait(self.p, self.repo)
         mark = os.path.join(slanes._pm_dir(self.p), "sweep.json")
-        self.assertEqual(json.load(open(mark))["head"], self.git("rev-parse", "HEAD"), "an uneventful pass stores trunk's head")
+        with open(mark) as stream:
+            self.assertEqual(json.load(stream)["head"], self.git("rev-parse", "HEAD"), "an uneventful pass stores trunk's head")
         for s in shas:
             self.git("revert", "-m", "1", "--no-edit", s)
         status = lambda: [c.find_brief(self.p, t).status for t in tids]  # noqa: E731
@@ -294,7 +327,8 @@ class PmReopen(ForemanTestCase):
             self.assertEqual(status(), ["planned", "planned", "done"])
             slanes.pm_wait(self.p, self.repo)
         self.assertEqual(status(), ["planned"] * 3)
-        self.assertEqual(json.load(open(mark))["head"], self.git("rev-parse", "HEAD"), "caught up: the head is stored")
+        with open(mark) as stream:
+            self.assertEqual(json.load(stream)["head"], self.git("rev-parse", "HEAD"), "caught up: the head is stored")
 
     def test_a_running_record_keeps_the_stored_head_so_its_revert_is_read_again(self):
         sha = self.land("fine.txt")
@@ -319,7 +353,7 @@ class PmReopen(ForemanTestCase):
         return unittest.mock.patch.object(slanes, "_git", git)
 
     def test_done_unmerged_keeps_the_lane_unless_git_says_not_an_ancestor(self):  # T-5981/T-8761: a git fault keeps it
-        b = unittest.mock.Mock(status="done")
+        b = unittest.mock.Mock(status="done", id="T-1", meta={})
         cases = ((0, "", False),        # landed as is
                  (1, "- x\n", False),   # not an ancestor, but its patch is in main (squash)
                  (1, "+ x\n", True),    # not an ancestor, its patch is not in main
@@ -328,15 +362,25 @@ class PmReopen(ForemanTestCase):
             def git(root, *args, _code=code, _cherry=cherry, **kw):
                 if args[:1] == ("rev-parse",):
                     return subprocess.CompletedProcess(args, 0, "tip\n", "")
+                if args[0] in ("log", "rev-list"):
+                    return subprocess.CompletedProcess(args, 0, "", "")
                 if args[:1] == ("cherry",):
                     return subprocess.CompletedProcess(args, 0, _cherry, "")
                 return subprocess.CompletedProcess(args, _code, "", "")  # merge-base --is-ancestor
             with self.subTest(code=code, cherry=cherry), unittest.mock.patch.object(slanes, "_git", git):
                 self.assertEqual(slanes._done_unmerged(self.repo, b, self.repo), want)
 
+    def test_unreadable_merge_list_keeps_even_a_patch_match(self):
+        def git(root, cmd, *args, **kw):
+            code = {"merge-base": 1, "merge-tree": 1, "rev-list": 124}.get(cmd, 0)
+            return subprocess.CompletedProcess(args, code, "- x" if cmd == "cherry" else "", "")
+        with unittest.mock.patch.object(slanes, "_git", git):
+            self.assertTrue(slanes._unmerged_tip(self.repo, "tip"))
+
     def stored(self):
         try:
-            return json.load(open(os.path.join(slanes._pm_dir(self.p), "sweep.json")))["head"]
+            with open(os.path.join(slanes._pm_dir(self.p), "sweep.json")) as stream:
+                return json.load(stream)["head"]
         except OSError:
             return None
 
@@ -377,6 +421,138 @@ class PmReopen(ForemanTestCase):
         self.assertEqual((self.rec(sha)["reopen_due"], self.brief().status), (True, "done"))
         slanes._pm_reopen_due(self.p, self.repo)
         self.assertEqual((self.rec(sha)["reopen_due"], self.brief().status), (False, "planned"))
+
+    def test_cover_publishes_once_but_preserves_each_proof(self):
+        todo = [self.land(f"part{i}.txt") for i in range(3)]
+        with unittest.mock.patch.object(c, "state_dict", wraps=c.state_dict) as render:
+            slanes._pm_cover(self.p, self.repo, todo, todo[-1])
+        events = c.ledger_events(self.p, ["lane_verified"])
+        self.assertEqual([row["data"]["sha"] for row in events], todo)
+        self.assertEqual(render.call_count, 1)
+
+    def test_interrupted_coverage_publishes_completed_work(self):
+        todo = [self.land(f"part{i}.txt") for i in range(2)]
+        original = cli.mutate
+        def write(p, tid, fn, event, data):
+            if data["sha"] == todo[-1]:
+                raise OSError("interrupted")
+            return original(p, tid, fn, event, data)
+        with unittest.mock.patch.object(c, "state_dict", wraps=c.state_dict) as render, \
+                unittest.mock.patch.object(cli, "mutate", side_effect=write), self.assertRaises(OSError):
+            slanes._pm_cover(self.p, self.repo, todo, todo[-1])
+        self.assertEqual(render.call_count, 1)
+        self.assertEqual(self.brief().meta["lane_verified"], todo[0])
+
+    def test_restart_recovers_the_one_missing_receipt_without_reissuing_the_others(self):
+        todo = [self.land(f"part{i}.txt") for i in range(3)]
+        original = cli.mutate
+        def interrupted(p, tid, fn, event, data):
+            if data["sha"] == todo[1]:
+                raise OSError("interrupted before event")
+            return original(p, tid, fn, event, data)
+        with unittest.mock.patch.object(cli, "mutate", side_effect=interrupted), self.assertRaises(OSError):
+            slanes._pm_cover(self.p, self.repo, todo, todo[-1])
+        slanes.pm_run(self.p, self.repo)
+        slanes.pm_run(self.p, self.repo)
+        events = c.ledger_events(self.p, ["lane_verified"])
+        self.assertCountEqual([row["data"]["sha"] for row in events], todo)
+        self.assertTrue(all(self.rec(s)["state"] == "green" for s in todo))
+
+    def test_interruption_after_the_event_does_not_duplicate_a_stored_receipt(self):
+        sha = self.land("part.txt")
+        original = cli.mutate
+        def interrupted(*args, **kw):
+            original(*args, **kw)
+            raise OSError("interrupted after event")
+        with unittest.mock.patch.object(cli, "mutate", side_effect=interrupted), self.assertRaises(OSError):
+            slanes._pm_cover(self.p, self.repo, [sha], sha)
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(len(c.ledger_events(self.p, ["lane_verified"])), 1)
+        self.assertEqual(self.rec(sha)["state"], "green")
+        self.assertFalse(self.rec(sha).get("receipt_pending"))
+
+    def test_a_live_publisher_and_a_superseded_receipt_are_both_left_alone(self):
+        sha = self.land("pending.txt")
+        green = slanes._pm_green_record(self.p, sha, expected=self.rec(sha))
+        with unittest.mock.patch.object(c, "ledger_events", side_effect=AssertionError("still publishing")):
+            slanes._pm_recover_receipts(self.p, {sha: green})
+        self.assertEqual(self.rec(sha), green)
+        newer = slanes.pm_set(self.p, sha, state="unverified", note="changed obligation")
+        with unittest.mock.patch.object(slanes, "_pm_dead", return_value=True):
+            slanes._pm_recover_receipts(self.p, {sha: green})
+        self.assertEqual(self.rec(sha), newer)
+        self.assertNotIn("receipt_pending", newer)
+
+    def test_an_older_receipt_for_the_same_merge_cannot_acknowledge_the_new_attempt(self):
+        sha = self.land("new-attempt.txt")
+        c.log_event(self.p, "lane_verified", task=self.tid, data={"sha": sha, "receipt": "a" * 24})
+        green = slanes._pm_green_record(self.p, sha, expected=self.rec(sha))
+        with unittest.mock.patch.object(slanes, "_pm_dead", return_value=True):
+            slanes._pm_recover_receipts(self.p, {sha: green})
+        self.assertEqual(self.rec(sha)["state"], "pending")
+
+    def test_large_cover_uses_only_positive_ancestry_and_falls_back_on_failure(self):
+        one, two = self.land("one.txt"), self.land("two.txt")
+        todo = [one, two] + [f"{i:040x}" for i in range(30)]
+        self.assertEqual(slanes._pm_known_ancestors(self.repo, todo, two), {one, two})
+        self.assertEqual(slanes._pm_known_ancestors(self.repo, todo, one), {one})
+        with self.git_fails(124, lambda args: "rev-list" in args or "--is-ancestor" in args):
+            slanes._pm_cover(self.p, self.repo, todo, two)
+        self.assertEqual(self.rec(one)["state"], "pending")
+        with unittest.mock.patch.object(slanes, "_pm_anc", return_value=False) as anc:
+            slanes._pm_cover(self.p, self.repo, todo, two)
+        self.assertEqual(self.rec(one)["state"], "green")
+        self.assertEqual(anc.call_count, 30)
+
+    def test_large_cover_scans_reverts_once_and_checks_matches_individually(self):
+        one, two = self.land("one.txt"), self.land("two.txt")
+        self.git("revert", "-m", "1", "--no-edit", one)
+        newest = self.git("rev-parse", "HEAD")
+        todo = [one, two] + [newest] * 30
+        with unittest.mock.patch.object(slanes, "_pm_reverted", wraps=slanes._pm_reverted) as detail:
+            slanes._pm_cover(self.p, self.repo, todo, newest)
+        self.assertEqual((self.rec(one)["state"], self.rec(two)["state"]), ("reverted", "green"))
+        detail.assert_called_once_with(self.repo, one)
+
+    def test_an_incomplete_revert_scan_never_clears_a_revision(self):
+        one = self.land("one.txt")
+        self.git("commit", "-qm", f"This reverts commit {one}", "--allow-empty")
+        with self.git_fails(124, lambda args: "log" in args):
+            self.assertFalse(slanes._pm_revert_snapshot(self.repo, [one] * 32)[1])
+        self.assertFalse(slanes._pm_revert_snapshot(self.repo, [one] * 32)[1])
+
+    def test_moving_head_invalidates_a_negative_revert_scan(self):
+        one, two = self.land("one.txt"), self.land("two.txt")
+        real = slanes._pm_revert_snapshot
+
+        def move(*args):
+            scan = real(*args)
+            self.assertIn(one, scan[1])
+            self.git("revert", "-m", "1", "--no-edit", one)
+            return scan
+
+        with unittest.mock.patch.object(slanes, "_pm_revert_snapshot", move):
+            slanes._pm_cover(self.p, self.repo, [one] + [two] * 31, two)
+        self.assertEqual(self.rec(one)["state"], "reverted")
+
+    def test_cover_does_not_overwrite_a_verifier_claim_after_the_read(self):
+        sha = self.land("new.txt")
+        update = slanes.pm_set
+
+        def claim_then_update(p, revision, **kwargs):
+            update(p, revision, state="running", pid=os.getpid())
+            return update(p, revision, **kwargs)
+
+        with unittest.mock.patch.object(slanes, "pm_set", side_effect=claim_then_update):
+            slanes._pm_cover(self.p, self.repo, [sha], sha)
+        self.assertEqual(self.rec(sha)["state"], "running")
+        self.assertNotIn("lane_verified", self.brief().meta)
+
+    def test_cover_waits_when_revert_history_is_unreadable(self):
+        one, two = self.land("one.txt"), self.land("two.txt")
+        with unittest.mock.patch.object(slanes, "_pm_reverted", return_value=None):
+            slanes._pm_cover(self.p, self.repo, [one], two)
+        self.assertEqual(self.rec(one)["state"], "pending")
 
     def test_a_pending_merge_whose_ancestry_cannot_be_read_stays_pending(self):
         one, two = self.land("one.txt"), self.land("two.txt")
@@ -449,6 +625,20 @@ class AncestorExitCodes(ForemanTestCase):
     # 128) reads as its own branch at each site, never as "not an ancestor" by accident.
     ALLOWED = {}
 
+    def test_archiving_a_done_lane_requires_positive_ancestry_on_both_sides(self):
+        from types import SimpleNamespace
+        task = SimpleNamespace(id="T-1234", status="done", meta={"base": "a" * 40})
+        tip = subprocess.CompletedProcess([], 0, "b" * 40)
+        diff = subprocess.CompletedProcess([], 0, "elsewhere\0")
+        for code in (0, 1, 124, 127, 128):
+            for pair in ((code, 0), (0, code)):
+                answers = [tip, *(subprocess.CompletedProcess([], n) for n in pair), diff]
+                with self.subTest(pair=pair), unittest.mock.patch.object(slanes, "_git", side_effect=answers), \
+                        unittest.mock.patch.object(slanes, "_trunk", return_value="HEAD"), \
+                        unittest.mock.patch.object(slanes, "leftover_archivable", return_value=True):
+                    kind = slanes.close_archive_kind(task, "main", "lane", ["?? note"])
+                    self.assertEqual(kind, "ref" if code == 0 else "")
+
     def sites(self):
         import ast
         lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
@@ -492,6 +682,9 @@ class AncestorExitCodes(ForemanTestCase):
         import ast
         node = call
         up = parent.get(node)
+        if isinstance(call.func, ast.Name) and call.func.id == "_asked":  # serve's: None is exit code 1 alone (the test below)
+            return isinstance(up, ast.Compare) and isinstance(up.ops[0], (ast.Is, ast.IsNot)) and \
+                isinstance(up.comparators[0], ast.Constant) and up.comparators[0].value is None
         if isinstance(up, ast.Attribute) and up.attr == "returncode":
             node, up = up, parent.get(up)
         elif isinstance(up, ast.Subscript) and isinstance(up.slice, ast.Constant) and up.slice.value == 0:
@@ -536,6 +729,24 @@ class AncestorExitCodes(ForemanTestCase):
                                    "'not an ancestor'): compare it to 0/1, or list it in ALLOWED with the reason")
         self.assertFalse(sorted(set(self.ALLOWED) - loose), "ALLOWED names a site that is now explicit or gone: drop it")
         self.assertTrue(all(self.ALLOWED.values()), "every entry says why")
+
+    def test_the_runners_own_question_says_no_for_exit_code_1_alone(self):
+        """explicit() takes `_asked(...) is None` as a comparison to 1, so _asked has to keep that word."""
+        import ast
+        from sampo import serve
+        asked = ("merge-base", "--is-ancestor", "a", "b")
+        with unittest.mock.patch.object(serve, "ASK_AGAIN", 0):
+            for code in (0, 1, 124, 127, 128, -9):
+                with self.subTest(code=code), unittest.mock.patch.object(
+                        serve.c, "_git", return_value=subprocess.CompletedProcess([], code, "", "")):
+                    if code > 1 or code < 0:
+                        self.assertRaises(serve.TrunkUnsure, serve._asked, "main", *asked)
+                    else:
+                        self.assertEqual(serve._asked("main", *asked) is None, code == 1)
+        for src, want in (("if _asked(r, '--is-ancestor', a, b) is None:\n    pass\n", True), ("if not _asked(r, '--is-ancestor', a, b):\n    pass\n", False)):
+            tree = ast.parse(src)
+            call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call))
+            self.assertEqual(self.explicit(call, {ch: n for n in ast.walk(tree) for ch in ast.iter_child_nodes(n)}, tree), want)
 
     def test_a_tuple_unpacked_exit_code_reads_explicit_only_when_its_first_element_is_compared(self):  # T-9312
         import ast

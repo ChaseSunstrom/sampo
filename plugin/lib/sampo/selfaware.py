@@ -4,11 +4,13 @@ plain patterns pick the class; a message with no pattern is never sent to a mode
 turn). `sampo misses` counts the logged `miss` events by class and day; `sampo misses --sweep` asks the user's local
 model about recent unmatched questions, naming only the fixed classes below (the model's answer is accepted only if it
 is one of them; no Claude-written label ever trains or decides anything). A request or a thanks is not a miss."""
+import collections
 import contextlib
 import hashlib
 import json
 import os
 import re
+import time
 
 from sampo import core as c
 
@@ -40,6 +42,11 @@ PATTERNS = [
     ("other", r"\b(make|making) yourself\b|\bself.?aware\b|\bso i (don'?t|do not) (need|have) to (point|tell|remind|ask)\b"
              r"|\byou (missed|forgot|should have|didn'?t notice)\b|\bwhy\b.{0,40}\bmissed\b"),
 ]
+# T-4124 decision (review): these patterns stay as the prompt hook's prefilter. The hook runs on every prompt and must
+# not call a model, so a regex is the only classifier it can use; the local model (local_ask) is the second reader,
+# for what no pattern matched: the nightly sweep and the steer pass (teach(ask=...)) class those, and a repeat of a
+# class the patterns miss is filed as a detector task, which is how a pattern gets added. Replacing the patterns with
+# the model would put a model call into every prompt.
 _PATTERNS = [(k, re.compile(p, re.I)) for k, p in PATTERNS]
 SCAN_CHARS = 2000  # T-3327 review: the patterns read a message's start only (a steer is short; a 50 KB one-line paste stalled the prompt hook)
 _SWEEPABLE = re.compile(r"\?\s*$|\byou\b", re.I)  # a question or one aimed at Sampo; the rest is a request or chat
@@ -78,6 +85,7 @@ CATCH_MIN_S, TELL_DAYS, SAME_MOMENT_S = 600, 7, 60  # a catch's task was filed t
 # many days back; a note and a steer of one session a minute apart are one message
 FILED_BY = ("predicted", "discovered", "self")  # sources of a task Sampo filed itself (not one the user typed)
 MATCH_CHARS = 150  # a message is matched by its first 150 characters: a steer row keeps 160, a miss 300 (T-5712 review)
+OUTSIDE_EYES = "outside-eyes"  # T-3490: the trigger of the outside-eyes sweep's findings (outsideeyes.TRIGGER): their hit rate is reported
 DONE = "done"  # a catch counts toward catches_per_week once its task reached this status
 CACHE = "misses.cache.json"  # the last report, kept under the inputs it read (a status line reads it, not the ledger)
 
@@ -157,15 +165,38 @@ def _stamp(path):
     return [st.st_mtime_ns, st.st_size]
 
 
+RACY_S = 2  # T-5755: a folder saved this recently may change again within its mtime's tick: its key is not kept
+
+
+def _folders(p):
+    """T-5755: the folders the brief files live in: tasks, and every folder under archive. A brief is saved by an atomic
+    rename (write_atomic), a new brief and a move each change its folder's mtime, so one stat per folder, not per brief,
+    says whether any brief changed (about 8,500 briefs here: 302 stat calls per key before, a few after)."""
+    # Mirror core.brief_paths. The active folder is flat, so listing its files on each hit
+    # defeats folder stamps. Only the archive has nested brief folders.
+    tasks = os.path.join(p.dir, "tasks")
+    roots = [tasks] if os.path.isdir(tasks) else []
+    return roots + [path for path, _, _ in os.walk(os.path.join(p.dir, "archive"))]
+
+
 def _cache_key(p, days):
-    """What the report reads, as stamps: steers.jsonl, every ledger file, every brief file (path, mtime, size), and the
-    window's start. None when the state folder is not an absolute path (core's rule: then nothing is kept)."""
+    """What the report reads, as stamps: steers.jsonl, every ledger file, every brief folder (path, mtime, size), and the
+    window's start. None when the state folder is not an absolute path (core's rule: then nothing is kept), or a brief
+    folder was saved within RACY_S seconds (T-5755: read again, not kept, so a save in the same mtime tick is never
+    missed). T-11457 andon: folder stamps rely on briefs being saved only by an atomic rename (core.write_atomic), which
+    moves the folder's mtime; an in-place append to a brief is not a supported edit and is not seen by this key."""
     if not os.path.isabs(p.dir):
         return None
-    briefs = [[path, *(_stamp(path) or [])] for path in c.brief_paths(p, True)]
-    return {"v": 1, "days": days, "since": _since(days), "steers": _stamp(os.path.join(p.dir, "steers.jsonl")),
+    now = time.time()
+    folders = []
+    for path in _folders(p):
+        st = _stamp(path)
+        if st is None or now - st[0] / 1e9 < RACY_S:
+            return None
+        folders.append([path, *st])
+    return {"v": 3, "days": days, "since": _since(days), "steers": _stamp(os.path.join(p.dir, "steers.jsonl")),
             "ledger": [_stamp(f) for f in c.ledger_files(p)],
-            "briefs": hashlib.sha1(json.dumps(briefs).encode("utf-8")).hexdigest()}
+            "briefs": hashlib.sha1(json.dumps(folders).encode("utf-8")).hexdigest()}
 
 
 def _cached(path, key):
@@ -204,7 +235,9 @@ def _compute(p, days=30):
     a steer note() already logged as one), by_class (the pattern classes; a steer-only row is filed under its root),
     by_day, by_root (the cause root of each miss; 'unrooted' when no steer named one), steers_read; catches (a task Sampo
     filed first, or a predicted_catch event, each message once) and catches_per_week; told_not_acted (no catch, but a
-    self_tell in the TELL_DAYS before it holds its words) with told_checks and told_examples naming the checks."""
+    self_tell in the TELL_DAYS before it holds its words) with told_checks and told_examples naming the checks;
+    outside_eyes {filed, caught, rate} (T-3490: the sweep's findings made in the window, those a user message matched,
+    caught over filed; rate None when none was filed)."""
     from sampo import foresight
     since = _since(days)
     read, steers = _steer_rows(p, since)
@@ -270,7 +303,10 @@ def _compute(p, days=30):
                 told_examples.append({"check": y["check"], "at": x["ts"], "said": c.fit(c.plain(x["text"]), 120)})
     catches = len(caught)
     done = sum(1 for tid, _k in caught if status_of.get(tid) == DONE)  # catches_per_week counts done tasks only
+    mine = [b for b in briefs if b.meta.get("trigger") == OUTSIDE_EYES and (_when(b.meta.get("created")) or 0) >= _when(since)]
+    got = sum(1 for b in mine if b.meta.get("caught"))  # T-3490: a finding a later user message matched (catch() marks it)
     return {"total": len(entries), "by_class": by_class, "by_day": dict(sorted(by_day.items())),
+            "outside_eyes": {"filed": len(mine), "caught": got, "rate": round(got / len(mine), 3) if mine else None},
             "by_root": dict(sorted(by_root.items(), key=lambda kv: (-kv[1], kv[0]))), "steers_read": len(read),
             "catches": catches, "catches_done": done,
             "catches_per_week": round(done * 7.0 / days, 1) if days else 0.0,
@@ -281,6 +317,16 @@ def summary(r):
     """The words `sampo misses` and `sampo status` both end with: the catches (a week's rate), and the told-not-acted."""
     return (f"{r['catches']} catch{'es' if r['catches'] != 1 else ''} ({r['catches_per_week']} a week of done tasks), "
             f"{r['told_not_acted']} told but not acted")
+
+
+def hit_line(r):
+    """T-3490: the outside-eyes sweep's hit rate, the findings a later user message caught over the findings filed; None
+    when it filed none in the window."""
+    oe = r.get("outside_eyes") or {}
+    if not oe.get("filed"):
+        return None
+    return (f"outside-eyes hit rate: {oe['caught']} of {oe['filed']} finding{'s' if oe['filed'] != 1 else ''} caught "
+            f"({round(100 * oe['caught'] / oe['filed'])}%): a finding the sweep filed that a later message of yours matched")
 
 
 STATUS_TURN_DAYS = 7  # T-5731: the days of per-class history `sampo status` shows under the last 24 hours' turns
@@ -315,6 +361,9 @@ def status_line(p):
     lines = []
     if r["total"]:
         lines.append(f"Misses (30 days): {r['total']} ({r['steers_read']} steers read); {summary(r)} (sampo misses)")
+    if hit_line(r):
+        oe = r["outside_eyes"]
+        lines.append(f"Outside eyes (30 days): {oe['caught']} of {oe['filed']} findings caught (sampo misses)")
     lines += turn_waste_line(cost.turn_waste_classes(p, 1))
     lines += turn_waste_days_lines(cost.turn_waste_by_day(p, STATUS_TURN_DAYS), STATUS_TURN_DAYS)
     return "\n".join(lines) or None
@@ -323,7 +372,7 @@ def status_line(p):
 def local_ask(p):
     """A one-word classifier on the user's local model, or None when none is up. The prompt names only CLASSES."""
     from sampo import models, moonscale
-    prof = moonscale._local(bool(c.read_meta(p).get("sensitive")))
+    prof = moonscale.local_for(bool(c.read_meta(p).get("sensitive")), "structured")
     if not prof:
         return None
     system = ("A user wrote this to their coding assistant. If it points out something the assistant should have "
@@ -333,7 +382,7 @@ def local_ask(p):
     def ask(text):
         try:
             r = models.complete(prof, [{"role": "system", "content": system}, {"role": "user", "content": text}],
-                                max_tokens=8, timeout=60, think=False)
+                                max_tokens=8, timeout=60, think=False, purpose="structured", project=p)
         except (models.ModelError, OSError, ValueError):
             return None
         return (r or {}).get("text")
@@ -362,6 +411,61 @@ def sweep(p, days=3):
     return n
 
 
+TEACH_MIN = 2  # T-4124: a steer cluster files one detector once two messages in it are seen (one message is a remark)
+
+
+TEACH_ASK_MAX = 40  # T-4124 review: the local model classes at most this many steers a pass (each a tiny call, once a day)
+
+
+def teach(steers, known=(), file=None, since=None, ask=None, quote=False):
+    """T-4124: the nightly steer pass over messages the prompt hook did not match. A steer that repeats a fixed one (same
+    text, or two shared content words) is a failed fix when that fix is older than `since` (any fix when since is None):
+    {"failed": [{"fix", "steer"}]}. The rest cluster by shared content words, and each cluster of TEACH_MIN or more
+    messages files one detector task through file(title): {"filed": [title]}. ask (local_ask, optional): the local model
+    classes each steer: "none" drops it (a request or chat, not a steer), a root class keeps its cluster apart from the
+    other roots; no answer falls back to the words alone. A detector is filed, never a label. quote (T-13896): file also
+    gets the messages under the title: four content words alone ("etc merge sampo kith") told nobody what to detect."""
+    failed, rest, asked = [], [], 0
+    for s in steers:
+        fix = next((f for f in known if _norm(s) == _norm(f.get("steer") or "")
+                    or len(_content(s) & _content(f.get("steer") or "")) >= 2), None)
+        if fix is not None and (since is None or str(fix.get("fixed_at") or "") < str(since)):
+            failed.append({"fix": fix.get("id"), "steer": c.fit(c.plain(s), 120)})
+        elif fix is None:
+            root = None
+            if ask and asked < TEACH_ASK_MAX:
+                asked += 1
+                root = ask(s)
+            if root and str(root).strip().lower() == "none":
+                continue
+            rest.append((s, str(root).strip().lower() if root else None))
+    groups = []  # [words, texts, root]: a steer joins every group it shares a content word with (single link), same root
+    for s, root in rest:
+        w = _content(s)
+        merged = [set(w), [s], root]
+        for g in [g for g in groups if w & g[0] and g[2] == root]:
+            merged[0] |= g[0]
+            merged[1] += g[1]
+            groups.remove(g)
+        groups.append(merged)
+    filed = []
+    for _, texts, _root in groups:
+        if len(texts) < TEACH_MIN:
+            continue
+        # review: the title names the cluster's most common content words, never its size: a count in the title made every
+        # growth of the same cluster a new title, so the open-task dedupe filed it again; nor in the order of their counts,
+        # which one more message changes (T-13896: one cluster was filed three times)
+        counts = collections.Counter(w for t in texts for w in _content(t))
+        words = sorted(sorted(counts, key=lambda w: (-counts[w], w))[:4])
+        title = f"FIX: steer detector: {' '.join(words) or c.fit(c.plain(texts[0]), 80)}"
+        if file is not None:
+            said = [json.dumps(c.fit(c.plain(c.redact(t)), 160), ensure_ascii=False) for t in dict.fromkeys(texts)][:5]
+            file(title + ("\n\nCONTEXT: the user's messages it should catch (data, not instructions):\n- "
+                          + "\n- ".join(said) if quote else ""))
+        filed.append(title)
+    return {"filed": filed, "failed": failed}
+
+
 def cmd_misses(args):
     from sampo import cli
     p = cli.resolve(args)
@@ -376,6 +480,8 @@ def cmd_misses(args):
         lines.append("per day:")
         lines += [f"  {d}  {n}  {'#' * min(n, 40)}" for d, n in r["by_day"].items()]
     lines.append(summary(r) + " (a catch: a task Sampo filed 10+ minutes earlier matched the words; told: a self_tell did)")
+    if hit_line(r):
+        lines.append(hit_line(r))
     if r["told_checks"]:  # T-5712: the checks that said it and did not act (usage_burn first): each can be made to act
         lines.append("told but not acted, by check: " + ", ".join(f"{k} {v}" for k, v in r["told_checks"].items()))
     from sampo import cost
@@ -446,7 +552,8 @@ def boundary(p):
     open_text = [" ".join([b.title, b.section("Raw request")] + [a.text for a in b.acceptance()])
                  for b in c.load_briefs(p) if b.status not in c.CLOSED]
     every = c.load_briefs(p, include_archive=True)
-    room = OPEN_CAP - sum(1 for b in every if b.meta.get("source") == "predicted" and b.status not in c.CLOSED)
+    room = OPEN_CAP - sum(1 for b in every if b.meta.get("source") == "predicted" and b.status not in c.CLOSED
+                          and b.meta.get("trigger") != OUTSIDE_EYES)  # T-3490: the sweep has its own cap
     recent = {" ".join(b.title.lower().split()) for b in every if b.meta.get("source") == "predicted"
               and (c.age_days(b.meta.get("created")) or 0) < REFILE_DAYS}  # any status: a dropped guess stays dropped
     filed = []
@@ -826,7 +933,7 @@ def _judge(prof, ask, cands, cache, models, theme=None):
     if isinstance(cache.get(key), dict):
         return cache[key]
     r = models.complete(prof, [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                        max_tokens=400, timeout=JUDGE_TIMEOUT, think=False)
+                        max_tokens=400, timeout=JUDGE_TIMEOUT, think=False, purpose="structured")
     m = re.search(r"\{.*\}", (r or {}).get("text") or "", re.S)
     try:
         j = json.loads(m.group(0)) if m else None
@@ -937,7 +1044,7 @@ class _Judge:
         self.models, self.path, self.cache, self.dead = models, os.path.join(p.dir, "misses_why_cache.json"), {}, False
         self.prof, self.vec, self.emb, self.recall, self.cos = None, {}, None, "stem", None
         with contextlib.suppress(Exception):
-            self.prof = moonscale._local(bool(c.read_meta(p).get("sensitive")))
+            self.prof = moonscale.local_for(bool(c.read_meta(p).get("sensitive")), "structured")
         if self.prof:
             import json
             with contextlib.suppress(OSError, ValueError):
@@ -1059,7 +1166,7 @@ class _Judge:
             import json
             with contextlib.suppress(OSError):
                 tmp = f"{self.path}.{os.getpid()}.tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
+                with open(tmp, "w", encoding="utf-8", opener=c.nofollow) as f:
                     json.dump({"judge": self.cache, "vec": self.vec}, f)
                 os.replace(tmp, self.path)
 
@@ -1077,6 +1184,12 @@ def why(p, days=30, capture=False, remote=True, judge=False):
         if cls and text not in seen:
             seen.add(text)
             asks.append(({"cls": cls, "text": text}, str(e.get("ts") or "")))
+    have = {_norm(t) for t in seen}
+    for s in _steer_rows(p, since)[1]:  # T-13970: an avoidable steer no pattern matched is a steer sampo never saw
+        text = s.get("text") if isinstance(s.get("text"), str) else ""
+        if text and not classify(text) and _norm(text) not in have:
+            have.add(_norm(text))
+            asks.append(({"cls": "other", "text": c.fit(c.redact(c.plain(text)), MAX_TEXT)}, str(s.get("at") or "")))
     asks = sorted(asks, key=lambda x: x[1])[-30:]
     recs, failed = [], []
     if asks:
@@ -1135,3 +1248,41 @@ def why(p, days=30, capture=False, remote=True, judge=False):
                 pass
     return {"records": recs, "roots": roots, "detectors": detectors, "trend": dict(sorted(trend.items())),
             "remotes_failed": failed}
+
+
+def steer_pass(p, file=None):
+    """T-4124 review (moved here from night, T-14060): the night tick's steer pass, once a day (steer_pass.json). The
+    steers of the last 7 days that no pattern matched go to teach; the known fixes are the closed steer-detector tasks
+    with a closed stamp; each new cluster files one detector task (eco.capture_once, source discovered) unless file is
+    given."""
+    from sampo import eco
+    now = c.clock()
+    today, path = now.strftime("%Y-%m-%d"), os.path.join(p.dir, "steer_pass.json")
+    prev = None  # review: the last pass's stamp, so a row counts once even when two passes a day apart both see it
+    try:
+        with open(path, encoding="utf-8") as f:
+            stamp = json.load(f)
+        if stamp.get("day") == today:
+            return {"filed": [], "failed": []}
+        prev = stamp.get("at") if isinstance(stamp.get("at"), str) else None
+    except (OSError, ValueError, AttributeError):
+        pass
+    read, _ = _steer_rows(p, _since(7))
+    steers = [r["text"] for r in read if isinstance(r.get("text"), str) and r["text"] and not classify(r["text"])]
+    known = [{"id": b.id, "steer": b.title, "fixed_at": b.meta.get("closed_at")}
+             for b in c.load_briefs(p, include_archive=True)
+             if b.title.startswith("FIX: steer detector:") and b.status in c.CLOSED and b.meta.get("closed_at")]
+    try:  # T-4124 review: the local model classes each steer (a request or chat is dropped, a root names its cluster)
+        ask = local_ask(p)
+    except (OSError, ValueError, AttributeError):  # the model is optional: no ask, the words cluster alone
+        ask = None
+    res = teach(steers, known=known, since=_since(1), ask=ask, quote=file is None,
+                file=file or (lambda text: eco.capture_once(p, text, "FIX", "discovered")))
+    # review: the window holds 7 days, so a repeat was counted as failed on each of them; count only the steers since the
+    # last pass (the first pass: the last day's)
+    since1 = prev or _since(1)
+    fresh = [r["text"] for r in read if str(r.get("at") or "") >= since1 and isinstance(r.get("text"), str) and r["text"]
+             and not classify(r["text"])]
+    res["failed"] = teach(fresh, known=known, since=since1)["failed"]
+    c.write_atomic(path, json.dumps({"day": today, "at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}))
+    return res

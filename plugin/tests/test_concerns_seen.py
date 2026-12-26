@@ -3,12 +3,63 @@ whose scope or attributed edits touch user-visible paths (core.ui_paths: markup,
 reopened by a repeated concern. The decision reads files, never the words of a title. No test here calls a model."""
 import os
 import json
+import shlex
+import tempfile
+import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase
 
 from sampo import concerns as cn
 from sampo import core as c
+
+
+class SurfaceProgram(unittest.TestCase):
+    def setUp(self):
+        self.root = self.enterContext(tempfile.TemporaryDirectory())
+        self.p = c.Project("fixture", self.root, self.root)
+
+    def test_a_declared_program_is_an_exact_argv_prefix(self):
+        extra = ["/opt/tools/measure --json", "make fixture"]
+        for cmd in ("/opt/tools/measure --json 1", "make fixture --check"):
+            self.assertTrue(cn._surface_cmd(self.p, cmd, extra=extra), cmd)
+        for cmd in ("fake/measure --json", "/other/measure --json", "measure --json",
+                    "./make fixture", "/opt/tools/measure", "/opt/tools/measure --yaml"):
+            self.assertFalse(cn._surface_cmd(self.p, cmd, extra=extra), cmd)
+
+    def test_the_project_launcher_is_a_surface_command_but_an_unrelated_namesake_is_not(self):
+        folder = os.path.join(self.root, "plugin", "bin")
+        os.makedirs(folder)
+        for path in ("sampo", "plugin/bin/sampo"):
+            with open(os.path.join(self.root, path), "w") as f:
+                f.write("# fixture only\n")
+        for cmd in ("sampo smoke", "fm shot localhost", "python3 plugin/bin/sampo shot localhost",
+                    "plugin/bin/sampo smoke", "./plugin/bin/sampo smoke",
+                    "python3 plugin/bin/fm lane throughput", "/usr/bin/curl https://example.invalid/"):
+            self.assertTrue(cn._surface_cmd(self.p, cmd, extra=[]), cmd)
+        for cmd in ("./fm smoke", "/tmp/fixture/sampo smoke", "python3 sampo smoke", "python3 ./sampo smoke",
+                    "python3 other/fm shot localhost", "./python3 plugin/bin/sampo smoke", "sh curl -s fixture"):
+            self.assertFalse(cn._surface_cmd(self.p, cmd, extra=[]), cmd)
+        installed = shlex.quote(os.path.join(c.PLUGIN_ROOT, "bin", "sampo"))
+        self.assertTrue(cn._surface_cmd(self.p, f"python3 {installed} smoke", extra=[]))
+        self.assertTrue(cn._surface_cmd(self.p, f"{installed} smoke", extra=[]))
+        os.remove(os.path.join(folder, "sampo"))
+        os.symlink("../../sampo", os.path.join(folder, "sampo"))
+        self.assertFalse(cn._surface_cmd(self.p, "python3 plugin/bin/sampo smoke", extra=[]))
+        self.assertFalse(cn._surface_cmd(self.p, "plugin/bin/sampo smoke", extra=[]))
+        os.rename(os.path.join(self.root, "plugin"), os.path.join(self.root, "other"))
+        os.symlink("other", os.path.join(self.root, "plugin"))
+        self.assertFalse(cn._surface_cmd(self.p, "python3 plugin/bin/fm smoke", extra=[]))
+
+    def test_a_substituted_program_is_rejected_before_the_execution_boundary(self):
+        meta = {"surface_commands": ["tools/measure --json"]}
+        with mock.patch.object(c, "read_meta", return_value=meta), \
+                mock.patch.object(cn, "_run_capped", return_value=("3", None)) as run:
+            self.assertFalse(cn._check_full(self.p, "num:3 via other/measure --json")[0])
+            self.assertFalse(cn._check_full(self.p, "num:3 via python3 sampo lane throughput")[0])
+            run.assert_not_called()
+            self.assertTrue(cn._check_full(self.p, "num:3 via tools/measure --json")[0])
+            run.assert_called_once()
 
 
 class Seen(ForemanTestCase):
@@ -35,7 +86,7 @@ class Seen(ForemanTestCase):
         b = self.brief(tid)
         if not b.steps():
             b.add_step("do it")
-        b.add_evidence(cmd, "exit 0" if ok else "✗ exit 1", step=step, ran=True)
+        b.add_evidence(cmd, "exit 0" if ok else "✗ exit 1", step=step, tree=c.worktree_id(self.repo), ran=True)
         c.save_brief(self.p, b)
 
     def test_a_web_edit_with_only_unit_evidence_is_refused_and_a_smoke_run_closes_it(self):
@@ -120,7 +171,7 @@ class Seen(ForemanTestCase):
     # --- review fixes (T-5026)
     def ac_line(self, tid, cmd, n=1, ts=None):
         b = self.brief(tid)
-        b.add_evidence(cmd, "exit 0", ac=n, ran=True, ts=ts)
+        b.add_evidence(cmd, "exit 0", ac=n, tree=c.worktree_id(self.repo), ran=True, ts=ts)
         c.save_brief(self.p, b)
 
     def test_a_criterions_surface_run_counts_in_a_task_with_no_steps(self):
@@ -142,14 +193,16 @@ class Seen(ForemanTestCase):
         self.ac_line(tid, "sampo smoke")
         self.assertEqual(len(cn.surface_gaps(self.p, self.brief(tid))), 1)
 
-    def test_a_terminal_ui_edit_is_not_gated_on_a_surface_run(self):
+    def test_terminal_edits_need_renders_instead_of_page_runs(self):
         tid = self.task()
         for rel in ("plugin/lib/sampo/fmcodetui.py", "mods/x/hooks/a.ts", "plugin/bin/statusline"):
             self.touch(tid, rel)
-        self.assertEqual(cn.user_facing(self.p, self.brief(tid)), [])
+        self.assertEqual(len(cn.user_facing(self.p, self.brief(tid))), 3)
+        self.assertTrue(cn.surface_gaps(self.p, self.brief(tid)))
+        self.run_line(tid, "python plugin/lib/sampo/fmcodetui.py && claude plugin test && plugin/bin/statusline")
         self.assertEqual(cn.surface_gaps(self.p, self.brief(tid)), [])
         self.touch(tid, "web/app.css")
-        self.assertEqual(cn.user_facing(self.p, self.brief(tid)), ["web/app.css"])
+        self.assertIn("web/app.css", cn.surface_gaps(self.p, self.brief(tid))[0])
 
     def test_a_run_before_the_last_ui_edit_does_not_count(self):
         tid = self.task()

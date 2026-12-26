@@ -549,6 +549,26 @@ class GoalPlan(GoalBase):  # T-2136
         self.assertEqual(items.count("cover src/app.py"), 1, items)
         self.assertFalse(any("ignore" in t for t in items))
 
+    def test_a_check_the_guard_would_stop_is_listed_with_its_category_and_nothing_is_granted(self):  # T-2558
+        from unittest import mock
+        from sampo import core as c
+        with mock.patch.object(c, "log_event", wraps=c.log_event) as log:
+            got = self.plan("", "--done-when", "git reset --hard HEAD~1")
+            self.assertTrue(got["needs_user"], got)
+            self.assertTrue(all(x["command"] == "git reset --hard HEAD~1" for x in got["needs_user"]), got)
+            self.assertFalse([x for x in log.call_args_list if "grant" in str(x)], "a plan queues no grant")
+        clear = self.plan("", "--done-when", "python3 -m unittest discover")
+        self.assertEqual(clear["needs_user"], [], clear)
+        text = self.fm("goal", "plan", "--done-when", "git reset --hard HEAD~1", env=dict(self.env, STUB_REPLY="")).stdout
+        self.assertIn("needs a user grant before its command runs", text)
+
+    def test_a_step_command_the_guard_would_stop_is_listed_beside_its_item(self):  # T-2558: the item's steps, not its check only
+        from sampo import core as c, mandate
+        items = [{"text": "drop the last commit: `git reset --hard HEAD~1`, then `python3 -m unittest`", "check": "true"},
+                 {"text": "call `plan(x` and read `README.md`", "check": "true"}]
+        got = mandate.needs_user(c.find_project(self.repo), items, None)
+        self.assertEqual({(x["item"], x["command"]) for x in got}, {(items[0]["text"], "git reset --hard HEAD~1")}, got)
+
     def test_apply_adds_the_user_and_standard_items_and_dedupes(self):
         r = self.fm("goal", "plan", "--apply", env=self.env, check=False)
         self.assertNotEqual(r.returncode, 0)
@@ -687,6 +707,36 @@ class GoalRedBefore(GoalBase):
         b.meta["base"], b.meta["created"] = head, "2999-01-01T00:00:00Z"  # started after the work
         c.save_brief(self.p, b)
         self.assertEqual(self.verdict(), (0, "finished\n"))
+
+    def test_no_later_task_can_supply_the_missing_start_of_an_earlier_one(self):
+        self.one("test -f cache.txt", base=False)
+        self.finish(self.new("cache it more", "--goal", "1"))
+        code, out = self.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no start tree", out)
+        self.assertNotIn("goal_red", c.read_meta(self.p))
+
+    def test_goal_check_launch_failures_signals_and_timeouts_never_prove_the_change(self):
+        from sampo import cli, mandate
+        from unittest import mock
+        import hashlib
+        old = hashlib.sha256(b"check\x00start").hexdigest()[:16]
+        for rc in (-9, 124, 125, 126, 127, 137, 143, None):
+            with self.subTest(rc=rc), mock.patch.object(cli, "_run_at", return_value=(rc, "")) as run:
+                cache = {old: False}
+                reason = mandate.red_before(self.p, "check", "start", cache, time.monotonic() + 10)
+                self.assertIn("unproven", reason or "")
+                self.assertEqual(cache, {old: False})
+                run.assert_called_once()
+
+    def test_an_empty_suite_is_no_start_tree_proof(self):
+        from sampo import cli, mandate
+        from unittest import mock
+        cache = {}
+        with mock.patch.object(cli, "_run_at", return_value=(5, "Ran 0 tests in 0.1s")):
+            why = mandate.red_before(self.p, "check", "base", cache, time.monotonic() + 10)
+        self.assertIn("unproven", why or "")
+        self.assertFalse(cache)
 
     def test_no_start_tree_falls_back_to_the_format_check_and_reads_unproven(self):
         self.one("test -f cache.txt", base=False)

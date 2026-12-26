@@ -35,7 +35,6 @@ pilot_done_tip: 42b4961dbfe424c6efd05eb927de6f3aecb8d18e
 pilot_outcome: exception
 builder: 2026-12-03T06:50:39Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Fix-round cap: escalate the model after fix round 2 and block with a written diagnosis…
 ## Raw request
@@ -73,7 +72,6 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_serve.py, plugin/
 ## Log
 - 2026-11-30T16:16:45Z created
 - 2026-11-30T16:28:47Z set scope=['plugin/lib/sampo/lanepilot.py', 'plugin/lib/sampo/serve.py', 'plugin/tests/test_lanepilot.py']
-- 2026-11-30T18:54:25Z steer: the rework loop in the live run: the pilot asks for changes after 1 fix round, the runner resumes the lane (lanes.resume_cause), the builder ends again with 'changes needed: intent after 1 fix round', until RESUME_CAP blocks it; seen on T-6849, T-6711, T-7852, T-7619 on 2026-11-30. Escalation must break this cycle, not only cap it
 - 2026-11-30T19:18:22Z steer (lead, 2026-11-30 13:2x): folded the no-shell class in. FIX_TOOLS has no Bash by design (round 2 security: a Bash allow list still runs code the session edits), so a fix round cannot run tests; findings that need a behaviour change plus a red run end as a no-commit round (pilot_escalated, read only by sampo next, 2 at a time) or an ANDON (T-6650: 'I have no shell, so I cannot run the suites'; T-8561: 'I can't run tests here'). Under full autonomy nobody reads either, so the lane sits. Keep the no-shell fixer; route its no-commit or andon outcome to a builder resume in the lane.
 - 2026-11-30T19:45:14Z batched into T-9032
 - 2026-11-30T21:02:51Z focused

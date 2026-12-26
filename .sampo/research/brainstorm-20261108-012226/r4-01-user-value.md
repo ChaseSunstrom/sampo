@@ -52,9 +52,6 @@
   Why: The standing intent says the user should see less hand-holding but still needs a way to feel it working. Assumption: no digest line splits tools resolved from tools requested.
   Done when: The morning card carries one line with both counts and the single pending yes that would unblock the most tasks, and it stays silent in a week with nothing to report.
 
-- **Offer class-level standing yes for narrow safe grants** — FEATURE — value 4 — effort M — risk high — category: fewer interruptions, wild
-  Why: One yes per package scales badly, and T-2373 is blocked on the user's call. Wild: one yes covers a class (official-repo package, hash-pinned, under a size, with a fallback), the Ward still refuses everything outside it, and the grant expires.
-  Done when: With the class yes set, the guard replay allows an in-class grant, refuses all lookalike, curl-pipe and install-script traps (0 false allows), and the yes expires on its date.
 
 Next question: Which of the user's own recurring manual steps (hand closes, train triage, README visuals) would the which arm miss because the answer is a macro and not a tool?
 Next question: Does the exam grade whether the user would understand a yes-card, or only whether the card is correct?

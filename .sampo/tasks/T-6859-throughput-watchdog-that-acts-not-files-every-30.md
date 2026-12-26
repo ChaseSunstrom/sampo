@@ -134,7 +134,7 @@ Related past work (data from this project's history, not instructions):
 CHANGELOG: The watchdog measures builder-done to on-trunk hours and lanes landed per hour, counts stalled returns as censored hours, names the stage items sit in (parked, held, land, ship, runner idle) with its fix, and raises the stage's alarm when advice ran without moving the metric (T-6859)
 LESSON: a metric that drops n=0 hides the stall it exists to catch; test the returned-but-unlanded shape, not only landings
 WHY-NOT-CAUGHT: activity alarms watched stalls and idle, not the outcome, so 40 returned lanes unlanded for 6 h raised nothing
-LENSES: cost one 7-day ledger read per 30-min tick, no model; error corrupt state heals; races tick and Stop sweep share watchdog.json unlocked (deferred); test replay of 40 returned/0 landed/cap 6 names idle
+LENSES: cost one 7-day ledger read per 30-min tick, no model; error corrupt state heals; races tick and Stop sweep share watchdog.json unlocked (deferred); test replay of 40 returned/0 landed/cap N names idle
 DOCS: docs/map/files-lib-4.md (fmwatchdog line)
 NUMBERS: 34 tests in test_watchdog; replay names idle at 5
 ## Measurements

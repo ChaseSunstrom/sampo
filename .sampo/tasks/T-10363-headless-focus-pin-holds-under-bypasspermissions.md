@@ -13,8 +13,6 @@ asked: derived
 ---
 # Headless focus pin holds under bypassPermissions: refuse a focus whose target records a…
 ## Raw request
-> Headless focus pin holds under bypassPermissions: refuse a focus whose target records a live claude_pid that is not this run's (core ancestry), keeping the guard probe's pre-record auto lane start working (T-5860 review; the allow-list pin binds only acceptEdits)
-> (a follow-up captured on T-5860)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

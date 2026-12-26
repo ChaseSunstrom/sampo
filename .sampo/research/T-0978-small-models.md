@@ -2,7 +2,7 @@
 
 Measured, not guessed. Sources: two recorded Sonnet demo sessions (T-0979; T-0983/T-0984 were written by them), one
 `fm bench stranger --model haiku` run, and one headless Haiku session (`claude -p --model haiku`, bypassPermissions,
-$3 cap, 25-minute timeout) working a real FIX in a scratch clone with its own Foreman state: "fm next's due-back line
+$N cap, 25-minute timeout) working a real FIX in a scratch clone with its own Foreman state: "fm next's due-back line
 for a 'when PATH changes' deferral suggests --until <date>; it should name the file trigger". No local model or
 harness is installed here (no ollama, opencode, aider, codex or gemini), so Haiku stands in for "small": the fixes are
 all in Foreman, so they help any model.

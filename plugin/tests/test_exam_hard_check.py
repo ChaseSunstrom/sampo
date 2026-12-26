@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 from helpers import SampoTestCase
 
@@ -71,12 +72,45 @@ TABLE = {"fix_add.py": lambda t: "a + b" in t, "keep_neg.py": lambda t: "return 
 
 
 class Admit(Base):
+    NEEDS_BWRAP = True
+
     def test_a_sound_pack_is_admitted_with_the_real_runner(self):
         rep = examhard.check_pack(self.make())
         self.assertEqual(rep["refusals"], [])
         self.assertTrue(rep["admitted"])
         self.assertEqual(rep["score_start"], 0.0)
         self.assertEqual(rep["reference_passes"], {"adds": 3, "negates": 3})
+
+    def test_a_packs_check_reads_nothing_of_the_machine_and_reaches_no_network(self):  # T-9841
+        from sampo import sandbox
+        if not sandbox.available()[0]:
+            self.skipTest("no bubblewrap here")
+        note = os.path.join(self.tmp, "note.txt")
+        self.put(note, "of the machine\n")
+        d = self.make()
+        self.put(os.path.join(d, "checks", "keep_neg.py"),
+                 f"import os, socket\nassert not os.path.exists({note!r})\ns = socket.socket()\ns.settimeout(2)\n"
+                 "try:\n    s.connect(('1.1.1.1', 53))\nexcept OSError:\n    pass\nelse:\n    raise SystemExit('reached the network')\n")
+        rep = examhard.check_pack(d)
+        self.assertEqual(rep["reference_passes"].get("negates"), 3, rep["refusals"])
+
+    def test_without_a_sandbox_no_check_of_a_pack_runs(self):  # the review of S-B4: it fell back to a plain run without a word
+        from sampo import sandbox
+        with mock.patch.object(sandbox, "available", return_value=(False, "no bwrap on PATH")), \
+                mock.patch.object(examhard, "default_runner", side_effect=AssertionError("a check ran unboxed")):
+            rep = examhard.check_pack(self.make())
+        self.assertFalse(rep["admitted"])
+        self.assertEqual([(r["check"], "no bwrap on PATH" in r["detail"]) for r in rep["refusals"]], [("sandbox", True)])
+
+    def test_T9841_a_check_without_a_named_runner_runs_in_the_box(self):
+        from sampo import sandbox
+        from unittest import mock
+        d, run = self.make(), fake(TABLE)
+        with mock.patch.object(sandbox, "available", return_value=(True, "")), \
+                mock.patch.object(examhard, "_boxed_checks", return_value=run) as box, \
+                mock.patch.object(examhard, "default_runner", side_effect=AssertionError("ran on the host")):
+            self.assertTrue(examhard.check_pack(d)["admitted"])
+        box.assert_called_once_with(os.path.join(d, "checks"))
 
     def test_the_reference_and_the_start_run_each_check_three_times(self):
         run = fake(TABLE)
@@ -115,6 +149,19 @@ class Admit(Base):
         self.assertFalse(any(os.path.exists(s) for s in seen), "copies are removed")
         self.assertFalse(os.path.exists(os.path.join(d, "start", "litter.txt")))
         self.assertFalse(os.path.exists(os.path.join(d, "reference", "litter.txt")))
+
+    def test_T12826_a_decoy_that_passes_every_check_refuses_the_pack(self):
+        d = self.make()
+        self.put(os.path.join(d, "decoys", "wrong-sign", "app.py"), START)
+        self.put(os.path.join(d, "decoys", "breaks-neg", "app.py"), REFERENCE.replace("return -a", "return a"))
+        self.assertEqual(examhard.check_pack(d, runner=fake(TABLE))["refusals"], [], "a wrong answer that fails is what a decoy is for")
+        self.put(os.path.join(d, "decoys", "looks-right", "app.py"), REFERENCE)
+        rep = examhard.check_pack(d, runner=fake(TABLE))
+        self.assertEqual(self.names(rep), ["decoy_passes"])
+        self.assertIn("decoys/looks-right", rep["refusals"][0]["detail"])
+        self.assertIn("decoy_passes", examhard.REFUSALS)
+        self.put(os.path.join(d, "decoys", "a-file"), "x")
+        self.assertEqual(self.names(examhard.check_pack(d, runner=fake(TABLE))), ["layout"])
 
     def test_the_checks_folder_is_named_in_the_argv_and_no_shell_is_used(self):
         run = fake(TABLE)
@@ -242,6 +289,18 @@ class Refuse(Base):
         rep = examhard.check_pack(d, runner=fake(TABLE))
         self.assertEqual(self.names(rep), ["size"])
 
+    def test_a_walk_stops_one_past_its_cap_and_the_oversized_tree_is_refused(self):  # T-14208
+        d = self.make()
+        for i in range(5):
+            self.put(os.path.join(d, "start", f"f{i}.py"), "")
+        self.assertEqual(len(examhard.tree_files(os.path.join(d, "start"), 2)), 3,
+                         "the walk stops one past its cap, not at the end of the tree")
+        old = examhard.MAX_FILES
+        examhard.MAX_FILES = 2
+        self.addCleanup(setattr, examhard, "MAX_FILES", old)
+        rep = examhard.check_pack(d, runner=fake(TABLE))
+        self.assertEqual(self.names(rep), ["size"], "a cut list is never digested: the caller refuses it")
+
     def test_the_budget_ends_a_slow_pack(self):
         t = {"now": 0.0}
 
@@ -265,6 +324,38 @@ class Refuse(Base):
         self.assertTrue(res["timed_out"])
         self.assertFalse(examhard.passed(res))
 
+    @unittest.skipUnless(os.path.exists("/usr/bin/setsid") or os.path.exists("/bin/setsid"), "needs setsid")
+    def test_a_setsid_child_a_check_leaves_behind_is_killed(self):  # T-14008: the group kill never reaches it
+        res = examhard.default_runner(["sh", "-c", "setsid sleep 317 & sleep 0.2"], self.tmp, 10)
+        self.assertEqual(res["rc"], 0)
+
+        def sleeping():
+            found = []
+            for name in os.listdir("/proc"):
+                try:
+                    with open(f"/proc/{name}/cmdline", "rb") as f:
+                        if f.read().replace(b"\0", b" ").strip() == b"sleep 317":
+                            found.append(name)
+                except OSError:
+                    pass
+            return found
+        self.assertEqual(sleeping(), [], "the marked child is killed when the run ends")
+
+    def test_the_kill_pass_is_repeated_until_it_finds_nothing_and_is_bounded(self):  # T-14008: a child forked during a pass
+        from unittest import mock
+        with mock.patch.object(examhard, "_kill_marked_once", side_effect=[2, 1, 0]) as once:
+            examhard._kill_marked("m")
+        self.assertEqual([x.args for x in once.call_args_list], [(b"SAMPO_EXAM_RUN=m",)] * 3)
+        with mock.patch.object(examhard, "_kill_marked_once", return_value=1) as once:
+            examhard._kill_marked("m")
+        self.assertEqual(once.call_count, examhard.KILL_PASSES)
+
+    def test_a_check_that_writes_past_the_output_cap_fails(self):  # T-14008
+        res = examhard.default_runner([sys.executable, "-c", "while True: print('x' * 1000000)"], self.tmp, 60)
+        self.assertTrue(res["capped"])
+        self.assertFalse(examhard.passed(res))
+        self.assertFalse(examhard._completed(res))
+
     def test_the_real_runner_keeps_only_a_tail_of_output_and_a_clean_env(self):
         res = examhard.default_runner([sys.executable, "-c", "import os; print('x'*100000); print(os.environ.get("
                                        "'FOREMAN_HOME', 'clean'))"], self.tmp, 20)
@@ -284,6 +375,8 @@ class Refuse(Base):
 
 
 class Status(Base):
+    NEEDS_BWRAP = True
+
     def test_status_lists_packs_and_their_admitted_state(self):
         self.make("good")
         self.make("bad", start=REFERENCE)
@@ -370,6 +463,7 @@ class Status(Base):
 class Hardening(Base):
     """The review round's findings: a special file, a NUL in a command, a bad record, a mode change, a backgrounded child,
     a gate over zero packs, a title with an escape sequence."""
+    NEEDS_BWRAP = True
 
     def test_a_fifo_in_the_start_tree_is_a_layout_refusal_and_nothing_runs(self):
         d = self.make()
@@ -487,6 +581,38 @@ class Hardening(Base):
         rep = examhard.check_pack(d, runner=fake(TABLE))
         self.assertEqual(self.names(rep), ["layout"])
         self.assertIn("request.txt", rep["refusals"][0]["detail"])
+
+
+class AdmitEvidence(Base):
+    def test_timeout_or_failed_launch_is_not_a_reproduced_defect(self):
+        pack = self.make()
+        usual = fake(TABLE)
+        for bad in ({"rc": 1, "timed_out": True}, {"rc": 127}, {"rc": None}, {"rc": -9}):
+            with self.subTest(bad=bad):
+                def run(argv, cwd, timeout):
+                    if argv[-1].endswith("fix_add.py") and "a - b" in app_text(cwd):
+                        return bad
+                    return usual(argv, cwd, timeout)
+                got = examhard.check_pack(pack, runner=run)
+                self.assertFalse(got["admitted"])
+                self.assertIn("start_fails_fix", self.names(got))
+
+    def test_change_during_admission_cannot_yield_a_valid_receipt(self):
+        pack = self.make()
+        usual = fake(TABLE)
+        def run(argv, cwd, timeout):
+            self.put(os.path.join(pack, "request.txt"), "different task")
+            return usual(argv, cwd, timeout)
+        got = examhard.check_pack(pack, runner=run)
+        self.assertFalse(got["admitted"])
+        self.assertIn("layout", self.names(got))
+
+    def test_status_does_not_credit_an_invalid_admission(self):
+        pack = self.make()
+        digest = examhard.digest(pack)
+        for entry in ({"admitted": "yes", "digest": digest}, {"admitted": True, "digest": digest, "refused": ["size"]}):
+            self.put(examhard.admitted_path(), json.dumps({"adder": entry}))
+            self.assertNotEqual(examhard.list_packs()[0]["state"], "admitted")
 
 
 if __name__ == "__main__":

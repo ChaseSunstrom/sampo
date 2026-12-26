@@ -14,7 +14,6 @@ stage; the runner kept 7 of 16 slots empty because 138 queued tasks wait on file
 |---|---|---|
 | A | pilot refused lanes whose task was already closed (27 lanes) | T-7414 (in review) |
 | B | take-back gaps: dirty tree, "changes needed … after N fix round", blocked, recovery cap | T-7386 (in review), T-7420 |
-| C | ~52 hand closes (fields, stale audits, smoke, empty verify, leftovers, refused closes never retried) | T-7329, T-6137, T-7044, T-7411, T-7422, T-7424, T-7425 |
 | D | EXCEPTION_TRIES dead-ends with no follow-up | T-7421 |
 | E | lens reviewers denied reads of audits files outside --add-dir, fail closed | T-7418 (urgent) |
 | F | empty NUMBERS on hot-path lanes, no prompt back | T-7423 |
@@ -32,7 +31,6 @@ stage; the runner kept 7 of 16 slots empty because 138 queued tasks wait on file
 9. Runner self-capture + roll back to last good trunk — build T-7427
 10. Land/pilot order by unblock count — build T-7428
 11. Missed-alarm replay test over today's logs — build T-7429
-12. Close-field auto-fill, refused-close retry, smoke, minute alarms that act — existing T-7329, T-6137, T-7044, T-7161 (promoted)
 13. Lens reviewer sandbox (paths, denials read from permission_denials) — existing T-7418 / T-6836
 14. Inbox: dashboards of hold codes on the live page; per-cause cost accounting; predictive "this lane will park" scoring
     from its diff; builder-side self-review against the land's lenses; cross-repo replay corpus; nightly chaos runs

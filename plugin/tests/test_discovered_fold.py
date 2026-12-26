@@ -4,12 +4,14 @@ report that name the same file make one task, with the items as steps; each trig
 follows its own record, and what is over it waits in a held list (sampo triggers --held) that the next day files
 best-first. The user's own captures and a red build are never folded or held."""
 import datetime
+from pathlib import Path
 import os
 import re
 
 from helpers import ForemanTestCase
 
 from sampo import core as c
+from sampo import place
 from sampo import triggers
 
 # T-9873: a file's items must share a topic word with the task (T-6991), so the retry fixtures' title names the topics
@@ -77,6 +79,18 @@ class Fold(ForemanTestCase):
         self.assertNotIn(f"appended to {tid}", out, "a shared file name alone is no subject")
         self.assertEqual(len(self.tasks()), before + 1, "a task of its own")
         self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "", "nothing waits on the host")
+
+    def test_a_bare_filename_cannot_turn_a_longer_path_into_a_shared_subject(self):  # T-6619, T-7913
+        tid = self.new("Rework routing for retry.py under plugin/net", scope="plugin/net/retry.py")
+        for item in ("retry.py keeps losing a timeout in plugin/net/retry.py",
+                     "plugin/net/retry.py keeps losing a timeout in retry.py"):
+            with self.subTest(item=item):
+                self.assertEqual(triggers.fold(self.p, item, "FIX", "discovered"), (None, None))
+                self.assertNotIn("join", place.candidates(self.p, item, "FIX"))
+        self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "")
+        related = "retry.py keeps losing routing in plugin/net/retry.py"
+        self.assertEqual(place.candidates(self.p, related, "FIX")["join"][0], tid)
+        self.assertEqual(triggers.fold(self.p, related, "FIX", "discovered"), ("appended", tid))
 
     def test_new_files_a_task_for_an_item_about_the_open_task_it_would_fold_into(self):  # T-7913
         tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
@@ -152,8 +166,11 @@ class Fold(ForemanTestCase):
         self.assertIn(f"folded into {tid}", out)
         self.assertEqual(len(self.tasks()), before)
         self.assertIn("not just its own", c.find_brief(self.p, tid).section("Log"))
-        self.assertEqual(self.fm("capture", "FIX: fm lease take prints every lease in the project, not its own",
-                                 "--source", "user", check=False).returncode, 5, "a user's request is still refused")
+        # T-4106 keeps a small user follow-up on its host, preserving the request without another brief.
+        text = "fm lease take prints every lease in the project, not its own"
+        self.fm("capture", "FIX: " + text, "--source", "user")
+        self.assertEqual(len(self.tasks()), before)
+        self.assertIn("joined from a user capture: " + text, c.find_brief(self.p, tid).section("Log"))
 
     def test_a_reports_items_naming_one_file_make_one_task_with_the_items_as_steps(self):
         out = self.noticed(["plugin/a/one.py drops a BOM line", "plugin/a/one.py never closes its file",
@@ -249,6 +266,14 @@ class Fold(ForemanTestCase):
         self.assertGreater(triggers.replay(self.p, 7)["held"], 0, "a budget of 5 holds what is over it")
 
     # ---- criterion 3: a followup goes through the same fold, append and allowance
+    def test_a_scope_file_with_no_shared_topic_word_is_not_appended(self):  # T-6991: a scope match alone never appends
+        tid = self.new("Rework the export loop", scope="plugin/net/retry.py")
+        before = len(self.tasks())
+        out = self.fm("capture", "FEATURE: tighten the logging in plugin/net/retry.py", "--source", "followup").stdout
+        self.assertNotIn(f"appended to {tid}", out)
+        self.assertEqual(len(self.tasks()), before + 1, "an unrelated follow-up gets its own task")
+        self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "")
+
     def test_a_followup_item_is_appended_folded_and_held_like_a_discovered_one(self):
         tid = self.new(RETRY, scope="plugin/net/retry.py")
         out = self.fm("capture", "FEATURE: retry.py should log each attempt in plugin/net/retry.py",
@@ -276,11 +301,27 @@ class Fold(ForemanTestCase):
         self.assertEqual((kind, tid), ("folded", same))
 
     # ---- the edges: what names a file, a second run, the bounded list, the once-a-day drain
+    def test_named_paths_needs_no_worker_modules(self):
+        import subprocess
+        import sys
+        code = """import sys
+from sampo import triggers
+assert triggers.named_paths("see plugin/lib/x.py::Example and steps.py:21") == ["plugin/lib/x.py", "steps.py"]
+assert "sampo.lanes" not in sys.modules
+"""
+        subprocess.run([sys.executable, "-c", code], check=True,
+                       env=dict(os.environ, PYTHONPATH=str(Path(triggers.__file__).resolve().parents[1])))
+
     def test_named_paths_judges_by_shape_only(self):
         self.assertEqual(triggers.named_paths("use and/or in v1.2 at 3.5"), [])
         self.assertEqual(triggers.named_paths("see `plugin/lib/x.py:12` and retry.py, then ./docs/a.md."),
                          ["plugin/lib/x.py", "retry.py", "docs/a.md"])
         self.assertEqual(triggers.named_paths(""), [])
+
+    def test_repeated_paths_keep_the_selector_as_a_subject_and_each_file_once(self):
+        text = "retry.py:14, ./plugin/net/retry.py::Routing::pacing, retry.py:44"
+        self.assertEqual(triggers.named_paths(text), ["retry.py", "plugin/net/retry.py"])
+        self.assertEqual(triggers._subject(text), triggers._subject("Routing pacing"))
 
     def test_a_second_run_of_the_same_report_adds_nothing(self):
         tid = self.new(RETRY, scope="plugin/net/retry.py")
@@ -319,6 +360,8 @@ class Fold(ForemanTestCase):
 
     def test_a_held_item_files_within_a_week_the_oldest_first_whatever_its_tier_or_the_days_room(self):
         self.history("discovered", done=2, dropped=18)  # room today: none
+        for _ in range(21):  # T-5480: an overdue item files past the allowance, up to the day's closed-task room (21 + floor - 20 filed)
+            c.log_event(self.p, "task_done", task="T-0", data={}, session="test")
         self.hold("a redesign of the whole banner system", days=12, type_="FEATURE", tier="L")
         self.hold("the digest crashes on an empty ledger", days=9)
         self.hold("the lock leaks a descriptor on timeout", days=10)
@@ -452,6 +495,7 @@ class Fold(ForemanTestCase):
         host = self.new("The batch host")
         b, h = c.find_brief(self.p, member), c.find_brief(self.p, host)
         b.meta["batched_in"], h.meta["batch"] = host, [member]
+        h.meta["status"] = "done"  # settlement follows the host close
         c.save_brief(self.p, b, touch=False)
         c.save_brief(self.p, h, touch=False)
         n = len(self.tasks())
@@ -567,7 +611,7 @@ class Fold(ForemanTestCase):
         path = os.path.join(self.p.dir, triggers.HELD_FILE)
         with open(path, "w", encoding="utf-8") as f:
             f.write('[{"text": "a half-writ')
-        return path, open(path, "rb").read()
+        return path, Path(path).read_bytes()
 
     def test_a_held_file_that_cannot_be_read_never_costs_a_finding_and_is_never_overwritten(self):
         path, before = self.break_held()
@@ -582,14 +626,14 @@ class Fold(ForemanTestCase):
         self.assertEqual(len(self.tasks()), n + 1, "the finding is an ordinary captured task")
         new = max(self.tasks(), key=lambda b: c.id_num(b.id))
         self.assertEqual(new.status, "captured")
-        self.assertEqual(open(path, "rb").read(), before)
+        self.assertEqual(Path(path).read_bytes(), before)
         # a research report: its noticed lines and the report's own log and views still happen
         r = self.noticed(["the lock leaks a descriptor on timeout", "plugin/net/retry.py never backs off",
                           "plugin/net/retry.py drops the timeout"])
         self.assertIn(triggers.HELD_FILE, r)
         self.assertEqual(len(self.tasks()), n + 1 + 3, "one task per line: without the held list there is no grouping")
         self.assertTrue(c.ledger_events(self.p, kinds={"research"}), "log_event still ran")
-        self.assertEqual(open(path, "rb").read(), before)
+        self.assertEqual(Path(path).read_bytes(), before)
         self.assertIn(triggers.HELD_FILE, triggers.self_running(self.p)["line"], "the state line says so, never crashes")
 
     def test_the_drain_runs_for_items_that_waited_past_midnight_only(self):

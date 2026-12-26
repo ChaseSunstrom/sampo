@@ -1,4 +1,6 @@
 """fm recall (T-0043) and lessons (T-0048): related past work surfaces when a task is planned or focused."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -9,7 +11,75 @@ from unittest import mock
 
 from helpers import ForemanTestCase
 
+from sampo import bench
 from sampo import core as c
+from sampo import recall
+from sampo.split import holdout_manifest
+
+
+class UsedItems(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def brief(self, title="Warm the parser cache on boot"):
+        tid = json.loads(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "do it", "--json").stdout)["id"]
+        b = c.find_brief(self.p, tid)
+        b.meta.update(status="done", verified="strong")
+        c.save_brief(self.p, b)
+        return b
+
+    def test_used_items_rank_above_an_equally_old_unused_one(self):
+        a, b = self.brief(), self.brief()
+        source = self.brief("Investigate a scheduling delay")
+        def scores():
+            return {x[4]["id"]: x[0] for x in recall.recall(self.p, "warm parser cache boot") if x[1] == "brief"}
+        with mock.patch.object(recall, "_age", return_value=1), mock.patch.object(recall, "holdout_manifest", return_value=[]) as held:
+            source.set_section("Related", f"- {a.id}\n- {b.id}")
+            source.set_section("Lessons", f"- As in {b.id}, check first. Reuse {b.id}.")
+            source.set_section("Log", f"- {a.id}")
+            c.save_brief(self.p, source)
+            for path in c.brief_paths(self.p, include_archive=True):
+                os.utime(path, (1, 1))
+            ranked = scores()
+            self.assertAlmostEqual(ranked[b.id], ranked[a.id] * 1.15)
+            with mock.patch.object(recall, "_brief_entry", side_effect=AssertionError("warm lookup")):
+                self.assertEqual(scores(), ranked)
+                with mock.patch.object(recall, "retired_lessons", return_value={f"{source.id}.1"}):
+                    # Retiring a lesson also changes the corpus length used for both scores.
+                    current = scores()
+                    self.assertAlmostEqual(current[b.id], current[a.id])
+                docs = {x[4]["id"]: x[4] for x in recall._brief_docs(self.p, skip=source.id)}
+                self.assertEqual(docs[b.id].get("uses", 0), 0)
+            held.return_value = [source.id]
+            current = scores()
+            self.assertAlmostEqual(current[b.id], current[a.id])
+            held.return_value = []
+            source.meta["status"] = "active"
+            c.save_brief(self.p, source)
+            current = scores()
+            self.assertAlmostEqual(current[b.id], current[a.id])
+
+    def test_used_items_are_capped_and_independent_of_duplicate_lesson_references(self):
+        target = self.brief()
+        for _ in range(5):
+            source = self.brief("Investigate a scheduling delay")
+            source.set_section("Related", f"- {target.id}")
+            source.set_section("Lessons", f"- {target.id}\n- {target.id}")
+            c.save_brief(self.p, source)
+        with mock.patch.object(recall, "holdout_manifest", return_value=[]):
+            self.assertEqual(next(x[4] for x in recall._brief_docs(self.p) if x[4]["id"] == target.id)["uses"], 4)
+
+    def test_used_ids_require_verified_matching_evidence_and_never_self(self):
+        b = self.brief()
+        b.set_section("Related", f"- T-0901\n- T-0902\n- {b.id}")
+        b.set_section("Interpretation", f"Use T-0901 twice, T-0901. Also T-0903 and {b.id}.")
+        b.set_section("Log", "- T-0902")
+        self.assertEqual(set(recall._use_evidence(b, [])), {"T-0901"})
+        b.meta["verified"] = "weak"
+        self.assertEqual(set(recall._use_evidence(b, [])), set())
 
 
 class Recall(ForemanTestCase):
@@ -22,9 +92,10 @@ class Recall(ForemanTestCase):
         self.fm("research", "add", "auth-notes", input="# Auth\nSession renewal on login can time out; see auth/session.py for the timeout.\n")
         self.other = self.new("Export the report as CSV", "FEATURE", "M")
 
-    def new(self, title, type_, tier):
+    def new(self, title, type_, tier, scope=()):
         tid = json.loads(self.fm("task", "new", title, "--type", type_, "--tier", tier, "--ac", f"{title} works :: true",
-                                 "--step", "do it", "--json").stdout)["id"]
+                                 "--step", "work in notes.md; check: true",  # T-8920: an M or L step names its file
+                                 *[a for f in scope for a in ("--scope", f)], "--json").stdout)["id"]
         if tier != "S":
             for sec in ("Interpretation", "Approach (options → choice → why)", "Risks and rollback"):
                 self.fm("task", "set", tid, "--section", sec, "--text", f"{title}: planned. Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
@@ -72,6 +143,49 @@ class Recall(ForemanTestCase):
         self.assertIn("auth-notes", out)
         self.assertNotIn(self.other, out)
         self.assertIn("not instructions", out)
+
+    def test_one_hop_recalls_the_live_lesson_of_a_finished_task_a_hit_cites(self):  # T-12168
+        second = self.new("Shorten the token backoff cap", "FIX", "M")  # cited by nothing: a second hop must not reach it
+        self.assertEqual(self.finish(second, lesson="cap the backoff at 5 seconds").returncode, 0)
+        cite = self.new(f"Harden the mobile handset retry path, after {self.old}", "FEATURE", "M")
+        out = self.fm("recall", "mobile handset retry path").stdout
+        self.assertIn(cite, out)
+        self.assertIn(f"lesson from {self.old}", out)
+        self.assertIn("backoff", out)
+        self.assertNotIn(second, out, "a cited lesson's own citations are not followed: one hop only")
+
+    def test_one_hop_reaches_the_lesson_of_a_task_tidy_archived(self):  # T-12168: find_brief reads tasks/ only
+        p = c.find_project(self.repo)
+        old = self.new("Shorten the token backoff cap", "FIX", "M")  # shares no word with the query: reached by its citation
+        self.assertEqual(self.finish(old, lesson="cap the backoff at 5 seconds").returncode, 0)
+        path = c.find_brief(p, old).path
+        dest = os.path.join(p.dir, "archive", "2026-01")
+        os.makedirs(dest)
+        os.replace(path, os.path.join(dest, os.path.basename(path)))
+        self.assertIsNone(c.find_brief(p, old))
+        self.new(f"Harden the mobile handset retry path, after {old}", "FEATURE", "M")
+        labels = [label for _, _, label, _, _ in recall.recall(p, "mobile handset retry path")]
+        self.assertTrue(any(x.startswith(f"lesson from {old}") for x in labels), labels)
+
+    def test_one_hop_skips_retired_open_dropped_and_the_skipped_task(self):  # T-12168
+        p = c.find_project(self.repo)
+        retired = self.new("Pin the mobile retry helper", "FIX", "M")
+        self.assertEqual(self.finish(retired, lesson="keep the handset retry helper name").returncode, 0)
+        self.fm("recall", "--lessons", "--retire", f"{retired}.1", "--why", "superseded")
+        still_open = self.new("Open mobile retry follow-up", "FIX", "M")
+        dropped = self.new("Dropped mobile retry idea", "FIX", "M")
+        self.fm("task", "drop", dropped, "expected")
+        done = self.new("Skipped mobile retry note", "FIX", "M")
+        self.assertEqual(self.finish(done, lesson="skipped lesson text").returncode, 0)
+        self.new(f"Harden the mobile handset retry path, after {retired} {still_open} {dropped} {done}", "FEATURE", "M")
+        query = "mobile handset retry path"
+        labels = [label for _, _, label, _, _ in recall.recall(p, query)]
+        for tid in (retired, still_open, dropped):
+            self.assertFalse(any(x.startswith(f"lesson from {tid}") for x in labels), tid)
+        self.assertNotIn("keep the handset retry helper name", " ".join(labels))
+        self.assertTrue(any(x.startswith(f"lesson from {done}") for x in labels), "a live cited lesson is returned")
+        skipped = [label for _, _, label, _, _ in recall.recall(p, query, skip=done)]
+        self.assertFalse(any(x.startswith(f"lesson from {done}") for x in skipped), "the skipped task is not returned")
 
     def test_a_matching_decision_is_recalled_past_closer_briefs(self):  # T-0343: T-0333 rebuilt a dropped feature
         for i in range(6):
@@ -150,6 +264,63 @@ class Recall(ForemanTestCase):
         s = self.new("Rename a helper", "CLEAN", "S")
         self.assertEqual(self.finish(s).returncode, 0, "S tasks don't need one")
 
+    def test_lesson_into_plan_by_scope_file(self):  # T-8917: a lesson of a file the new task's scope names reaches its plan
+        done = self.new("Cache the session key", "FIX", "M")  # its words share nothing with the new title
+        self.fm("task", "set", done, "--section", "Files touched", "--text", "auth/session.py\n")
+        self.finish(done, lesson="pin the cache key to the schema version")
+        tid = self.new("Shorten the footer label", "CLEAN", "S", scope=["auth/"])  # a directory scope matches
+        self.fm("focus", tid)
+        related = c.find_brief(c.find_project(self.repo), tid).section("Related")
+        self.assertIn("pin the cache key to the schema version", related)
+        self.assertIn(done, related)
+        from sampo import lanes  # the builder's brief reads the same lessons as the plan
+        lines, _ = lanes.past_lessons_section(c.find_project(self.repo), c.find_brief(c.find_project(self.repo), tid))
+        self.assertIn("pin the cache key to the schema version", "\n".join(lines))
+
+    def test_lesson_into_plan_skips_retired_and_empty_scope(self):  # T-8917: at most 3, none retired, own or unscoped
+        from sampo import recall
+        p = c.find_project(self.repo)
+        done = []
+        for i in range(5):
+            t = self.new(f"Fix pager state {i}", "FIX", "M")
+            self.fm("task", "set", t, "--section", "Files touched", "--text", "auth/session.py\n")
+            self.finish(t, lesson=f"lesson {i} about the pager")
+            done.append(t)
+        self.fm("recall", "--lessons", "--retire", f"{done[0]}.1", "--why", "stale")
+
+        def lessons_for(scope, skip=None):
+            return [x[4]["id"] for x in recall.file_lessons(p, scope, skip=skip)]
+        # four live lessons, newest first, 3 at most, the retired one never
+        self.assertEqual(lessons_for(["auth/session.py"]), [done[4], done[3], done[2]])
+        self.assertEqual(lessons_for(["auth/session.py"], skip=done[4]), [done[3], done[2], done[1]])  # own one left out
+        self.assertEqual(recall.file_lessons(p, []), [])
+        with open(os.path.join(p.dir, "tripwires.json"), "w", encoding="utf-8") as f:
+            f.write("[]")  # a hand-edited index of another shape: no lessons, no crash
+        self.assertEqual(recall.file_lessons(p, ["auth/session.py"]), [])
+        recall.write_tripwires(p)
+        tid = self.new("Shorten the footer label", "CLEAN", "S", scope=["auth/session.py"])
+        self.fm("focus", tid)
+        related = c.find_brief(p, tid).section("Related")
+        self.assertEqual(related.count(" touched auth/session.py — lesson: "), 3)
+        self.assertNotIn(f"{done[0]} touched", related)
+        bare = self.new("Shorten the header label", "CLEAN", "S")
+        self.fm("focus", bare)
+        self.assertNotIn("touched auth", c.find_brief(p, bare).section("Related"))
+
+    def test_a_file_lesson_shown_once_is_shown_again_after_a_compaction(self):  # T-14177: its mark was a folder
+        from sampo import hooks
+        p = c.find_project(self.repo)
+        pl = {"session_id": "sid-1", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(p.root, "auth/session.py")}}
+        note = lambda: hooks._tripwire_note(pl, p, None)  # noqa: E731
+        with mock.patch.object(recall, "tripwire", return_value=("T-0099", "pin the cache key")), \
+                mock.patch.object(hooks, "_lane_advice", return_value=True):
+            self.assertIn("pin the cache key", note() or "")
+            self.assertIsNone(note(), "once per context")
+            folder = os.path.join(c.state_dir(), "sessions")
+            self.assertEqual([n for n in os.listdir(folder) if os.path.isdir(os.path.join(folder, n)) and n.startswith("sid-1")], [])
+            hooks.session_start({"session_id": "sid-1", "source": "compact", "cwd": p.root, "hook_event_name": "SessionStart"})
+            self.assertIn("pin the cache key", note() or "", "a compacted context has lost the lesson")
+
 
 class Tally(ForemanTestCase):  # T-1769
     def test_a_test_runners_tally_is_never_a_failures_signature(self):
@@ -164,12 +335,81 @@ class Tally(ForemanTestCase):  # T-1769
         self.assertIn("modulenotfounderror", recall.failure_signature(
             "ModuleNotFoundError: No module named 'yaml'\nFAILED (errors=1)"))
 
+    def test_a_zero_test_summary_is_a_tally_not_a_signature(self):  # T-11789: pytest's plain summary, no = rule
+        from sampo import recall
+        for tally in ("0 failed, 0 passed, 0 deselected, 0 subtests passed in 0.0s",
+                      "0 failed, 0 passed, 0 skipped, 0 xfailed, 0 subtests passed in 0.0s (0:0:0)",
+                      "1 failed in 0.07s", "3 failed, 2 passed in 0.40s"):
+            self.assertEqual(recall.failure_signature(tally), "", tally)
+        self.assertEqual(recall.failure_signature("AssertionError: 1 != 2\n3 failed, 2 passed in 0.40s"),
+                         "assertionerror: 0 != 0")
+
     def test_doctors_tally_is_never_its_signature(self):  # T-2567
         from sampo import recall
         out = ("FAIL  hook wiring          PostToolUse not registered\n"
                "WARN  state size           2471 MB > 200 MB\n\nfm doctor: FAILED (55 pass, 7 warn, 1 fail)")
         self.assertEqual(recall.failure_signature(out), "fail hook wiring posttooluse not registered")
         self.assertEqual(recall.failure_signature("\nfm doctor: FAILED (0 pass, 0 warn, 3 fail)"), "")
+        advice = ("FAIL  hook wiring          PostToolUse not registered\n\nfm doctor: FAILED (55 pass, 7 warn, 1 fail)\n"
+                  "Fix each FAIL above: /sampo:doctor walks through it.")  # T-14191: the advice is not the error
+        self.assertEqual(recall.failure_signature(advice), "fail hook wiring posttooluse not registered")
+        self.assertEqual(recall.failure_signature("Fix each FAIL above: /sampo:doctor walks through it."), "")
+
+
+class MissingSampoPath(unittest.TestCase):  # T-6520, T-11594, T-7450, T-7483: a guessed Sampo file names the real one
+    def test_a_missing_sampo_file_names_where_it_lives(self):
+        from sampo import recall
+        for err, where in (
+                ("python3: can't open file 'run.py': [Errno 2] No such file or directory", "plugin/tests/run.py"),
+                ("ls: cannot access 'run.py': No such file or directory", "plugin/tests/run.py"),
+                ("ls: cannot access 'andon.md': no such file or directory", "ANDON.answered.md"),
+                ("cat: docs/ANDON.md: No such file or directory", "ANDON.answered.md"),  # T-7450: a directory path
+                ("cat: T-13051.builder.md: No such file or directory", ".fm-brief.md"),
+                ("ls: cannot access 'brief.md': No such file or directory", ".fm-brief.md")):  # T-14465
+            self.assertIn(where, recall.missing_path_hint(err), err)
+
+    def test_T14189_a_missing_fm_scratch_gets_the_first_write_hint(self):
+        from sampo import recall
+        hint = recall.missing_path_hint("ls: cannot access '.fm-scratch/brief.md': No such file or directory")
+        self.assertIn("made on first write", hint)
+
+    def test_a_bare_brief_md_gets_the_lane_copy_hint_only_in_a_sampo_checkout(self):  # T-14465: a project's own brief.md
+        import tempfile
+        from sampo import recall
+        err = "ls: cannot access 'brief.md': No such file or directory"
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, "checkout")
+            os.makedirs(os.path.join(root, "plugin", "tests"))
+            open(os.path.join(root, "plugin", "tests", "run.py"), "w").close()
+            with mock.patch.object(recall.os, "getcwd", return_value=root):
+                self.assertIn(".fm-brief.md", recall.missing_path_hint(err))
+            with mock.patch.object(recall.os, "getcwd", return_value=os.path.join(d, "other-project")):
+                self.assertEqual(recall.missing_path_hint(err), "", "a non-Sampo repo's brief.md is its own")
+
+    def test_an_absolute_run_py_in_a_sampo_checkout_names_the_test_runner(self):  # T-6520: Python prints the full path
+        import tempfile
+        from sampo import recall
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, "checkout")
+            os.makedirs(os.path.join(root, "plugin", "tests"))
+            open(os.path.join(root, "plugin", "tests", "run.py"), "w").close()
+            for path in (os.path.join(root, "run.py"), os.path.join(root, "tests", "run.py")):
+                err = f"python3: can't open file '{path}': [Errno 2] No such file or directory"
+                self.assertIn("plugin/tests/run.py", recall.missing_path_hint(err), err)
+            outside = os.path.join(d, "elsewhere", "run.py")
+            self.assertEqual(recall.missing_path_hint(
+                f"python3: can't open file '{outside}': [Errno 2] No such file or directory"), "")
+
+    def test_any_other_missing_file_gets_no_hint(self):  # the hint names Sampo's own paths only
+        from sampo import recall
+        self.assertEqual(recall.missing_path_hint("cat: notes.md: No such file or directory"), "")
+        self.assertEqual(recall.missing_path_hint("cat: docs/brief.md: No such file or directory"), "")  # T-14465
+        self.assertEqual(recall.missing_path_hint("cat: my-brief.md: No such file or directory"), "")
+        self.assertEqual(recall.missing_path_hint("ran run.py\ncat: notes.md: No such file"), "")
+        self.assertEqual(recall.missing_path_hint("ls: cannot access 'run.py': Permission denied"), "")
+        self.assertEqual(recall.missing_path_hint("cat: run.py.bak: No such file"), "")
+        self.assertEqual(recall.missing_path_hint("python3 plugin/tests/run.py: No such file or directory"), "")
+        self.assertEqual(recall.missing_path_hint("ModuleNotFoundError: No module named 'yaml'"), "")
 
 
 class RedGreen(ForemanTestCase):
@@ -380,11 +620,56 @@ class Recurring(ForemanTestCase):  # T-2272: one obstacle in many tasks is fixed
         self.assertEqual(caps[0].meta["type"], "FIX")
         self.assertIn(caps[0].id, hint or "")
         self.assertIn("T-0901", caps[0].section("Raw request"))
-        rows = [json.loads(x) for x in open(os.path.join(self.p.dir, "failures.jsonl"))]
+        with open(os.path.join(self.p.dir, "failures.jsonl"), encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f]
         self.assertIn(caps[0].id, [r.get("captured") for r in rows], "a later failure skips the brief scan")
         self.fm("task", "drop", caps[0].id, "fixed")
         recall.note_failure(self.p, "T-0904", err)
         self.assertEqual(len(self.caps()), 1, "once per signature, even after the first is closed")
+
+    def test_repeated_missing_tasks_share_one_lookup_and_keep_an_archived_lesson(self):
+        from sampo import recall
+        err = "sed: -e expression #1, char 3: unknown command: ','"
+        for task in ("T-0901", "T-0902", "T-0903"):
+            recall.note_failure(self.p, task, err)
+        fixed = self.caps()[0]
+        self.close(fixed.id)
+        old = c._task_paths(self.p)[fixed.id]
+        archive = os.path.join(self.p.dir, "archive", "test")
+        os.makedirs(archive)
+        os.replace(old, os.path.join(archive, os.path.basename(old)))
+        sig = recall.failure_signature(err)
+        path = os.path.join(self.p.dir, "failures.jsonl")
+        for task in (fixed.id, "T-0998", "T-0999", "T-0999"):
+            c.append_line(path, json.dumps({"task": task, "sig": sig}) + "\n")
+        with mock.patch.object(c, "archived_paths", wraps=c.archived_paths) as archived, \
+                mock.patch.object(c, "brief_paths", wraps=c.brief_paths) as live:
+            self.assertIn(fixed.id, recall.seen_before(self.p, sig, "T-1000") or "")
+        self.assertEqual(archived.call_count, 1)
+        self.assertLessEqual(live.call_count, 1)
+
+    def test_a_repeat_in_a_new_task_charges_the_open_fix_up_the_queue(self):  # K46: each hit is charged, never twice per task
+        from sampo import recall
+        err = "sed: -e expression #1, char 3: unknown command: ','"
+        for t in ("T-0901", "T-0902", "T-0903"):
+            recall.note_failure(self.p, t, err)
+        fix = self.caps()[0].id
+        self.assertEqual(c.refires(c.find_brief(self.p, fix)), 0, "the capture itself is not a charge")
+        with mock.patch.object(c, "brief_paths", wraps=c.brief_paths) as paths, \
+                mock.patch.object(c, "archived_paths", side_effect=AssertionError("archive scan")):
+            recall.note_failure(self.p, "T-0904", err)
+        self.assertFalse(any(call.kwargs.get("include_archive") for call in paths.call_args_list))
+        b = c.find_brief(self.p, fix)
+        self.assertNotEqual(b.status, "done", "an open capture: the fix is not built yet")
+        self.assertEqual(c.refires(b), 1, "the first repeat in a new task charges the open fix once")
+        recall.note_failure(self.p, "T-0904", err)
+        self.assertEqual(c.refires(c.find_brief(self.p, fix)), 1, "the same task again charges nothing")
+        self.assertEqual(c._key(c.find_brief(self.p, fix))[3], 1, "one charge does not reach the queue front")  # T-11356: refires is slot 3
+        recall.note_failure(self.p, "T-0905", err)
+        b = c.find_brief(self.p, fix)
+        self.assertEqual(c.refires(b), 2)
+        self.assertEqual(c._key(b)[3], 0, "two charges put the open fix at the queue front")
+        self.assertIn("recurred in T-0905", b.section("Log"))
 
     def close(self, tid):
         b = c.find_brief(self.p, tid)
@@ -421,6 +706,26 @@ class Recurring(ForemanTestCase):  # T-2272: one obstacle in many tasks is fixed
         recall.note_failure(self.p, "T-0908", err)
         self.assertEqual(len(self.held()), 2)
         self.assertEqual(len(self.caps()), 1, "never a second Recurring capture")
+
+    def test_charging_refetches_the_fix_and_never_changes_a_dropped_task(self):
+        err = "sed: -e expression #1, char 3: unknown command: ','"
+        for t in ("T-0901", "T-0902", "T-0903"):
+            recall.note_failure(self.p, t, err)
+        stale = self.caps()[0]
+        self.fm("task", "drop", stale.id, "not worth it")
+        with mock.patch.object(recall, "_any_brief", return_value=stale):
+            recall.note_failure(self.p, "T-0904", err)
+        fresh = c.find_brief(self.p, stale.id)
+        self.assertEqual((fresh.status, c.refires(fresh)), ("dropped", 0))
+
+    def test_budget_join_does_not_charge_a_different_obstacle(self):
+        from sampo import triggers
+        triggers.set_row(self.p, "recurring-failure", budget=1)
+        for t in ("T-0901", "T-0902", "T-0903"):
+            recall.note_failure(self.p, t, "sed: -e expression #1, char 3: unknown command: ','")
+        for t in ("T-0911", "T-0912", "T-0913", "T-0914"):
+            recall.note_failure(self.p, t, "awk: line 0: cannot open file for reading")
+        self.assertEqual([c.refires(b) for b in self.caps()], [0])
 
     def test_a_dropped_fix_is_not_one_that_did_not_hold(self):  # T-2349: dropped means decided against, not fixed
         from sampo import recall
@@ -527,6 +832,22 @@ class Recurring(ForemanTestCase):  # T-2272: one obstacle in many tasks is fixed
         self.assertEqual(self.caps(), [])
 
 
+    def test_sampos_own_refusals_and_its_fix_hints_never_capture(self):  # T-9129, T-7588
+        from sampo import recall
+        err = "sed: -e expression #1, char 3: unknown command: ','"
+        for text in ("sampo: refused: T-0001: capacity is never a block",
+                     "stderr: sampo: refused: T-0001: capacity is never a block",
+                     "sampo: refused: T-0001 has no red→green proof\nfix: sampo task prove T-0001 --run \"<test cmd>\""):
+            for t in ("T-0901", "T-0902", "T-0903"):
+                recall.note_failure(self.p, t, text)
+        self.assertEqual(self.caps(), [], "Sampo's own refusals are its rules at work, not an obstacle to fix")
+        self.assertEqual(recall.failure_signature(f"{err}\nfix: sampo task prove T-0001 --run \"<cmd>\""),
+                         recall.failure_signature(err), "a fix hint is skipped: the error above it is the signature")
+        for t in ("T-0911", "T-0912", "T-0913"):
+            recall.note_failure(self.p, t, f"{err}\nfix: sampo task prove T-0001 --run \"<cmd>\"")
+        self.assertEqual(len(self.caps()), 1, "a real error followed by a fix hint is still filed")
+
+
 class NoBuiltMatcher(ForemanTestCase):  # T-2587: the MASTER-clause matcher failed its backtest and was removed
     def test_the_matcher_and_its_flag_are_gone(self):
         from sampo import recall
@@ -589,6 +910,10 @@ class KeptPlaybooks(unittest.TestCase):
     def test_the_playbooks_words_are_kept_until_a_book_changes(self):
         # T-3677: every focus and recall re-read and re-stemmed all 113 playbooks, ~24 ms and 62k stem calls a call
         from sampo import recall
+        turn_on = mock.patch.dict(os.environ)  # T-5094: the tests' default is off here; a real session has it unset, not "0"
+        turn_on.start()
+        self.addCleanup(turn_on.stop)
+        os.environ.pop(recall.BOOK_CARDS_ENV, None)
         with tempfile.TemporaryDirectory() as d:
             books, kept = os.path.join(d, "references"), os.path.join(d, "kept")
             os.makedirs(os.path.join(books, "perf"))
@@ -650,3 +975,275 @@ class MeaningNonGoals(ForemanTestCase):  # T-4373: a clause the plan's Non-goals
         self.assertEqual([cl for cl, _ in recall.meaning_unproven(b) if "email" in cl], [],
                          "the plan excused the clause: it is not labelled unproven at close")
         self.assertEqual(recall.unchecked_clauses(b), [], "unchecked_clauses already honours it")
+
+
+class ProbeRefusalsNotDreamed(ForemanTestCase):  # T-10423: the guard probe's refusals are no repeated failure in the digest
+    def test_dream_counts_only_real_guard_blocks(self):
+        from sampo import core as c
+        from sampo import recall
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        for sid in ("pilot-guard-probe-a", "pilot-guard-probe-b", "pilot-guard-probe-c"):
+            c.log_event(self.p, "guard_block", data={"category": "confine", "detail": "x", "rule": "r"}, session=sid)
+        self.assertEqual([x for x in recall.dream(self.p) if "confine" in x[0]], [],
+                         "three probe refusals are not a repeated failure")
+        for sid in ("sess-real-a", "sess-real-b"):
+            c.log_event(self.p, "guard_block", data={"category": "confine", "detail": "x", "rule": "r"}, session=sid)
+        self.assertEqual(len([x for x in recall.dream(self.p) if "confine" in x[0]]), 1,
+                         "two real refusals of the same rule are")
+
+
+class ExplainSkipsProbeRefusals(ForemanTestCase):  # T-10423: explain names a real decision, never the guard probe's refusal
+    def test_a_probe_refusal_alone_explains_nothing(self):
+        from sampo import recall
+        self.fm("init")
+        p = c.find_project(self.repo)
+        c.log_event(p, "guard_block", data={"category": "confine", "detail": "x", "rule": "r"}, session="pilot-guard-probe-a")
+        self.assertIsNone(recall.explain(p), "the probe's refusal is the answer it wants, not a block to explain")
+
+    def test_a_probe_refusal_does_not_hide_the_real_drive_decision(self):
+        from sampo import recall
+        self.fm("init")
+        p = c.find_project(self.repo)
+        c.log_event(p, "stop_gate", data={"ok": False})
+        c.log_event(p, "guard_block", data={"category": "confine", "detail": "x", "rule": "r"}, session="pilot-guard-probe-b")
+        r = recall.explain(p)
+        self.assertEqual((r or {}).get("kind"), "drive", "the newest real decision is the Stop gate, not the probe's block")
+
+
+class LessonScore(ForemanTestCase):  # T-10469: a lesson scores 'recurred' when its failure came back after it was first shown
+    # shown: 'effective' when it was shown and no failure followed; unscored when it was never shown
+    SHOWN, LATER, BEFORE = "2030-01-01T00:00:00Z", "2030-02-01T00:00:00Z", "2027-06-01T00:00:00Z"
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def new(self, title):
+        return json.loads(self.fm("task", "new", title, "--type", "FIX", "--tier", "S", "--ac", f"{title} works :: true",
+                                  "--step", "do it", "--json").stdout)["id"]
+
+    def finish(self, tid, lesson, sig):
+        self.fm("focus", tid)
+        self.fm("task", "step", tid, "done", "1", "--evidence", "true", "ok")
+        self.fm("task", "ac", tid, "check", "1", "--evidence", "true", "ok")
+        for lens in ("self", "intent", "edge"):
+            self.fm("task", "audit", tid, lens, "x", "ok")
+        self.fm("task", "set", tid, "--section", "Docs impact", "--text", "none: test")
+        self.fm("task", "set", tid, "--section", "Regression test", "--text", "none: fixture")
+        self.fm("task", "done", tid, "--lesson", lesson)
+        self.p_failure(tid, sig, at=None)  # the failure this lesson was written after
+
+    def p_failure(self, tid, sig, at):
+        rec = {"sig": sig, "task": tid, "at": at or c.now(), "file": "x.py"}
+        c.append_line(os.path.join(self.p.dir, "failures.jsonl"), json.dumps(rec) + "\n")
+
+    def shown(self, tid, at):
+        c.log_event(self.p, "lesson_shown", data={"of": tid, "via": "focus"}, ts=at)
+
+    def row(self, tid):
+        from sampo import recall
+        return next(r for r in recall.lessons(self.p) if r["id"] == f"{tid}.1")
+
+    def test_shown_then_recurred_scores_recurred(self):
+        a = self.new("Fix login timeout")
+        self.finish(a, "retry the token refresh with backoff", sig="assertionerror: 1 != 2")
+        self.shown(a, self.SHOWN)
+        self.p_failure(self.new("Login timeout again"), "assertionerror: 1 != 2", at=self.LATER)
+        r = self.row(a)
+        self.assertEqual(r["shown"], 1)
+        self.assertEqual(r["score"], "recurred")
+        self.assertIn("recurred", self.fm("recall", "--lessons").stdout)
+
+    def test_shown_and_never_followed_scores_effective(self):
+        a = self.new("Fix export quoting")
+        self.finish(a, "csv module handles quoting", sig="valueerror: bad field")
+        self.shown(a, self.SHOWN)
+        r = self.row(a)
+        self.assertEqual(r["shown"], 1)
+        self.assertEqual(r["score"], "effective")
+
+    def test_a_failure_before_the_lesson_was_first_shown_is_not_a_recurrence(self):
+        a = self.new("Fix retry loop")
+        self.finish(a, "cap retries at three", sig="timeouterror: 30 s")
+        self.p_failure(self.new("Retry loop again"), "timeouterror: 30 s", at=self.BEFORE)
+        self.shown(a, self.SHOWN)
+        self.assertEqual(self.row(a)["score"], "effective")
+
+    def test_a_lesson_never_shown_is_unscored(self):
+        a = self.new("Fix cache key")
+        self.finish(a, "include the locale in the key", sig="keyerror: 'en'")
+        r = self.row(a)
+        self.assertEqual(r["shown"], 0)
+        self.assertIsNone(r["score"])
+
+    def test_a_tripwire_show_adds_one_to_shown(self):
+        a = self.new("Fix path join")
+        self.finish(a, "use os.path.join for paths", sig="typeerror: path")
+        self.shown(a, self.SHOWN)  # a focus recall shows it once
+        row = {"ts": self.SHOWN, "kind": "lesson_shown", "task": a, "file": "x.py", "project": self.p.slug}
+        c.append_line(os.path.join(c.state_dir(), "events.jsonl"), json.dumps(row) + "\n")  # an edit tripwire shows it once
+        self.assertEqual(self.row(a)["shown"], 2)
+
+
+class HoldoutManifestLock(unittest.TestCase):
+    """T-12593: the manifest has its own lock because recall can run under the project lock."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from sampo import split
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.p = SimpleNamespace(dir=folder.name)
+        self.path = os.path.join(folder.name, split.HOLDOUT_FILE)
+        self.lock = os.path.join(folder.name, split.HOLDOUT_LOCK)
+
+    def test_wrong_shapes_warn_and_never_rewrite_or_release_a_holdout(self):
+        for invalid in ({"checked": "T-0001", "ids": []}, {"checked": ["T-0001"], "ids": "T-0001"},
+                        {"checked": ["T-0001", True], "ids": []}, {"checked": ["T-0001"], "ids": ["T-0002"]}):
+            with self.subTest(value=invalid):
+                c.write_atomic(self.path, json.dumps(invalid))
+                with mock.patch.object(bench, "split_of", return_value="holdout"), \
+                        contextlib.redirect_stderr(io.StringIO()) as warning:
+                    self.assertEqual(holdout_manifest(self.p, ["T-0001"]), ["T-0001"])
+                self.assertIn("unreadable", warning.getvalue())
+                with open(self.path) as f:
+                    self.assertEqual(json.load(f), invalid)
+
+    def test_a_redirected_manifest_is_not_used_or_replaced(self):
+        other = os.path.join(self.p.dir, "other")
+        c.write_atomic(other, json.dumps({"checked": ["T-0001"], "ids": []}))
+        os.symlink(other, self.path)
+        with mock.patch.object(bench, "split_of", return_value="holdout"), \
+                contextlib.redirect_stderr(io.StringIO()) as warning:
+            self.assertEqual(holdout_manifest(self.p, ["T-0001"]), ["T-0001"])
+        self.assertIn("unreadable", warning.getvalue())
+        self.assertTrue(os.path.islink(self.path))
+
+    def test_the_competing_call_that_finishes_before_our_lock_is_preserved(self):
+        acquire = c.lock_wait
+
+        def another_first(path, timeout):
+            with c.lock_hold(path):
+                c.write_atomic(self.path, json.dumps({"checked": ["T-0001"], "ids": ["T-0001"]}))
+            return acquire(path, timeout)
+
+        with mock.patch.object(c, "lock_wait", side_effect=another_first), \
+                mock.patch.object(bench, "split_of", return_value="train"):
+            self.assertEqual(holdout_manifest(self.p, ["T-0002"]), ["T-0001"])
+        with open(self.path) as f:
+            self.assertEqual(json.load(f), {"checked": ["T-0001", "T-0002"], "ids": ["T-0001"]})
+
+    def test_a_busy_writer_never_stalls_or_overwrites_the_other_caller(self):
+        with c.lock_hold(self.lock), contextlib.redirect_stderr(io.StringIO()) as warning, \
+                mock.patch.object(c, "lock_hold", side_effect=AssertionError("unbounded lock")):
+            holdout_manifest(self.p, ["T-0002"])
+        self.assertIn("lock", warning.getvalue())
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_an_unavailable_lock_cannot_publish_an_unlocked_update(self):
+        os.mkdir(self.lock)  # unwritable as a lock file, while the manifest itself remains writable
+        original = '{"checked":["T-0001"],"ids":["T-0001"]}'
+        with open(self.path, "w") as f:
+            f.write(original)
+        error = io.StringIO()
+        with mock.patch.object(bench, "split_of", return_value="holdout"), contextlib.redirect_stderr(error):
+            self.assertEqual(holdout_manifest(self.p, ["T-0002"]), ["T-0001", "T-0002"])
+        with open(self.path) as f:
+            self.assertEqual(f.read(), original)
+        self.assertIn("lock", error.getvalue())
+        self.assertIn("could not save", error.getvalue())
+
+
+class HoldoutManifest(ForemanTestCase):  # T-10448: a closed task in bench's holdout split never returns to recall
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.held = self.train = None
+        for _ in range(60):  # one task in five hashes into the holdout split: open tasks cost nothing here
+            tid = Recall.new(self, "Login timeout on slow wifi", "FIX", "S")
+            if self.held is None and bench.split_of(tid) == "holdout":
+                self.held = tid
+            elif self.train is None and bench.split_of(tid) == "train":
+                self.train = tid
+            if self.held and self.train:
+                break
+        self.assertTrue(self.held and self.train, "found one task of each split")
+        # two finished tasks, so no word is common enough to drop from a title match (nearest_done)
+        Recall.finish(self, self.held)
+        Recall.finish(self, self.train)
+        self.p = c.find_project(self.repo)
+
+    def test_the_manifest_is_the_same_on_every_rerun(self):
+        first = holdout_manifest(self.p, [self.held, self.train])
+        self.assertEqual(first, [self.held])
+        self.assertEqual(holdout_manifest(self.p, [self.train, self.held]), first)
+        with open(os.path.join(self.p.dir, "holdout.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["ids"], first)
+
+    def test_a_changed_hash_rule_never_flips_a_frozen_split(self):
+        first = holdout_manifest(self.p, [self.held, self.train])
+        with mock.patch.object(bench, "HOLDOUT_EVERY", 1):  # every id would now hash to holdout
+            self.assertEqual(holdout_manifest(self.p, [self.held, self.train]), first)
+
+    def test_a_corrupt_manifest_holds_only_the_holdout_tasks_and_is_not_rewritten(self):
+        path = os.path.join(self.p.dir, "holdout.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            out = holdout_manifest(self.p, [self.held, self.train])
+        self.assertEqual(out, [self.held])  # only the holdout task leaves recall, not every finished one
+        self.assertIn("unreadable", err.getvalue())  # the corrupt file is named, not silently ignored
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "{not json")
+
+    def test_the_read_and_write_run_under_the_manifest_lock(self):
+        from sampo import split
+        lock = os.path.join(self.p.dir, split.HOLDOUT_LOCK)
+        calls = []
+        read, write = split._holdout_state, c.write_atomic
+
+        def observe_read(path):
+            calls.append(("read", c.lock_held(lock)))
+            return read(path)
+
+        def observe_write(path, payload):
+            calls.append(("write", c.lock_held(lock)))
+            return write(path, payload)
+
+        with mock.patch.object(split, "_holdout_state", side_effect=observe_read), \
+                mock.patch.object(c, "write_atomic", side_effect=observe_write):
+            holdout_manifest(self.p, [self.held, self.train])
+        self.assertEqual(calls, [("read", False), ("read", True), ("write", True)])
+        self.assertFalse(c.lock_held(lock))
+
+    def test_a_call_made_under_the_project_lock_does_not_fail(self):  # focus holds the project lock while it recalls
+        with c.lock(self.p.dir):
+            out = holdout_manifest(self.p, [self.held, self.train])
+        self.assertEqual(out, [self.held])
+
+    def test_a_failed_write_warns_and_still_returns_this_calls_ids(self):
+        err = io.StringIO()
+        with mock.patch.object(c, "write_atomic", side_effect=OSError("read-only")), \
+                contextlib.redirect_stderr(err):
+            out = holdout_manifest(self.p, [self.held, self.train])
+        self.assertEqual(out, [self.held])  # recall keeps working; the warning names the unsaved manifest
+        self.assertIn("could not save", err.getvalue())
+
+    def test_recall_and_the_focus_related_section_never_return_a_holdout_task(self):
+        out = self.fm("recall", "login timeout on slow wifi").stdout
+        self.assertNotIn(self.held, out)
+        self.assertIn(self.train, out)
+        tid = Recall.new(self, "Login timeout on slow wifi on 3G", "FIX", "S")
+        self.fm("focus", tid)
+        related = c.find_brief(self.p, tid).section("Related")
+        self.assertNotIn(self.held, related)
+        self.assertIn(self.train, related)
+
+    def test_nearest_done_names_the_train_task_not_the_holdout_one(self):
+        out = recall.nearest_done(self.p, ["Login timeout on slow wifi, again"])
+        self.assertEqual(out["Login timeout on slow wifi, again"][0], self.train)
+
+

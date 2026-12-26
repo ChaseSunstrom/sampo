@@ -5,6 +5,8 @@ area: tools
 tags: [regex, patterns, parsing, validation, redos, unicode]
 detect: []
 related: [ripgrep, sed-awk, shell-scripting, jq]
+verified: 2026-12-22
+verified_version: python 3.14.10
 ---
 Regular expressions: precise, anchored, tested patterns that avoid catastrophic backtracking.
 

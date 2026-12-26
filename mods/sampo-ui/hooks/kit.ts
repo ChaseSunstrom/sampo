@@ -1,6 +1,7 @@
 // The visual kit: palette, true-color Raster bars for the terminal and their text twins for other surfaces, the
 // spinner, and how each tool call reads while it runs. Pure functions: no $, so every surface and test can use them.
-import { BOARD } from './board-palette'
+import { BOARD, BOARD_LIGHT } from './board-palette'
+import { ROW } from './row-faces'
 
 export const C = { // T-2853: the forge (design/sampo/tokens.json's night theme and 12's fire colours)
   accent: 0xffc24d, // the fire's gold: what runs now
@@ -38,6 +39,25 @@ const BOARD_C: typeof C = {
   track: B.line, white: 0xffffff, hot: B.pink, steel: B.green, todo: mix(B.line, B.dim, 0.5),
   bg: B.bg, line: B.line, ink: B.ink, on: B.on, bracket: B.bracket,
 }
+// T-13718: the same roles from the tokens' light scheme, for a light terminal. The accents are darkened a little, so each
+// reads as small text (4.5:1) on the light ground, and `white`, the strongest ink, is the scheme's darkest
+const L = BOARD_LIGHT
+const deep = (c: number) => mix(c, L.ink, 0.2)
+const LIGHT_C: typeof C = {
+  accent: deep(L.yellow), accent2: deep(L.cyan), ok: deep(L.green), warn: deep(L.orange), err: deep(L.red), edit: deep(L.pink),
+  agent: deep(L.violet), web: deep(L.green), skill: mix(L.yellow, L.ink, 0.35), dim: L.dim, muted: L.muted,
+  add: mix(L.green, L.ink, 0.35), del: mix(L.red, L.ink, 0.4), track: L.line, white: L.ink, hot: deep(L.pink), steel: deep(L.green),
+  todo: L.dim, bg: L.bg, line: L.line, ink: L.ink, on: L.on, bracket: deep(L.bracket),
+}
+// The few colours the drawing names itself were picked for a dark ground: what the light one takes instead
+const ON_LIGHT: Record<number, number> = {
+  0xd0d5dd: L.ink, 0xe6e9ef: L.ink, 0xc8ccd4: L.ink, 0xc9d1dc: L.ink, 0x181a21: L.bg, 0x22262d: L.grid, 0x1a1d24: L.grid,
+  0xafafff: deep(L.violet),
+}
+let isLight = false
+export const isLightLook = () => isLight
+/** T-13718: a colour the drawing names itself: as written on a dark ground, its counterpart in the light look */
+export const fixedInk = (dark: number) => (isLight ? ON_LIGHT[dark] ?? dark : dark)
 
 // T-1081: the colourblind-safe pair (Okabe-Ito blue and orange); rows that mean an error also carry a glyph
 // T-1512: riso, fm code's risograph inks for a dark background (fmcodetui.RISO["night"]): green, fluorescent pink,
@@ -84,6 +104,11 @@ export function memo(key: string, draw: () => string): string {
   return got
 }
 export const setPalette = (name: string, custom?: Record<string, unknown>) => {
+  isLight = name === 'light'
+  if (isLight) { // it draws its own colours, as cb and riso do: a saved palette was picked on a dark ground
+    board = true
+    return void Object.assign(C, LIGHT_C)
+  }
   const mine = customColors(custom)
   // T-3701: a saved palette paints over the forge's colours, as it did before the Board: nothing it showed changes
   board = name !== 'cb' && name !== 'riso' && name !== 'forge' && !Object.keys(mine).length
@@ -141,7 +166,7 @@ const TYPE_COLOR: Record<string, keyof typeof C | number> = {
 /** A task type's colour as a number (T-3701: the pane's pictures draw in numbers) */
 export const typeNum = (type: string) => {
   const c = TYPE_COLOR[type] ?? 'dim'
-  return typeof c === 'number' ? c : C[c]
+  return typeof c === 'number' ? fixedInk(c) : C[c]
 }
 export const typeColor = (type: string) => hex(typeNum(type))
 
@@ -165,8 +190,9 @@ export const HOST_GROUND = 0x262626
 // rows and the band, which sit on the terminal's own background. A cell with no ground of its own (undefined, or the
 // sentinel) takes it, so a chart in the pane is the pane's colour, not a darker patch of the terminal's.
 let ground: number | null = null
-/** T-1217: the pane's ground: the Board's own when its palette is on, else the host's (openPane names it either way) */
-export const paneGround = () => (board ? C.bg : HOST_GROUND)
+/** T-1217: the pane's ground: the host's, in every dark palette (T-12916: the Board's near-black no longer paints the
+ * pane). T-13718: the light look names its own, as what the host paints in a light theme is not known here */
+export const paneGround = () => (isLight ? C.bg : HOST_GROUND)
 /** T-1217: run `fn` (synchronous: a draw never awaits inside it) with the pane's ground set, then put back what was */
 export function withGround<T>(on: number | null, fn: () => T): T {
   const was = ground
@@ -409,7 +435,7 @@ export function ganttCells(row: { start: number; end: number | null; marks: read
   }
   const max = Math.max(1, ...counts)
   const rise = (n: number) => (n > 0 ? Math.max(1, Math.min(4, Math.ceil((4 * n) / max))) : 0)
-  const bar = mix(0x22262d, row.color, row.dim ? 0.16 : 0.3)
+  const bar = mix(fixedInk(0x22262d), row.color, row.dim ? 0.16 : 0.3)
   const out: [string, number, number][] = []
   for (let i = 0; i < width; i++) {
     if (2 * i + 1 < from || 2 * i > to) {
@@ -464,7 +490,7 @@ export function etaCells(width: number, elapsed: number, usual: number): string 
 }
 
 // Claude Code's own spinner glyphs, breathing out and back: the band and rows match the working line.
-const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
+const SPIN = Array.from(ROW.marks.running)
 export const spin = (frame: number) => SPIN[Math.floor(frame) % SPIN.length]! // T-5546: a blit's time is fractional
 
 /** What comes next, for a person: fm's next line without the agent's own instructions after it. */
@@ -506,45 +532,49 @@ export function toolFace(tool: string, input: unknown, cwd = ''): Face {
   const raw = str(o, 'file_path') || str(o, 'notebook_path') || str(o, 'path')
   const file = shortPath(cwd && raw.startsWith(`${cwd}/`) ? raw.slice(cwd.length + 1) : raw)
   const first = (s: string) => s.split('\n')[0]!.slice(0, 80)
+  const m = /^mcp__(.+?)__(.+)$/.exec(tool)
+  const name = Object.hasOwn(ROW.aliases, tool) ? ROW.aliases[tool as keyof typeof ROW.aliases] : tool
+  const key = Object.hasOwn(ROW.tools, name) ? name as keyof typeof ROW.tools : m ? 'MCP' : 'Unknown'
+  const { icon, verb, role } = ROW.tools[key]
+  // Board roles, using the active palette's equivalent on a customized display.
+  const color = { yellow: C.accent, pink: C.edit, cyan: C.accent2, green: C.web,
+    violet: C.agent, orange: C.warn, dim: C.dim }[role]
+  const face = { icon, verb, color }
   switch (tool) {
     case 'Edit':
     case 'MultiEdit': {
       const edits = Array.isArray(o.edits) ? (o.edits as Record<string, unknown>[]) : [o]
       const add = edits.reduce((n, x) => n + lines(x.new_string), 0)
       const del = edits.reduce((n, x) => n + lines(x.old_string), 0)
-      return { icon: '✎', verb: 'Editing', target: file, color: C.edit, delta: `+${add} −${del}`, add, del }
+      return { ...face, target: file, delta: `+${add} −${del}`, add, del }
     }
     case 'Write':
-      return { icon: '✎', verb: 'Writing', target: file, color: C.edit, delta: `+${lines(o.content)}`, add: lines(o.content), del: 0 }
+      return { ...face, target: file, delta: `+${lines(o.content)}`, add: lines(o.content), del: 0 }
     case 'NotebookEdit':
-      return { icon: '✎', verb: 'Editing', target: file, color: C.edit }
+      return { ...face, target: file }
     case 'Bash':
-      return { icon: '❯', verb: 'Running', target: first(str(o, 'description') || str(o, 'command')), color: C.accent }
+      return { ...face, target: first(str(o, 'description') || str(o, 'command')) }
     case 'Read':
-      return { icon: '◔', verb: 'Reading', target: file, color: C.accent2 }
+      return { ...face, target: file }
     case 'Grep':
-      return { icon: '⌕', verb: 'Searching', target: first(str(o, 'pattern')), color: C.accent2 }
+      return { ...face, target: first(str(o, 'pattern')) }
     case 'Glob':
-      return { icon: '⌕', verb: 'Finding', target: first(str(o, 'pattern')), color: C.accent2 }
+      return { ...face, target: first(str(o, 'pattern')) }
     case 'WebFetch':
-      return { icon: '◍', verb: 'Fetching', target: str(o, 'url').replace(/^https?:\/\//, '').slice(0, 60), color: C.web }
+      return { ...face, target: str(o, 'url').replace(/^https?:\/\//, '').slice(0, 60) }
     case 'WebSearch':
-      return { icon: '◍', verb: 'Searching the web', target: first(str(o, 'query')), color: C.web }
+      return { ...face, target: first(str(o, 'query')) }
     case 'Agent':
     case 'Task': {
-      const who = str(o, 'subagent_type')
-      return { icon: '◆', verb: 'Subagent', target: [who, str(o, 'description')].filter(Boolean).join(': '), color: C.agent }
+      const who = str(o, 'subagent_type').replace(/^(?:sampo|foreman):/, '') // the short name, as rows.tsx shows it
+      return { ...face, target: [who, str(o, 'description')].filter(Boolean).join(': ') }
     }
     case 'AskUserQuestion': // T-0909: it waits on the person; it isn't work running
-      return { icon: '⚠', verb: 'Waiting for your answer', target: '', color: C.warn }
+      return { ...face, target: '' }
     case 'Skill':
-      return { icon: '✦', verb: 'Skill', target: str(o, 'skill'), color: C.agent }
-    default: {
-      const m = /^mcp__(.+?)__(.+)$/.exec(tool)
-      return m
-        ? { icon: '⬡', verb: m[2]!, target: m[1]!, color: C.web }
-        : { icon: '•', verb: tool, target: '', color: C.dim }
-    }
+      return { ...face, target: str(o, 'skill') }
+    default:
+      return { ...face, verb: m?.[2] ?? (key === 'Unknown' ? tool : verb), target: m?.[1] ?? '' }
   }
 }
 
@@ -623,95 +653,6 @@ export const sizeWord = (tier: string) => SIZE[tier] ?? tier
 
 /** The accent of the panel numbered n (1 up), as the Board's chips run: cyan, yellow, green, pink, violet. */
 export const panelAccent = (n: number) => [C.accent2, C.accent, C.ok, C.edit, C.agent][(Math.max(1, n) - 1) % 5]!
-
-/** A braille dot canvas, 2×4 dots a cell: nodes, links and curves at four times the rows. A cell takes the colour of
- * the last dot drawn into it, so draw links first and nodes last. */
-export function dotCanvas(cols: number, rows: number) {
-  const bits = new Array<number>(cols * rows).fill(0)
-  const fg = new Array<number>(cols * rows).fill(C.dim)
-  const BIT = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]]
-  const set = (x: number, y: number, color: number) => {
-    const X = Math.round(x), Y = Math.round(y)
-    if (X < 0 || Y < 0 || X >= cols * 2 || Y >= rows * 4) return
-    const i = (Y >> 2) * cols + (X >> 1)
-    bits[i]! |= BIT[Y & 3]![X & 1]!
-    fg[i] = color
-  }
-  /** A straight line; `dash` > 0 draws that many dots, then skips as many. */
-  const line = (x0: number, y0: number, x1: number, y1: number, color: number, dash = 0) => {
-    const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))))
-    for (let k = 0; k <= n; k++) if (!dash || k % (2 * dash) < dash) set(x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n, color)
-  }
-  const glyphs = new Map<number, string>()
-  /** A whole cell as one character (a node reads bigger than a dot), over any dots drawn there. */
-  const glyph = (x: number, y: number, ch: string, color: number) => {
-    const X = Math.floor(x / 2), Y = Math.floor(y / 4)
-    if (X < 0 || Y < 0 || X >= cols || Y >= rows) return
-    glyphs.set(Y * cols + X, ch)
-    fg[Y * cols + X] = color
-  }
-  return { set, line, glyph, cols, rows,
-    cells: () => cells(bits.map((b, i) => [glyphs.get(i) ?? (b ? String.fromCharCode(0x2800 + b) : ' '), fg[i]!] as const)) }
-}
-
-export type LaneNode = { id: string; color: number; done: number; total: number }
-
-/** LANES: a node cluster per lane over `cols`×`rows` cells: its steps ring the hub (lit when done) on spokes, and a
- * dashed link joins each hub to the next, as the Board's lanes panel draws builders and the files they hold. */
-export function laneClusters(lanes: readonly LaneNode[], cols: number, rows: number): string {
-  return memo(`lanes ${cols} ${rows} ${JSON.stringify(lanes)}`, () => drawClusters(lanes, cols, rows))
-}
-function drawClusters(lanes: readonly LaneNode[], cols: number, rows: number): string {
-  const cv = dotCanvas(cols, rows)
-  const n = Math.max(1, lanes.length)
-  const slot = cols / n
-  const cy = (rows * 4 - 1) / 2
-  const hub = (i: number) => (i + 0.5) * slot * 2
-  const link = mix(C.line, C.dim, 0.55)
-  for (let i = 0; i + 1 < lanes.length; i++) cv.line(hub(i) + 3, cy, hub(i + 1) - 3, cy, link, 1)
-  lanes.forEach((l, i) => {
-    const x = hub(i)
-    const ry = Math.max(1.5, Math.min(6, cy - 0.5)) // dots are about square (4×4.75 px): one radius both ways
-    const rx = Math.max(2, Math.min(ry * 1.6, slot - 2)) // a little wider: the cluster reads as a spread, not a column
-    const k = Math.max(1, Math.min(12, l.total || 1))
-    const spoke = mix(C.line, l.color, 0.45)
-    const at = (j: number) => [x + rx * Math.cos(-Math.PI / 2 + (2 * Math.PI * j) / k), cy + ry * Math.sin(-Math.PI / 2 + (2 * Math.PI * j) / k)] as const
-    for (let j = 0; j < k; j++) cv.line(x, cy, at(j)[0], at(j)[1], spoke, 1)
-    // nodes as whole-cell glyphs over the dotted spokes: a step done lit, one to come dim, the hub ringed
-    for (let j = 0; j < k; j++) cv.glyph(at(j)[0], at(j)[1], j < l.done ? '●' : '○', j < l.done ? l.color : mix(C.line, C.dim, 0.8))
-    cv.glyph(x, cy, '◉', l.color)
-  })
-  return cv.cells()
-}
-
-/** MERGE: a curve from each source row (row i's middle, on the left edge) into the target row's middle on the right,
- * as the Board's merge train flows lanes into the gate; each in its colour. */
-export function flowCells(colors: readonly number[], target: number, cols: number, rows: number): string {
-  return memo(`flow ${colors} ${target} ${cols} ${rows}`, () => drawFlows(colors, target, cols, rows))
-}
-function drawFlows(colors: readonly number[], target: number, cols: number, rows: number): string {
-  // in box-drawing lines (braille curves read as dots at a terminal's size): each source runs right to one bus column,
-  // the bus carries them to the target row, and a heavy line runs on into the build, ending in ▶
-  const n = colors.length
-  const bus = Math.max(1, Math.min(cols - 2, Math.floor(cols * 0.55)))
-  const lit = n ? colors[0]! : C.dim
-  const lo = n ? 0 : target, hi = n ? Math.max(target, n - 1) : target // the rows the bus spans
-  const BOX: Record<string, string> = { // left, up, down, right
-    '1010': '╮', '1100': '╯', '1110': '┤', '0110': '│', '0101': '╰', '0011': '╭', '0111': '├', '1001': '─',
-    '1101': '┴', '1011': '┬', '1111': '┼', '0001': '╶', '1000': '╴', '0100': '╵', '0010': '╷' }
-  const out: (readonly [string, number])[] = []
-  for (let r = 0; r < rows; r++)
-    for (let c = 0; c < cols; c++) {
-      const own = r < n ? colors[r]! : lit
-      if (c < bus) out.push(r < n ? ['─', own] : [' ', C.dim])
-      else if (c === bus) {
-        const on = r >= lo && r <= hi
-        const key = [r < n, on && r > lo, on && r < hi, r === target].map(Number).join('')
-        out.push([BOX[key] ?? ' ', own])
-      } else out.push(r === target ? [c === cols - 1 ? '▶' : '━', lit] : [' ', C.dim])
-    }
-  return cells(out)
-}
 
 /** A bar's height in eighths, as one block character: ' ' to '█'. */
 const EIGHTHS = ' ▁▂▃▄▅▆▇█'
@@ -816,7 +757,7 @@ export function layout(rows: number, parts: Part[]): { gap: number; rows: Record
  * bottom in eighths to its fraction, in its colour, over a dim slot that shows where full is. */
 export function tankCells(levels: readonly { frac: number; color: number }[], rows: number, width: number, gap: number): string {
   const out: [string, number, number][] = []
-  const slot = mix(C.track, 0x1a1d24, 0.35)
+  const slot = mix(C.track, fixedInk(0x1a1d24), 0.35)
   for (let r = 0; r < rows; r++) {
     levels.forEach((l, i) => {
       if (i) for (let g = 0; g < gap; g++) out.push([' ', C.track, DEFAULT_BG])
@@ -1165,4 +1106,7 @@ export function replyBlocks(text: string): ReplyBlock[] {
   return out
 }
 
-export const TONE_COLOR: Record<Tone, number> = { err: C.err, warn: C.warn, ok: C.ok, plain: 0xc8ccd4 }
+/** An output line's colour, read when it is drawn: the palette is chosen after this file loads */
+export const TONE_COLOR: Readonly<Record<Tone, number>> = {
+  get err() { return C.err }, get warn() { return C.warn }, get ok() { return C.ok }, get plain() { return fixedInk(0xc8ccd4) },
+}

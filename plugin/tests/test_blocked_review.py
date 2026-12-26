@@ -16,7 +16,7 @@ from sampo import core as c
 
 T0 = "2026-11-01T00:00:00Z"  # when the blocks are written
 LATER = "2026-11-03T02:00:00Z"  # 50 hours on: past STALE_H
-UNTIL = datetime.datetime.fromisoformat(T0.replace("Z", "+00:00")) + datetime.timedelta(days=30)  # a block's --until
+UNTIL = datetime.datetime.fromisoformat(T0.replace("Z", "+00:00")) + datetime.timedelta(days=6)  # a block's --until stays inside FAR_DAYS
 
 
 class Stub:
@@ -44,6 +44,12 @@ class BlockedReview(ForemanTestCase):
             self.fm("task", "new", t, "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "do it")
         self.p = c.find_project(self.repo)
 
+    def legacy_block(self, tid):
+        old = c.find_brief(self.p, tid)
+        old.meta["status"] = "blocked"
+        old.append_log("blocked", ts=T0)
+        c.save_brief(self.p, old)
+
     def block(self, tid, reason, at=T0, *more):
         self.fm("task", "block", tid, reason, *more, env={"FOREMAN_NOW": at})
 
@@ -56,7 +62,7 @@ class BlockedReview(ForemanTestCase):
 
     def test_closed_dependencies_and_no_reason_free_it_without_a_model(self):
         self.fm("task", "set", "T-0002", "depends_on+=T-0001")
-        self.block("T-0002", "")
+        self.legacy_block("T-0002")
         stub = Stub()
         self.assertEqual(self.review(stub, now="2026-11-01T02:00:00Z")["freed"], [])  # T-0001 still open
         self.assertEqual(self.status("T-0002"), "blocked")
@@ -94,6 +100,145 @@ class BlockedReview(ForemanTestCase):
         self.block("T-0002", "waits for T-0099")  # an id no task has is never read as closed
         self.review(Stub(holds="tasks"), now="2026-11-03T05:00:00Z")
         self.assertEqual(self.status("T-0002"), "blocked")
+
+    def test_folded_block_follows_the_successor_even_over_a_capacity_answer(self):
+        self.block("T-0003", "wait for T-0001")
+        self.fm("task", "drop", "T-0001", "backlog consolidation 2026-12-14: folded into T-0002 (mentions T-9999)")
+        res = self.review(Stub(holds="capacity"))
+        self.assertEqual(res["freed"], [])
+        self.assertEqual(res["waits"], {"T-0003": ["T-0002"]})
+        self.assertEqual(self.status("T-0003"), "blocked")
+        self.fm("task", "drop", "T-0002", "done elsewhere")
+        self.assertEqual([x["id"] for x in self.review()["freed"]], ["T-0003"])
+
+    def test_swept_dependency_and_unresolved_handoffs_hold_at_both_gates(self):
+        self.fm("task", "set", "T-0003", "depends_on+=T-0001")
+        self.legacy_block("T-0003")
+        src = c.find_brief(self.p, "T-0001")
+        src.meta["status"] = "dropped"
+        for entry, expected in (("swept: joined T-0002 (same work)", ["T-0002"]),
+                                ("dropped: folded into T-0099", ["T-0099"]),
+                                ("dropped: folded into T-0002 and T-0003", ["T-0001"])):
+            with self.subTest(entry=entry):
+                src.append_log(entry)
+                c.save_brief(self.p, src)
+                by_id = {b.id: b for b in c.load_briefs(self.p)}
+                self.assertEqual(c.open_deps(by_id["T-0003"], by_id), expected)
+                self.assertEqual(self.review(apply=False)["waits"], {"T-0003": expected})
+        src.append_log("dropped: no longer needed")
+        c.save_brief(self.p, src)
+        by_id = {b.id: b for b in c.load_briefs(self.p)}
+        self.assertEqual(c.open_deps(by_id["T-0003"], by_id), [])
+
+    def test_a_fold_cycle_never_becomes_a_satisfied_wait(self):
+        self.block("T-0003", "wait for T-0001")
+        cached = self.review(Stub(holds="real"), apply=False)
+        cached["verdicts"]["T-0003"].update(holds="capacity", holds_p=0.9)
+        self.fm("task", "drop", "T-0001", "folded into T-0002")
+        self.fm("task", "drop", "T-0002", "folded into T-0001")
+        # Even a confident capacity answer cannot turn a dependency cycle
+        # into a free slot. Detecting the cycle needs no model judgment.
+        for answer in ("tasks", "capacity"):
+            with self.subTest(answer=answer):
+                stub = Stub(holds=answer)
+                res = self.review(stub, apply=answer == "capacity")
+                self.assertEqual(res["waits"], {"T-0003": ["T-0001"]})
+                self.assertFalse(res["freed"])
+                self.assertEqual(self.status("T-0003"), "blocked")
+                self.assertNotIn("block-holds", stub.asked)
+        # A verdict about the same reason from before the fold is just as unsafe.
+        with mock.patch.object(blocked, "load", return_value=cached):
+            result = self.review()
+        self.assertEqual(result["verdicts"]["T-0003"]["holds"], "capacity")
+        self.assertFalse(result["freed"])
+        self.assertEqual(result["waits"], {"T-0003": ["T-0001"]})
+        self.assertEqual(self.status("T-0003"), "blocked")
+
+    def test_drop_repoints_explicit_dependents_once_and_preserves_other_holds(self):
+        self.fm("task", "new", "Validate", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "test")
+        self.fm("task", "set", "T-0003", "depends_on=T-0001,T-0004,T-0002")
+        self.block("T-0003", "needs the user's permission")
+        self.fm("task", "drop", "T-0001", "backlog consolidation 2026-12-14: folded into T-0002 (also T-9999)")
+        now = c.find_brief(self.p, "T-0003")
+        self.assertEqual(now.meta["depends_on"], ["T-0002", "T-0004"])
+        self.assertEqual(now.status, "blocked")
+        self.assertEqual(blocked.last_block(now)[1], "needs the user's permission")
+        self.review(Stub(holds="real"))
+        self.assertEqual(c.find_brief(self.p, now.id).section("Log").count("T-0001 → T-0002"), 1)
+        self.assertEqual([e["task"] for e in c.ledger_events(self.p, ["dependency_repoint"])], [now.id])
+
+    def test_required_dependency_is_never_rewritten_to_its_own_dependent(self):
+        self.fm("task", "set", "T-0003", "depends_on=T-0001")
+        self.fm("task", "set", "T-0002", "depends_on=T-0003")
+        self.fm("task", "drop", "T-0001", "folded into T-0002")
+        self.review()
+        by_id = {b.id: b for b in c.load_briefs(self.p)}
+        self.assertEqual(by_id["T-0003"].meta["depends_on"], ["T-0001"])
+        self.assertEqual(c.open_deps(by_id["T-0003"], by_id), ["T-0002"])
+        self.assertFalse(c.ledger_events(self.p, ["dependency_repoint"]))
+
+    def test_a_successor_cycle_or_newer_assignment_wins_over_the_review_snapshot(self):
+        self.fm("task", "drop", "T-0001", "folded into T-0002")
+        self.fm("task", "set", "T-0003", "depends_on=T-0001")
+        snapshot = c.load_briefs(self.p)
+        refused = self.fm("task", "set", "T-0002", "depends_on=T-0001", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("cycle", refused.stderr)
+        # Replay a self-cycle saved before task set checked the replacement.
+        successor = c.find_brief(self.p, "T-0002")
+        self.assertFalse(successor.meta.get("depends_on"))
+        successor.meta["depends_on"] = ["T-0001"]
+        c.save_brief(self.p, successor)
+        self.assertFalse(blocked.repoint(self.p, snapshot, {}))
+        self.fm("task", "set", "T-0002", "depends_on=")
+        owner = c.find_brief(self.p, "T-0003")
+        owner.meta["lane"] = self.repo
+        c.save_brief(self.p, owner)
+        self.assertFalse(blocked.repoint(self.p, snapshot, {}))
+        self.assertEqual(c.find_brief(self.p, owner.id).meta["depends_on"], ["T-0001"])
+
+    def test_archived_fold_is_followed_for_a_reasonless_explicit_dependency(self):
+        self.fm("task", "set", "T-0003", "depends_on+=T-0001")
+        self.legacy_block("T-0003")
+        self.fm("task", "drop", "T-0001", "folded into T-0002")
+        path = c.find_brief(self.p, "T-0001").path
+        dest = os.path.join(self.p.dir, "archive", "2026-12")
+        os.makedirs(dest, exist_ok=True)
+        os.rename(path, os.path.join(dest, os.path.basename(path)))
+        # Simulate an old dependency left behind before the immediate repair existed.
+        legacy = c.find_brief(self.p, "T-0003")
+        legacy.meta["depends_on"] = ["T-0001"]
+        c.save_brief(self.p, legacy)
+        before = c.find_brief(self.p, legacy.id).render()
+        self.assertEqual(self.review(apply=False)["waits"], {"T-0003": ["T-0002"]})
+        self.assertEqual(c.find_brief(self.p, legacy.id).render(), before)
+        res = self.review()
+        self.assertEqual(c.find_brief(self.p, legacy.id).meta["depends_on"], ["T-0002"])
+        self.assertEqual(res["waits"], {"T-0003": ["T-0002"]})
+        self.assertFalse(res["freed"])
+
+    def test_a_newer_block_wins_over_an_inflight_capacity_verdict(self):
+        self.block("T-0003", "wait for capacity")
+
+        def change(prompt):
+            cli.mutate(self.p, "T-0003", lambda b: b.append_log("blocked: wait for T-0002"), "task_block")
+            return "capacity"
+        res = self.review(Stub(holds=change), now="2026-11-01T02:00:00Z")
+        self.assertFalse(res["freed"])
+        b = c.find_brief(self.p, "T-0003")
+        self.assertEqual(b.status, "blocked")
+        self.assertEqual(blocked.last_block(b)[1], "wait for T-0002")
+
+    def test_a_status_only_reblock_has_no_stale_diagnosis(self):
+        self.block("T-0003", "wait for capacity")
+        self.fm("task", "unblock", "T-0003")
+        old = c.find_brief(self.p, "T-0003")  # legacy reasonless re-block, refused by today's CLI
+        old.meta["status"] = "blocked"
+        old.append_log("set status=blocked")
+        c.save_brief(self.p, old)
+        b = c.find_brief(self.p, "T-0003")
+        self.assertEqual(blocked.last_block(b)[1], "")
+        self.assertFalse(self.review(Stub(holds="capacity"))["freed"])
 
     def test_a_capacity_only_block_goes_back_to_planned(self):
         self.block("T-0003", "the vendor's API key hasn't arrived")
@@ -242,6 +387,38 @@ class BlockedReview(ForemanTestCase):
         self.block("T-0003", "the vendor's API key hasn't arrived")
         self.assertEqual(self.review(Stub())["stale"][0]["action"], "decide")
 
+    def test_the_review_applies_a_cleared_verdict_once_under_full_autonomy(self):  # T-13538
+        full = mock.patch.object(c, "effective_autonomy", return_value="full")
+        self.block("T-0001", "which of two parsers to use is open")
+        self.assertEqual(self.review(Stub(holds="real", action="decide"))["applied"], [], "standard autonomy only names it")
+        with full:
+            res = self.review(Stub(holds="real", action="decide"))
+            self.assertEqual([x["id"] for x in res["applied"]], ["T-0001"])
+            self.assertEqual((res["stale"], res["kept"], self.status("T-0001")), ([], [], "planned"))
+            self.assertIn("take the default", c.find_brief(self.p, "T-0001").render())
+            self.block("T-0001", "which of two parsers to use is open")
+            self.assertEqual(self.review(Stub(holds="real", action="decide"), now="2026-11-09T02:00:00Z")["applied"], [],
+                             "blocked again after an applied verdict: named, never bounced")
+            self.assertEqual(self.status("T-0001"), "blocked")
+            self.block("T-0002", "the user must pick the colour")
+            self.assertEqual(self.review(Stub(holds="real", action="decide"))["applied"], [], "the user's call stays theirs")
+
+    def test_a_drop_verdict_is_applied_only_to_a_discovery_whose_named_task_is_done(self):  # T-13538
+        def set_meta(tid, **kw):
+            b = c.find_brief(self.p, tid)
+            b.meta.update(kw)
+            c.save_brief(self.p, b)
+        self.block("T-0002", "T-0001 may have made this moot")
+        self.block("T-0003", "T-0001 may have made this moot")
+        set_meta("T-0001", status="done")
+        set_meta("T-0002", source="discovered")
+        set_meta("T-0003", source="user")
+        with mock.patch.object(c, "effective_autonomy", return_value="full"):
+            res = self.review(Stub(holds="real", action="drop"))
+        self.assertEqual([x["id"] for x in res["applied"]], ["T-0002"])
+        self.assertEqual((self.status("T-0002"), self.status("T-0003")), ("dropped", "blocked"))
+        self.assertIn("superseded by T-0001", c.find_brief(self.p, "T-0002").render())
+
     def test_a_young_block_is_not_stale_and_no_action_is_asked(self):
         self.block("T-0003", "the vendor's API key hasn't arrived")
         stub = Stub(holds="real", action="ask")
@@ -302,3 +479,44 @@ class BlockedReview(ForemanTestCase):
 
     def test_the_list_says_so_when_nothing_is_blocked(self):  # T-6634 review: the empty queue
         self.assertIn("No blocked items.", self.fm("blocked", "list").stdout)
+
+
+class ListedRows(ForemanTestCase):
+    """T-13958: a record with a numeric stale field reads as empty, and a lane its builder left shows once in the list."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        for t in ("Build the parser", "Wire the parser in"):
+            self.fm("task", "new", t, "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "do it")
+        self.p = c.find_project(self.repo)
+
+    def test_a_numeric_stale_record_reads_as_empty_and_the_blocked_task_still_lists(self):
+        import json
+        self.fm("task", "block", "T-0001", "waiting on infra", env={"FOREMAN_NOW": T0})
+        with open(blocked._path(self.p), "w", encoding="utf-8") as f:
+            json.dump({"at": T0, "stale": 3, "freed": "x", "kept": None}, f)
+        rec = blocked.load(self.p)
+        self.assertEqual((rec["stale"], rec["freed"], rec["kept"]), ([], [], []))
+        with mock.patch.object(blocked, "_ask", Stub()), mock.patch.dict(os.environ, {"FOREMAN_NOW": LATER}):
+            blocked.review(self.p)
+        self.assertEqual([r["id"] for r in blocked.blocked_items(self.p)], ["T-0001"])
+
+    def test_a_stalled_lane_shows_once_with_its_idle_minutes(self):
+        from sampo import lanes
+        self.fm("task", "block", "T-0001", "waiting on infra", env={"FOREMAN_NOW": T0})
+        for tid in ("T-0001", "T-0002"):
+            b = c.find_brief(self.p, tid)
+            b.meta["lane"] = "/nonexistent/lane-T-13958"
+            c.save_brief(self.p, b)
+        idle = {"T-0001": 2700, "T-0002": 2700}  # 45 idle minutes, read as board.py reads orphaned
+        def orphaned(b, busy=None, now=None):
+            self.assertIsInstance(now, float, "lanes.orphaned takes an epoch, never a datetime (T-13958)")
+            return idle[b.id]
+        with mock.patch.object(lanes, "orphaned", side_effect=orphaned), \
+                mock.patch.object(lanes, "_cwds", return_value=set()):
+            rows = blocked.blocked_items(self.p)
+        self.assertEqual(sorted(r["id"] for r in rows), ["T-0001", "T-0002"])  # the blocked task is not repeated
+        row = next(r for r in rows if r["id"] == "T-0002")
+        self.assertIn("idle 45 min", row["reason"])
+        self.assertEqual(row["hours"], 0.8)

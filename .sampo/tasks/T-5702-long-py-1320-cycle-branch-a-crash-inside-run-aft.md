@@ -9,7 +9,6 @@ depends_on: []
 source: followup
 created: 2026-11-22T06:20:58Z
 updated: 2026-11-28T18:44:21Z
-done_in: T-6681
 ---
 # long.py:1320 cycle branch: a crash inside run() after spend writes no _cycle_failed…
 ## Raw request
@@ -27,6 +26,4 @@ done_in: T-6681
 ## Verification evidence
 ## Log
 - 2026-11-22T06:20:58Z created
-- 2026-11-26T01:50:23Z batched into T-6681
-- 2026-11-28T18:44:21Z done in T-6681 (batch)
 ## Follow-ups captured

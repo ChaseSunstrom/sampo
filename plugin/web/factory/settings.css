@@ -1,0 +1,33 @@
+.settings-group,.settings-status:not(:empty){margin-top:16px}
+.settings-bar,.setting-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.settings-bar,.settings-status,.setting p{color:var(--ash)}
+.settings-bar input,.setting-controls :is(input,textarea,select){
+  min-width:0;max-width:100%;flex:1 1 9rem;padding:10px 12px;color:var(--ink);font-size:16px;
+  background:var(--glass-hi);border:1px solid var(--hair);border-radius:var(--r-m)}
+.settings-bar input{flex-basis:18rem}
+@media(max-width:560px){.settings-bar input{flex-basis:100%}.settings-bar span{margin-right:auto}}
+.settings-group .panel-head h2{text-transform:capitalize}
+.setting:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) minmax(14rem,36%);align-items:center;gap:16px}
+.setting{padding:18px 20px;overflow-wrap:anywhere}
+.setting+.setting{border-top:1px solid var(--rule-soft)}
+.setting-info{display:grid;gap:6px}
+.setting h3,.settings-review h2{font:600 16px var(--font-mono,monospace)}
+.setting-meta,.setting details{font-size:13px}
+.setting summary{color:var(--blue);cursor:pointer;padding-block:6px}
+.settings-review{margin:auto;width:min(420px,94vw);padding:24px;color:var(--ink);background:var(--night);
+  border:1px solid var(--glass-edge);border-radius:var(--r-l);box-shadow:var(--shadow);overflow-wrap:anywhere}
+.settings-review::backdrop{background:color-mix(in srgb,var(--ink) 25%,transparent);backdrop-filter:blur(6px)}
+.settings-review>*+*{margin-top:12px}
+.settings-review .cancel{width:100%}
+.setting-old,.setting-new{background:var(--hover);border-inline-start:3px solid var(--ash);padding:12px}
+.setting-new{border-color:var(--green)}
+@media(max-width:820px){
+  .setting:not([hidden]){grid-template-columns:minmax(0,1fr)}
+  .setting{padding:16px}
+}
+.agent-panel{display:grid;gap:16px;padding:20px;overflow-wrap:anywhere}
+.agent-panel+.agent-panel{margin-top:16px}
+.agent-panel h2{font-size:18px}
+.agent-panel p{color:var(--ash)}
+.agent-panel .setting-controls select{flex-basis:16rem}
+.agent-panel p:empty{display:none}

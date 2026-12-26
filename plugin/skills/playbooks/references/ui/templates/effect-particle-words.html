@@ -1,0 +1,225 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/scene-3d.md "Particle field that forms words".
+     Raw WebGL2 in one file, no network fetch, with the survival clauses of templates/scene.html (numbered in the comments).
+     Each word is drawn once into a 2D canvas and sampled into a seeded list of points. A few thousand particles chase those points
+     on a damped spring, the pointer pushes them away, and the word changes on a timer, on a click or on Enter. The simulation runs
+     on the CPU into typed arrays made once; WebGL only draws the points. Reduced motion places every particle on its point at once. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Particle field that forms words</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --scene-paper: #eee8dc;
+    --scene-ink: #1f2638;
+    --scene-edge: #b2431f;
+    --scene-text: #1c1f25;
+    --scene-muted: #565b65;
+    --scene-focus: #a3391c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --scene-paper: #14171d; --scene-ink: #e4e7f0; --scene-edge: #ff9468; --scene-text: #ecebe5; --scene-muted: #a2a7b0; --scene-focus: #ff9468; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--scene-paper); color: var(--scene-text); font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 64rem; margin: 0 auto; padding: .75rem 1rem 1rem; }
+  h1 { margin: 0 0 .5rem; font-size: clamp(1.1rem, 4.5vw, 1.9rem); line-height: 1.15; }
+  /* Poster first: the box has its size before any script, so the scene causes no layout shift. */
+  .scene { position: relative; margin: 0; }
+  .scene .stage { position: relative; height: clamp(9rem, calc(100svh - 7rem), 30rem); border-radius: 18px; overflow: hidden; }
+  .scene svg, .scene canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .scene canvas { opacity: 0; touch-action: pan-y; pointer-events: none; }
+  .scene[data-state="live"] canvas { opacity: 1; pointer-events: auto; transition: opacity 400ms ease-out; }
+  .scene canvas:focus-visible { outline: 2px solid var(--scene-focus); outline-offset: -3px; }
+  figcaption { margin-top: .4rem; color: var(--scene-muted); font-size: .85rem; }
+  @media (prefers-reduced-motion: reduce) { .scene[data-state="live"] canvas { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Particle field that forms words</h1>
+  <figure class="scene" data-state="poster">
+    <div class="stage">
+      <!-- Poster: the first word in dots, drawn as a dotted outline with the same tokens. -->
+      <svg viewBox="0 0 160 100" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+        <rect width="160" height="100" style="fill:var(--scene-paper)"/>
+        <text x="80" y="62" text-anchor="middle" font-size="30" font-weight="800" fill="none" style="stroke:var(--scene-ink);font-family:inherit" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="0 3.4">MOTION</text>
+        <circle cx="132" cy="24" r="2.4" style="fill:var(--scene-edge)"/><circle cx="26" cy="78" r="2.4" style="fill:var(--scene-edge)"/>
+      </svg>
+      <canvas role="img" aria-label="Thousands of dots that gather into the words MOTION, FORM and LIGHT, one after another" aria-describedby="words-twin"></canvas>
+    </div>
+    <figcaption id="words-twin">Thousands of small dots drift, then gather into one word at a time: MOTION, FORM, LIGHT. The pointer pushes the dots away and they settle back; a click or Enter shows the next word.</figcaption>
+  </figure>
+</main>
+<script type="module">
+const WORDS = ["MOTION", "FORM", "LIGHT"];
+// ---- Shaders. GLSL ES 3.00. The vertex stage places one point per particle; the fragment stage rounds it off. ----
+const VS = `#version 300 es
+layout(location = 0) in vec2 aPos;
+uniform float uAsp, uSize;
+out float vH;
+float hash(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
+void main() { vH = hash(float(gl_VertexID)); gl_Position = vec4(aPos.x / uAsp, aPos.y, 0.0, 1.0); gl_PointSize = max(1.5, uSize * (0.65 + 0.7 * vH)); }`;
+const FS = `#version 300 es
+precision highp float;
+in float vH;
+uniform vec3 uInk, uEdge;  // display (sRGB) values straight from the CSS tokens
+out vec4 outColor;
+void main() {
+  vec2 c = gl_PointCoord * 2.0 - 1.0; float r = dot(c, c);
+  if (r > 1.0) discard;
+  outColor = vec4(mix(uInk, uEdge, step(0.82, vH)), smoothstep(1.0, 0.55, r));  // a few dots in the accent colour
+}`;
+
+// Repeatable scatter and sampling: a seeded generator, never Math.random.
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// ---- The scene. Returns dispose(): cancels the loop, removes listeners, frees GPU resources, releases the context. ----
+function mountScene(fig) {
+  const canvas = fig.querySelector("canvas"), label = canvas.getAttribute("aria-label"), setState = s => { fig.dataset.state = s; };
+  const off = new AbortController(), on = (target, type, fn) => target.addEventListener(type, fn, { signal: off.signal });
+  // Survival 1: no WebGL2 (or only a software renderer) -> the poster and the text twin stay, nothing throws.
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: true });
+  if (!gl) return () => {};
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  let res = null, raf = 0, last = 0, stopped = false, visible = !document.hidden, onscreen = true, palette;
+  const N = matchMedia("(pointer: coarse)").matches ? 1500 : 2600, SW = 360, SH = 120, rnd = mulberry32(3);
+  // Typed arrays made once; the loop only overwrites them (no per-frame allocation).
+  const pos = new Float32Array(N * 2), vel = new Float32Array(N * 2), tgt = new Float32Array(N * 2);
+  let word = 0, since = 0, px = 9, py = 9, samples = [];  // (px, py): the pointer in world units, far away while it is not over the canvas
+
+  // Survival 8: any failure ends at the poster, logged once.
+  const fail = err => { if (stopped) return; stopped = true; cancelAnimationFrame(raf); console.error("words: showing the poster", err);
+    canvas.removeAttribute("tabindex"); canvas.setAttribute("aria-label", label); setState("failed"); };
+
+  function program(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s); gl.deleteShader(s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name] = gl.getUniformLocation(p, name); }
+    return { p, u };
+  }
+  // Every GPU resource made here; a restored context runs it again (survival 3). The particle state lives in JS, so nothing is lost.
+  function init() {
+    const prog = program(VS, FS), vao = gl.createVertexArray(), buf = gl.createBuffer();
+    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, pos.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.bindVertexArray(null);
+    res = { ...prog, vao, buf };
+  }
+  function free() { if (!res || gl.isContextLost()) return; gl.deleteProgram(res.p); gl.deleteVertexArray(res.vao); gl.deleteBuffer(res.buf); res = null; }
+  // Palette from the CSS tokens: a 1x1 2D canvas resolves any CSS colour to sRGB bytes.
+  const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const cssColour = name => { probe.fillStyle = "#808080"; probe.fillStyle = getComputedStyle(fig).getPropertyValue(name).trim() || "#808080";
+    probe.clearRect(0, 0, 1, 1); probe.fillRect(0, 0, 1, 1); return [...probe.getImageData(0, 0, 1, 1).data.slice(0, 3)].map(v => v / 255); };
+  const readPalette = () => { palette = Object.fromEntries(["paper", "ink", "edge"].map(k => [k, cssColour(`--scene-${k}`)])); };
+
+  // One word -> N points in a box (-0.5..0.5 each way): draw it, keep the covered pixels, shuffle them with the seed.
+  const ctx = Object.assign(document.createElement("canvas"), { width: SW, height: SH }).getContext("2d", { willReadFrequently: true });
+  function sample(text) {
+    ctx.clearRect(0, 0, SW, SH); ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = "#000";
+    const family = getComputedStyle(fig).fontFamily; ctx.font = `800 100px ${family}`;
+    ctx.font = `800 ${Math.min(100, (100 * (SW - 30)) / Math.max(ctx.measureText(text).width, 1))}px ${family}`; ctx.fillText(text, SW / 2, SH / 2 + 4);
+    const data = ctx.getImageData(0, 0, SW, SH).data, pts = [];
+    for (let y = 0; y < SH; y += 2) for (let x = 0; x < SW; x += 2) if (data[(y * SW + x) * 4 + 3] > 128) pts.push((x / SW) - 0.5, 0.5 - (y / SH));
+    const n = pts.length / 2, out = new Float32Array(N * 2);
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); for (let k = 0; k < 2; k++) { const t = pts[i * 2 + k]; pts[i * 2 + k] = pts[j * 2 + k]; pts[j * 2 + k] = t; } }
+    for (let i = 0; i < N; i++) { out[i * 2] = pts[(i % n) * 2] + (i >= n ? (rnd() - 0.5) * 0.004 : 0); out[i * 2 + 1] = pts[(i % n) * 2 + 1] + (i >= n ? (rnd() - 0.5) * 0.004 : 0); }
+    return out;
+  }
+  const asp = () => canvas.width / Math.max(canvas.height, 1);
+  function retarget() {  // map the current word's sampled box into world units (height 2, width 2 * aspect)
+    const ww = Math.min(1.8 * asp(), 3.6), wh = (ww * SH) / SW, s = samples[word];
+    if (!s) return;  // setup failed: the poster is showing and there is nothing to place
+    for (let i = 0; i < N; i++) { tgt[i * 2] = s[i * 2] * ww; tgt[i * 2 + 1] = s[i * 2 + 1] * wh; }
+    if (reduce.matches) settle();
+  }
+  function settle() { pos.set(tgt); vel.fill(0); }  // reduced motion: every dot is on its point, none travels
+  function next() {
+    word = (word + 1) % WORDS.length; since = 0; retarget();
+    if (!reduce.matches) { for (let i = 0; i < N * 2; i++) vel[i] += (rnd() - 0.5) * 1.6; wake(); } else render();  // a small burst, then the spring gathers them
+  }
+
+  // Draw now; the first good frame fades the canvas in over the poster (survival 2).
+  function render() {
+    if (stopped || !res || gl.isContextLost()) return;
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(palette.paper[0], palette.paper[1], palette.paper[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(res.p); gl.bindVertexArray(res.vao); gl.bindBuffer(gl.ARRAY_BUFFER, res.buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos);
+      gl.uniform1f(res.u.uAsp, asp()); gl.uniform1f(res.u.uSize, canvas.height * 0.013);
+      gl.uniform3fv(res.u.uInk, palette.ink); gl.uniform3fv(res.u.uEdge, palette.edge);
+      gl.drawArrays(gl.POINTS, 0, N); gl.bindVertexArray(null);
+    } catch (err) { return fail(err); }
+    if (fig.dataset.state === "live") return;
+    setState("live"); canvas.tabIndex = 0; canvas.setAttribute("aria-label", `${label}. Enter or Space shows the next word.`);  // survival 7
+  }
+  const K = 36, C = 8, R = 0.34, PUSH = 5;  // spring stiffness, damping, pointer radius and push, in world units
+  function frame(now) {
+    raf = 0;
+    const dt = Math.min((now - (last || now)) / 1000, 0.033); last = now; since += dt;
+    if (since > 4.5) next();
+    for (let i = 0; i < N; i++) {
+      const x = pos[i * 2], y = pos[i * 2 + 1];
+      let ax = (tgt[i * 2] - x) * K - vel[i * 2] * C, ay = (tgt[i * 2 + 1] - y) * K - vel[i * 2 + 1] * C;
+      const dx = x - px, dy = y - py, d2 = dx * dx + dy * dy;
+      if (d2 < R * R) { const d = Math.sqrt(d2) + 1e-4, f = (1 - d / R) * PUSH / d; ax += dx * f * 4; ay += dy * f * 4; }
+      vel[i * 2] += ax * dt; vel[i * 2 + 1] += ay * dt; pos[i * 2] += vel[i * 2] * dt; pos[i * 2 + 1] += vel[i * 2 + 1] * dt;
+    }
+    render(); wake();
+  }
+  // Survival 9: no frames offscreen, in a hidden tab, or under reduced motion.
+  function wake() { if (!raf && !stopped && visible && onscreen && res && !reduce.matches && !gl.isContextLost()) raf = requestAnimationFrame(frame); }
+  function sleep() { cancelAnimationFrame(raf); raf = 0; last = 0; }
+
+  // Budget: DPR capped at 2 (1.5 on touch screens); resize redraws in the same callback, so no black frame.
+  const ro = new ResizeObserver(() => {
+    const dpr = Math.min(window.devicePixelRatio || 1, matchMedia("(pointer: coarse)").matches ? 1.5 : 2);
+    canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr)); canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    retarget(); render();
+  });
+  const io = new IntersectionObserver(entries => { onscreen = entries.at(-1).isIntersecting; onscreen ? wake() : sleep(); });  // oldest first
+  on(document, "visibilitychange", () => { visible = !document.hidden; visible ? wake() : sleep(); });
+  on(reduce, "change", () => { sleep(); if (reduce.matches) { settle(); render(); } else wake(); });
+  on(matchMedia("(prefers-color-scheme: dark)"), "change", () => { readPalette(); render(); });
+  // Survival 3: preventDefault or the browser never restores; the poster covers the gap.
+  on(canvas, "webglcontextlost", e => { e.preventDefault(); sleep(); res = null; setState("lost"); });
+  on(canvas, "webglcontextrestored", () => { try { init(); } catch (err) { return fail(err); } render(); wake(); });
+  // Input: the pointer pushes dots away; a click or Enter or Space changes the word. Tab is never caught, so focus never traps.
+  on(canvas, "pointermove", e => {
+    if (reduce.matches) return;
+    const r = canvas.getBoundingClientRect(); px = (((e.clientX - r.left) / r.width) * 2 - 1) * asp(); py = 1 - ((e.clientY - r.top) / r.height) * 2;
+  });
+  on(canvas, "pointerleave", () => { px = py = 9; });
+  on(canvas, "click", next);
+  on(canvas, "keydown", e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault(); next();
+  });
+
+  try {
+    readPalette(); samples = WORDS.map(sample); init();
+    for (let i = 0; i < N * 2; i += 2) { pos[i] = (rnd() * 2 - 1) * 1.5; pos[i + 1] = rnd() * 2 - 1; }  // start scattered; the spring does the rest
+  } catch (err) { fail(err); }
+  ro.observe(canvas); io.observe(canvas); wake();
+  return () => {
+    off.abort(); ro.disconnect(); io.disconnect(); sleep(); stopped = true; free();
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    canvas.removeAttribute("tabindex"); canvas.setAttribute("aria-label", label); setState("poster");
+  };
+}
+
+// One scene, one context per page.
+window.disposeScene = mountScene(document.querySelector(".scene"));
+</script>
+</body>
+</html>

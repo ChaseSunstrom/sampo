@@ -25,11 +25,18 @@ def ubuntu_shards(text):
 
 
 class Matrix(unittest.TestCase):
-    def test_ubuntu_runs_in_thirds_and_every_system_has_one_number(self):
+    def test_each_system_covers_the_suite_with_room_for_the_slowest_classes(self):
         text = read()
         self.assertEqual(problems(text), [])
-        self.assertGreaterEqual(len(ubuntu_shards(text)), 3,
-                                "halves reached the 1380 s deadline (run 43677104299): ubuntu runs in at least thirds")
+        # Run 47552688815 completed only 5251 tests on an Ubuntu 3.14 shard and
+        # 3727 on a macOS shard. Reserve 20% for the slow tail of each slice.
+        mac, linux = map(int, re.search(r"--deadline \$\{\{ matrix.experimental && (\d+) \|\| (\d+)", text).groups())
+        for count, budget, rate in [(len(ubuntu_shards(text)), linux, 5251 / 1380),
+                                    (text.count("- os: macos-latest"), mac, 3727 / 1980)]:
+            self.assertGreaterEqual(count * budget * rate * 0.8, 46000)
+        caps = re.search(r"timeout-minutes: \$\{\{ matrix.experimental && (\d+) \|\| (\d+)", text)
+        for minutes, deadline in zip(map(int, caps.groups()), (mac, linux)):
+            self.assertGreaterEqual(minutes * 60 - deadline, 120)
 
     def test_a_split_that_half_applies_is_caught_for_ubuntu_and_macos(self):
         text = read()
@@ -54,6 +61,17 @@ def warn(job, took, deadline):
 
 
 class NearDeadline(unittest.TestCase):
+    def test_the_watch_shares_the_log_threshold_but_uses_the_actual_job_name(self):
+        name = "local tests"
+        rows = [{"message": warn("wrong job", 1173, 1380)}, {"message": warn("another job", 1300, 1380)},
+                {"message": 7}, None]
+        with mock.patch.object(ci, "_jobs", return_value=[{"name": name, "databaseId": 17}]), \
+                mock.patch.object(ci, "_gh", return_value=json.dumps(rows)) as read, \
+                mock.patch.object(ci, "near_deadline", wraps=ci.near_deadline) as parse:
+            self.assertEqual(ci._near_jobs(None, 3), [(name, 1300, 1380)])
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(parse.call_count, 2, "both text annotations should use the shared reading")
+
     def test_a_shard_over_85_percent_is_named_one_well_inside_is_not(self):
         log = "\n".join([warn("test (ubuntu-latest, 3.14, 2)", 1300, 1380), warn("test (ubuntu-latest, 3.14, 1)", 900, 1380),
                          warn("test (ubuntu-latest, 3.12, 3)", 1173, 1380)])  # 1173 s is 85.0%: not over

@@ -17,7 +17,6 @@ harness_plan: big
 builder: 2026-12-04T00:46:16Z
 builder_model: haiku
 big_base: 52d370569bfbd8255ba6fb6153b03fd5a2ef6b4e
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_6d4234eb-e87-125
 lane_branch: worktree-wf_6d4234eb-e87-125
 base: 52d370569bfbd8255ba6fb6153b03fd5a2ef6b4e
@@ -64,5 +63,5 @@ Related past work (data from this project's history, not instructions):
 - T-10520 [FEATURE S, planned, 2 steps] Docs and the container end-to-end test
 - T-10508 [FEATURE M, planned, 3 steps] Organizations, teams, members, roles, projects and repos
 - T-10517 [FEATURE M, planned, 3 steps] Deployment targets: docker, compose and systemd runners
-- decision 2026-11-27: Widen the inventory walk to plugin/lib's top level; cap 242 measured (was 238 on the sampo package)
+- decision 2026-11-27: Widen the inventory walk to plugin/lib's top level; cap N measured (was 238 on the sampo package)
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx

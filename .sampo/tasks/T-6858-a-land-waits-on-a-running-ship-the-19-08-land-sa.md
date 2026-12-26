@@ -40,7 +40,6 @@ unproven: [docs, perf-typed]
 ## Raw request
 > PERF!: A land waits on a running ship: the 19:08 land sat 30 min on 'ship joined… goes again when done', and T-6576's land (started 19:39) logs nothing while ship T-6560 runs the full suite (714/720 files, 17,600 recorded s, ~50 min at -j6) on 84 commits. A land must commit and close without waiting on any ship; the ship pushes asynchronously and only its own gate waits
 ## Interpretation
-Reading 1: a land's commit and closes never wait on a running ship; the land merges, smoke-checks and closes, and the ship picks up the new trunk on its next pass. Reading 2: make the ship faster so the wait is short; ruled out as the fix here, a faster ship still blocks every land behind it (that is T-6869/T-6184's area).
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] a land that finds a ship running records the join and finishes its merges and closes without waiting for the ship; the ship goes again on the new trunk when it is done — verify with `python3 plugin/tests/run.py test_train -k ShipNoWait`

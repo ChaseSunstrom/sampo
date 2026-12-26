@@ -5,6 +5,8 @@ area: tools
 tags: [git, vcs, commits, branches, history, workflow]
 detect: []
 related: [git-rebase, git-bisect, git-worktrees, conventional-commits, github-cli, pre-commit]
+verified: 2026-12-22
+verified_version: git 2.56.1
 ---
 Git day to day: small reviewable commits, safe history edits, and recoverable mistakes.
 

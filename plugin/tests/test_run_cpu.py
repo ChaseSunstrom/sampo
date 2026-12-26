@@ -62,6 +62,12 @@ class Verdict(unittest.TestCase):
         self.assertEqual(sorted(c for c, *_ in got), sorted(f"m.C{i}" for i in range(20)))  # the ones that grew
         self.assertIn("1.5x their usual", got[0][3])
 
+    def test_the_floor_survives_sampo_normalizing_the_launchers_environment(self):
+        os.environ["FOREMAN_CPU_FLOOR_S"] = "0.2"
+        self.assertEqual([c for c, *_ in run.cpu_over({"m.A": [0.05]}, {"m.A": 0.6})], ["m.A"])
+        os.environ["SAMPO_CPU_FLOOR_S"] = "1"
+        self.assertEqual(run.cpu_over({"m.A": [0.05]}, {"m.A": 0.6}), [])
+
     def test_the_floor_knob_scales_every_absolute_margin(self):
         os.environ["SAMPO_CPU_FLOOR_S"] = "0.2"
         self.assertEqual([c for c, *_ in run.cpu_over({"m.A": [0.1]}, {"m.A": 0.5, "m.N": 1.0})], ["m.A", "m.N"])
@@ -77,6 +83,15 @@ class Env(unittest.TestCase):
         self.assertNotIn("SAMPO_CPU_GATE", verify)
         self.assertEqual(gate["SAMPO_CPU_GATE"], "1")
         self.assertNotIn("FOREMAN_SKIP_TESTS", gate)
+
+    def test_a_probe_env_carries_no_FOREMAN_cpu_gate_either(self):
+        # mirror_env renames an operator's SAMPO_CPU_GATE to FOREMAN_CPU_GATE at import, so the probe env drops that name too (T-8424)
+        from sampo import lanes
+        p = mock.Mock(dir=os.path.join(os.sep, "x", "state"))
+        with mock.patch.dict(os.environ, {"FOREMAN_CPU_GATE": "1"}):
+            verify = lanes.cpu_env(p, gate=False)
+        self.assertNotIn("FOREMAN_CPU_GATE", verify)
+        self.assertNotIn("SAMPO_CPU_GATE", verify)
 
 
 class Baseline(unittest.TestCase):
@@ -125,12 +140,16 @@ class ForkedCalls(unittest.TestCase):
         self.assertGreaterEqual(forkcli.SPENT[0] - before, 0.25)
 
 
+# Test-only history for the nested runner. A cold interpreter reached .26
+# in a full run. The real 2x rule separates that from .45 or .60 of work.
+STARTUP_CPU = .20
+
 BURN = ("import os, time, unittest\n"
         "class Burn(unittest.TestCase):\n    def test_it(self):\n"
         "        mark = os.path.join(os.environ['BURN_DIR'], 'ran')\n"
         "        secs = float(open(os.path.join(os.environ['BURN_DIR'], 'secs')).read())\n"
         "        if os.environ.get('BURN_ONCE') and os.path.exists(mark):\n            secs = 0.01\n"
-        "        open(mark, 'a').close()\n"
+        "        with open(mark, 'a') as f:\n            print(secs, file=f)\n"
         "        end = time.process_time() + secs\n        while time.process_time() < end:\n            pass\n")
 QUICK = "import unittest\nclass Quick(unittest.TestCase):\n    def test_it(self):\n        pass\n"
 ORPHAN = ("import os, subprocess, sys, time, unittest\n"
@@ -146,6 +165,7 @@ ORPHAN = ("import os, subprocess, sys, time, unittest\n"
 
 class EndToEnd(unittest.TestCase):
     """The real run.py in a scratch repo, with the floor knob at 0.2 CPU s so a class burning under a second shows."""
+    RUNS_TEST_RUNNER = True
 
     def setUp(self):
         top = os.path.realpath(tempfile.mkdtemp())
@@ -177,9 +197,20 @@ class EndToEnd(unittest.TestCase):
         return subprocess.run([sys.executable, os.path.join(self.tests, "run.py"), *(names or ("test_burn", "test_quick"))],
                               capture_output=True, text=True, timeout=300, cwd=self.repo, env=dict(self.env, **env))
 
-    def usual(self, secs):
+    def usual(self):
+        secs = STARTUP_CPU
         with open(self.base, "w") as f:
-            json.dump({"classes": {"test_burn.Burn": [secs] * 3, "test_quick.Quick": [0.05] * 3}}, f)
+            json.dump({"classes": {"test_burn.Burn": [secs] * 3, "test_quick.Quick": [secs] * 3}}, f)
+
+    def test_cold_start_alone_does_not_look_like_the_injected_spike(self):
+        # A loaded full run measured 0.26 CPU s for both a no-op and the short retry.
+        self.usual()
+        history = run.load_cpu(self.base)["classes"]
+        with mock.patch.dict(os.environ, {"SAMPO_CPU_FLOOR_S": self.env["SAMPO_CPU_FLOOR_S"]}):
+            self.assertEqual(run.cpu_over(history, {"test_burn.Burn": .26, "test_quick.Quick": .26}), [])
+            for work in (.60, .86):
+                over = run.cpu_over(history, {"test_burn.Burn": work, "test_quick.Quick": .26})
+                self.assertEqual([name for name, *_ in over], ["test_burn.Burn"])
 
     def test_the_last_line_gives_the_runs_cpu(self):
         r = self.go(0.3)
@@ -187,31 +218,35 @@ class EndToEnd(unittest.TestCase):
         self.assertRegex(r.stderr, r"Ran 2 tests in [\d.]+s \(.*; cpu [\d.]+ s\)")
 
     def test_a_gated_class_over_its_margin_fails_by_name_and_the_train_reads_it(self):
-        self.usual(0.05)
+        self.usual()
         r = self.go(0.6, SAMPO_CPU_BASE=self.base, SAMPO_CPU_GATE="1")
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("==== test_burn.Burn\nrun.py: CPU over its margin (T-3757):", r.stderr)
         self.assertIn("FAILED (1 classes: test_burn.Burn)", r.stderr)
         self.assertEqual(train._red(r.stderr), ["test_burn.Burn"])  # so the train's probes narrow to it
-        self.assertEqual(run.load_cpu(self.base)["classes"]["test_burn.Burn"], [[0.05, None]] * 3)  # red: none recorded
+        self.assertEqual(run.load_cpu(self.base)["classes"]["test_burn.Burn"], [[STARTUP_CPU, None]] * 3)  # red: none recorded
 
     def test_ungated_it_warns_passes_and_records(self):
-        self.usual(0.05)
+        self.usual()
         r = self.go(0.6, SAMPO_CPU_BASE=self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("run.py: CPU over its margin, not gated: test_burn.Burn", r.stderr)
         self.assertEqual(len(run.load_cpu(self.base)["classes"]["test_burn.Burn"]), 4)
 
     def test_a_one_off_spike_reruns_and_the_lower_count_stands(self):
-        self.usual(0.05)
+        self.usual()
         r = self.go(0.6, SAMPO_CPU_BASE=self.base, SAMPO_CPU_GATE="1", BURN_ONCE="1")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertLess(run.load_cpu(self.base)["classes"]["test_burn.Burn"][-1][0], 0.3)
+        with open(os.path.join(self.burn, "ran")) as f:
+            self.assertEqual([float(line) for line in f], [0.6, 0.01])
+        history = run.load_cpu(self.base)["classes"]["test_burn.Burn"]
+        self.assertEqual(len(history), 4)
+        self.assertLess(history[-1][0], 0.6)  # the first attempt alone burned at least this much
 
     def test_a_class_the_cache_would_skip_still_runs_when_its_cached_cpu_is_over(self):
         r = self.go(0.6, "test_burn", "test_quick")  # green, ungated: cached at this code with its CPU
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.usual(0.05)  # a drawn class (1 in 10) runs anyway; either way it is measured and fails
+        self.usual()  # a drawn class (1 in 10) runs anyway; either way it is measured and fails
         r = self.go(0.6, "test_burn", SAMPO_CPU_BASE=self.base, SAMPO_CPU_GATE="1")
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("failed class: test_burn.Burn", r.stderr)
@@ -235,7 +270,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(got[1], -9, got[2])  # run.py's kill code (T-3338's slow-class rule reads it), not 1
 
     def test_without_a_base_nothing_is_compared_or_recorded(self):
-        self.usual(0.05)
+        self.usual()
         r = self.go(0.6)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("CPU over", r.stderr)

@@ -115,6 +115,18 @@ class AffectedSymbols(ForemanTestCase):
         self.assertEqual(["beta"], detail[HUB]["symbols"])
         self.assertEqual(sorted([CONVENTION, R[2], R[3]]), tests)
 
+    def test_train_imports_and_hub_selection_share_one_symbol_scan(self):
+        from sampo import cli, map as smap
+        self.edit("return 2", "return 22")
+        for dependent in (None, {}):
+            with self.subTest(train=dependent is not None), mock.patch.object(
+                    smap, "changed_symbols", wraps=smap.changed_symbols) as read:
+                detail = {}
+                _, tests, _ = cli.affected(self.p, detail=detail, dependent=dependent)
+                self.assertEqual(["beta"], detail[HUB]["symbols"])
+                self.assertIn(R[2], tests)
+                self.assertEqual(read.call_count, 1)
+
     def test_a_function_pulls_in_the_functions_that_use_it(self):
         self.edit("return 1", "return 11")  # gamma() returns alpha()
         tests, detail = self.run_affected()
@@ -232,7 +244,7 @@ class AffectedSymbols(ForemanTestCase):
     CLASSES = "import unittest\n\n\nclass Drive(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\n" \
               "class Other(unittest.TestCase):\n    def test_b(self):\n        pass\n"
 
-    def class_run(self, body=CLASSES, runner="CLASS_IDS = True\n", recorded=("Drive", "Other"), reach=None):
+    def class_run(self, body=CLASSES, runner="CLASS_IDS = True\n", recorded=("Drive", "Other"), reach=None, broke=None):
         """test_drive_beta holds `body` (committed), the {names} runner is tests/run.py holding `runner`, the cache holds
         `recorded` classes of the module: those in `reach` ran beta, the others alpha. Returns the command fm would run
         for an edit to beta, as words."""
@@ -249,11 +261,18 @@ class AffectedSymbols(ForemanTestCase):
         run.save_cache(path, {f"test_drive_beta.{k}": ["d", 1, ["tests/test_drive_beta.py", "tests/test_drive_beta.py::",
                                                                 HUB + "::", HUB + ("::beta" if k in reach else "::alpha")]]
                               for k in recorded}, 0)
+        if broke:  # T-6941: a module that once turned the gates red (the map's broke record) is never narrowed
+            from sampo import map as smap
+            m = smap.load(self.p)
+            m.setdefault("broke", {}).update(broke)
+            with open(os.path.join(self.p.dir, "map.json"), "w") as fh:
+                json.dump(m, fh)
         self.edit("return 2", "return 22")
         why = {}
         cmd, tests, _ = cli.affected(self.p, why=why, since="HEAD")  # the classes commit is the base: only the edit is new
         self.assertIn("tests/test_drive_beta.py", tests)
-        self.assertEqual({k for k, v in why["sources"].items() if "tests/test_drive_beta.py" in v}, {"run cache"})
+        self.assertEqual({k for k, v in why["sources"].items() if "tests/test_drive_beta.py" in v},
+                         {"run cache", "once broke"} if broke else {"run cache"})
         return shlex.split(cmd)
 
     def test_a_module_the_cache_selected_runs_only_the_classes_that_ran_the_change(self):
@@ -261,6 +280,12 @@ class AffectedSymbols(ForemanTestCase):
         self.assertIn("test_drive_beta::Drive", words)
         self.assertNotIn("test_drive_beta::Other", words)
         self.assertNotIn("test_drive_beta", words, "not the whole module")
+
+    def test_a_class_beside_a_culprit_reruns_with_it_when_its_module_once_broke(self):
+        # T-6941: the close reran only the culprit class (LiveFlow's red) and not the classes beside it in the module
+        words = self.class_run(broke={HUB: ["tests/test_drive_beta.py"]})
+        self.assertIn("test_drive_beta", words)
+        self.assertFalse([w for w in words if w.startswith("test_drive_beta::")], words)
 
     def test_a_module_with_a_class_the_cache_never_saw_runs_whole(self):
         fresh = self.CLASSES + "\n\nclass Fresh(unittest.TestCase):\n    def test_c(self):\n        pass\n"
@@ -277,6 +302,33 @@ class AffectedSymbols(ForemanTestCase):
         words = self.class_run(recorded=("Drive", "Other", "Gone"), reach=("Drive", "Gone"))
         self.assertIn("test_drive_beta", words)
         self.assertFalse([w for w in words if w.startswith("test_drive_beta::")])
+
+    def test_a_fixture_class_with_no_test_methods_is_never_named(self):  # T-6557: run.py says no test matches for it
+        body = self.CLASSES + ("\n\nclass Shared(unittest.TestCase):\n    def setUp(self):\n        self.x = 1\n\n\n"
+                               "class Fixed(Shared):\n    def test_c(self):\n        pass\n")
+        words = self.class_run(body=body, recorded=("Drive", "Other", "Shared", "Fixed"), reach=("Drive", "Shared"))
+        self.assertIn("test_drive_beta::Drive", words)
+        self.assertNotIn("test_drive_beta::Shared", words)
+
+    def test_a_class_on_an_imported_base_may_inherit_tests_so_it_is_still_named(self):  # T-6557: not dropped unseen
+        body = self.CLASSES + ("\n\nfrom helpers import SharedBase\n\n\nclass Child(SharedBase):\n    pass\n\n\n"
+                               "class Fx(helpers.ForemanTestCase):\n    pass\n")
+        words = self.class_run(body=body, recorded=("Drive", "Other", "Child", "Fx"), reach=("Child", "Fx"))
+        self.assertIn("test_drive_beta::Child", words)
+        self.assertNotIn("test_drive_beta::Fx", words)
+
+    def test_a_class_on_a_computed_base_may_inherit_tests_so_it_is_still_named(self):  # T-6557: base is a call, not a name
+        body = self.CLASSES + ("\n\nclass Fx(make_mixin()):\n    pass\n\n\n"
+                               "class Sub(base_table['Shared']):\n    pass\n")
+        words = self.class_run(body=body, recorded=("Drive", "Other", "Fx", "Sub"), reach=("Fx", "Sub"))
+        self.assertIn("test_drive_beta::Fx", words)
+        self.assertIn("test_drive_beta::Sub", words)
+
+    def test_a_class_that_inherits_its_tests_from_a_base_in_the_file_is_still_named(self):  # T-6557: not methodless
+        body = self.CLASSES + ("\n\nclass Base(unittest.TestCase):\n    def test_base(self):\n        pass\n\n\n"
+                               "class Child(Base):\n    pass\n")
+        words = self.class_run(body=body, recorded=("Drive", "Other", "Base", "Child"), reach=("Child",))
+        self.assertIn("test_drive_beta::Child", words)
 
     def test_a_runner_that_does_not_say_it_takes_class_ids_gets_module_names(self):
         words = self.class_run(runner="# a runner of the project's own\n")
@@ -438,6 +490,25 @@ class AffectedSymbols(ForemanTestCase):
             self.assertNotIn("nothing run", got.stdout, flags)
         self.assertEqual(0, self.fm("check", "--affected", "--why", check=False).returncode)
 
+    def test_a_look_while_building_leaves_the_classes_a_hook_only_hashed_and_every_other_check_runs_them(self):  # T-3939
+        import run
+        from sampo import cli, map as smap
+        walk = [HUB, "tests/guard.py", run.RAN + HUB + "::", run.RAN + HUB + "::alpha", run.RAN + "tests/guard.py::stamp"]
+        self.ran({"test_drive_text": walk})
+        self.edit("return 2", "return 22")
+        swept = {}
+        with mock.patch.object(smap, "_SWEEPERS", (("tests/guard.py::stamp", "src/"),)):
+            self.assertIn("tests/test_drive_text.py", self.run_affected()[0])
+            self.assertNotIn("tests/test_drive_text.py", cli.affected(self.p, swept=swept)[1])
+        self.assertEqual(swept, {"tests/test_drive_text.py": {"Drive"}})
+
+        class Asked(Exception):
+            pass
+        for flags, looks in (([], True), (["--evidence", "T-0001"], False), (["--hold"], False), (["--since", "HEAD"], False)):
+            with mock.patch.object(cli, "affected", side_effect=Asked) as asked, self.assertRaises(Asked):
+                cli._check_affected(self.p, cli._build_parser("check").parse_args(["check", "--affected", *flags]))
+            self.assertEqual(asked.call_args.kwargs["swept"], {} if looks else None, flags)
+
     def test_an_existence_probe_counts_from_every_live_record(self):
         """The newest-record rule is for a .py read whole: a probe ("?path": does it exist) in an older record still
         selects the class, as a data file does."""
@@ -500,7 +571,7 @@ class AffectedSymbols(ForemanTestCase):
                 for mod, recs in lines.items()}
 
     def test_a_class_that_only_imported_or_stat_ed_a_module_is_selected_by_its_module_code_not_a_function(self):
-        """T-5586: 185 classes depended on localruns.py 'the whole file' but 7 reached its changed functions: recall's
+        """T-5586: 193 classes depended on localruns.py 'the whole file' but 7 reached its changed functions: recall's
         verb-docs stamp stat'ed every module of the package, and a stat was a whole-file read. A test that only
         imports a module (m) or stat'ed it (s) is selected by an edit of module-level code that runs something, not by
         a function's body; the one that called the function is selected by both."""
@@ -544,5 +615,117 @@ class AffectedSymbols(ForemanTestCase):
     def test_json_lists_per_hub_the_symbols_and_tests_chosen(self):
         self.edit("return 2", "return 22")
         out = json.loads(self.fm("check", "--affected", "--json").stdout)
-        self.assertEqual({"mode": "symbols", "symbols": ["beta"], "tests": sorted([CONVENTION, R[2], R[3]])},
+        self.assertEqual({"mode": "symbols", "symbols": ["beta"], "linked": len(R) + 1,
+                          "tests": sorted([CONVENTION, R[2], R[3]])},
                          out["hubs"][HUB])
+
+
+class ChangedLineIndex(ForemanTestCase):
+    def test_lookup_visits_each_statement_once_even_for_sparse_out_of_order_lines(self):
+        import ast
+        from sampo import map as smap
+        code = "".join(f"def f{i}():\n    return {i}\n\n" for i in range(300))
+        lines = [900, 898, 2, 899, 3, 899]
+        with mock.patch.object(smap, "_first", wraps=smap._first) as first:
+            actual = list(smap._line_nodes(ast.parse(code), lines))
+        self.assertEqual([(n, node.name if node else None) for n, node in actual],
+                         [(900, None), (898, "f299"), (2, "f0"), (899, "f299"), (3, None), (899, "f299")])
+        self.assertLessEqual(first.call_count, 300 + len(lines))
+
+    def test_decorator_gaps_and_shared_lines_preserve_the_first_matching_statement(self):
+        import ast
+        from sampo import map as smap
+        code = "a = 1; b = 2\n# gap\n@deco\ndef f():\n    return a\n\nclass C:\n    def m(self): return 1\n"
+        tree = ast.parse(code)
+        for n, node in smap._line_nodes(tree, [1, 2, 3, 8, 0, 19, 6]):
+            self.assertIs(node, next((x for x in tree.body if smap._first(x) <= n <= x.end_lineno), None))
+        self.assertEqual(smap._names_at(code, [3, 8, 2]), {"f", "C", "m"})
+        self.assertEqual(smap._quals_at(tree, code.splitlines(), [3, 8, 2]), ({"f", "C.m"}, set(), set()))
+
+
+class HubDeferrals(ForemanTestCase):
+    """T-14431: only runnable candidates lost to the hub cap are deferred. A second source may still select them."""
+    write = AffectedSymbols.write
+    commit = AffectedSymbols.commit
+    edit = AffectedSymbols.edit
+
+    def setUp(self):
+        super().setUp()
+        from sampo import cli
+        self.write(HUB, BODY)
+        self.write(CONVENTION, "# named for the hub\n")
+        self.write(R[0], "alpha()\n")  # linked by name, but not a candidate for beta
+        self.standing = "plugin/tests/test_standing.py"
+        self.write(self.standing, "# no map link\n")
+        self.second = "src/second.py"
+        self.write(self.second, BODY)
+        self.extra = [f"tests/test_extra{i:03d}.py" for i in range(cli.HUB_CAP + 15)]
+        for path in self.extra:
+            self.write(path, f"# map-links: {self.second}\n")
+        self.links = [f"tests/test_link{i:03d}.py" for i in range(cli.HUB_CAP + 2)]
+        for path in self.links:
+            self.write(path, f"# map-links: {HUB}\n")
+        self.commit("seed")
+        self.fm("init")
+        self.fm("check", "affected", "echo {tests}")
+        self.fm("task", "new", "note it", "--type", "FIX", "--tier", "S", "--ac", "a :: true", "--step", "s", "--focus")
+        self.write(self.links[-1], f"# map-links: {HUB}\n# edited, so also chosen independently\n")
+
+    def test_symbol_cap_reports_only_the_final_omissions_and_keeps_standing_rules(self):
+        self.edit("return 2", "return 22")
+        missing = self.links[-3:-1]
+        for flags in ((), ("--why",)):
+            with self.subTest(flags=flags):
+                out = json.loads(self.fm("check", "--affected", *flags, "--json").stdout)
+                self.assertEqual(sorted([CONVENTION, self.standing, *self.links[:-3], self.links[-1]]), out["tests"])
+                self.assertEqual({HUB: missing}, out["deferred"])
+                if not flags:
+                    self.assertIn("selected tests only", out["verdict"])
+                text = self.fm("check", "--affected", *flags).stdout
+                self.assertIn("deferred", text)
+                for path in missing:
+                    self.assertIn(path, text)
+        # The held result remains complete for its existing selection, including the independent rule.
+        held = json.loads(self.fm("check", "--affected", "--hold", "--json").stdout)
+        self.assertEqual(out["tests"], held["tests"])
+
+    def test_held_range_and_evidence_runs_report_the_same_omissions(self):
+        self.edit("return 2", "return 22")
+        missing = self.links[-3:-1]
+        for flags in (("--hold",), ("--since", "HEAD"), ("--shape-green",),
+                      ("--evidence", "T-0001", "--step", "1"),
+                      ("--hold", "--since", "HEAD", "--shape-green", "--evidence", "T-0001", "--step", "1")):
+            with self.subTest(flags=flags):
+                out = json.loads(self.fm("check", "--affected", *flags, "--json").stdout)
+                self.assertEqual({HUB: missing}, out.get("deferred"))
+                self.assertIn("selected tests only", out["verdict"])
+                self.assertEqual(0, out["exit"])
+        text = self.fm("check", "--affected", "--hold", "--since", "HEAD").stdout
+        for path in missing:
+            self.assertIn(path, text)
+
+    def test_unmappable_hub_accounts_for_the_cap_after_other_picks(self):
+        self.edit("import os\n", "import os\nfrom os.path import *\n")
+        out = json.loads(self.fm("check", "--affected", "--json").stdout)
+        self.assertEqual("capped", out["hubs"][HUB]["mode"])
+        self.assertIn(R[0], out["tests"])
+        self.assertIn(self.links[-1], out["tests"])
+        self.assertEqual({HUB: self.links[-4:-1]}, out["deferred"])
+
+    def test_two_hubs_limit_the_summary_together_without_changing_the_job(self):
+        from sampo import cli
+        self.edit("return 2", "return 22")
+        self.write(self.second, BODY.replace("return 2", "return 22"))
+        p = c.find_project(self.repo)
+        baseline = cli.affected(p)
+        deferred = {}
+        self.assertEqual(baseline, cli.affected(p, deferred=deferred))
+        self.assertEqual({HUB: self.links[-3:-1], self.second: self.extra[cli.HUB_CAP:]}, deferred)
+        omitted = sorted({path for paths in deferred.values() for path in paths})
+        text = self.fm("check", "--affected").stdout
+        self.assertEqual(omitted[:10], [path for path in omitted if path in text])
+        self.assertIn("--why --json", text)
+        why = self.fm("check", "--affected", "--why").stdout
+        self.assertTrue(all(path in why for path in omitted))
+        report = json.loads(self.fm("check", "--affected", "--why", "--json").stdout)
+        self.assertEqual(deferred, report["deferred"])

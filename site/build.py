@@ -30,19 +30,25 @@ def _v(rel):  # T-2060, T-2063: browsers keep a file by its URL, so the URL carr
 ICON, FAVICON, CSS, JS = _v("assets/sampo.svg"), _v("assets/favicon.ico"), _v("style.css"), _v("site.js")
 FORGE_CSS, FORGE_JS = _v("forge.css"), _v("forge.js")  # T-2851: the landing's illustrated forge, loaded after style.css and before site.js
 SECTIONS = _v("sections.css")  # T-2852: the section pages' forge, loaded after style.css
-SOURCE_ONLY = {"build.py", "stats.py", "pages.py", "record.py", "bench_safety.py", "__pycache__"}
+SOURCE_ONLY = {"build.py", "stats.py", "pages.py", "pages_machines.py", "record.py", "bench_safety.py", "__pycache__"}
 TOKENS = os.path.join(ROOT, "design", "sampo", "tokens.json")
+# T-7530: the glass is the platform's own: read from the Factory's tokens under its --fx- names, never typed a second time
+GLASS = os.path.join(ROOT, "plugin", "web", "factory", "design", "tokens.json")
+GLASS_THEME = ("glass-1", "glass-2", "glass-edge", "glass-top", "solid-1", "solid-2", "hair", "shadow-1", "ambient", "ambient-2", "light")
+GLASS_SHARED = (("radius", ("control", "toast", "panel", "chip")), ("blur", ("1", "phone")), ("saturate", ("glass",)),
+                ("lift", ("y",)), ("duration", ("small", "spring")), ("ease", ("spring",)))
 TOKENS_START = "/* tokens: python3 site/build.py --tokens writes this block from design/sampo/tokens.json; edit the json */"
 TOKENS_END = "/* end tokens */"
 NIGHT = ".install, .window, .term, .ex-cmd"  # terminals are iron in either theme
 # T-3996: the features index's groups (name, why, pages); pages.py orders PAGES by them
 GROUPS = (("The loop", "plan, prove, decide, learn", ("planning", "judgment", "proof", "verifying", "decisions", "learning")),
           ("The Ward", "what the agent may never do", ("guard", "permissions", "review")),
-          ("Many hands", "work that keeps moving", ("lanes", "drive", "machines", "self-running", "initiative")),
+          ("Many hands", "work that keeps moving", ("lanes", "drive", "self-running", "initiative")),
+          ("Machines and teams", "more than one computer, session or project", ("machines", "fleet", "sharing", "sessions")),
           ("Improves itself", "towers, trials and big ideas", ("kalevala", "louhi", "moons", "underworld", "model-layer",
                                                               "lacks")),
           ("Where you see it", "every view, one state", ("panel", "code", "tools", "speed")),
-          ("Library and looks", "what it knows and draws", ("cards", "playbooks", "shaders", "gallery")),
+          ("Library and looks", "what it knows and draws", ("cards", "playbooks", "shaders", "gallery", "effects")),
           ("The record", "measured, then shipped", ("benchmarks", "native-bench", "releases")))
 
 
@@ -50,6 +56,8 @@ def tokens_css():
     """T-2753: design/sampo/tokens.json as custom properties, the one source of the site's colours, type and motion."""
     with open(TOKENS, encoding="utf-8") as f:
         t = json.load(f)
+    with open(GLASS, encoding="utf-8") as f:
+        glass = json.load(f)
 
     def own(group):
         return [(k, v["$value"]) for k, v in group.items() if not k.startswith("$")]
@@ -62,6 +70,7 @@ def tokens_css():
 
     def theme(name, pad=""):
         return "\n".join(pad + r for r in rows([f"--{k}: {v};" for k, v in own(t[name]["color"]) + own(t[name]["chart"]) + own(t[name].get("art", {}))] +
+                                               [f"--fx-{k}: {glass['theme'][name][k]['$value']};" for k in GLASS_THEME] +
                                                [f"color-scheme: {name};"]).splitlines())
 
     ratio = t["font"]["scale"]["ratio"]["$value"]
@@ -70,7 +79,8 @@ def tokens_css():
         rows([f"--step-{n}: {round(ratio ** n, 3)}rem;" for n in range(1, 7)], 3),
         rows([f"--dur-{k}: {v};" for k, v in own(t["motion"]["duration"])]),
         rows([f"--ease-{k}: cubic-bezier({', '.join(str(x) for x in v)});" for k, v in own(t["motion"]["easing"])] +
-             [f"--autoplay-limit: {t['motion']['autoplay-limit']['$value']};"], 2)])
+             [f"--autoplay-limit: {t['motion']['autoplay-limit']['$value']};"], 2),
+        rows([f"--fx-{g}-{k}: {glass['shared'][g][k]['$value']};" for g, keys in GLASS_SHARED for k in keys])])
     return (f"{TOKENS_START}\n:root {{\n{theme('light')}\n{light}\n}}\n"
             f"@media (prefers-color-scheme: dark) {{\n  :root:not([data-theme=\"light\"]) {{\n{theme('dark', '  ')}\n  }}\n}}\n"
             f":root[data-theme=\"dark\"], {NIGHT} {{\n{theme('dark')}\n}}\n{TOKENS_END}")
@@ -209,14 +219,43 @@ def figure(title, note, svg, data):
             f'</figcaption>{svg}{data}</figure>')
 
 
+LETTER = 8.05  # one letter of a chart's Martian Mono at 11.5 px
+
+
+def slim_bars(title, rows, unit=""):
+    """A bar chart drawn at a phone's own width, each label on its own line above its bars: style.css shows it on a narrow
+    screen in place of the wide drawing that follows it, which would shrink whole. rows: (label, [(value, series, tip)],
+    budget or None)."""
+    w, y = 340, 0
+    top = max([v for _, bars, mark in rows for v in [b[0] for b in bars] + [mark or 0]] + [1e-9])
+    plot = w - 12 - LETTER * max([len(fmt(b[0]) + unit) for _, bars, _ in rows for b in bars] + [1])
+    out = []
+    for label, bars, mark in rows:
+        out.append(f'<text class="lab" x="0" y="{y + 12}">{esc(str(label))}</text>')
+        y += 18
+        bx = plot * mark / top if mark else 0
+        for v, series, tip in bars:
+            bw = max(2, plot * v / top)
+            at = max(bw, bx + 2) if bx and bx > bw - 4 and bx - bw < LETTER * len(fmt(v) + unit) + 10 else bw  # clear of the tick
+            out.append(f'<rect class="m s{series}" x="0" y="{y}" width="{bw:.1f}" height="16" rx="4"><title>{esc(tip)}</title></rect>'
+                       f'<text class="val" x="{at + 8:.1f}" y="{y + 12}">{fmt(v)}{esc(unit)}</text>')
+            if bx:
+                out.append(f'<line class="budget" x1="{bx:.1f}" x2="{bx:.1f}" y1="{y - 3}" y2="{y + 19}"/>')
+            y += 22
+        y += 8
+    return f'<svg class="viz slim grow-x" viewBox="0 0 {w} {y}" role="img" aria-label="{esc(title)}">' + "".join(out) + "</svg>"
+
+
 def hbars(title, note, items, unit="", series=1, budget=None):
     """Horizontal bars, sorted by the caller; value at each tip. budget: {label: value} draws a tick per row."""
     items = list(items)
     top = max([v for _, v in items] + list((budget or {}).values()) + [1])
-    row, label_w, w = 30, 170, 640
+    row, w = 30, 640
+    label_w = max(170, round(LETTER * max([len(str(k)) for k, _ in items] + [0])) + 14)
     plot = w - label_w - 70
     h = row * len(items) + 8
-    out = [f'<svg class="viz grow-x" viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}">']  # T-1615
+    out = [slim_bars(title, [(k, [(v, series, f"{k}: {fmt(v)}{unit}")], (budget or {}).get(k)) for k, v in items], unit),
+           f'<svg class="viz grow-x" viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}">']  # T-1615
     for i, (k, v) in enumerate(items):
         y = 4 + i * row
         bw = max(2, plot * v / top)
@@ -242,7 +281,8 @@ def pairs(title, note, rows, names=("With Sampo", "Claude Code"), unit=""):
     band, label_w, w = 72, 0, 640  # T-1239: each label above its bars, full width, so a long task name stays inside
     plot = w - label_w - 80
     h = band * len(rows) + 6
-    out = [f'<svg class="viz pairs grow-x" viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}">']
+    out = [slim_bars(title, [(k, [(v, j + 1, f"{k} · {names[j]}: {fmt(v)}{unit}") for j, v in enumerate((a, b))], None) for k, a, b in rows], unit),
+           f'<svg class="viz pairs grow-x" viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}">']
     for i, (k, a, b) in enumerate(rows):
         y = 4 + i * band
         out.append(f'<text class="lab" x="0" y="{y + 14}">{esc(str(k))}</text>')
@@ -362,10 +402,13 @@ def moons_html(rows):
     return (f'<p class="eyebrow">Moons and the Underworld</p>\n    <h2 id="moons-h">{n} moonshots over the forge, <em>the wildest first</em></h2>\n'
             f'    <p class="intro">Moons is the moonshot catalogue: ideas too large for a task, each with what it needs first. It holds {n}; '
             f'these are the {len(top)} rated 4 or 5 of 5 for wildness, wildest first. {ideas} of the {n} are still ideas, a thin sliver '
-            f'on the chart;{kill}{made} <a class="more" href="genesis/index.html#moonshots">All of them in Rune&#x27;s sky</a></p>\n'
+            f'on the chart;{kill}{made} <a class="more" href="genesis/index.html#moonshots">All of them in Kalevala&#x27;s sky</a></p>\n'
             f'    <ol class="moons">{items}</ol>')
 
 
+HERO_CTA_MARK = "<!-- hero-cta: build.py fills the install and features links (T-7899) -->"
+HERO_CTA = ('<div class="hero-cta"><a class="plate" href="#install">Install Sampo</a>'
+            '<a class="btn2" href="features/index.html">Every feature</a></div>')  # relative links only: the hero has no https
 PROVING_MARK = "<!-- proving: build.py fills the section from stats.json's proving rows, or drops it when there are none (T-5385) -->"
 PROVING_OPEN = '<section class="sec proving" id="proving" aria-labelledby="prove-h">'
 
@@ -428,10 +471,14 @@ def proving_html(data):
     lanes = sorted(((k, v) for k, v in classes.items() if isinstance(v, dict) and _n(v.get("n"))), key=lambda kv: kv[0])
     rows = "".join(f'<li><b>{esc(k)}</b><span class="prove-track"><i style="--w:{round(100 * _n(v.get("rate")))}%"></i></span>'
                    f'<em>{round(100 * _n(v.get("rate")))}% agree · {_n(v.get("n"))} builds</em></li>' for k, v in lanes)
-    trailing = [k for k, v in lanes if _n(v.get("rate")) < 1]
-    trails = (f'<p class="prove-trail">Local trails on {esc(", ".join(trailing))}.</p>' if trailing else "")
     matches = [str(x) for x in (par.get("matches") or [])]
+    # Legacy exports have only pooled rates. New verdicts require enough samples from a single model.
+    below = par.get("trailing")
+    trailing = [k for k, v in lanes if k not in matches and
+                (k in below if isinstance(below, list) else _n(v.get("rate")) < 1)]
+    trails = (f'<p class="prove-trail">Local trails on {esc(", ".join(trailing))}.</p>' if trailing else "")
     says = (f"A local model matches Claude on {esc(', '.join(matches))}." if matches
+            else "No local model reached the test agreement threshold." if trailing
             else "No lane class has enough local builds to say a local model matches Claude yet.")
     parts = []
     if runs:
@@ -480,15 +527,16 @@ def dials(items, note):
     return f'<div class="proof"><p>{note}</p><dl>{cells}</dl></div>'
 
 
-# T-2903, T-3996: the main nav, once, for every page (label, path from the site root). Six links: the landing's own
-# sections are a scroll away on it, and every part of Sampo has its page under Features
+# T-2903, T-3996: the main nav, once, for every page (label, path from the site root). Seven links: the landing's own
+# sections are a scroll away on it, and every part of Sampo has its page under Features (T-3111: Works, the gallery)
 NAV = (("How it works", "index.html#how"), ("Features", "features/index.html"), ("Benchmarks", "features/benchmarks.html"),
-       ("Rune", "genesis/index.html"), ("Cards", "cards.html"), ("Install", "index.html#install"))
+       ("Kalevala", "genesis/index.html"), ("Cards", "cards.html"), ("Works", "works.html"), ("Install", "index.html#install"))
 GITHUB = "https://github.com/ChaseSunstrom/sampo"
 ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X")
 DOC_PICTURES = ("diagrams/kalevala-light.svg", "diagrams/kalevala-dark.svg", "diagrams/merge-train-light.svg",
-                "diagrams/merge-train-dark.svg", "screens/board-light.png", "screens/board-dark.png",
-                "screens/claude-code.png", "screens/smith-tui-light.svg", "screens/smith-tui-dark.svg")
+                "diagrams/merge-train-dark.svg", "screens/claude-code.png", "screens/smith-tui-light.svg", "screens/smith-tui-dark.svg")
+# T-4331: the Factory's own test screens (a made-up team), so the picture is as current as the page it shows
+FACTORY_PICTURES = {f"factory-lanes-{t}.png": f"plugin/web/factory/design/shots/served/lanes-1440-{t}.png" for t in ("light", "dark")}
 
 
 def nav_links(up, here="", landing=False):
@@ -544,7 +592,7 @@ def layout(title, desc, body, pages, here, depth=1, script=""):
 <link rel="stylesheet" href="{up}{SECTIONS}">
 </head>
 <body>
-{bar(up, "features/index.html" if here == "features/index" else here if here == "cards.html" else f"features/{here}.html")}
+{bar(up, "features/index.html" if here == "features/index" else here if here in ("cards.html", "works.html") else f"features/{here}.html")}
 {shell}
 <footer>
   <div class="wrap">
@@ -585,8 +633,13 @@ def load_example(path):
             stat.update(e.get("stat") or {f: stat.get(f, [0, 0]) for f in e.get("files") or []})
     tokens = next((e.get("total_in", 0) + e.get("total_out", 0) for e in reversed(ev) if e.get("event") == "tokens"), 0)
     ts = [e["ts"] for e in ev if isinstance(e.get("ts"), (int, float))]
+    turns = [i for i, e in enumerate(ev) if e.get("event") == "worker"]
+    # a worker CLI's turns may report no tokens: then the count, and the total on the closing line, are the planning's
+    planning = bool(turns) and not any(e.get("event") == "tokens" for e in ev[turns[0]:])
+    if planning:
+        ev = [dict(e, text=re.sub(r"\s*\(tokens: \d+ in, \d+ out\)", "", e["text"])) if isinstance(e.get("text"), str) else e for e in ev]
     end = next((e for e in reversed(ev) if e.get("event") in ("closed", "blocked", "error", "answer")), {})
-    return {"request": first("start").get("request", ""), "worker": first("start").get("worker"),
+    return {"request": first("start").get("request", ""), "worker": first("start").get("worker"), "planning": planning,
             "plan": first("plan").get("plan") or {}, "checks": checks, "stat": stat, "tokens": tokens,
             "turns": sum(e.get("event") == "worker" for e in ev), "seconds": round(ts[-1] - ts[0]) if ts else None,
             "end": end.get("event"), "end_text": end.get("text", ""), "events": ev}
@@ -598,7 +651,7 @@ def _took(sec):
 
 def example_html(name, label, ex):
     pl, worker = ex["plan"], ex["worker"]
-    cmd = f"sampo code {shlex.quote(ex['request'])}" + (f" --worker {shlex.quote(worker)}" if worker else "")
+    cmd = f"sampo smith {shlex.quote(ex['request'])}" + (f" --worker {shlex.quote(worker)}" if worker else "")
     rows = []
     for i, c in enumerate(pl.get("criteria") or [], 1):
         got = ex["checks"].get(i, {})
@@ -610,11 +663,12 @@ def example_html(name, label, ex):
     files = "".join(f"<li><code>{esc(f)}</code> <span class=\"plus\">+{a}</span>"
                     + (f' <span class="minus">−{d}</span>' if d else "") + "</li>" for f, (a, d) in ex["stat"].items())
     facts = [f"{ex['turns']} worker turn{'s' if ex['turns'] != 1 else ''}" if ex["turns"] else "",
-             f"{ex['tokens'] / 1000:.0f}k tokens" if ex["tokens"] else "", _took(ex["seconds"])]
+             f"{ex['tokens'] / 1000:.0f}k tokens" + (" to plan (the turns' own aren't recorded)" if ex.get("planning") else "")
+             if ex["tokens"] else "", _took(ex["seconds"])]
     end = {"closed": "Closed", "blocked": "Blocked", "error": "Stopped", "answer": "Answer"}.get(ex["end"], "Ended")
     return (f'<article class="ex" id="ex-{name}"><header><span class="ex-kind">{esc(label)}</span>'
             f'<p class="ex-cmd"><code>{esc(cmd)}</code></p></header><div class="ex-body">'
-            f'<img class="ex-shot" src="../assets/examples/{name}.svg" loading="lazy" alt="sampo code tui at the end of this '
+            f'<img class="ex-shot" src="../assets/examples/{name}.svg" loading="lazy" alt="sampo smith tui at the end of this '
             f'run: {esc(pl.get("title", ""))}"><div class="ex-facts">'
             + (f'<p><b>Plan</b> {esc(pl.get("type", ""))} {esc(pl.get("tier", ""))} · {esc(pl.get("title", ""))}</p>'
                if pl.get("type") else '<p><b>Plan</b> a question: answered from the files, no task, nothing changed</p>')
@@ -625,7 +679,7 @@ def example_html(name, label, ex):
             + (f'<div class="ex-answer"><p><b>{end}</b></p>{"".join(f"<p>{esc(x)}</p>" for x in ex["end_text"].split(chr(10)) if x.strip())}</div>'
                if ex["end"] == "answer" else f'<p class="ex-end"><b>{end}</b> {esc(ex["end_text"])}</p>')
             + f'<p class="ex-meta">{esc(" · ".join(x for x in facts if x))} · replay it: '
-              f'<code>sampo code tui --events demo/examples/{name}.jsonl</code> · '
+              f'<code>sampo smith tui --events demo/examples/{name}.jsonl</code> · '
               f'<a href="../stories/{name}.html">the case study</a></p></div></div></article>')
 
 
@@ -658,7 +712,7 @@ def case_study_html(name, label, ex):
     return (f'<p class="kicker eyebrow">Case study · {esc(label)}</p><h1 class="engraved">{esc(title)}</h1><p class="lede">{esc(ex["request"])}'
             f'</p>{example_html(name, label, ex)}<section><h2>The run, event by event</h2>'
             f'<ol class="timeline">{timeline}</ol></section>'
-            '<p class="next"><a href="../features/code.html">Back to sampo code</a></p>')
+            '<p class="next"><a href="../features/code.html">Back to sampo smith</a></p>')
 
 
 def examples_html(folder=None):
@@ -694,20 +748,37 @@ def desc_of(p: dict, stats: dict | None) -> str:
     return p["desc"](stats or {}) if callable(p["desc"]) else p["desc"]
 
 
+def verbs_of(p: dict) -> str:
+    """T-10349: the verbs a page's text and terminals show as `sampo VERB`, so the index's filter finds a page by the
+    command a visitor knows (fleet, bus, ship) and not only by its name. Read from the page's own strings."""
+    text = " ".join(b for block in p["blocks"] if block[0] in ("text", "term") for b in block[1:] if isinstance(b, str))
+    seen = []
+    for v in re.findall(r"(?<![\w-])sampo ([a-z][a-z0-9-]*)", re.sub(r"<[^>]+>", "", text)):
+        if v not in seen:
+            seen.append(v)
+    return " ".join(seen)
+
+
 def render_index(pages, stats=None):
     """T-3996: the features index in the landing's idiom: an engraved head over the GROUPS, each a
     numbered station of rows, a page's name in the display italic over what it does."""
     by = {p["slug"]: p for p in pages}
     groups = []
     for n, (name, why, slugs) in enumerate(GROUPS):
-        rows = "".join(f'<li><a href="{s}.html"><b>{esc(by[s]["nav"])}</b><span>{esc(desc_of(by[s], stats))}</span></a></li>'
-                       for s in slugs)
+        rows = "".join(f'<li data-verbs="{esc(verbs_of(by[s]))}"><a href="{s}.html"><b>{esc(by[s]["nav"])}</b>'
+                       f'<span>{esc(desc_of(by[s], stats))}</span></a></li>' for s in slugs)
         groups.append(f'<section class="fgroup" style="--i:{n}"><h2><span class="no">{ROMAN[n]}</span>{esc(name)}</h2>'
                       f'<p class="why">{esc(why)}</p><ol class="frows">{rows}</ol></section>')
     body = ('<div class="fhead"><p class="kicker eyebrow">Features</p><h1 class="engraved">Everything Sampo does,<br>'
             '<em>one page each</em></h1><p class="lede">Each page shows what one part of Sampo does, how it works, the '
             f'commands, and charts from Sampo\'s own record of building itself. {len(pages)} pages in '
-            f'{len(GROUPS)} groups.</p></div><div class="fgroups">{"".join(groups)}</div>')
+            f'{len(GROUPS)} groups.</p></div>'
+            # T-10349: the filter is the one control the page has; hidden until site.js runs, so with scripts off it
+            # never shows (it would do nothing) and every link below is already there
+            '<div class="ffilter" hidden><label for="ffilter">Find a feature</label>'
+            '<input id="ffilter" type="search" placeholder="a page, a command or a word" autocomplete="off" spellcheck="false">'
+            '<p id="ffilter-count" role="status" aria-live="polite"></p></div>'
+            f'<div class="fgroups">{"".join(groups)}</div>')
     return layout("Features", "Every part of Sampo, with charts from its own history.", body, None, "features/index")
 
 
@@ -739,6 +810,19 @@ CARD_FILE = re.compile(r"(?:[a-z0-9-]+-|index\.)\d+|kit")  # the names the expor
 GRID_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")  # a grid's name, it names files: = smallcards._NAME, the store's rule (a test pins it)
 
 
+def checked_cmd(cmd):
+    """A stored step's command as the site shows it: '' for one that only prints its own words (echo "Tests passed"), which
+    reads as a check and checks nothing (T-8148). The step's text stays. The store's admit rule refuses new ones, by the
+    same predicate; the cards kept before that rule are cleaned here, at every export."""
+    if not re.match(r"\s*(?:echo|printf)\b", cmd):
+        return cmd
+    lib = os.path.join(ROOT, "plugin", "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from sampo import smallcards
+    return "" if smallcards.bare_print(cmd) else cmd
+
+
 def _card(r):
     """(grid, index entry, body) of one stored card; None for a row that isn't one."""
     if not isinstance(r, dict) or not re.fullmatch(r"K-\d{1,9}", str(r.get("id") or "")) or not str(r.get("title") or "").strip():
@@ -754,7 +838,7 @@ def _card(r):
         grid, cell = "variants", {"playbook": book.removesuffix(".md"), "profile": str(r.get("profile") or "")}
     else:
         grid, cell = "other", {}
-    steps = [{"do": str(s.get("do") or ""), "cmd": str(s.get("cmd") or "")} for s in r.get("steps") or []
+    steps = [{"do": str(s.get("do") or ""), "cmd": checked_cmd(str(s.get("cmd") or ""))} for s in r.get("steps") or []
              if isinstance(s, dict)]
     entry = {"id": r["id"], "grid": grid, "cell": cell, "title": str(r["title"]), "when": str(r.get("when") or ""),
              "cmds": "\n".join(s["cmd"] for s in steps if s["cmd"])}
@@ -774,6 +858,36 @@ def _admit(rows):
             cards.append(got)
     cards.sort(key=lambda g: int(g[1]["id"][2:]))
     return cards
+
+
+def _finite(text):
+    v = float(text)
+    if v in (float("inf"), float("-inf")):
+        raise ValueError(f"{text} is out of range")
+    return v
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is not a JSON value")
+
+
+def read_json(path):
+    """A data file whose figures the site publishes, read strictly (T-13944): NaN, Infinity, a number past a float's range
+    (1e400) and nesting past the recursion limit are one line that names the file, never a figure on a page or a traceback."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f, parse_constant=_no_constant, parse_float=_finite)
+    except (ValueError, RecursionError) as e:
+        sys.exit(f"build.py: {path} is not JSON the site can publish: {e}")
+
+
+def dump_json(v):
+    """One compact JSON value of an export. T-13944: a NaN or infinite number stops the export before it writes a file: the
+    page's JSON.parse reads neither, so one such number would blank the whole page."""
+    try:
+        return json.dumps(v, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError as e:
+        sys.exit(f"build.py: a number that is not JSON in {str(v)[:120]}: {e}; nothing exported")
 
 
 def _last_json(path):
@@ -832,7 +946,7 @@ def export_cards(rows, dest, block=CARD_BLOCK, page=CARD_PAGE, examples=None, ki
     cards = _admit(rows)
     order = [g for g in CARD_GRIDS if any(c[0] == g for c in cards)] + sorted({c[0] for c in cards} - set(CARD_GRIDS))
     shards, grids, files, pages = {}, {}, {}, []
-    dump = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"))  # noqa: E731
+    dump = dump_json
     try:  # the files the last export wrote: the only ones a stale file can be (dest may be any folder)
         last = _last_json(os.path.join(dest, "index.json"))
         before = set(last.get("files") or ()) | {c.get("shard") for c in last.get("cards") or ()}  # v1 named shards only
@@ -880,6 +994,56 @@ def export_cards(rows, dest, block=CARD_BLOCK, page=CARD_PAGE, examples=None, ki
             os.remove(os.path.join(dest, name + ".json"))
             wrote += 1
     return len(cards), int(wrote)
+
+
+# T-3111: the kept design works (plugin/lib/sampo/worksgallery.py export_rows) as site/works/: index.json is the manifest
+# (the types and counts, each work's id, type, rank and the user's verdict in the order to show them, the hash of each
+# render) and <id>.light.svg, <id>.dark.svg are the renders, the clean source drawn for each theme. Which writer made a work
+# and when the user judged it stay out of it.
+WORK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")  # an id names files: never a path
+WORK_FILE = re.compile(WORK_ID.pattern + r"\.(?:light|dark)")  # what the export writes, the only names it ever removes
+WORK_MAX = 1 << 20  # a render over this is not published
+
+
+def export_works(rows, dest, unreadable=0):
+    """Write rows (worksgallery.export_rows()) to dest as index.json and one <id>.light.svg and <id>.dark.svg per work, each
+    only when its text changes; a render the last export wrote that nothing fills any more goes. unreadable: how many kept
+    works the store has that did not read, so the page can say they are left out. (works exported, files written or removed)."""
+    sys.path.insert(0, os.path.join(HERE, "tools"))
+    from writeif import write_if_changed
+    seen, works, files = set(), [], {}
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str) or WORK_ID.fullmatch(r["id"]) is None or r["id"] in seen:
+            continue
+        light, dark, kind = r.get("light"), r.get("dark"), r.get("type")
+        if not (isinstance(light, str) and isinstance(dark, str) and isinstance(kind, str) and re.fullmatch(r"[a-z]{1,20}", kind)
+                and len(light) <= WORK_MAX and len(dark) <= WORK_MAX):
+            continue
+        seen.add(r["id"])
+        rank = r.get("rank")
+        rank = round(rank) if isinstance(rank, (int, float)) and not isinstance(rank, bool) and abs(rank) < 1e12 else 0
+        works.append({"id": r["id"], "type": kind, "rank": rank, "verdict": r.get("verdict") if r.get("verdict") in ("pick", "veto") else None})
+        files[r["id"] + ".light"], files[r["id"] + ".dark"] = light, dark
+    types = {}
+    for x in works:
+        types[x["type"]] = types.get(x["type"], 0) + 1
+    try:  # the files the last export wrote: the only ones a stale file can be (dest may be any folder)
+        with open(os.path.join(dest, "index.json"), encoding="utf-8") as f:
+            before = set(json.load(f).get("files") or ())
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):  # T-13944: a deeply nested index is no index
+        before = set()
+    dump = dump_json
+    wrote = sum(write_if_changed(os.path.join(dest, name + ".svg"), text) for name, text in files.items())
+    sums = {name: hashlib.sha256(text.encode()).hexdigest()[:8] for name, text in files.items()}  # the page's ?v=
+    wrote += write_if_changed(os.path.join(dest, "index.json"), _lines(
+        '{"v":1,"count":%d,"unreadable":%d,"types":%s,"files":%s,"works":[' % (
+            len(works), int(unreadable), dump([{"type": k, "count": n} for k, n in types.items()]), dump(sums)),
+        [dump(x) for x in works], "]}"))
+    for name in sorted(n for n in before - set(files) if isinstance(n, str) and WORK_FILE.fullmatch(n)):
+        if os.path.isfile(os.path.join(dest, name + ".svg")):
+            os.remove(os.path.join(dest, name + ".svg"))
+            wrote += 1
+    return len(works), int(wrote)
 
 
 STALE_DAYS = 7  # the daily publish refreshes stats.json; a week without one is a stalled job, not a quiet week
@@ -933,16 +1097,13 @@ def model_data(rows, frozen, proj, committed):
 def build(out):
     sys.path.insert(0, HERE)
     import pages as P
-    with open(os.path.join(HERE, "data", "stats.json"), encoding="utf-8") as f:
-        stats = json.load(f)
+    stats = read_json(os.path.join(HERE, "data", "stats.json"))
     bench_path = os.path.join(HERE, "data", "bench.json")
     if os.path.isfile(bench_path):  # T-1222: the safety benchmark (site/bench_safety.py)
-        with open(bench_path, encoding="utf-8") as f:
-            stats.update(json.load(f))
+        stats.update(read_json(bench_path))
     native_path = os.path.join(HERE, "data", "native-bench.json")
     if os.path.isfile(native_path):  # T-7529: the five-task Sampo vs plain Claude Code run, copied from the research output
-        with open(native_path, encoding="utf-8") as f:
-            stats["native_bench"] = json.load(f)
+        stats["native_bench"] = read_json(native_path)
     sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
     from sampo import louhi
     from sampo import core
@@ -962,10 +1123,6 @@ def build(out):
                     rows = [json.loads(x) for x in f if x.strip()]
         except (OSError, ValueError, AttributeError):
             pass
-    try:  # T-5377: the verdict refuses a backend that trained on the project here as it does in `exam models`
-        proj = core.find_project(ROOT)
-    except (AttributeError, OSError):
-        proj = None
     stats.update(model_data(rows, frozen, proj, stats.get("models_bench")))
     stats = roles(stats)
     with open(os.path.join(HERE, "style.css"), encoding="utf-8") as f:
@@ -977,9 +1134,12 @@ def build(out):
     os.makedirs(os.path.join(out, "assets", "docs"), exist_ok=True)  # T-3996: the README's pictures, one copy in docs/assets
     for name in DOC_PICTURES:
         shutil.copy2(os.path.join(ROOT, "docs", "assets", name), os.path.join(out, "assets", "docs", os.path.basename(name)))
+    for name, src in FACTORY_PICTURES.items():
+        shutil.copy2(os.path.join(ROOT, src), os.path.join(out, "assets", "docs", name))
     with open(os.path.join(out, "index.html"), encoding="utf-8") as f:  # T-1609: the hero's poster
         page = f.read()
-    for what, mark in (("proof", PROOF_MARK), ("shaders", SHADER_MARK), ("moons", MOONS_MARK), ("proving", PROVING_MARK)):  # review: a lost mark shipped a hero with no proof
+    for what, mark in (("proof", PROOF_MARK), ("shaders", SHADER_MARK), ("moons", MOONS_MARK), ("proving", PROVING_MARK),
+                       ("hero-cta", HERO_CTA_MARK)):  # review: a lost mark shipped a hero with no proof
         if mark not in page:
             raise SystemExit(f"build.py: site/index.html lost the {what} mark: {mark}")
     totals, asof = stats.get("totals") or {}, str(stats.get("generated") or "")
@@ -1002,6 +1162,7 @@ def build(out):
     page = page.replace(MOONS_MARK, moons_html(moon_rows), 1)
     page = fill_proving(page, stats.get("proving") or {})  # T-5385: the benchmarks section, or none when no run is graded
     page = fill_record(page, stats, moon_rows)  # T-4842: the readings, gauges, ledger and the chart's total
+    page = page.replace(HERO_CTA_MARK, HERO_CTA, 1)  # T-7899: the hero's install and features links
     if note := stale_note(stats.get("generated")):
         print("build.py: warning: " + note, file=sys.stderr)
     for old, new in (('rel="icon" href="assets/sampo.svg"', f'rel="icon" href="{ICON}"'),
@@ -1056,6 +1217,9 @@ def build(out):
         if not os.path.isfile(src):
             raise SystemExit(f"build.py: ui/{name}.md's Example: line names a file that doesn't exist: {src}")
         shutil.copy2(src, os.path.join(out, "gallery", name + ".html"))
+    os.makedirs(os.path.join(out, "gallery", "effects"), exist_ok=True)  # T-7902: each effect card's template
+    for slug, _, _, _, src in P.effects():
+        shutil.copy2(src, os.path.join(out, "gallery", "effects", slug + ".html"))
     os.makedirs(os.path.join(out, "features"), exist_ok=True)
     for p in P.PAGES:
         with open(os.path.join(out, "features", p["slug"] + ".html"), "w", encoding="utf-8") as f:
@@ -1070,6 +1234,14 @@ def build(out):
     with open(os.path.join(out, "cards.html"), "w", encoding="utf-8") as f:
         f.write(layout("Cards", "Every small card Sampo has written: search them, filter by grid and cell, open one in place.",
                        P.cards_page(index_url), None, "cards.html", depth=0, script=_v("cards.js")))
+    index = os.path.join(out, "works", "index.json")  # T-3111: the committed export (build.py --works); none yet → empty
+    if not os.path.isfile(index):
+        export_works([], os.path.dirname(index))
+    with open(index, "rb") as f:
+        index_url = "works/index.json?v=" + hashlib.sha256(f.read()).hexdigest()[:8]
+    with open(os.path.join(out, "works.html"), "w", encoding="utf-8") as f:
+        f.write(layout("Works", "Every design work Sampo has kept, by type, drawn in both themes, with the user's picks and vetoes.",
+                       P.works_page(index_url), None, "works.html", depth=0, script=_v("works.js")))
     return len(P.PAGES)
 
 
@@ -1101,9 +1273,18 @@ if __name__ == "__main__":
                                 frame=smallcards.doc("", "light"))
         print(f"{dest}: {n} cards, {wrote} files written")
         sys.exit()
-    if target.startswith("-"):  # its options are --tokens and --cards: `--check` once became a folder that got committed
-        print("usage: python3 site/build.py [--refresh-stats] [OUTPUT_FOLDER] | --tokens | --cards [FOLDER] "
-              "(default _site, site/cards)",
+    if sys.argv[1:2] == ["--works"] and len(sys.argv) <= 3:  # T-3111: the works store → site/works, committed for CI
+        if not (os.environ.get("SAMPO_WORKS") or os.environ.get("FOREMAN_WORKS")):  # no store named: the machine's default is no project's
+            sys.exit("build.py: --works reads a project's works store: set FOREMAN_WORKS (or SAMPO_WORKS) to that store's folder")
+        sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
+        from sampo import worksgallery
+        dest = sys.argv[2] if len(sys.argv) == 3 else os.path.join(HERE, "works")
+        n, wrote = export_works(worksgallery.export_rows(), dest, unreadable=worksgallery.unreadable())
+        print(f"{dest}: {n} works, {wrote} files written")
+        sys.exit()
+    if target.startswith("-"):  # its options are --tokens, --cards and --works: `--check` once became a folder that got committed
+        print("usage: python3 site/build.py [--refresh-stats] [OUTPUT_FOLDER] | --tokens | --cards [FOLDER] | --works [FOLDER] "
+              "(default _site, site/cards, site/works)",
               file=sys.stderr)
         sys.exit(2)
     if not safe_out(target):

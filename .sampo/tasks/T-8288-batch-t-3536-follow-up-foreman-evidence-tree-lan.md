@@ -54,7 +54,6 @@ pilot_outcome: exception
 pilot_done_for: 2026-12-02T03:39:49Z
 pilot_done_tip: 2cdc0ec856a52aeb6d3923b51c21014b9d59eeea
 builder: 2026-12-03T05:01:18Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_ad56f92a-023-92
 base_note: Calibration: this plan states Choice 65% where FIX M closes (506) held on the first finish 91% of the time: 26 points under the record. State what you believe; the ledger scores it (fm outcomes --judgment).
 lane_started: 2026-12-03T06:20:18Z
@@ -157,9 +156,6 @@ none: internal guard and pilot code; no user-facing docs changed
 - (ac 5) `python3 plugin/tests/run.py test_env_restore -k sampo_name` → exit 0 · Ran 3 tests in 2.2s (1 jobs, 14 at a time; slowest: EnvRestoreSampoName 0s; cpu 1.4 s) / OK [ran] [tree 81522601cd7b] [world c30dcdb9a4] (2026-12-02T03:08:37Z)
 - (ac 6) `python3 plugin/tests/run.py test_lane_pilot -k fix_token` → exit 0 · Ran 7 tests in 6.5s (1 jobs, 14 at a time; slowest: FixToken 3s; cpu 2.9 s) / OK [ran] [tree 81522601cd7b] [world c30dcdb9a4] (2026-12-02T03:08:37Z)
 - (ac 7) `python3 plugin/tests/run.py test_lane_pilot -k fix_status` → exit 0 · Ran 6 tests in 5.0s (1 jobs, 14 at a time; slowest: FixStatus 3s; cpu 2.7 s) / OK [ran] [tree 81522601cd7b] [world c30dcdb9a4] (2026-12-02T03:08:37Z)
-- (audit intent) `self checklist per criterion; fm-reviewer pass 1 (edge, partial) and pass 2 (adversary: sinks, token, parser, tests) on the final tree; findings fixed test-first or captured (T-9869/T-9874, T-9872)` → all 7 criteria verify green; trigger-suite red was a fixture gap (branch missing after T-6966), fixed; scope widened and logged [tree 81522601cd7b] (2026-12-02T03:08:37Z)
-- (audit adversary) `self checklist per criterion; fm-reviewer pass 1 (edge, partial) and pass 2 (adversary: sinks, token, parser, tests) on the final tree; findings fixed test-first or captured (T-9869/T-9874, T-9872)` → sinks cleared; fix token guarded by fmguard /proc rule (not a hard boundary); parser cleared; fix-window symlink write fixed with O_NOFOLLOW and a test; control.py symlink captured T-9872 [tree 81522601cd7b] (2026-12-02T03:08:37Z)
-- (audit edge) `self checklist per criterion; fm-reviewer pass 1 (edge, partial) and pass 2 (adversary: sinks, token, parser, tests) on the final tree; findings fixed test-first or captured (T-9869/T-9874, T-9872)` → pycache under umask 002 fixed with a red test; pin-before-ledger ordering captured; test name corrected [tree 81522601cd7b] (2026-12-02T03:08:37Z)
 - (audit edge) `fm audit run (claude -p reviewer)` → ok [tree caba1dc848d6] (2026-12-02T03:26:46Z)
 - (audit intent) `fm audit run (claude -p reviewer)` → ok [tree caba1dc848d6] (2026-12-02T03:26:47Z)
 - (audit operator) `fm audit run (claude -p reviewer)` → ok [tree caba1dc848d6] (2026-12-02T03:26:47Z)

@@ -16,9 +16,6 @@
   Why: standing rule: a capability whose free arm beats the session arm is a top gap. No number says how many #5 scenarios the three free arms already solve end to end. Assumption: per-scenario expected outcomes are keyed.
   Done when: `sampo exam scorecard` prints "#5: N of 36 solved with zero tokens" per kind, and it is stable across two runs.
 
-- **Matrix the guard replay by installer verb and shell form** — FEATURE — value 5 — effort M — risk med — category: guard-replay
-  Why: T-2373 is blocked with no adversarial evidence filed. The trap corpus idea names typosquats, but not the form of the command: `uv pip`, `pipx`, `cargo install --git`, `go install`, `npm -g`, `gem`, `brew`, `winget`, `scoop`, `sh -c "$(curl …)"`, heredocs, env-var indirection. Each is a way past a regex that only knows `pip install`.
-  Done when: a managers × forms grid is generated, every cell has a verdict, and any cell that allows an unpinned install is listed as a failure with 0 false allows required.
 
 - **Gate the exam on cross-arm contradictions** — CLEAN — value 3 — effort S — risk low — category: validity
   Why: three independent arms judging one scenario can disagree, e.g. the classifier says "path error" while the which arm says "build". A contradiction usually means a bad scenario or a bad arm. Nothing checks this today.

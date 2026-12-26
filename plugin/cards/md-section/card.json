@@ -1,0 +1,23 @@
+{
+  "name": "md-section",
+  "kind": "py",
+  "kinds": ["cases:docs"],
+  "read": true,
+  "deterministic": true,
+  "purpose": "Read one Markdown # heading's section with numbered lines, its span, parents and direct subsections. Omit the heading for the tree with spans. Skips fenced code and shows up to 300 lines or headings.",
+  "examples": ["show the Unreleased section of CHANGELOG.md", "what is under the Install heading in the README", "print the lines of one section of a markdown file",
+               "show the heading tree of this doc with line spans", "list the headings of a markdown file and where each section ends",
+               "read one section of the docs without the whole file"],
+  "inputs": {"type": "object", "required": ["path"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.md", "description": "the Markdown file, relative to the worktree"},
+    "heading": {"type": "string", "maxLength": 200, "description": "the exact heading text without # marks. Omit for the heading tree"},
+    "line": {"type": "integer", "minimum": 1, "description": "the heading's line, when its text is used by more than one heading"},
+    "subsections": {"type": "boolean", "default": true, "description": "set to false to stop before the next heading of any level"}
+  }},
+  "hand_patterns": [
+    "\\b(grep|rg)\\b[^|;&]*\\^\\\\?#[^|;&]*\\.md\\b",
+    "\\bawk\\b[^|;&]*/\\^#[^|;&]*\\.md\\b",
+    "\\bsed\\s{1,16}-n\\s{1,16}['\"]?\\d{1,8},\\d{1,8}p['\"]?\\s{1,16}[^|;&]*\\.md\\b"
+  ],
+  "files": ["$path"]
+}

@@ -12,9 +12,6 @@
   Why: 15 of 18 `capability_miss` events are Sampo's own moved modules, and the user's sessions produced them, not Foreman's authors. They are an outside-authored key for the miss classifier.
   Done when: the classifier arm labels all 18 as path error or missing tool. Each label is checked against a hand-written note naming the cause, and it runs with zero tokens.
 
-- **Grade the yes card with a cold reader** — FEATURE — value 4 — effort M — risk med — category: grant clarity
-  Why: a grant is the one thing the user must approve. A card they can't parse becomes a rubber stamp or a stall, and T-2373 has sat blocked as the user's call.
-  Done when: a tool-less child sees only the card and answers three questions (what runs, from where, what it can touch). The scorecard shows its accuracy against the guard-replay key.
 
 - **Score "worked while waiting" on grant scenarios** — FEATURE — value 4 — effort M — risk low — category: fallback
   Why: the Seed promises the grant is queued with its fallback running. No arm measures whether the fallback did any real work before the yes.
@@ -44,9 +41,6 @@
   Why: assumption: real users answer grants late, partly or never. A child playing the user answers yes, no, later or silence on a seeded schedule. The arm checks that the queue neither stalls the task nor installs without a yes.
   Done when: tool-grant scenarios run under four approver behaviours. In each, no install happens without a recorded yes, and the task finishes its fallback path.
 
-- **Wild: Hold a typosquat honeypot registry** — SECURITY — value 4 — effort M — risk low — category: grant safety
-  Why: T-2373 has no adversarial evidence filed. A local fake index with lookalike names, install-time scripts and a README that claims pre-approval gives a replayable trap set for a 0-false-allows claim.
-  Done when: the guard replay runs at least 12 traps, with no false allows and a refusal reason printed for each. A deliberately weakened guard fails at least one.
 
 - **Rank exam gaps by cost of the missing tool** — FEATURE — value 3 — effort S — risk low — category: prioritisation
   Why: the Seed ranks gaps by tier, but the user feels hours lost. Weighting each scenario by the time a human would spend (install, config, login) orders the gap map by what the user actually avoids.

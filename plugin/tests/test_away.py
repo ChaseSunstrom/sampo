@@ -1,8 +1,12 @@
 """T-1155: fm away, the return-after-gap summary: what closed, blocked, was asked or was reverted since the user last
 spoke, and one line of it at session start after a long gap only."""
+import fcntl
 import json
 import os
+import subprocess
 import time
+import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -139,3 +143,92 @@ class Away(ForemanTestCase):
                                                                             "event": "prompt"} for h in (1.5, 1)]):
             got = away.since(self.p)
         self.assertAlmostEqual(got[1], 38.5 * 3600, delta=5, msg="the silence between the archive and the live file")
+
+
+class AwayKeepsWorking(ForemanTestCase):  # T-3355: away, the session picks up the next queued task with no check-in
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_away_now_reads_past_agent_rows_to_the_last_prompt(self):
+        from sampo import away
+        now = time.time()
+        # the last prompt 3 h back, behind 400 agent rows: the widened read still finds the silence
+        with mock.patch.object(c, "_tail_rows", return_value=[{"ts": c.iso(now - 3 * 3600), "event": "prompt"}]):
+            self.assertTrue(away.away_now(self.p, now=now))
+        with mock.patch.object(c, "_tail_rows", return_value=[{"ts": c.iso(now - 60), "event": "prompt"}]):
+            self.assertFalse(away.away_now(self.p, now=now))
+
+    def tasks(self, *extra):
+        """T-0001 in hand, then one queued task per entry of extra (its own arguments)."""
+        for n, more in enumerate((["--focus"], *extra), 1):
+            self.fm("task", "new", f"Queued part {n}", "--type", "FEATURE", "--tier", "S", "--ac", "x :: true", "--step", "s", *more)
+
+    def stop(self, hours, sid, msg="Which parser should I keep, the old or the new one?", root=None, **data):
+        """The Stop hook's push, on the turn after the question nudge; the last prompt (in root's project) is hours old."""
+        path = os.path.join((root or self.p).dir, "ledger.jsonl")
+        with open(path, encoding="utf-8") as f:
+            rows = [x for x in f if '"prompt"' not in x]
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": c.iso(time.time() - hours * 3600), "event": "prompt", "data": {"text": "go", **data}}) + "\n" + "".join(rows))
+        out = self.hook("Stop", {"stop_hook_active": True, "session_id": sid, "last_assistant_message": msg}).stdout
+        return (json.loads(out) if out.strip() else {}).get("reason", "")
+
+    def test_the_away_push_offers_only_what_can_start_and_leaves_a_runs_queue_alone(self):  # review of T-7657
+        self.tasks(["--depends", "T-0001"], [])
+        self.assertIn("sampo focus T-0003", self.stop(3, "s-1"), "T-0002 waits on T-0001")
+        with open(os.path.join(self.p.dir, "run.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # a live sampo run owns the queue
+            self.assertNotIn("the user is away", self.stop(3, "s-2"))
+
+    def test_the_away_push_counts_and_stops_at_the_drives_own_limit(self):  # review of T-7657
+        from sampo import hooks
+        self.tasks([])
+        gate = os.path.join(self.p.dir, "gate.json")
+        self.assertIn("the user is away", self.stop(3, "s-1"))
+        with open(gate) as f:
+            g = json.load(f)
+        self.assertEqual(g["drive"]["s-1"]["count"], 1)
+        self.assertIn("ledger", g["drive"]["s-1"]["marks"])
+        g["drive"]["s-1"].update(said={}, marks=None, count=hooks.DRIVE_MAX)
+        with open(gate, "w") as f:
+            json.dump(g, f)
+        self.assertNotIn("the user is away", self.stop(3, "s-1"))
+
+    def test_an_ask_on_another_task_leaves_the_session_on_its_own(self):  # review of T-7657
+        self.tasks([], [])
+
+        def ask(tid):
+            meta = c.read_meta(self.p)
+            meta["pending_approvals"] = [{"task": tid, "allow": ["core"]}]
+            c.write_meta(self.p, meta)
+        ask("T-0002")
+        said = self.stop(3, "s-1", "The parser is done.")
+        self.assertIn("T-0001 step 1", said)
+        self.assertNotIn("focus T-0003", said)
+        self.assertEqual(self.stop(0.1, "s-2", "The parser is done."), "", "the user is here: the ask waits for them")
+        ask("T-0001")
+        self.assertIn("sampo checkpoint, then sampo focus T-0002", self.stop(3, "s-3", "The parser is done."))
+
+    def test_a_prompt_in_any_project_is_the_user_being_here(self):  # review of T-7657
+        self.tasks([])
+        other = os.path.join(self.tmp, "other")
+        subprocess.run(["git", "init", "-q", other], check=True)
+        self.fm("init", cwd=other)
+        q = c.find_project(other)
+        self.stop(3, "s-0", "The parser is done.")
+        self.assertNotIn("the user is away", self.stop(0.1, "s-1", root=q))
+        self.assertIn("the user is away", self.stop(0.1, "s-2", root=q, headless=True), "a program's prompt is nobody's presence")
+
+    def test_a_question_does_not_stop_the_queue_while_the_user_is_away(self):  # T-7657: the Stop hook itself, no part mocked
+        self.tasks([])
+        stop = self.stop
+        self.assertNotIn("T-0002", stop(0.1, "s-here"), "the user is here: the question waits for the answer")
+        said = stop(3, "s-gone")
+        self.assertIn("the user is away", said)
+        self.assertIn("sampo checkpoint, then sampo focus T-0002", said)
+        self.assertNotIn("the user is away", stop(3, "s-gone"), "said once")
+        self.fm("drive", "off")
+        self.assertNotIn("the user is away", stop(3, "s-off"), "drive off stays off")
+

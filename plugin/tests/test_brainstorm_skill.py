@@ -57,6 +57,28 @@ class Canary(unittest.TestCase):
         self.assertIsNone(ideas.canary_spread(same))  # under 10 canaries: too few to judge
 
 
+class IntakeDedupe(unittest.TestCase):
+    """T-7271: the intake files a finding as a task; before it does, it checks the captured and open tasks for the same
+    key, so a finding that matches one attaches to it (T-6008/T-7264 were filed twice)."""
+
+    def test_intake_checks_captured_tasks_for_the_same_key_before_filing(self):  # Dedupe
+        with open(SKILL, encoding="utf-8") as f:
+            step = f.read().split("6. **Record.", 1)[1].split("\n7. ", 1)[0]
+        self.assertIn("same key", step)
+        self.assertIn("captured", step)
+        self.assertIn("sampo find", step)
+
+
+class BranchFigures(unittest.TestCase):
+    """T-8167: the procedure names no hardcoded land branch; the configured main branch is what it means. Point-in-time
+    figures are not pinned here: they change on every refresh (Figures)."""
+
+    def test_figures_the_procedure_hardcodes_no_branch_target(self):  # Figures
+        with open(SKILL, encoding="utf-8") as f:
+            text = f.read()
+        self.assertNotIn("foreman/build", text, "the land branch is the configured main branch, not a fixed name")
+
+
 class CanaryWarning(ForemanTestCase):
     def test_research_add_warns_on_a_generic_canary(self):  # T-2686
         self.fm("init")

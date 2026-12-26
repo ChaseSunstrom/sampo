@@ -23,26 +23,29 @@
     },
     {
       "hot_path": "PreToolUse Bash fast-allow (hand-written tokenizer, read-only commands)",
-      "python_ms": 91,
+      "python_ms": 38.521,
       "native_ms": 3,
       "unit": "cpu",
       "decision": "port",
       "basis": "estimate",
-      "task": "T-3571",
-      "source": "research rust-fast-path-design section 4, slice 2: a clean Bash call costs 91 ms cold CPU today; the design puts Rust at 1-3 ms total (an estimate of the whole call, not a measured CPU figure); replace with the build's number"
+      "task": "T-3915",
+      "source": "T-5117, d06c48adf4. Median of nine cold git status --short checks after warmup in an isolated project. Python took 38.521 ms and the current release launcher with Python fallback took 42.465 ms. The 3 ms native tokenizer target is the unbuilt T-3571 estimate.",
+      "forecast_line": "pre_tool_use"
     },
     {
       "hot_path": "PostToolUse Read, Grep and Glob (append the tool line)",
-      "python_ms": 44,
+      "python_ms": 29.816,
       "native_ms": 3,
       "unit": "cpu",
       "decision": "port",
       "basis": "estimate",
       "task": "T-3571",
-      "source": "research rust-fast-path-design section 4, slice 3: PostToolUse on other tools costs 44 ms cold CPU today (native figure is a total-call estimate); the design puts Rust at 1-3 ms total; replace with the build's number"
+      "source": "T-5117, d06c48adf4. Nine cold calls per tool after warmup. The slowest Python median was Read at 29.816 ms. Grep took 27.466 ms and Glob took 26.988 ms. The 3 ms candidate remains the unbuilt T-3571 estimate.",
+      "forecast_line": "post_tool_use"
     },
     {
       "hot_path": "statusline",
+      "forecast_line": "statusline",
       "python_ms": 36,
       "native_ms": 3,
       "unit": "cpu",
@@ -50,6 +53,18 @@
       "basis": "estimate",
       "task": "T-3571",
       "source": "research rust-fast-path-design section 4, slice 4: 36 ms cold CPU today (native figure is a total-call estimate) at 480 calls an hour; the design puts Rust at 1-3 ms total; replace with the build's number"
+    },
+    {
+      "hot_path": "PreToolUse Read with fast launcher checks",
+      "forecast_line": "pre_tool_use_native",
+      "python_ms": 27.13,
+      "native_ms": 4.56,
+      "direct_ms": 0.611,
+      "unit": "cpu",
+      "decision": "keep",
+      "basis": "measured",
+      "task": "T-5117",
+      "source": "d06c48adf4, 2026-12-16 UTC. Isolated offline release build. Median child CPU for nine interleaved cold reads after warmup. The launcher including validation and native processing took 4.56 ms. Direct native processing alone took 0.611 ms. Retain validation on every call."
     }
   ]
 }

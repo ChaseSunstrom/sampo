@@ -34,5 +34,4 @@ inferred_why: T-5121: named in its request
 ## Log
 - 2026-12-01T20:15:37Z created
 - 2026-12-01T20:15:55Z T-5121 detail: its builder_proc still names pid 70132, a long-lived interactive claude --continue session (the original Agent builder's parent), so proc == alive forever; the runner's run at 17:01 popped builder_returned (RETURN_STAMPS) and never re-stamped it nor replaced builder_proc with its own session. The fix must also make the runner's session own builder_proc while it runs.
-- 2026-12-01T21:22:10Z steer: T-9685 covers the general case (any runner worker that exits with the task active gets builder_returned); build T-9661 after it or fold it in
 ## Follow-ups captured

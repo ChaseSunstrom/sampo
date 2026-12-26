@@ -5,11 +5,12 @@ class name here.
 """
 import os
 import shutil
+import subprocess
 import tempfile
 from unittest import mock
 
 from helpers import ForemanTestCase  # noqa: F401  (puts plugin/lib on the path)
-from test_guard import GuardCase, g
+from test_guard import GuardCase, g, git_repo
 
 
 class RelativeAfterCd(GuardCase):
@@ -18,6 +19,7 @@ class RelativeAfterCd(GuardCase):
     refusal names the lane's file, never the main checkout's."""
 
     def setUp(self):
+        super().setUp()
         self.main = self.repo
         self.lane = os.path.join(self.main + ".lanes", "T-0001")  # a lane lives at <main>.lanes/<id>
         os.makedirs(self.lane, exist_ok=True)
@@ -43,16 +45,39 @@ class RelativeAfterCd(GuardCase):
 
 class ToolFoldersInLanes(GuardCase):
     """T-3872: a gitignored build or tool folder (.venv, node_modules, caches) inside a lane is no project edit: a builder
-    in another project's lane writes its .venv without focusing the lane's task. Source files there still need the task."""
+    in another project's lane writes its .venv without focusing the lane's task. Source files there still need the task.
+    T-14836, T-14216: the .gitignore that counts is the one of the commit the lane was cut from, so the lane is a real
+    worktree of a checkout that has committed its list."""
 
     def setUp(self):
-        self.main = self.repo
+        super().setUp()
+        top = tempfile.mkdtemp(dir=self.home)
+        self.addCleanup(shutil.rmtree, top, True)
+        self.main = git_repo(top, "repo", ("ignore the build folders", ((".gitignore", ".venv/\ntarget/\n"),)))
         self.lane = os.path.join(self.main + ".lanes", "T-0001")  # a lane lives at <main>.lanes/<id>
-        os.makedirs(self.lane, exist_ok=True)
+        subprocess.run(["git", "-C", self.main, "worktree", "add", "-q", "-b", "foreman/T-0001", self.lane], check=True)
 
     def _ctx(self):
         return g.Ctx(cwd=self.main, project_root=self.main, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],
                      allow=set(), task_id=None, unbriefed=self.main)
+
+    def _write(self, path, text):
+        """A fixture file, restored (or removed) after the test: the class shares one checkout."""
+        old = None
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                old = f.read()
+        self.addCleanup(self._restore, path, old)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    @staticmethod
+    def _restore(path, old):
+        if old is None:
+            os.remove(path)
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(old)
 
     def test_T3872_venv_inside_an_unbriefed_lane_passes(self):
         path = os.path.join(self.lane, ".venv", "lib", "site.py")
@@ -74,12 +99,29 @@ class ToolFoldersInLanes(GuardCase):
         path = os.path.join(self.main, ".venv", "lib", "site.py")
         self.assertIsNotNone(g.check("Write", {"file_path": path}, self._ctx()))
 
+    def test_T3872_making_the_tool_folder_itself_in_an_unbriefed_lane_passes(self):
+        """T-3872: the folder entry counts too: `mkdir .venv` (and a node_modules link) in a lane needs no brief."""
+        path = os.path.join(self.lane, ".venv")
+        self.assertIsNone(g.check("Bash", {"command": f"mkdir {path}"}, self._ctx()))
+
+    def test_T3872_a_gitignored_folder_of_the_checkout_in_an_unbriefed_lane_passes(self):
+        """T-3872: a folder the checkout's .gitignore lists as a directory (target/) is a build folder, not project source."""
+        path = os.path.join(self.lane, "target", "out.bin")
+        self.assertIsNone(g.check("Write", {"file_path": path}, self._ctx()))
+
+    def test_T3872_a_lane_cannot_list_its_own_folder_as_gitignored(self):
+        """T-3872: only the checkout's .gitignore counts: a lane's own entry (src/) earns src/ no exemption."""
+        self._write(os.path.join(self.lane, ".gitignore"), "src/\n")
+        path = os.path.join(self.lane, "src", "site.py")
+        self.assertIsNotNone(g.check("Write", {"file_path": path}, self._ctx()))
+
 
 class PwdAssignedEarlier(GuardCase):
     """T-4256: a variable the same command set from $PWD is read as the folder it names (the walk's folder), not as an
     unknown name the guard guesses at. A write through it names the file; a merge through it names the checkout."""
 
     def setUp(self):
+        super().setUp()
         self.main = self.repo
         self.lane = os.path.join(self.main + ".lanes", "T-0001")  # a lane lives at <main>.lanes/<id>
         os.makedirs(self.lane, exist_ok=True)
@@ -112,6 +154,7 @@ class PipedReads(GuardCase):
     cd'd folder would shadow stays refused."""
 
     def setUp(self):
+        super().setUp()
         self.main = self.repo
         self.lane = os.path.join(self.main + ".lanes", "T-0001")  # a lane lives at <main>.lanes/<id>
         os.makedirs(self.lane, exist_ok=True)
@@ -186,10 +229,15 @@ class PythonEntryPointRun(GuardCase):
     a generic name and runs Sampo is still refused."""
 
     def setUp(self):
-        self.folder = tempfile.mkdtemp(dir=self.home)  # a folder of its own: the entry point is read from its cwd
-        self.addCleanup(shutil.rmtree, self.folder, True)
-        os.makedirs(os.path.join(self.folder, "plugin", "bin"))
-        shutil.copy(REAL_SAMPO, os.path.join(self.folder, "plugin", "bin", "sampo"))
+        super().setUp()
+        # T-6668: a copy of the entry point anywhere else is a draft that names Sampo's modules, so it lies in the install
+        self.folder, plugin = self.fhome, os.path.join(self.fhome, "plugin")
+        self.addCleanup(shutil.rmtree, plugin, True)
+        for sub in ("bin", "lib"):
+            os.makedirs(os.path.join(plugin, sub))
+        shutil.copy(REAL_SAMPO, os.path.join(plugin, "bin", "sampo"))
+        with open(os.path.join(plugin, "lib", "fmguard.py"), "w"):
+            pass  # what tells an install from any other folder
 
     def _ctx(self):
         return g.Ctx(cwd=self.folder, project_root=self.folder, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],

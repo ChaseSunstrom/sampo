@@ -141,7 +141,9 @@ def _py_rename(text, old, new):
 
 
 def _files(p, glob):
-    names = c._git(p.root, "ls-files", "-co", "--exclude-standard", timeout=60).splitlines()
+    names = c.git_paths(c._git(p.root, "ls-files", "-z", "-co", "--exclude-standard", timeout=60, fail=None))
+    if names is None:  # decides which files a rename may rewrite: unreadable refuses, never "no files"
+        raise c.PolicyError(f"{p.slug}: git could not list the files for this change. Retry.")
     return [f for f in names if (not glob or fnmatch.fnmatch(f, glob)) and os.path.isfile(os.path.join(p.root, f))
             and not f.startswith((*c.MIRROR_DIRS, ".git/"))]
 
@@ -199,12 +201,56 @@ def convert(p, old, new, residual, model, timeout):
     return {f: "".join(ls) for f, ls in files.items()}
 
 
+def lane_groups(files, k):
+    """T-5667: (path, size) pairs split into at most k disjoint groups that together cover every file: the largest file
+    goes to the lightest group so far. Sorted, so the same tree always splits the same way."""
+    n = max(1, min(k, len(files)))
+    groups, load = [[] for _ in range(n)], [0] * n
+    for rel, size in sorted(files, key=lambda f: (-f[1], f[0])):
+        i = load.index(min(load))
+        groups[i].append(rel)
+        load[i] += size
+    return [sorted(g) for g in groups if g]
+
+
+def _rewrite_lanes(p, args, changed):
+    """T-5667: `--lanes K` files one task per group of the files to change, each with its files as scope, and writes
+    nothing itself: each lane makes its group's edits. A dry run only names the groups."""
+    from sampo import cli
+    from sampo import eco
+    sized = [(f, os.path.getsize(os.path.join(p.root, f)) if os.path.exists(os.path.join(p.root, f)) else 0)
+             for f in sorted(changed)]
+    groups = lane_groups(sized, args.lanes)
+    ids = []
+    if args.apply:
+        for i, g in enumerate(groups, 1):
+            text = (f"Rename {args.old} to {args.new} in these files only ({i} of {len(groups)}): {', '.join(g)}. "
+                    f"Make the same rename the whole-repo rewrite makes, and nothing outside these files.")
+            b, _new = eco.capture_once(p, text, "FEATURE", "user", scope=tuple(g))
+            if b is not None:  # T-5667: capture_once keeps a scope only for a discovered brief; the lanes stay apart by these
+                with c.lock(p.dir):
+                    fresh = c.find_brief(p, b.id) or b
+                    fresh.meta["scope"] = list(g)
+                    c.save_brief(p, fresh)
+            ids.append(b.id if b else None)
+    text = (f"{args.old} → {args.new}: {len(changed)} file(s) in {len(groups)} disjoint group(s)"
+            + ("" if args.apply else " (dry run: --apply files one task per group)")
+            + "".join(f"\n  group {i}: {', '.join(g)}" for i, g in enumerate(groups, 1))
+            + (f"\n  filed: {', '.join(str(x) for x in ids)}" if ids else ""))
+    return cli.out(args, {"groups": groups, "applied": bool(args.apply), "tasks": ids}, text)
+
+
 def cmd_rewrite(args):
     from sampo import cli
     p = cli.resolve(args)
     if not re.fullmatch(r"[A-Za-z_]\w*", args.old) or not re.fullmatch(r"[A-Za-z_]\w*", args.new):
         raise cli.UsageError("fm rewrite takes identifiers: fm rewrite OLD NEW [--glob G] [--apply] [--convert]")
+    if args.lanes > 1 and args.convert:  # T-5667: --lanes files tasks and writes nothing, so --convert would be ignored
+        raise cli.UsageError("--convert and --lanes do not go together: --lanes files one task per group, and --convert "
+                             "changes the files in this run; take one of them")
     changed, sites, residual = rewrite(p, args.old, args.new, args.glob)
+    if args.lanes > 1 and changed:  # T-5667
+        return _rewrite_lanes(p, args, changed)
     if args.apply:
         for f, text in changed.items():
             c.write_atomic(os.path.join(p.root, f), text)

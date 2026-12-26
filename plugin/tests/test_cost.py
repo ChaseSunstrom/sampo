@@ -7,7 +7,42 @@ import subprocess
 import unittest
 import unittest.mock
 
+from helpers import ForemanTestCase
 from test_hooks import HookCase
+
+
+def wire_rules():
+    """The rules in the test's own ~/.claude, as after a normal install. Without them each start adds the notice for a bare
+    one, about 290 bytes with its path, and under a long temp folder the full repo-config note no longer fits."""
+    folder = os.path.join(os.path.expanduser("~"), ".claude", "rules")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "sampo.md"), "w") as f:
+        f.write("rules\n")
+
+
+class ReplyIdentity(unittest.TestCase):
+    def test_anonymous_replies_stay_separate_while_named_copies_share_one_charge(self):
+        from sampo import cost
+        def event(path, stamp, mid):
+            return path, {"timestamp": "2026-12-18T12:00:" + stamp, "sessionId": "session", "type": "assistant",
+                          "message": {"id": mid, "usage": {"input_tokens": 10}, "content": []}}
+        rows = [event("a/log", "00", "reply"), event("b/log", "00", "reply"),
+                event("a/log", "01", None), event("a/log", "01", None),
+                event("a/log", "02", None), event("b/log", "02", None)]
+        with unittest.mock.patch.dict(os.environ, FOREMAN_BURN_SCAN_S="0"), \
+                unittest.mock.patch.object(cost, "_entries", return_value=rows):
+            self.assertEqual(cost._burn_scan("fixture", 2)["sum"], 40)
+        self.assertEqual(sum(r[2]["input_tokens"] for r in cost.scan("", "", entries=rows, kinds=True)[0]), 40)
+
+    def test_corrupt_ids_use_the_legacy_identity_without_clobbering_valid_usage(self):
+        from sampo import cost
+        for mid in (["invalid"], {"not": "a message id"}):
+            row = ("file", {"type": "assistant", "timestamp": "2026-12-18T12:00:00",
+                            "message": {"id": mid, "usage": {"input_tokens": 10}}})
+            with self.subTest(mid=mid), unittest.mock.patch.dict(os.environ, FOREMAN_BURN_SCAN_S="0"), \
+                    unittest.mock.patch.object(cost, "_entries", return_value=[row, row]):
+                self.assertEqual(len(cost.scan("", "", entries=[row, row], kinds=True)[0]), 1)
+                self.assertEqual(cost._burn_scan("fixture", 2)["sum"], 10)
 
 
 class ForemanShare(HookCase):
@@ -30,7 +65,7 @@ class ForemanShare(HookCase):
             att({"type": "hook_additional_context", "content": ["Ambient tests: " + "a" * 85], "hookEvent": "PreToolUse"}),
             att({"type": "hook_additional_context", "content": ["[from another plugin] " + "b" * 278]}),
             att({"type": "skill_listing", "content": "- foreman:next: " + "c" * 83 + "\n- graphify: " + "d" * 187}),
-            att({"type": "agent_listing_delta", "addedLines": ["- sampo:fm-scout: " + "e" * 32, "- Explore: f"]}),
+            att({"type": "agent_listing_delta", "addedLines": ["- sampo:scout: " + "e" * 32, "- Explore: f"]}),
             att({"type": "output_style_instructions", "style": {"name": "foreman:Foreman", "prompt": "p" * 200}}),
             att({"type": "instructions", "files": [{"path": "/x/foreman/plugin/rules/foreman.md", "content": "r" * 300},
                                                    {"path": "/home/u/.claude/CLAUDE.md", "content": "u" * 100}]}),
@@ -45,7 +80,7 @@ class ForemanShare(HookCase):
         self.assertEqual(got["rules"], 300)
         self.assertEqual(got["output style"], 200)
         self.assertEqual(got["skill listing"], 100)
-        self.assertEqual(got["agent listing"], 51)
+        self.assertEqual(got["agent listing"], 48)
         self.assertGreater(share["all"], sum(got.values()))
         self.assertIn("Foreman's own share of what entered the context", self.fm("cost", env=env).stdout)
 
@@ -109,6 +144,118 @@ class OneRead(HookCase):
         self.assertEqual(got["time"]["model_s"], 10)
 
 
+class ProjectSessionReaders(unittest.TestCase):
+    """T-10268. Family readers share one file per session and keep the session filters."""
+
+    def setUp(self):
+        from pathlib import Path
+        import tempfile
+        from types import SimpleNamespace
+        from sampo import cost
+        self.p = SimpleNamespace(root="/fixture/repo")
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(unittest.mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=tmp))
+        self.enterContext(unittest.mock.patch.object(cost.c, "main_worktree", return_value=self.p.root))
+        self.enterContext(unittest.mock.patch.object(cost, "foreign_stores", return_value=[]))
+        base = cost.transcripts_dir(self.p.root)
+
+        def session(suffix, sid, text, mtime):
+            path = Path(base + suffix, sid + ".jsonl")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            entries = [dict(type=kind, entrypoint="cli", sessionId=sid, uuid=kind,
+                            timestamp="2026-01-01T00:00:00Z",
+                            message=dict(role=kind, content=text if kind == "user" else [dict(type="text", text=text)]))
+                       for kind in ("user", "assistant")]
+            path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+            os.utime(path, (mtime, mtime))
+            return path
+        self.main = session("", "main", "earlier ask", 1)
+        session("", "shared", "outdated copy", 2)
+        self.work = session("--claude-worktrees-one", "shared", "worktree ask", 3)
+        self.lane = session("-lanes-T-12", "lane", "lane ask", 4)
+        other = session("-lanes-tool", "other", "unrelated ask", 5)
+        (self.lane.parent / "redirect.jsonl").symlink_to(other)
+        Path(base + "-lanes-T-99").symlink_to(other.parent, target_is_directory=True)
+        session("-lanes-T-12/lane/subagents", "agent", "nested ask", 6)
+
+    def test_latest_and_targeted_replies_follow_the_session(self):
+        from sampo import ahead
+        self.assertEqual(ahead.last_reply(self.p)[:3], ("lane", "assistant", "lane ask"))
+        self.assertEqual(ahead.last_reply(self.p, "shared")[2], "worktree ask")
+        for sid in ("missing", "redirect", "other", "../main", "agent"):
+            self.assertIsNone(ahead.last_reply(self.p, sid))
+
+    def test_a_hook_with_a_known_session_never_lists_every_transcript(self):
+        from sampo import cost
+        folders = cost.project_folders(self.p)
+        with unittest.mock.patch.object(cost, "project_folders", return_value=folders), \
+                unittest.mock.patch.object(os, "scandir", side_effect=AssertionError("enumerated")):
+            self.assertEqual(cost.project_sessions(self.p, "shared")["shared"][0], str(self.work))
+            for key in ("../main", "redirect", "agent", "", "bad\0id", str(self.lane)[:-6]):
+                self.assertEqual(cost.project_sessions(self.p, key), {})
+
+    def test_prior_sessions_exclude_the_current_id_everywhere(self):
+        from sampo import second
+        paths = second._earlier_sessions(self.p, "lane")
+        self.assertEqual(paths, [str(self.main), str(self.work)])
+        self.assertEqual(second._user_messages(paths[-1]), ["worktree ask"])
+        self.assertEqual(second._earlier_sessions(self.p, "shared"), [str(self.main), str(self.lane)])
+
+    def test_meter_opens_the_newest_copy_once_and_keeps_its_booking_key(self):
+        from sampo import steermeter
+        sources = steermeter._sources(self.p, "")
+        self.assertEqual([s[0] for s in sources], ["lane", "shared", "main"])
+        load = sources[1][3]
+        self.assertEqual([e["text"] for e in load(set(), "")], ["worktree ask"])
+        self.assertEqual(load({("shared", "user")}, ""), [])
+
+
+class ProjectFolders(unittest.TestCase):  # T-10270: a sibling project that merely starts with '<name>-lanes-' is not ours
+    def test_lane_worktree_and_main_folders_are_kept_and_a_sibling_project_is_not(self):
+        import tempfile
+        from sampo import cost
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "-home-u-proj")
+            names = ["-home-u-proj", "-home-u-proj-lanes-T-12", "-home-u-proj-lanes-T-12-plugin-tests",
+                     "-home-u-proj--claude-worktrees-agent-a1", "-home-u-proj-lanes-tool", "-home-u-proj-lanes-",
+                     "-home-u-projx"]
+            for n in names:
+                os.makedirs(os.path.join(d, n))
+            with unittest.mock.patch.object(cost, "transcripts_dir", return_value=base), \
+                    unittest.mock.patch.object(cost.c, "main_worktree", return_value="/x"):
+                got = [os.path.basename(x) for x in cost.project_folders(unittest.mock.Mock(root="/x"))]
+        self.assertEqual(got, ["-home-u-proj", "-home-u-proj--claude-worktrees-agent-a1", "-home-u-proj-lanes-T-12",
+                               "-home-u-proj-lanes-T-12-plugin-tests"])
+
+    def test_ledger_roots_resolve_one_common_parent_for_all_lanes(self):
+        from sampo import cost
+        folders = [f"/scratch/projects/repo-lanes-T-{i}" for i in range(100)]
+        with unittest.mock.patch.object(os.path, "realpath", return_value="/fixture/projects") as resolve:
+            roots = cost.transcript_roots(folders)
+        resolve.assert_called_once_with("/scratch/projects")
+        self.assertEqual(len(roots), 100)
+        self.assertIn("/fixture/projects/repo-lanes-T-90", {str(root) for root in roots})
+
+
+class TranscriptsSize(unittest.TestCase):  # T-14883: a transcript removed between the listing and the stat is skipped
+    def test_a_transcript_that_vanishes_before_its_stat_is_skipped(self):
+        import tempfile
+        from sampo import cost
+        with tempfile.TemporaryDirectory() as d:
+            for n, text in (("a.jsonl", "x" * 10), ("gone.jsonl", "x" * 99), ("b.jsonl", "x" * 5)):
+                with open(os.path.join(d, n), "w") as f:
+                    f.write(text)
+            real = os.path.getsize
+
+            def getsize(path):
+                if path.endswith("gone.jsonl"):
+                    raise FileNotFoundError(path)  # removed after the walk listed it
+                return real(path)
+            with unittest.mock.patch.object(cost, "project_folders", return_value=[d]), \
+                    unittest.mock.patch.object(cost.os.path, "getsize", side_effect=getsize):
+                self.assertEqual(cost._transcripts_size(unittest.mock.Mock()), 15)
+
+
 class LinePrefilter(unittest.TestCase):
     def test_request_blobs_are_skipped_and_a_newer_nested_stamp_still_counts(self):
         # T-3521: api-request-blob lines (a fifth of the bytes, no top-level timestamp) were parsed for nothing; the
@@ -128,6 +275,178 @@ class LinePrefilter(unittest.TestCase):
         self.assertEqual(got, ["user", "assistant"])
 
 
+class RetainedUsage(unittest.TestCase):
+    """T-4912: crossing two rotations never resets the totals or a session's named/loaded pairing."""
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from sampo import core as c
+        self.tmp = Path(self.enterContext(TemporaryDirectory()))
+        (self.tmp / "logs").mkdir()
+        self.enterContext(unittest.mock.patch.object(c, "state_dir", return_value=str(self.tmp)))
+        # The usage report also reads transcripts from the project's checkout family (T-10710).
+        self.enterContext(unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "claude")}))
+        self.p = SimpleNamespace(slug="sample", root=str(self.tmp))
+        self.since = "2025-01-01T00:00:00"
+
+    def write(self, name, *rows):
+        import gzip
+        path = self.tmp / name
+        with (gzip.open if name.endswith(".gz") else open)(path, "wt", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps({"session_id": "fixture-session", "project": self.p.slug, **row}) + "\n")
+
+    def test_prune_discloses_the_capture_limit_and_keeps_every_unjudged_command(self):
+        from types import SimpleNamespace
+        from sampo import cost, cli
+        self.write("events.jsonl", dict(ts="2025-01-17T10:04:01Z", kind="tool", tool="Bash", target="sampo queue"))
+        for count in (20, 23):
+            verbs = [f"verb{i}" for i in range(count)]
+            with self.subTest(count=count), unittest.mock.patch.object(cli, "out") as out, \
+                    unittest.mock.patch.object(cost, "_verbs", return_value=verbs), \
+                    unittest.mock.patch.object(cost, "verb_verdicts", return_value={}):
+                cost._prune(SimpleNamespace(days=90), self.since)
+                result, text = out.call_args.args[1:]
+                self.assertEqual(result["unjudged"], verbs)
+                self.assertIn(", ".join(verbs), text)
+                suffix = ", 3 left out" if count == 23 else ""
+                self.assertTrue(result["capture"].endswith(", ".join(verbs[:20]) + suffix + '" --type CLEAN'),
+                                result["capture"])
+
+    def test_prune_names_the_observed_dates_and_proposes_review_after_a_few_torn_rows(self):
+        from types import SimpleNamespace
+        from sampo import cost, cli
+        first, last = "2025-01-17T10:04:01Z", "2025-01-20T22:00:00Z"
+        self.write("logs/events-1.jsonl.gz", dict(ts=first, kind="tool", tool="Bash", target="fm queue"))
+        self.write("events.jsonl", dict(ts=last, kind="tool", tool="Bash", target="sampo task finish"))
+        with (self.tmp / "events.jsonl").open("ab") as f:
+            f.write(b'{"kind":"tool",\n' * 6)
+        args = SimpleNamespace(days=90)
+        with unittest.mock.patch.object(cli, "out") as out, \
+                unittest.mock.patch.object(cost, "_verbs", return_value=["goal", "queue", "task", "unjudged"]), \
+                unittest.mock.patch.object(cost, "verb_verdicts", return_value={"goal": {"verdict": "keep"}}):
+            cost._prune(args, self.since)
+            result, text = out.call_args.args[1:]
+            self.assertEqual(result["history_skipped"], {"invalid_rows": 6})
+            self.assertEqual(result["coverage"], {"first": first, "last": last})
+            self.assertIn(first[:10], text)
+            self.assertIn("6 invalid rows", text)
+            self.assertNotIn("Not run in 90", text)
+            self.assertEqual(result["unused"], ["goal", "unjudged"])
+            self.assertEqual(result["unjudged"], ["unjudged"])
+            self.assertIn("unjudged", result["capture"])
+            self.assertNotIn("goal", result["capture"])
+            self.assertNotIn("90 days", result["capture"])
+            (self.tmp / "logs/events-2.jsonl.gz").write_bytes(b"damaged")
+            cost._prune(args, self.since)
+            self.assertEqual(out.call_args.args[1]["capture"], "")
+        self.assertEqual(cost.counts(self.p, self.since)["history_skipped"], {"invalid_rows": 6, "unreadable_files": 1})
+
+    def test_the_shared_reader_reports_losses_and_filters_projects_in_one_pass(self):
+        from collections import Counter
+        from sampo import core as c
+        self.write("logs/events-1.jsonl.gz", dict(ts=self.since, kind="tool", n=1))
+        (self.tmp / "logs/events-2.jsonl.gz").write_bytes(b"broken archive")
+        self.write("events.jsonl", dict(ts=self.since, kind="tool", project="another"),
+                   dict(ts=self.since, kind="next"))
+        with (self.tmp / "events.jsonl").open("ab") as f:
+            f.write(b'{"kind": "tool",\n' + b"x" * (2 << 20) + b"\n")
+            f.write(b'{"ts":"2025-01-02","kind" : "to\\u006fl","project":"sample","n":2}\n')
+        skipped = Counter()
+        rows = c.global_events(self.since, ("tool",), skipped=skipped, project=self.p.slug)
+        self.assertEqual([r["n"] for r in rows], [1, 2])
+        self.assertEqual(skipped, {"long_lines": 1, "invalid_rows": 1, "unreadable_files": 1})
+
+    def test_retained_usage_counts_rotated_events_but_only_in_the_requested_project_and_window(self):
+        from sampo import cost
+        one, two, three = ("2025-01-01T11:00:00Z", "2025-01-02T12:00:00Z", "2025-01-03T13:00:00Z")
+        self.write("logs/events-20250101-120000.jsonl.gz",
+                   {"ts": "2024-12-30T00:00:00Z", "kind": "tool", "tool": "Bash", "target": "sampo run"},
+                   {"ts": one, "kind": "skill_named", "skills": ["brainstorm", "status"]},
+                   {"ts": one, "kind": "tool", "tool": "Bash", "target": "fm task show T-7"},
+                   {"ts": one, "kind": "next", "action": "sampo task show T-7"})
+        self.write("logs/events-20250102-130000.jsonl",
+                   {"ts": two, "kind": "tool", "tool": "Bash", "target": "sampo task show T-7"},
+                   {"ts": two, "kind": "tool", "tool": "Read", "book": "review/code-reviewer"},
+                   {"ts": two, "kind": "skill_named", "skills": ["status"]})
+        self.write("events.jsonl",
+                   {"ts": three, "kind": "tool", "tool": "Skill", "target": "sampo:brainstorm"},
+                   {"ts": three, "kind": "tool", "tool": "Bash", "target": "sampo status"},
+                   {"ts": three, "kind": "slash", "skills": ["status"], "project": "another"})
+        n = cost.counts(self.p, self.since)
+        self.assertEqual(n["commands"], {"task show": 2, "status": 1})
+        self.assertEqual(n["followed"], {"sampo task show": 1})
+        self.assertEqual(n["skills"], {"brainstorm": 1})
+        self.assertEqual(n["missed"], {"status": 1})
+        self.assertEqual(n["playbooks"], {"review/code-reviewer": 1})
+        self.assertEqual(n["coverage"], {"first": one, "last": three, "active_days": 3})
+        self.assertEqual(n["daily"]["2025-01-01"]["named_not_loaded"], {"status": 1})
+        self.assertEqual(n["daily"]["2025-01-02"]["named_not_loaded"], {})
+        self.assertEqual(n["daily"]["2025-01-02"]["commands"], {"task show": 1})
+        self.assertNotIn("fixture-session", json.dumps(n["daily"]))
+
+    def test_a_wrapped_invocation_follows_the_hint_but_quoted_prose_and_other_projects_do_not(self):
+        from sampo import cost
+        ts = self.since + "Z"
+
+        def pair(command, sid):
+            return [dict(ts=ts, session_id=sid, kind="next", action="fm task finish"),
+                    dict(ts=ts, session_id=sid, kind="tool", tool="Bash", target=command)]
+        self.write("events.jsonl", *pair("cd x && VAR=y timeout 5 /usr/bin/sampo task finish T-1", "cd"),
+                   *pair("env FOO=y fm -p sample task finish T-1", "env"),
+                   *pair("cd x; sampo task finish T-3", "other"),
+                   *pair("echo 'sampo task finish T-2'", "quote"),
+                   *pair("sampo -p foreign task finish T-1", "foreign"))
+        got = cost.counts(self.p, self.since)
+        self.assertEqual(got["followed"], {"fm task finish": 3})
+        self.assertEqual(sum(got["ignored"].values()) + sum(got["pending"].values()), 2)
+
+    def test_next_can_be_followed_after_other_commands_but_only_until_the_next_hint(self):
+        from sampo import cost
+        ts = "2025-01-02T12:00:00Z"
+
+        def hint(cmd, **kw):
+            return dict(ts=ts, kind="next", action=cmd, **kw)
+
+        def run(cmd, **kw):
+            return dict(ts=ts, kind="tool", tool="Bash", target=cmd, **kw)
+
+        self.write("logs/events-1.jsonl.gz", hint("fm task finish T-7"), run("fm status"),
+                   run("sampo task finish T-7", session_id="other"),
+                   hint("sampo lane verify", session_id="other"))
+        self.write("events.jsonl", run("fm lane verify", project="another", session_id="other"),
+                   run("fm lane verify-more", session_id="other"), run("sampo task show"),
+                   run("sampo  task  finish T-7"), run("fm task finish"),
+                   hint("sampo audit prep"), run("fm task list"), hint("fm status"),
+                   run("fm audit prep"), run("sampo status"), hint("fm task step"),
+                   hint("fm run", session_id=None), run("fm run", session_id=None))
+        got = cost.counts(self.p, self.since)
+        self.assertEqual(got["followed"], {"fm task finish": 1, "fm status": 1})
+        self.assertEqual(got["ignored"], {"sampo audit prep": 1, "sampo lane verify": 1})
+        self.assertEqual(got["pending"], {"fm task step": 1})
+        self.assertEqual(got["unattributed_hints"], 1)
+
+    def test_cli_distinguishes_the_requested_window_from_observed_events(self):
+        from types import SimpleNamespace
+        from sampo import cli, cost
+        patch = unittest.mock.patch.object
+        self.enterContext(patch(cli, "resolve", return_value=self.p))
+        out = self.enterContext(patch(cli, "out"))
+        self.enterContext(patch(cost, "_since", return_value=self.since))
+        args = SimpleNamespace(days=30)
+        cost.cmd_usage(args)
+        self.assertIn("no retained events", out.call_args.args[2])
+        first = "2025-01-05T12:34:56Z"
+        self.write("logs/events-20250105-160000.jsonl", {"ts": first, "kind": "slash", "skills": ["status"]})
+        cost.cmd_usage(args)
+        _, data, text = out.call_args.args
+        self.assertEqual(data["coverage"]["active_days"], 1)
+        self.assertIn(first, text)
+        self.assertEqual(data["daily"]["2025-01-05"]["skills"], {"status": 1})
+        self.assertEqual(data["days"], 30)
+
+
 class SkillUsage(HookCase):
     """T-1702: fm usage tells a skill a hook named and the session never loaded from one never offered, and counts a
     typed /sampo:x and a subagent's playbook Read (a lane's long path is cut in the tool event's target)."""
@@ -142,7 +461,7 @@ class SkillUsage(HookCase):
         book = os.path.join(self.repo, ".claude", "worktrees", "agent-" + "a" * 40, "plugin", "skills", "playbooks",
                             "references", "review", "code-reviewer.md")
         self.hook("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": book}, "session_id": "sess-2",
-                                  "agent_type": "sampo:fm-reviewer", "agent_id": "a1"})
+                                  "agent_type": "sampo:reviewer", "agent_id": "a1"})
         got = self.fm_json("usage")
         self.assertEqual(got["named_not_loaded"].get("brainstorm"), 1, got)
         self.assertNotIn("status", got["named_not_loaded"])
@@ -150,6 +469,15 @@ class SkillUsage(HookCase):
         self.assertEqual(got["skills"].get("brainstorm"), 1)
         self.assertEqual(got["playbooks"].get("review/code-reviewer"), 1, got["playbooks"])
         self.assertRegex(self.fm("usage").stdout, r"named, not loaded: .*\bbrainstorm ×1\b")  # the idle Next names next
+        # T-11376: a named skill whose own steps the session ran is not a skill it ignored
+        from sampo import core as c
+        slug = self.fm_json("state")["project"]
+        for sid, cmd in (("s-ran", "pytest -q | sampo fail"), ("s-not", "sampo state")):
+            with open(os.path.join(c.state_dir(), "events.jsonl"), "a") as f:
+                for row in ({"kind": "skill_named", "skills": ["debug-test"]}, {"kind": "tool", "tool": "Bash", "target": cmd}):
+                    f.write(json.dumps({"ts": c.now(), "session_id": sid, "project": slug, **row}) + "\n")
+        self.assertRegex(self.fm("usage").stdout, r"named, not loaded: .*debug-test ×2 \(its steps run in 1\)")
+        self.assertEqual(self.fm_json("usage")["steps_run"], {"debug-test": 1})
 
     def test_a_skill_hint_in_a_note_or_the_drives_stop_reason_is_named(self):
         # T-1697's hints say "load: Skill foreman:…", no slash; the drive gives its Next line as a Stop reason.
@@ -160,10 +488,12 @@ class SkillUsage(HookCase):
         self.assertIn("Skill sampo:debug-test", ctx)
         stop = lambda sid: json.loads(self.hook("Stop", {"stop_hook_active": False, "session_id": sid,
                                                          "last_assistant_message": "Continuing next."}).stdout)
-        self.assertIn("Skill sampo:debug-test", stop("sb")["reason"])
-        self.assertIn("Skill sampo:debug-test", stop("sc")["reason"])
+        # T-12136 (Dec 21): a FIX hint leads with the playbook run, and the drive's short form keeps that first clause
+        self.assertIn("sampo playbooks show tdd-workflow", stop("sb")["reason"])
+        self.assertIn("sampo playbooks show tdd-workflow", stop("sc")["reason"])
         self.hook("PostToolUse", {"tool_name": "Skill", "tool_input": {"skill": "sampo:debug-test"}, "session_id": "sc"})
-        self.assertEqual(self.fm_json("usage")["named_not_loaded"].get("debug-test"), 2)
+        # T-12136: the stop reasons name the playbook run, not the skill, so only the prompt's offer names debug-test
+        self.assertEqual(self.fm_json("usage")["named_not_loaded"].get("debug-test"), 1)
 
     def test_only_real_skills_count_and_a_long_name_is_not_logged(self):
         from sampo import hooks
@@ -177,6 +507,119 @@ class SkillUsage(HookCase):
         from sampo import core
         with open(os.path.join(core.state_dir(), "events.jsonl")) as f:
             self.assertLess(max(map(len, f)), 2000)
+
+
+class ToolPrice(HookCase):
+    """T-6153: sampo cost --tool-price charges each tool result its downstream cost, in input-equivalent tokens: its tokens
+    times the calls that follow it (each re-reads it from cache, at the cache-read rate) plus its cache write; ranked by tool
+    and Bash command word per side, aggregates only."""
+
+    def _transcript(self, calls=50):
+        self.fm("init")
+        cfg = os.path.join(self.tmp, "cfg")
+        folder = os.path.join(cfg, "projects", "".join(ch if ch.isalnum() else "-" for ch in self.repo))
+        os.makedirs(folder)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        at = lambda s: (now + datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.000Z")  # noqa: E731
+        use = lambda i, name, **inp: {"type": "tool_use", "id": i, "name": name, "input": inp}  # noqa: E731
+        call = lambda n, blocks: {"type": "assistant", "timestamp": at(n), "sessionId": "s1",  # noqa: E731
+                                  "message": {"id": f"m{n}", "usage": {"cache_read_input_tokens": 1000}, "content": blocks}}
+        back = lambda n, i, chars: {"type": "user", "timestamp": at(n), "message": {"content": [  # noqa: E731
+            {"type": "tool_result", "tool_use_id": i, "content": "x" * (chars - 2)}]}}  # json.dumps adds two quotes
+        rows = []
+        for n in range(1, calls + 1):
+            blocks = []
+            if n == 2:
+                blocks = [use("big", "Read", file_path="/secret/f")]
+            if n == calls - 5:
+                blocks = [use("late", "Bash", command="sed -n 1,5p /secret/g")]
+            rows.append(call(n, blocks))
+            if n == 2:
+                rows.append(back(n, "big", 10000))
+            if n == calls - 5:
+                rows.append(back(n, "late", 20000))  # twice its size, but only five calls re-read it
+        with open(os.path.join(folder, "s1.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(x) for x in rows) + "\n")
+        return {"CLAUDE_CONFIG_DIR": cfg}
+
+    def test_resumed_transcript_pays_one_write_and_only_new_read_turns(self):
+        from sampo import cost
+        def turn(mid, blocks=()):
+            return {"type": "assistant", "message": {"id": mid, "usage": {}, "content": list(blocks)}}
+        blocks = [{"type": "tool_use", "name": "Read", "id": str(i)} for i in range(4)]
+        back = {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": str(i), "content": "x" * 8} for i in range(4)]}}
+        history = [turn("first", blocks), back, turn("second")]
+        entries = [("original", e) for e in history] + [("copy", e) for e in history + [turn("next")]]
+        got = cost.outputs_reread(None, "", entries=entries)
+        (row,) = cost.tool_price(got)["tools"]
+        self.assertEqual(row["reread_tokens"], 20)
+        self.assertEqual(row["results"], 4)
+        self.assertEqual(row["tokens"], 10, "round after summing, never multiply a rounded average")
+        self.assertEqual(row["turns_per_result"], 2)
+        self.assertEqual(row["price"], round(20 * 0.1 + 10 * 1.25))
+
+    def test_a_result_is_priced_at_its_tokens_times_the_later_calls_plus_its_write(self):
+        env = self._transcript()
+        got = self.fm_json("cost", "--tool-price", env=env)
+        rows = {r["kind"]: r for r in got["tools"]}
+        # 10k characters = 2,500 tokens, read again by calls 3..50 (48 calls) at 0.1, written once at 1.25
+        self.assertEqual(rows["main Read"]["reread_tokens"], 2500 * 48)
+        self.assertEqual(rows["main Read"]["price"], round(2500 * 48 * 0.1 + 2500 * 1.25))
+        # 20k = 5,000 tokens, but only the five later calls re-read it: 2,500 + 6,250 written
+        self.assertEqual(rows["main sed"]["price"], round(5000 * 5 * 0.1 + 5000 * 1.25))
+        self.assertEqual(got["tools"][0]["kind"], "main Read", "ranked by price, not by size")
+        self.assertAlmostEqual(sum(r["share"] for r in got["tools"]), 100, delta=0.2)
+
+    def test_a_read_is_priced_by_its_file_and_a_subagent_report_by_its_role(self):  # T-6153: the file ranking and roles
+        from sampo import cost
+        env = self._transcript()
+        got = self.fm_json("cost", "--tool-price", env=env)
+        self.assertEqual(got["files"][0]["price"], round(2500 * 48 * 0.1 + 2500 * 1.25), "the 10k-character file ranks first")
+        self.assertNotIn("/secret", json.dumps(got), "a file is a digest and extension, never its path")
+
+        def turn(mid, blocks=()):
+            return {"type": "assistant", "message": {"id": mid, "usage": {}, "content": list(blocks)}}
+        blocks = [{"type": "tool_use", "name": "Agent", "id": "a", "input": {"subagent_type": "sampo:builder"}}]
+        back = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "content": "x" * 400}]}}
+        got = cost.outputs_reread(None, "", entries=[("original", e) for e in (turn("first", blocks), back, turn("second"))])
+        rows = {r["kind"]: r for r in cost.tool_price(got)["tools"]}
+        self.assertEqual(rows["main Agent sampo:builder"]["reread_tokens"], 100, "400 characters, read by one later call")
+
+    def test_a_brief_is_priced_by_its_role_in_its_writers_context_and_in_its_workers(self):  # T-6153
+        from sampo import cost
+        subs = os.path.join(self.tmp, "s1", "subagents")
+        os.makedirs(subs)
+        worker = os.path.join(subs, "agent-a1.jsonl")
+        with open(worker[:-len(".jsonl")] + ".meta.json", "w") as f:
+            json.dump({"agentType": "sampo:builder"}, f)
+
+        def turn(mid, blocks=()):
+            return {"type": "assistant", "message": {"id": mid, "usage": {}, "content": list(blocks)}}
+        launch = {"type": "tool_use", "name": "Agent", "id": "a", "input": {"subagent_type": "sampo:builder", "prompt": "p" * 400}}
+        entries = [("lead", e) for e in (turn("l1", [launch]), turn("l2"), turn("l3"))]
+        entries += [(worker, e) for e in ({"type": "user", "message": {"content": "b" * 800}}, turn("w1"),
+                                          {"type": "user", "message": {"content": "a later note"}}, turn("w2"), turn("w3"))]
+        rows = {r["kind"]: r for r in cost.tool_price(cost.outputs_reread(None, "", entries=entries))["tools"]}
+        lead, sub = rows["main brief sampo:builder"], rows["sub brief sampo:builder"]
+        self.assertEqual((lead["tokens"], lead["reread_tokens"]), (100, 200), "read by the two calls after the launch")
+        self.assertEqual(lead["price"], round(200 * 0.1 + 100 * 1.25))
+        self.assertEqual((sub["tokens"], sub["reread_tokens"], sub["results"]), (200, 600, 1), "the first message only, for every call")
+
+    def test_text_names_tools_and_never_a_path_or_command(self):
+        env = self._transcript()
+        text = self.fm("cost", "--tool-price", env=env).stdout
+        self.assertIn("main Read", text)
+        for private in ("secret", "sed -n"):
+            self.assertNotIn(private, text)
+        self.assertIn("--names", text, "the digests' line says how to read them")
+
+    def test_names_shows_which_file_is_expensive(self):  # T-6153: a digest names no file anyone can act on
+        env = self._transcript()
+        self.assertEqual(self.fm_json("cost", "--tool-price", "--names", env=env)["files"][0]["file"], "secret/f")
+        text = self.fm("cost", "--tool-price", "--names", env=env).stdout
+        self.assertIn("main secret/f: ", text)
+        self.assertNotIn("sed -n", text)
 
 
 class SampoSpelling(HookCase):
@@ -201,6 +644,13 @@ class SampoSpelling(HookCase):
         self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "sampo task show T-0001"}})
         got = self.fm_json("usage")["commands"]
         self.assertEqual((got.get("next"), got.get("task show") or got.get("task")), (2, 1), got)
+
+    def test_a_verb_past_the_120_characters_the_event_keeps_still_counts(self):  # T-13139
+        self.fm("init")
+        cmd = "echo " + "x" * 200 + " && sampo task set T-0001 --status done"  # the verb starts at character 214
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}})
+        got = self.fm_json("usage")["commands"]
+        self.assertEqual(got.get("task set"), 1, got)
 
 
 class OutputsReread(HookCase):
@@ -281,8 +731,10 @@ class OutputsReread(HookCase):
                                                                    "content": blocks}}
         got_back = lambda s, i, n, days=0: {"type": "user", "timestamp": at(days, s), "message": {"content": [  # noqa: E731
             {"type": "tool_result", "tool_use_id": i, "content": "x" * (n - 2)}]}}  # json.dumps adds two quotes
-        write = lambda name, rows: open(os.path.join(folder, name), "w").write(  # noqa: E731
-            "\n".join(json.dumps(x) for x in rows) + "\n")
+
+        def write(name, rows):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                f.write("\n".join(json.dumps(x) for x in rows) + "\n")
         return cfg, call, use, got_back, write
 
     def test_the_cutoff_limits_the_totals_not_what_is_already_in_context(self):
@@ -424,6 +876,88 @@ class OutputsReread(HookCase):
         self.assertEqual({k["kind"]: k["reread_tokens"] for k in got["parts"]}["main tool input"], round(tool_in / 4))
 
 
+class ContextSources(HookCase):
+    """T-4902: the invoked_skills and instructions attachments split by source (skill name, instruction file), each
+    re-read like a part until a compaction; the rows add up to their parent part; no transcript text is kept."""
+
+    def test_skills_and_instruction_files_split_by_source(self):
+        self.fm("init")
+        cfg = os.path.join(self.tmp, "cfg")
+        folder = os.path.join(cfg, "projects", "".join(ch if ch.isalnum() else "-" for ch in self.repo))
+        os.makedirs(os.path.join(folder, "s1", "subagents"))
+        now = datetime.datetime.now(datetime.timezone.utc)
+        at = lambda s=0: (now + datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.000Z")  # noqa: E731
+        call = lambda mid, read, s=0: {"type": "assistant", "timestamp": at(s),  # noqa: E731
+                                       "message": {"id": mid, "usage": {"cache_read_input_tokens": read}, "content": []}}
+        attach = lambda s, body, **kw: {"type": "attachment", "timestamp": at(s), "attachment": {"type": body, **kw}}  # noqa: E731
+        intake = {"name": "sampo:intake", "path": "plugin:sampo:intake", "content": "SECRETBODY" * 40}  # 400 chars
+        review = {"name": "security-review", "path": "builtin:security-review", "content": "SECRETBODY" * 80}  # 800
+        rules = {"path": "/home/x/plugin/rules/sampo.md", "content": "SECRETBODY" * 120}  # 1200
+        main = [call("m1", 1000), attach(1, "invoked_skills", skills=[intake, review]),
+                call("m2", 2000, 2), attach(3, "instructions", content="", files=[rules]),
+                call("m3", 3000, 4),
+                {"type": "system", "subtype": "compact_boundary", "timestamp": at(5)},
+                call("m4", 1000, 6)]  # the compaction dropped all three: nothing re-read here
+        sub = [attach(0, "invoked_skills", skills=[intake]), call("ms1", 500, 1), call("ms2", 500, 2)]
+        for name, rows in (("s1.jsonl", main), (os.path.join("s1", "subagents", "agent-1.jsonl"), sub)):
+            with open(os.path.join(folder, name), "w") as f:
+                f.write("\n".join(json.dumps(x) for x in rows) + "\n")
+        env = {"CLAUDE_CONFIG_DIR": cfg}
+        got = self.fm_json("cost", "--outputs", env=env)
+        rows = {(r["side"], r["source"]): r for r in got["sources"]}
+        # each source counts on the calls its attachment sat in: the skills on m2 and m3, the file on m3 only (m2 came first)
+        self.assertEqual({k: v["reread_tokens"] for k, v in rows.items()},
+                         {("main", "sampo:intake"): 200, ("main", "security-review"): 400,
+                          ("main", "rules/sampo.md"): 300, ("sub", "sampo:intake"): 200})
+        self.assertEqual(rows[("main", "rules/sampo.md")]["kind"], "instructions")
+        self.assertEqual(rows[("main", "sampo:intake")]["kind"], "skill")
+        self.assertEqual((rows[("main", "sampo:intake")]["calls_kept_live"], rows[("main", "rules/sampo.md")]["calls_kept_live"],
+                          rows[("sub", "sampo:intake")]["calls_kept_live"]), (2, 1, 2))
+        self.assertEqual(rows[("main", "rules/sampo.md")]["share_of_cache_read"], 3.8)  # 300 of 8,000 cache-read tokens
+        self.assertEqual(got["sources"][0]["source"], "security-review", "ranked by re-read tokens")
+        parts = {p["kind"]: p["reread_tokens"] for p in got["parts"]}
+        for part, sources in (("main attachment: invoked_skills", ("sampo:intake", "security-review")),
+                              ("main attachment: instructions", ("rules/sampo.md",))):
+            self.assertEqual(parts[part], sum(rows[("main", s)]["reread_tokens"] for s in sources), part)
+        text = self.fm("cost", "--outputs", env=env).stdout
+        self.assertIn("rules/sampo.md", text)
+        self.assertNotIn("SECRETBODY", text + json.dumps(got), "aggregates only: no skill body or instruction text")
+
+    def test_hostile_names_same_named_files_and_bad_fields(self):
+        """T-4902 review: a skill name's control characters never reach the terminal; two files with the same last two
+        path parts stay two rows; a non-list field does not crash; the unnamed remainder ranks last."""
+        self.fm("init")
+        cfg = os.path.join(self.tmp, "cfg")
+        folder = os.path.join(cfg, "projects", "".join(ch if ch.isalnum() else "-" for ch in self.repo))
+        os.makedirs(folder)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        at = lambda s=0: (now + datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.000Z")  # noqa: E731
+        call = lambda mid, read, s=0: {"type": "assistant", "timestamp": at(s),  # noqa: E731
+                                       "message": {"id": mid, "usage": {"cache_read_input_tokens": read}, "content": []}}
+        attach = lambda s, body, **kw: {"type": "attachment", "timestamp": at(s), "attachment": {"type": body, **kw}}  # noqa: E731
+        hostile = {"name": "x\x1b]0;owned\x07\n  main skill: forged", "content": "S" * 400}
+        files = [{"path": "/a/x/plugin/rules/sampo.md", "content": "T" * 400},
+                 {"path": "/a/y/plugin/rules/sampo.md", "content": "T" * 400}]
+        rows = [call("h1", 1000), attach(1, "invoked_skills", skills=[hostile, "none"]),
+                attach(1, "instructions", content="C" * 2000, files=files),
+                call("h2", 1000, 2), call("h3", 1000, 3)]
+        with open(os.path.join(folder, "h.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(x) for x in rows) + "\n")
+        env = {"CLAUDE_CONFIG_DIR": cfg}
+        got = self.fm_json("cost", "--outputs", env=env)
+        shown = {r["source"] for r in got["sources"] if r["kind"] == "instructions"}
+        self.assertIn("x/plugin/rules/sampo.md", shown, "the shortest suffix that tells the two files apart")
+        self.assertIn("y/plugin/rules/sampo.md", shown)
+        self.assertEqual([r["source"] for r in got["sources"]][-2:], ["(other)", "(other)"],
+                         "the unnamed remainders rank after every named row")
+        other = {r["kind"]: r["reread_tokens"] for r in got["sources"] if r["source"] == "(other)"}
+        self.assertEqual(other, {"instructions": 1000, "skill": 2},
+                         "2,000 characters x 2 calls; the non-list skill field's 4 characters x 2 calls")
+        text = self.fm("cost", "--outputs", env=env).stdout
+        self.assertNotIn("\x1b", text, "no control characters reach the terminal")
+        self.assertNotIn("\n  main skill: forged", text, "a name cannot forge a row")
+
+
 class LeadCacheRead(HookCase):
     """T-5769: `sampo cost --lead`: the lead's cache-read tokens per turn (median), the 24 h before and the 24 h after the
     keeper's first compact. The lead is the main thread: a subagent's turns are left out."""
@@ -521,10 +1055,12 @@ class LaneCostBase(HookCase):
         finally:
             os.environ.pop("FOREMAN_NOW", None)
 
-    def reply(self, mid, i, cr, cw, out, model="claude-x", ts=None):
+    def reply(self, mid, i, cr, cw, out, model="claude-x", ts=None, cmd=None):
+        """One transcript row of a reply; `cmd` adds a Bash tool call (T-8669: the tool calls name the lane a reply served)."""
         row = {"type": "assistant", "sessionId": "lead-1", "message": {
             "id": mid, "model": model, "usage": {"input_tokens": i, "cache_read_input_tokens": cr,
-                                                 "cache_creation_input_tokens": cw, "output_tokens": out}, "content": []}}
+                                                 "cache_creation_input_tokens": cw, "output_tokens": out},
+            "content": [{"type": "tool_use", "id": "tu-" + mid, "name": "Bash", "input": {"command": cmd}}] if cmd else []}}
         if ts is not None:
             row["timestamp"] = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         return row
@@ -560,25 +1096,242 @@ class LaneCostBase(HookCase):
         self.ev(1, "lane_builder", "T-0002", {"path": "/x/.claude/worktrees/agent-bbb/"})
         self.ev(1.5, "reviewer_bound", "T-0001", {"agent_id": "rrr"})
         # a builder's own stop names no task: its worktree path in the lane_builder event binds it
-        self.stop(2, "sampo:fm-builder", "aaa", [self.reply("m1", 100, 5000, 500, 50), self.reply("m2", 100, 5000, 500, 50),
+        self.stop(2, "sampo:builder", "aaa", [self.reply("m1", 100, 5000, 500, 50), self.reply("m2", 100, 5000, 500, 50),
                                                   self.reply("m2", 100, 5000, 500, 50)])  # m2 twice: one reply
         # the lead's focus (T-0099) at the reviewer's stop is a guess: the reviewer_bound row wins
-        self.stop(2.5, "sampo:fm-reviewer", "rrr", [self.reply("m1", 10, 2000, 0, 5)], task="T-0099")
-        self.stop(2.6, "sampo:fm-fixer", "fff", [self.reply("m1", 5, 100, 0, 1)], task="T-0001")
-        self.stop(3.2, "sampo:fm-builder", "bbb", [self.reply("m1", 300, 9000, 800, 80)], task="T-0002")
-        self.stop(3.5, "sampo:fm-reviewer", "rrb", [self.reply("m1", 20, 4000, 0, 10)], task="T-0002")
-        self.stop(3.6, "sampo:fm-scout", "zzz", [self.reply("m1", 7, 70, 7, 7)])  # no task, bound to nothing
-        self.stop(3.7, "sampo:fm-reviewer", "rgone", None, task="T-0002")  # its transcript is gone
+        self.stop(2.5, "sampo:reviewer", "rrr", [self.reply("m1", 10, 2000, 0, 5)], task="T-0099")
+        self.stop(2.6, "sampo:fixer", "fff", [self.reply("m1", 5, 100, 0, 1)], task="T-0001")
+        self.stop(3.2, "sampo:builder", "bbb", [self.reply("m1", 300, 9000, 800, 80)], task="T-0002")
+        self.stop(3.5, "sampo:reviewer", "rrb", [self.reply("m1", 20, 4000, 0, 10)], task="T-0002")
+        self.stop(3.6, "sampo:scout", "zzz", [self.reply("m1", 7, 70, 7, 7)])  # no task, bound to nothing
+        self.stop(3.7, "sampo:reviewer", "rgone", None, task="T-0002")  # its transcript is gone
         self.ev(3, "lane_landed", "T-0001", {"tasks": ["T-0001"]})
         self.ev(4, "lane_landed", "T-0002", {"tasks": ["T-0002"]})
         self.merge("Merge T-0001: lane A", 3)
         self.merge("Merge T-0002: lane B", 4)
-        lead =[self.reply(f"l{i}", 10, 1000, 100, 20, "claude-lead", self.at(h))
-                for i, h in enumerate((0.5, 0.6, 2, 2.1, 5))]  # A alone, A alone, A and B, A and B, no lane
+        # T-8669: a reply is charged to the lanes its tool calls name: A, A, A and B, A and B, no lane
+        both = "sampo lane train T-0001 T-0002"
+        lead = [self.reply(f"l{i}", 10, 1000, 100, 20, "claude-lead", self.at(h), cmd=c)
+                for i, (h, c) in enumerate(((0.5, "sampo task show T-0001"), (0.6, "sampo task show T-0001"), (2, both),
+                                            (2.1, both), (5, None)))]
         self.write(os.path.join(self.folder, "lead-1.jsonl"), lead)
 
     def per_lane(self, *flags):
         return self.fm_json("cost", "--per-lane", *flags, env={"CLAUDE_CONFIG_DIR": self.cfg})
+
+
+class BuilderBudget(LaneCostBase):
+    """T-6151. Only measurable, landed builder work of the same type and tier can set an allowance."""
+
+    def test_cost_save_records_a_robust_class_budget_without_future_transcript_scans(self):
+        from sampo import budget, core as c, cost
+        for i, value in enumerate((100, 200, 300, 400, 9000, 1, 1, 1)):
+            tier, typ = ("M" if i == 5 else "S"), ("FEATURE" if i == 6 else "FIX")
+            tid = self.fm_json("task", "new", f"measure {i}", "--type", typ, "--tier", tier)["id"]
+            b = c.find_brief(self.p, tid)
+            b.meta.update(status="done", verified="strong")
+            c.save_brief(self.p, b)
+            self.stop(1, "sampo:builder", f"build{i}", [self.reply(f"m{i}", 0, 0, 0, value)], task=tid)
+            self.stop(1.5, "sampo:reviewer", f"review{i}", [self.reply(f"r{i}", 50000, 0, 0, 0)], task=tid)
+            if i != 7:  # never landed
+                self.ev(2, "lane_landed", tid, {"tasks": [tid]})
+                self.merge(f"Merge {tid}: cost measurement", 2)
+        saved = self.per_lane("--save-baseline")
+        self.assertEqual(saved["builder_budgets"], {"FIX:S": {"samples": 5, "median": 1500, "mad": 500, "limit": 2000}})
+        with unittest.mock.patch.object(cost, "per_lane", side_effect=AssertionError("repeated the scan")):
+            self.assertEqual(budget.lane_budget(self.p, b), 2000)
+            b.meta["tier"] = "L"
+            self.assertIsNone(budget.lane_budget(self.p, b))
+
+    def test_hit_report_lists_distinct_lanes_even_before_a_merge_and_ignores_bad_events(self):
+        for i, (task, used) in enumerate((("T-0002", 1100), ("T-0002", 1200), ("T-0003", 2000),
+                                          ("T-0004", 999), ("T-0005", True), ("T-0006", "1000"), ("other", 5000))):
+            self.ev(i + 1, "lane_token_limit", task, dict(limit=1000, used=used, detail="never paste this"))
+        report = self.per_lane()
+        self.assertEqual(report["builder_holds"], {"tasks": ["T-0002", "T-0003"], "total": 2})
+        text = self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("Builder budget reached on 2 tasks", text)
+        self.assertIn("T-0002, T-0003", text)
+        self.assertNotIn("never paste this", text)
+
+    def test_opt_in_builder_sees_the_measured_allowance_and_contract(self):
+        from helpers import read_text
+        from sampo import core as c, cost
+        tid = self.fm_json("task", "new", "handle an empty row", "--type", "FEATURE", "--tier", "S",
+                           "--ac", "row works :: true", "--step", "fix parser.py", "--scope", "parser.py")["id"]
+        row = dict(samples=5, median=1500, mad=500, limit=2000)
+        path = cost._baseline_path(self.p)
+        c.write_atomic(path, json.dumps(dict(saved=c.now(), project=self.p.slug, builder_budgets={"FEATURE:S": row})))
+        def brief(enabled):
+            self.fm("lane", "brief", tid, env={"SAMPO_LANE_TOKEN_BUDGET": enabled})
+            return read_text(os.path.join(self.p.dir, "audits", tid + ".builder.md"))
+        original = brief("0")
+        self.assertNotIn("Builder budget", original)
+        text = brief("1")
+        self.assertIn("Builder budget for this session is 2000", text)
+        self.assertIn("80%", text)
+        self.assertIn("100%", text)
+        self.assertIn("row works", text)
+        self.assertEqual(original.splitlines()[-3:], text.splitlines()[-3:])
+
+    def test_legacy_corrupt_cross_project_or_stale_measurements_are_unknown(self):
+        from sampo import budget, core as c, cost
+        tid = self.fm_json("task", "new", "measure", "--type", "FIX", "--tier", "S")["id"]
+        b = c.find_brief(self.p, tid)
+        path = cost._baseline_path(self.p)
+        self.assertIsNone(budget.lane_budget(self.p, b))
+        row = dict(samples=5, median=1500, mad=500, limit=2000)
+        valid = dict(saved=c.now(), project=self.p.slug, builder_budgets={"FIX:S": row})
+        for delta in (dict(project="elsewhere"), dict(saved="2020-01-01T00:00:00Z"),
+                      dict(saved="2099-01-01T00:00:00Z"), dict(builder_budgets={}),
+                      dict(builder_budgets=[]), dict(builder_budgets={"FIX:S": dict(row, limit=False)}),
+                      dict(builder_budgets={"FIX:S": dict(row, limit=1)}),
+                      dict(builder_budgets={"FIX:S": dict(row, samples=2)})):
+            c.write_atomic(path, json.dumps({**valid, **delta}))
+            self.assertIsNone(budget.lane_budget(self.p, b))
+        c.write_atomic(path, json.dumps(valid))
+        self.assertEqual(budget.lane_budget(self.p, b), 2000)
+        os.rename(path, path + ".moved")
+        os.symlink(path + ".moved", path)
+        self.assertIsNone(budget.lane_budget(self.p, b))
+
+
+class LeadChargedToLane(LaneCostBase):
+    """T-8669: a lead reply is charged to the landed lanes its own tool calls name, not split over every lane open then;
+    a reply that names none is lead overhead, reported apart."""
+
+    def setUp(self):
+        super().setUp()
+        # T-0001 is long-lived (open 0-6 h) beside the short T-0002 (open 2-3 h): the skew the old split got wrong
+        self.ev(0, "lane_builder", "T-0001", {"path": "/x/.claude/worktrees/agent-aaa"})
+        self.ev(2, "lane_builder", "T-0002", {"path": "/x/.claude/worktrees/agent-bbb/"})
+        self.ev(6, "lane_landed", "T-0001", {"tasks": ["T-0001"]})
+        self.ev(3, "lane_landed", "T-0002", {"tasks": ["T-0002"]})
+        self.merge("Merge T-0002: lane B", 3)
+        self.merge("Merge T-0001: lane A", 6)
+
+    def rows(self, *rows):
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), list(rows))
+
+    def test_lead_turns_per_lane_counts_overlaps_once_and_includes_overhead(self):
+        both = self.reply("shared", 10, 0, 0, 1, ts=self.at(2.5), cmd="sampo lane train T-0001 T-0002")
+        self.rows(both, both, self.reply("overhead", 5, 0, 0, 1, ts=self.at(2.5)),
+                  self.reply("outside", 5, 0, 0, 1, ts=self.at(8)))
+        got = self.per_lane()
+        self.assertEqual(got["lead_turns_per_lane"], 1)
+        self.assertEqual(got["lead_overhead"]["turns"], 1)
+        self.assertEqual(got["unattributed"]["lead"]["turns"], 1)
+        text = self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("1 lead turn per landed lane", text)
+
+    def test_missing_lead_replies_are_unknown_and_observed_replies_outside_are_distinct(self):
+        self.assertIsNone(self.per_lane()["lead_turns_per_lane"])
+        text = self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("Lead turns per landed lane are unknown", text)
+        self.rows(self.reply("outside", 5, 0, 0, 1, ts=self.at(8)))
+        self.assertEqual(self.per_lane()["lead_turns_per_lane"], 0)
+
+    def test_a_missing_lane_start_cannot_lower_the_rate(self):
+        self.merge("Merge T-0003: no start", 8)
+        self.rows(self.reply("outside", 5, 0, 0, 1, ts=self.at(7)))
+        got = self.per_lane()
+        self.assertEqual((got["lead_windows"], got["landed"]), (2, 3))
+        self.assertIsNone(got["lead_turns_per_lane"])
+        text = self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("only 2 of 3 lanes have start times", text)
+
+    def test_reply_lookup_does_not_scan_every_landing_for_every_turn(self):
+        from sampo import core as c, cost
+        comparisons = 0
+
+        class End(str):
+            def __ge__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__ge__(other)
+
+            def __lt__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__lt__(other)
+
+        stamp = c.iso(self.at(2))[:19]
+        trunk = [([f"T-{t}"], End(stamp)) for t in range(3000, 3200)]
+        replies = [(stamp, {}, "model", set())] * 200
+        with unittest.mock.patch.object(cost, "_trunk_merges", return_value=(trunk, {})):
+            got = cost.per_lane(self.p, 14, lead_replies=replies)
+        self.assertEqual(got["lead_overhead"]["turns"], 200, "a missing start still matches the landing second")
+        self.assertLess(comparisons, 5000, "a full scan would compare all 40,000 reply and lane pairs")
+
+    def test_window_boundaries_are_inclusive_and_an_inverted_window_never_matches(self):
+        self.ev(9, "lane_new", "T-0003")
+        self.merge("Merge T-0003: late start", 7)
+        self.rows(*(self.reply(str(h), 1, 0, 0, 1, ts=self.at(h), cmd="sampo lane train T-0001 T-0002 T-0003")
+                    for h in (0, 2, 3, 6, 7, 8, 9)))
+        got = self.per_lane()
+        self.assertEqual(got["lanes"]["T-0001"]["lead"]["turns"], 3)
+        self.assertEqual(got["lanes"]["T-0002"]["lead"]["turns"], 1)
+        self.assertNotIn("T-0003", got["lanes"])
+        self.assertEqual(got["unattributed"]["lead"]["turns"], 3)
+
+    def test_a_reply_naming_one_lane_is_charged_to_it_only(self):
+        self.rows(self.reply("n1", 10, 1000, 100, 20, "claude-lead", self.at(2.5), cmd="sampo task show T-0001"))
+        got = self.per_lane()
+        a, b = got["lanes"]["T-0001"], got["lanes"].get("T-0002", {})  # a lane with no share at all is left out
+        self.assertEqual((a["lead"]["input"], a["lead"]["turns"]), (10, 1))
+        self.assertNotIn("lead", b, "open beside T-0001 at the time, but the reply did not name it")
+        self.assertNotIn("lead_overhead", got["lanes"])
+        self.assertEqual(got["lead_overhead"]["turns"], 0)
+
+    def test_a_reply_naming_no_task_is_lead_overhead(self):
+        self.rows(self.reply("u1", 7, 700, 70, 7, "claude-lead", self.at(2.5), cmd="ls"),
+                  self.reply("u2", 3, 0, 0, 1, "claude-lead", self.at(2.6)))  # a text-only reply: no tool call at all
+        got = self.per_lane()
+        self.assertEqual((got["lead_overhead"]["input"], got["lead_overhead"]["turns"]), (10, 2))
+        self.assertEqual(got["lead_overhead"]["models"], {"claude-lead": 2})
+        self.assertNotIn("lead", got["lanes"].get("T-0001", {}))
+        self.assertNotIn("lead", got["lanes"].get("T-0002", {}))
+        self.assertEqual(got["unattributed"]["lead"]["turns"], 0, "inside a lane's window: overhead, not unattributed")
+
+    def test_a_reply_naming_two_lanes_is_split_between_them(self):
+        self.rows(self.reply("t1", 10, 0, 0, 0, "claude-lead", self.at(2.5), cmd="sampo lane train T-0001 T-0002"))
+        got = self.per_lane()
+        self.assertEqual(got["lanes"]["T-0001"]["lead"]["input"], 5)
+        self.assertEqual(got["lanes"]["T-0002"]["lead"]["input"], 5)
+
+    def test_a_worktree_path_names_its_lane_through_the_agent_id(self):
+        self.rows(self.reply("w1", 10, 0, 0, 0, "claude-lead", self.at(2.5),
+                             cmd="git -C /x/.claude/worktrees/agent-bbb status"))
+        got = self.per_lane()
+        self.assertEqual(got["lanes"]["T-0002"]["lead"]["input"], 10)
+        self.assertNotIn("lead", got["lanes"].get("T-0001", {}))
+
+    def test_a_reply_written_in_two_blocks_keeps_the_names_of_both(self):
+        text_block = self.reply("s1", 10, 0, 0, 0, "claude-lead", self.at(2.5))  # the streamed first block: no call yet
+        call_block = self.reply("s1", 10, 0, 0, 0, "claude-lead", self.at(2.5), cmd="sampo task show T-0002")
+        self.rows(text_block, call_block)
+        got = self.per_lane()
+        self.assertEqual((got["lanes"]["T-0002"]["lead"]["input"], got["lanes"]["T-0002"]["lead"]["turns"]), (10, 1))
+        self.assertEqual(got["lead_overhead"]["turns"], 0, "one reply, named by its second block")
+
+    def test_a_named_task_that_did_not_land_is_overhead(self):
+        self.rows(self.reply("x1", 10, 0, 0, 0, "claude-lead", self.at(2.5), cmd="sampo task show T-0099"))
+        got = self.per_lane()
+        self.assertEqual(got["lead_overhead"]["turns"], 1)
+
+    def test_a_reply_after_every_landing_that_names_nothing_stays_unattributed(self):
+        self.rows(self.reply("z1", 10, 0, 0, 0, "claude-lead", self.at(9), cmd="ls"))
+        got = self.per_lane()
+        self.assertEqual(got["unattributed"]["lead"]["turns"], 1)
+        self.assertEqual(got["lead_overhead"]["turns"], 0)
+
+    def test_text_prints_lane_lead_and_overhead(self):
+        self.rows(self.reply("n1", 10, 1000, 100, 20, "claude-lead", self.at(2.5), cmd="sampo task show T-0001"),
+                  self.reply("u1", 7, 700, 70, 7, "claude-lead", self.at(2.6), cmd="ls"))
+        text = self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("Lead overhead", text)
+        self.assertIn("1 repl", text.split("Lead overhead", 1)[1].splitlines()[0])
+        self.assertIn("lead: input 10", text, "the lane's own lead share is a role line of its lane")
 
 
 class PerLane(LaneCostBase):
@@ -634,7 +1387,7 @@ class PerLane(LaneCostBase):
         """T-5967: --top N prints the N largest unattributed subagent rows, then a count of the rest; the JSON keeps all."""
         self.rig()
         for aid, n in (("u1", 100), ("u2", 400), ("u3", 200), ("u4", 500), ("u5", 300)):
-            self.stop(3.8, "sampo:fm-scout", aid, [self.reply("m1", n, 0, 0, 1)])  # no task: unattributed
+            self.stop(3.8, "sampo:scout", aid, [self.reply("m1", n, 0, 0, 1)])  # no task: unattributed
         text = self.fm("cost", "--per-lane", "--top", "2", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
         self.assertIn("u4:", text)
         self.assertIn("u2:", text)
@@ -647,8 +1400,8 @@ class PerLane(LaneCostBase):
     def test_per_lane_top_ranks_by_cost_not_raw_tokens(self):
         """T-5967: 'largest' is input-equivalent cost (cache reads ×0.1), not a raw token sum."""
         self.rig()
-        self.stop(3.8, "sampo:fm-scout", "cr", [self.reply("m1", 0, 1_000_000, 0, 0)])  # ≈100k equiv, 1M raw
-        self.stop(3.8, "sampo:fm-scout", "inp", [self.reply("m2", 150_000, 0, 0, 0)])  # 150k equiv, 150k raw
+        self.stop(3.8, "sampo:scout", "cr", [self.reply("m1", 0, 1_000_000, 0, 0)])  # ≈100k equiv, 1M raw
+        self.stop(3.8, "sampo:scout", "inp", [self.reply("m2", 150_000, 0, 0, 0)])  # 150k equiv, 150k raw
         text = self.fm("cost", "--per-lane", "--top", "1", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
         self.assertIn("inp", text, "the costlier run is the largest")
         self.assertNotIn("cr:", text, "the cache-heavy run is cheaper, so it is not shown")
@@ -664,7 +1417,7 @@ class PerLane(LaneCostBase):
         """T-5967: --top 1 still prints the lead line, and the JSON still lists every unattributed run."""
         self.rig()
         for aid, n in (("u1", 100), ("u2", 400)):
-            self.stop(3.8, "sampo:fm-scout", aid, [self.reply("m1", n, 0, 0, 1)])
+            self.stop(3.8, "sampo:scout", aid, [self.reply("m1", n, 0, 0, 1)])
         text = self.fm("cost", "--per-lane", "--top", "1", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
         self.assertIn("lead, outside any landed lane's window", text)
         got = self.per_lane("--top", "1")
@@ -675,11 +1428,25 @@ class PerLane(LaneCostBase):
         self.rig()
         outside = os.path.join(self.tmp, "elsewhere.jsonl")
         self.write(outside, [self.reply("m1", 999, 0, 0, 0)])
-        self.ev(3.8, "subagent", task="T-0001", data={"agent_type": "sampo:fm-builder", "agent_id": "xxx",
+        self.ev(3.8, "subagent", task="T-0001", data={"agent_type": "sampo:builder", "agent_id": "xxx",
                                                       "transcript": outside})
         got = self.per_lane()
         self.assertEqual(got["lanes"]["T-0001"]["builder"]["input"], 200, "a path outside the folder is not opened")
         self.assertIn("xxx", [u["agent_id"] for u in got["unattributed"]["subagents"]])
+
+    def test_per_lane_ignores_a_sibling_project_but_counts_a_lane_transcript(self):
+        self.rig()
+        for suffix, key, tokens in (("-lanes-T-0001", "lane", 50), ("-lanes-tool", "sibling", 900)):
+            folder = os.path.join(self.folder + suffix, "session", "subagents")
+            os.makedirs(folder)
+            path = os.path.join(folder, "agent.jsonl")
+            self.write(path, [self.reply("m", tokens, 0, 0, 0)])
+            self.ev(2, "subagent", task="T-0001", data={"agent_type": "sampo:builder", "agent_id": key,
+                                                          "transcript": path})
+        got = self.per_lane()
+        self.assertEqual(got["lanes"]["T-0001"]["builder"]["input"], 250)
+        sibling, = [u for u in got["unattributed"]["subagents"] if u["agent_id"] == "sibling"]
+        self.assertEqual((sibling["why"], sibling["input"]), ("transcript not read", 0))
 
     def test_per_lane_baseline_saved_and_compared_per_role(self):
         self.rig()
@@ -733,13 +1500,13 @@ class PerLane(LaneCostBase):
     def test_per_lane_binds_a_run_by_the_brief_or_task_its_first_message_names(self):
         self.rig()
         ask = "Read /s/audits/T-0002.review.md and do the review it describes. Also see T-0001 for context."
-        self.stop(2.7, "sampo:fm-reviewer", "pbrief", [self.prompt(ask), self.reply("m1", 11, 100, 0, 1)], task="T-0099")
-        self.stop(2.8, "sampo:fm-reviewer", "pblocks", [self.prompt(["hello", "The branch is worktree-agent-aaa (tip 1)."]),
+        self.stop(2.7, "sampo:reviewer", "pbrief", [self.prompt(ask), self.reply("m1", 11, 100, 0, 1)], task="T-0099")
+        self.stop(2.8, "sampo:reviewer", "pblocks", [self.prompt(["hello", "The branch is worktree-agent-aaa (tip 1)."]),
                                                          self.reply("m1", 12, 100, 0, 1)])
-        self.stop(2.9, "sampo:fm-reviewer", "pbare", [self.prompt("Review T-0001 and then T-0002."),
+        self.stop(2.9, "sampo:reviewer", "pbare", [self.prompt("Review T-0001 and then T-0002."),
                                                        self.reply("m1", 13, 100, 0, 1)])
-        self.stop(2.95, "sampo:fm-reviewer", "pnone", [self.prompt("Review the thing."), self.reply("m1", 14, 100, 0, 1)])
-        self.stop(2.96, "sampo:fm-reviewer", "pold", [self.prompt("Read /s/audits/T-0009.review.md"),
+        self.stop(2.95, "sampo:reviewer", "pnone", [self.prompt("Review the thing."), self.reply("m1", 14, 100, 0, 1)])
+        self.stop(2.96, "sampo:reviewer", "pold", [self.prompt("Read /s/audits/T-0009.review.md"),
                                                        self.reply("m1", 15, 100, 0, 1)])
         got = self.per_lane()
         a, b = got["lanes"]["T-0001"]["reviewer"], got["lanes"]["T-0002"]["reviewer"]
@@ -753,9 +1520,10 @@ class PerLane(LaneCostBase):
     def test_per_lane_counts_the_lead_replies_of_sessions_in_lane_worktrees(self):
         self.rig()
         # a session run inside a lane's worktree has its own project folder beside the main one
-        for name in (self.folder + "--claude-worktrees-agent-zzz", self.folder + "-lanes-t1"):
+        for name in (self.folder + "--claude-worktrees-agent-zzz", self.folder + "-lanes-T-1"):
             os.makedirs(name)
-            self.write(os.path.join(name, "s.jsonl"), [self.reply("w-" + name[-3:], 7, 0, 0, 0, "claude-lead", self.at(0.55))])
+            self.write(os.path.join(name, "s.jsonl"), [self.reply("w-" + name[-3:], 7, 0, 0, 0, "claude-lead", self.at(0.55),
+                                                                      cmd="sampo task show T-0001")])
         other = self.folder + "x"  # another project whose name only starts with this one's
         os.makedirs(other)
         self.write(os.path.join(other, "s.jsonl"), [self.reply("o1", 1000, 0, 0, 0, "claude-lead", self.at(0.55))])
@@ -781,14 +1549,15 @@ class PerLane(LaneCostBase):
         self.ev(1, "lane_landed", "T-0005", {"tasks": ["T-0005"]})
         self.merge("Merge T-0005: slow lane", 1)
         self.write(os.path.join(self.folder, "lead-1.jsonl"), [
-            self.reply("early", 40, 0, 0, 0, "claude-lead", self.at(-24 * 7)), self.reply("late", 2, 0, 0, 0, "claude-lead", self.at(0.5))])
+            self.reply("early", 40, 0, 0, 0, "claude-lead", self.at(-24 * 7), cmd="sampo task show T-0005"),
+            self.reply("late", 2, 0, 0, 0, "claude-lead", self.at(0.5), cmd="sampo task show T-0005")])
         got = self.per_lane("--days", "1")
         self.assertEqual(got["lanes"]["T-0005"]["lead"]["input"], 42, "the reply from the lane's first days is in its window")
 
     def test_per_lane_shows_an_unplaced_run_from_before_the_window(self):
         self.rig()
-        self.stop(-72, "sampo:fm-scout", "oldscout", [self.reply("m1", 9, 0, 0, 0)])  # no task, three days before the window
-        self.stop(-71, "sampo:fm-reviewer", "oldrev", [self.reply("m1", 8, 0, 0, 0)], task="T-0077")  # another lane's
+        self.stop(-72, "sampo:scout", "oldscout", [self.reply("m1", 9, 0, 0, 0)])  # no task, three days before the window
+        self.stop(-71, "sampo:reviewer", "oldrev", [self.reply("m1", 8, 0, 0, 0)], task="T-0077")  # another lane's
         got = self.per_lane("--days", "1")
         by = {u["agent_id"]: u for u in got["unattributed"]["subagents"]}
         self.assertIn("oldscout", by, "it fits no lane and says nothing of another: shown, not dropped")
@@ -844,10 +1613,161 @@ class PerLane(LaneCostBase):
                 self.assertEqual(got["baseline"]["change"], {})
 
     def test_per_lane_with_nothing_landed_is_a_sentence_not_a_traceback(self):
+        self.assertIsNone(self.per_lane()["lead_turns_per_lane"])
         proc = self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "none")})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
         self.assertIn("0 lane(s) landed", proc.stdout)
+
+
+class ScoutStreak(LaneCostBase):
+    """T-6309: classify the lead's consecutive read-only replies on the existing --turns walk."""
+
+    def read(self, n, cmd="cat hidden-path", sid="lead-1"):
+        return dict(self.reply(f"{sid}-{n}", n, 20, 3, 2, ts=self.at(n / 10), cmd=cmd), sessionId=sid)
+
+    def report(self, rows):
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), rows)
+        return self.fm_json("cost", "--turns", env={"CLAUDE_CONFIG_DIR": self.cfg})
+
+    def test_one_row_per_streak_with_actual_tokens_and_no_targets(self):
+        rows = [self.read(i, cmd) for i, cmd in enumerate(
+            ["git log -3", "sampo task show T-400", "sed -n '1,20p' a", "find . -type f", "cat hidden-path"], 1)]
+        self.write(os.path.join(self.folder, "copy.jsonl"), rows)
+        rows += [self.read(6, "git add x"), *(self.read(i) for i in range(7, 13))]
+        report = self.report(rows)
+        self.assertEqual([r["cause"] for r in report["causes"]], ["investigation_streak"] * 2)
+        self.assertEqual([(r["count"], r["tokens"], r["sessions"]) for r in report["causes"]],
+                         [(6, 207, 1), (5, 140, 1)])
+        self.assertEqual((report["lead_turns"], report["turns"]), (12, 11))
+        text = self.fm("cost", "--turns", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertRegex(text, r"investigation_streak +6x .*207 tokens")
+        self.assertNotIn("hidden-path", text + json.dumps(report))
+        self.assertNotIn("lead-1", text + json.dumps(report))
+        self.assertNotIn("T-400", text + json.dumps(report))
+
+    def test_split_messages_and_parallel_calls_count_once_at_final_usage(self):
+        rows = [self.read(i) for i in range(1, 5)]
+        batch = self.read(5)
+        batch["message"]["id"] = rows[-1]["message"]["id"]
+        batch["message"]["content"] = [
+            {"type": "tool_use", "name": "Grep", "input": {"pattern": "main"}},
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "main.py"}},
+            {"type": "tool_use", "name": "Glob", "input": {"pattern": "*.py"}},
+        ]
+        rows.append(batch)
+        self.assertEqual(self.report(rows)["causes"], [])
+        rows.append(self.read(6))
+        got = self.report(rows)
+        self.assertEqual([(r["count"], r["tokens"]) for r in got["causes"]], [(5, 142)])
+        rows[-2]["message"]["content"].append({"type": "tool_use", "name": "Edit", "input": {}})
+        self.assertEqual(self.report(rows)["causes"], [])
+
+    def test_distinct_sessions_and_subagents_never_combine(self):
+        self.run_file("child", [self.read(i, sid="child") for i in range(6)])
+        rows = [self.read(i, sid="lead-" + str(i % 2)) for i in range(8)]
+        for flag in ({"agentId": "child"}, {"agent_type": "sampo:builder"}, {"isSidechain": True}):
+            rows.extend(dict(self.read(i, sid=str(flag)), **flag) for i in range(6))
+        self.assertEqual(self.report(rows)["causes"], [])
+
+    def test_non_reads_and_a_new_prompt_break_a_streak_even_without_usage(self):
+        for command in ["git diff --output=file", "find . -delete", "sed -ni 1p x", "cat x > y", "sampo task edit T-1"]:
+            with self.subTest(command=command):
+                rows = [self.read(i) for i in range(7)]
+                rows[3] = self.read(3, command)
+                rows[3]["message"].pop("usage")
+                self.assertEqual(self.report(rows)["causes"], [])
+        rows[3] = {"type": "user", "sessionId": "lead-1", "timestamp": rows[3]["timestamp"],
+                   "message": {"content": "another question"}}
+        self.assertEqual(self.report(rows)["causes"], [])
+        rows[3]["message"]["content"] = [{"type": "tool_result", "content": "ok"}]
+        self.assertEqual(self.report(rows)["turns"], 6)
+
+    def test_a_prompt_beside_a_tool_result_starts_a_new_investigation(self):
+        rows = [self.read(i) for i in range(7)]
+        content = [{"type": "tool_result", "tool_use_id": "u1",
+                    "content": [{"type": "text", "text": "tool output"}]}]
+        rows[3] = {"type": "user", "sessionId": "lead-1", "timestamp": rows[3]["timestamp"],
+                   "message": {"content": content}}
+        self.assertEqual(self.report(rows)["turns"], 6, "nested tool text is not a prompt")
+        content.append({"type": "text", "text": "switch to another task"})
+        self.assertEqual(self.report(rows)["causes"], [], "three reads on either side of a new user request")
+        rows[3]["isMeta"] = True
+        self.assertEqual(self.report(rows)["turns"], 6, "a meta message is not a new request")
+
+    def test_identified_lane_process_is_not_a_lead_even_in_a_top_level_file(self):
+        from sampo import budget
+        sid = "fedcba98-aaaa-cccc-eeee-123456789abc"
+        self.ev(0, "run_lane", task="T-1", data={"session_hash": budget.session_hash(sid)})
+        got = self.report([self.read(i, sid=sid) for i in range(6)])
+        self.assertEqual((got["lead_turns"], got["causes"]), (0, []))
+
+    def test_unknown_usage_stays_unknown_and_scanning_does_not_file_a_fix(self):
+        from sampo import core as c, cost
+        rows = [self.read(i) for i in range(5)]
+        rows[3]["message"].pop("usage")
+        cause = self.report(rows)["causes"][0]
+        self.assertEqual((cause["count"], cause["tokens"]), (5, None))
+        self.assertIn("tokens unknown", self.fm("cost", "--turns", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout)
+        self.assertEqual(c.ledger_events(self.p, ("turn_waste",)), [])
+        self.assertEqual(cost.turn_waste_classes(self.p, 1), [])
+
+
+class TurnWasteWalk(LaneCostBase):
+    """T-7353: the lead's median turn (`sampo cost --turns`) reads the lead's transcripts only: a subagent's transcript
+    is neither opened nor parsed, and the replies stay the lead's own."""
+
+    def test_explicit_report_measures_lead_turns_with_no_waste_events(self):
+        from sampo import cost
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), [
+            self.reply("old", 8000, 0, 0, 0, ts=self.at(-1000)),
+            self.reply("m1", 1000, 0, 0, 0, ts=self.at(1)),
+            self.reply("m1", 5, 10, 13, 2, ts=self.at(2)),  # final usage block for the same message
+            self.reply("m2", 6, 2, 1, 1, ts=self.at(3)),
+            self.reply("malformed", "unreadable", 0, 0, 1, ts=self.at(3)),
+        ])
+        self.run_file("sub", [self.reply("s1", 7000, 0, 0, 0, ts=self.at(1))])
+        with unittest.mock.patch.object(cost, "lead_replies", side_effect=AssertionError("background walk")):
+            self.assertEqual(cost.turn_waste(self.p, 7)["turns"], 0)
+        env = {"CLAUDE_CONFIG_DIR": self.cfg}
+        text = self.fm("cost", "--turns", "--days", "7", env=env).stdout
+        self.assertIn("2 measured lead turns", text)
+        self.assertIn("median 20 tokens", text)
+        self.assertIn("none recorded", text)
+        data = json.loads(self.fm("cost", "--turns", "--days", "7", "--json", env=env).stdout)
+        self.assertEqual((data["lead_turns"], data["median_turn_tokens"]), (2, 20))
+        self.assertEqual((data["turns"], data["causes"]), (0, []))
+
+    def test_no_usage_found_does_not_assert_no_lead_activity(self):
+        env = {"CLAUDE_CONFIG_DIR": self.cfg}
+        text = self.fm("cost", "--turns", env=env).stdout
+        self.assertNotIn("no lead turn yet", text)
+        self.assertIn("no lead usage found", text)
+
+    def test_lead_replies_never_opens_a_subagent_transcript(self):
+        import builtins
+        from sampo import cost
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), [self.reply("l1", 10, 1000, 100, 20, "claude-lead", self.at(0.5))])
+        sub = self.run_file("agent-1", [self.reply("s1", 7000, 7000, 7000, 7000, "claude-sub", self.at(0.5))])
+        opened = []
+        real_open = builtins.open
+
+        def record(path, *a, **k):
+            opened.append(os.fspath(path))
+            return real_open(path, *a, **k)
+
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.cfg}), \
+                unittest.mock.patch("builtins.open", side_effect=record):
+            folders = cost.project_folders(self.p)
+            replies = cost.lead_replies(folders, cost._since(14))
+            tokens = cost._lead_turn_tokens(folders, cost._since(14))
+            # The second scan behind cost --turns ranks sequences and must prune the same files as the median.
+            sequences = cost.turn_sequences(self.p, 14)
+        self.assertEqual(sequences["chains"], 1)
+        self.assertEqual([u["output_tokens"] for _, u, *_ in replies], [20], "the lead's one reply, no subagent's")
+        self.assertEqual(tokens, 10 + 1000 + 100 + 20, "the median turn is the lead's alone")
+        self.assertNotIn(sub, opened, "a subagent transcript is not opened for the lead's turns")
+        self.assertFalse([p for p in opened if f"{os.sep}subagents{os.sep}" in p], opened)
 
 
 class ByEffort(LaneCostBase):
@@ -890,6 +1810,10 @@ class T6466EffortClassConfound(LaneCostBase):
         self.assertEqual(rows[("builder", "low")][-1], "small", text)
         self.assertEqual(rows[("builder", "medium")][-1], "normal", text)
         self.assertTrue(any("confounded" in ln and "builder" in ln for ln in text.splitlines()), text)
+        self.assertIn("low ran small only, medium ran normal only", text)  # T-8421 (T-7573): the numbers, not only the word
+        data = json.loads(self.fm("cost", "--by-effort", "--json", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout)
+        self.assertEqual(sorted((r["effort"], r["launched"], r["landed"], r["classes"]) for r in data["by_effort"]),
+                         [("low", 1, 0, ["small"]), ("medium", 1, 0, ["normal"])])
 
     def test_efforts_that_share_a_class_are_not_named_confounded(self):
         self.ev(0, "lane_effort", "T-0001", {"role": "builder", "effort": "low", "class": "normal"})
@@ -897,6 +1821,30 @@ class T6466EffortClassConfound(LaneCostBase):
         self.ev(0, "lane_effort", "T-0003", {"role": "builder", "effort": "medium", "class": "small"})
         text = self.fm("cost", "--by-effort", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
         self.assertNotIn("confounded", text, text)
+
+    def test_each_effort_row_is_split_per_class(self):
+        self.ev(0, "lane_effort", "T-0001", {"role": "builder", "effort": "low", "class": "small"})
+        self.ev(0, "lane_effort", "T-0002", {"role": "builder", "effort": "low", "class": "normal"})
+        self.ev(0, "lane_effort", "T-0003", {"role": "builder", "effort": "medium", "class": "normal"})
+        self.ev(0, "lane_effort", "T-0004", {"role": "builder", "effort": "medium", "class": "normal"})
+        data = json.loads(self.fm("cost", "--by-effort", "--json", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout)
+        self.assertEqual(sorted((r["effort"], r["classes"], r["launched"]) for r in data["by_effort"]),
+                         [("low", ["normal"], 1), ("low", ["small"], 1), ("medium", ["normal"], 2)])
+        text = self.fm("cost", "--by-effort", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertEqual(sum(1 for ln in text.splitlines() if ln.split()[:2] == ["builder", "low"]), 2, text)
+
+    def test_each_row_shows_usd_per_landed_lane_or_a_dash(self):
+        self.ev(0, "lane_effort", "T-0001", {"role": "builder", "effort": "low", "class": "small"})
+        self.ev(0, "lane_effort", "T-0002", {"role": "builder", "effort": "medium", "class": "normal"})
+        self.ev(0.5, "lane_landed", "T-0001", {"tasks": ["T-0001"]})
+        data = json.loads(self.fm("cost", "--by-effort", "--json", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout)
+        rows = {r["effort"]: r for r in data["by_effort"]}
+        self.assertIsNone(rows["low"]["usd_per_landed"], "nothing priced here: the dollars are unknown, not zero")
+        self.assertIsNone(rows["medium"]["usd_per_landed"])
+        text = self.fm("cost", "--by-effort", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        for effort in ("low", "medium"):
+            line = next(ln.split() for ln in text.splitlines() if ln.split()[:2] == ["builder", effort])
+            self.assertEqual(line[line.index("$/landed") + 1], "-", text)
 
 
 class VsNative(HookCase):
@@ -922,17 +1870,18 @@ class VsNative(HookCase):
         self.ev(0, "lane_builder", "T-0001", {"path": "/x/.claude/worktrees/agent-aaa"})
         self.ev(1, "lane_builder", "T-0002", {"path": "/x/.claude/worktrees/agent-bbb/"})
         self.ev(1.5, "reviewer_bound", "T-0001", {"agent_id": "rrr"})
-        self.stop(2, "sampo:fm-builder", "aaa", [self.reply("m1", 100, 5000, 500, 50, self.SONNET),
+        self.stop(2, "sampo:builder", "aaa", [self.reply("m1", 100, 5000, 500, 50, self.SONNET),
                                                   self.reply("m2", 100, 5000, 500, 50, self.SONNET)])
-        self.stop(2.5, "sampo:fm-reviewer", "rrr", [self.reply("m1", 10, 2000, 0, 5, self.HAIKU)])
-        self.stop(3.2, "sampo:fm-builder", "bbb", [self.reply("m1", 300, 9000, 800, 80, self.LOCAL)], task="T-0002")
-        self.stop(3.5, "sampo:fm-reviewer", "rrb", [self.reply("m1", 20, 4000, 0, 10, self.SONNET)], task="T-0002")
+        self.stop(2.5, "sampo:reviewer", "rrr", [self.reply("m1", 10, 2000, 0, 5, self.HAIKU)])
+        self.stop(3.2, "sampo:builder", "bbb", [self.reply("m1", 300, 9000, 800, 80, self.LOCAL)], task="T-0002")
+        self.stop(3.5, "sampo:reviewer", "rrb", [self.reply("m1", 20, 4000, 0, 10, self.SONNET)], task="T-0002")
         self.ev(3, "lane_landed", "T-0001", {"tasks": ["T-0001"]})
         self.ev(4, "lane_landed", "T-0002", {"tasks": ["T-0002"]})
         self.merge("Merge T-0001: lane A", 3)
         self.merge("Merge T-0002: lane B", 4)
         self.write(os.path.join(self.folder, "lead-1.jsonl"), [
-            self.reply(f"l{i}", 10, 1000, 100, 20, self.OPUS, self.at(h)) for i, h in enumerate((0.5, 0.6))])
+            self.reply(f"l{i}", 10, 1000, 100, 20, self.OPUS, self.at(h), cmd="sampo task show T-0001")  # T-8669: names lane A
+            for i, h in enumerate((0.5, 0.6))])
         if ref:
             os.makedirs(self.p.dir, exist_ok=True)
             with open(os.path.join(self.p.dir, "native-reference.json"), "w") as f:
@@ -941,6 +1890,32 @@ class VsNative(HookCase):
 
     def vs(self, *flags):
         return self.fm_json("cost", "--vs-native", *flags, env={"CLAUDE_CONFIG_DIR": self.cfg})
+
+    def test_a_lead_window_over_two_overlapping_lanes_splits_by_open_lanes_and_dedupes_by_message_id(self):
+        """T-7661: one lead window over two overlapping landed lanes: each reply is split among the lanes open at its
+        timestamp, a repeated message id counts once, and the lane shares plus unattributed equal the deduped total."""
+        self.ev(0, "lane_builder", "T-0001", {"path": "/x/.claude/worktrees/agent-aaa"})
+        self.ev(1, "lane_builder", "T-0002", {"path": "/x/.claude/worktrees/agent-bbb/"})
+        self.ev(3, "lane_landed", "T-0001", {"tasks": ["T-0001"]})
+        self.ev(4, "lane_landed", "T-0002", {"tasks": ["T-0002"]})
+        self.merge("Merge T-0001: lane A", 3)
+        self.merge("Merge T-0002: lane B", 4)
+        both = "sampo lane train T-0001 T-0002"  # T-8669: the lanes a reply serves are the ones its tool calls name
+        lead = [self.reply("l0", 10, 1000, 100, 20, self.OPUS, self.at(0.5), cmd="sampo task show T-0001"),  # lane A alone
+                self.reply("l1", 10, 1000, 100, 20, self.OPUS, self.at(2), cmd=both),    # lanes A and B
+                self.reply("l1", 10, 1000, 100, 20, self.OPUS, self.at(2), cmd=both),    # its streamed repeat: one reply
+                self.reply("l2", 10, 1000, 100, 20, self.OPUS, self.at(5))]    # after both landed: no lane
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), lead)
+        got = self.fm_json("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg})
+        a = got["lanes"]["T-0001"]["lead"]["input"]
+        b = got["lanes"]["T-0002"]["lead"]["input"]
+        none = got["unattributed"]["lead"]["input"]
+        self.assertEqual((a, b, none), (15, 5, 10), "A: its alone reply and half of the shared one; B: half of it")
+        self.assertEqual(a + b + none, 30, "the deduped lead total: three distinct replies of 10 input each")
+        # The same split must survive pricing. One Opus reply costs $0.001675.
+        priced = self.vs()["lanes"]
+        self.assertAlmostEqual(priced["T-0001"]["lead"]["usd"], 0.0025125, places=8)
+        self.assertAlmostEqual(priced["T-0002"]["lead"]["usd"], 0.0008375, places=8)
 
     def test_vs_native_prices_each_role_per_token_kind_and_model_family(self):
         self.rig()
@@ -953,6 +1928,18 @@ class VsNative(HookCase):
         # haiku $1, $0.10, $1.25, $5: 10 in, 2000 read, 5 out
         self.assertAlmostEqual(a["reviewer"]["usd"], 0.000235, places=8)
         self.assertAlmostEqual(b["reviewer"]["usd"], 0.00141, places=8)
+
+    def test_by_effort_rows_carry_dollars_per_landed_lane_at_the_vs_native_prices(self):  # T-7573
+        self.rig()  # T-0001: a sonnet builder that landed (usd 0.00885); T-0002: a local builder that landed (usd 0)
+        self.ev(0, "lane_effort", "T-0001", {"role": "builder", "effort": "low", "class": "normal"})
+        self.ev(0, "lane_effort", "T-0002", {"role": "builder", "effort": "medium", "class": "normal"})
+        got = self.fm_json("cost", "--by-effort", "--json", env={"CLAUDE_CONFIG_DIR": self.cfg})
+        rows = {r["effort"]: r for r in got["by_effort"]}
+        self.assertAlmostEqual(rows["low"]["usd_per_landed"], 0.00885, places=4)
+        self.assertEqual(rows["medium"]["usd_per_landed"], 0)
+        text = self.fm("cost", "--by-effort", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("$/landed", text)
+        self.assertIn("$0.009", text)
 
     def test_vs_native_counts_a_local_model_lane_at_zero_dollars_but_keeps_its_tokens(self):
         self.rig()
@@ -981,7 +1968,7 @@ class VsNative(HookCase):
         for part in ("T-0001: $0.0124", "T-0002: $0.0014", "reviewer $0.0002", "(local)", "Per lane, all roles (median): $0.0069",
                      "0.69x", "$0.0010 per lane", "6.9 times over it"):
             self.assertIn(part, text)
-        self.assertIn("T-6071", text, "headless children (rival, cards) are not counted yet, and the view says so")
+        self.assertIn("Older untagged rivals are excluded", text)
         self.assertNotIn("rival: none recorded", text)
 
     def test_a_missing_or_corrupt_price_table_gives_no_dollar_figure_and_no_ratio_never_met(self):
@@ -1023,12 +2010,50 @@ class VsNative(HookCase):
         self.assertEqual(cost.model_family("anthropic/claude-opus-4-7", table), ("opus", False))
         self.assertEqual(cost.model_family("qwen3:30b", table), ("local", False))
         fam, guess = cost.model_family("anthropic/claude-next-9", table)
-        self.assertEqual((fam, guess), ("opus", True), "the highest-priced family, flagged")
+        self.assertEqual((fam, guess), ("fable", True), "the highest-priced family, flagged")
         rec = {"input": 1_000_000, "cache_read": 0, "cache_write": 0, "output": 0, "turns": 1,
                "models": {"anthropic/claude-next-9": 1}}
         got = cost.usd(rec, table)
-        self.assertAlmostEqual(got["usd"], 5.0)
+        self.assertAlmostEqual(got["usd"], 8.0)
         self.assertEqual(got["assumed"], ["anthropic/claude-next-9"])
+
+    def test_T14079_each_model_id_pays_its_own_row_and_an_unknown_id_its_family(self):
+        from sampo import cost
+        table = cost.prices()
+        # the rows as the official pricing page lists them, dollars per million: input, cache_read, cache_write, output
+        pinned = {"claude-opus-5-5": (4, 0.2, 5, 20), "claude-opus-5-6": (4, 0.2, 5, 20),
+                  "claude-sonnet-5-5": (2, 0.1, 2.5, 10), "claude-sonnet-5-6": (2, 0.1, 2.5, 10),
+                  "claude-haiku-5-5": (0.1, 0.01, 0.125, 0.5), "claude-fable-5-2": (8, 0.2, 10, 40)}
+        for mid, (i, r, w, o) in pinned.items():
+            with self.subTest(mid):
+                row = cost._model_price(mid, cost.model_family(mid, table)[0], table, 1000)
+                self.assertEqual(row, {"input": i, "cache_read": r, "cache_write": w, "output": o})
+                rec = {"input": 1_000, "turns": 1, "models": {"us.anthropic." + mid + "[1m]": 1}}  # short: base rows
+                self.assertAlmostEqual(cost.usd(rec, table)["usd"], i * 1_000 / 1e6, places=12)
+                rec = {"input": 1_000, "turns": 1, "models": {"anthropic/" + mid: 1}}
+                self.assertAlmostEqual(cost.usd(rec, table)["usd"], i * 1_000 / 1e6, places=12)
+        self.assertEqual(cost.model_family("claude-fable-5-2", table), ("fable", False), "T-13499: its own family, not assumed")
+        # an id of no row of its own uses its family's row (older 4.x ids keep the family price)
+        self.assertEqual(cost.usd({"input": 1_000_000, "turns": 1, "models": {"claude-opus-4-7": 1}}, table)["usd"], 5.0)
+        self.assertEqual(cost.usd({"input": 1_000_000, "turns": 1, "models": {"claude-haiku-5-9": 1}}, table)["usd"], 1.0)
+
+    def test_T14079_haiku_55_prices_a_prompt_over_100k_at_the_long_tier_per_turn(self):
+        from sampo import cost
+        table = cost.prices()
+        base = {"input": 60_000, "cache_read": 30_000, "cache_write": 9_999, "output": 1_000_000, "turns": 1,
+                "models": {"claude-haiku-5-5": 1}}
+        exact = dict(base, cache_read=30_001)  # prompt 100,000: not over the tier, the base row
+        over = dict(base, cache_read=40_001, cache_write=0)  # prompt 100,001: the long-tier row for every kind
+        below = dict(base, cache_read=29_999)  # prompt 99,998
+        self.assertAlmostEqual(cost.usd(exact, table)["usd"], 60_000 * 0.1 / 1e6 + 30_001 * 0.01 / 1e6
+                               + 9_999 * 0.125 / 1e6 + 0.5, places=7, msg="exactly 100,000 is not over the tier")
+        self.assertAlmostEqual(cost.usd(below, table)["usd"], 60_000 * 0.1 / 1e6 + 29_999 * 0.01 / 1e6
+                               + 9_999 * 0.125 / 1e6 + 0.5, places=7)
+        self.assertAlmostEqual(cost.usd(over, table)["usd"], 60_000 * 0.5 / 1e6 + 40_001 * 0.05 / 1e6 + 2.5,
+                               places=7, msg="over 100,000 every token kind pays the long-tier row")
+        # the tier is read per turn: two turns of 60K each (120K in all) price at the base row, each turn 60K
+        two = dict(base, input=120_000, cache_read=0, cache_write=0, turns=2, models={"claude-haiku-5-5": 2})
+        self.assertAlmostEqual(cost.usd(two, table)["usd"], 120_000 * 0.1 / 1e6 + 1_000_000 * 0.5 / 1e6, places=7)
 
     def test_the_text_labels_the_reference_unmeasured_and_says_claude_exam_runs_are_paused(self):
         self.rig(ref=False)
@@ -1036,9 +2061,11 @@ class VsNative(HookCase):
         for part in ("$0.93", "n 1", "not measured", "paused"):
             self.assertIn(part, text)
 
-    def test_the_help_says_headless_children_are_not_counted_yet(self):
-        out = self.fm("cost", "--help").stdout
-        self.assertIn("not counted yet", out.replace("\n", " ").replace("  ", " "))
+    def test_the_help_names_the_headless_shares_and_session_requirement(self):
+        out = " ".join(self.fm("cost", "--help").stdout.split())
+        self.assertIn("session-matched rival reads and fixes", out)
+        self.assertIn("pilot reviews and local card steps", out)
+        self.assertNotIn("rival reads are not counted", out)
 
     def test_vs_native_with_no_reference_says_so_and_prints_no_ratio(self):
         from sampo import cost
@@ -1191,6 +2218,133 @@ class VsNative(HookCase):
                      "0.14x", "$0.0050 per lane"):
             self.assertIn(part, text)
 
+    def fix_charge(self, sid, price, *, project=None, task="T-0001", hours=2, estimated=False):
+        from sampo import budget, core as c
+        data = {"role": "fixer", "task": task, "model": self.SONNET, "session_hash": budget.session_hash(sid),
+                "estimated": estimated, "use": {"input": 20, "output": 3, "cache_read": 5, "cache_write": 2}}
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NOW": c.iso(self.at(hours))}):
+            budget.record("fix", price, project=project or self.p.slug, child=data)
+
+    def test_per_lane_counts_local_card_tokens_without_pricing_the_profile_name(self):
+        from sampo import budget, core as c
+        self.rig()
+        data = {"role": "card-fill", "task": "T-0002", "model": "claude-proxy", "local": True,
+                "use": {"input": 17, "output": 5}}
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NOW": c.iso(self.at(2))}):
+            budget.record("card-fill", 0, project=self.p.slug, child=data)
+            budget.record("card-fill", 0, project=self.p.slug, child=data)
+            budget.record("card-fill", 0, project="other", child=data)
+            budget.record("card-fill", 0, project=self.p.slug, child=dict(data, task=None))
+        report = self.vs()
+        row = report["lanes"]["T-0002"]["card"]
+        self.assertEqual((row["usd"], row["local"]), (0, True))
+        self.assertEqual((row["tokens"]["input"], row["tokens"]["output"]), (34, 10))
+        self.assertEqual(report["median"]["card"]["n"], 1)
+
+    def test_paid_authorship_and_local_card_steps_share_a_lane_without_charging_the_lead(self):
+        from sampo import budget, core as c, cost
+        self.rig()
+        sid = "abcdef10-1234-4321-9876-000000000009"
+        data = {"role": "card", "task": "T-0001", "model": self.SONNET, "session_hash": budget.session_hash(sid),
+                "use": {"input": 101, "output": 3, "cache_read": 29, "cache_write": 7}}
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NOW": c.iso(self.at(2))}):
+            for receipt in (data, data, dict(data, session_hash=None)):
+                budget.record("moons-grow", 0.08, project=self.p.slug, child=receipt)
+            budget.record("moons-grow", 0.50, project="other", child=dict(data, session_hash="a" * 24))
+            budget.record("card-fill", 0, project=self.p.slug, child={"role": "card-fill", "task": "T-0001",
+                          "local": True, "model": "claude-proxy", "use": {"input": 10, "output": 4}})
+            for i, role in enumerate(("card", "card", "checklist", "playbook-eval")):
+                key = sid if not i else sid[:-1] + str(i)
+                if i:
+                    budget.record(role, 0.50, project=self.p.slug,
+                                  child=dict(data, task=None, role=role, session_hash=budget.session_hash(key)))
+                reply = self.reply(f"card{i}", 101, 29, 7, 3, self.SONNET, self.at(2), cmd="sampo task show T-0001")
+                self.write(os.path.join(self.folder, key + ".jsonl"), [dict(reply, sessionId=key)])
+        report = self.vs()
+        roles = report["lanes"]["T-0001"]
+        self.assertEqual(roles["lead"]["tokens"]["input"], 20)
+        self.assertEqual(roles["card"]["tokens"], dict(data["use"], input=111, output=7))
+        self.assertFalse(roles["card"]["local"])
+        self.assertEqual(report["median"]["card"], {"n": 1, "usd": 0.08})
+        self.assertAlmostEqual(report["lane_usd_median"], (0.012435 + 0.08 + 0.00141) / 2)
+        self.assertEqual(report["unmatched_cards"], 1)
+        self.assertIn("Excluded card authors without a session match (1)", cost.vs_native_text(report))
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NOW": c.iso(self.at(2))}):
+            budget.record("moons-grow", None, project=self.p.slug, child=dict(data, session_hash="b" * 24))
+        unpriced = self.vs()
+        self.assertIn("card", unpriced["no_price"])
+        self.assertIsNone(unpriced["lane_usd_median"])
+        self.assertIn("card authors returned no price", cost.vs_native_text(unpriced))
+
+    def test_paid_rival_receipts_charge_the_landed_lane_once_and_do_not_inflate_the_lead(self):
+        from sampo import budget, core as c, cost
+        self.rig()
+        sid = "abcdef10-1234-4321-9876-000000000009"
+        data = {"role": "rival", "task": "T-0001", "model": self.SONNET, "session_hash": budget.session_hash(sid),
+                "use": {"input": 101, "output": 3, "cache_read": 29, "cache_write": 7}}
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NOW": c.iso(self.at(2))}):
+            for receipt in (data, data, dict(data, session_hash=None)):
+                budget.record("second-rival", 0.08, project=self.p.slug, child=receipt)
+            budget.record("second-rival", 0.50, project="other", child=dict(data, session_hash="a" * 24))
+        reply = self.reply("rival", 101, 29, 7, 3, self.SONNET, self.at(2), cmd="sampo task show T-0001")
+        self.write(os.path.join(self.folder, sid + ".jsonl"), [dict(reply, sessionId=sid)])
+        report = self.vs()
+        roles = report["lanes"]["T-0001"]
+        self.assertEqual(roles["lead"]["tokens"]["input"], 20)
+        self.assertEqual(roles["rival"]["tokens"], data["use"])
+        self.assertEqual(report["median"]["rival"], {"n": 1, "usd": 0.08})
+        self.assertAlmostEqual(report["lane_usd_median"], (0.012435 + 0.08 + 0.00141) / 2)
+        self.assertEqual(report["unmatched_rivals"], 1)
+        self.assertIn("Excluded rival reads without a session match (1)", cost.vs_native_text(report))
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NOW": c.iso(self.at(2))}):
+            budget.record("second-rival", None, project=self.p.slug, child=dict(data, session_hash="b" * 24))
+        unpriced = self.vs()
+        self.assertIn("rival", unpriced["no_price"])
+        self.assertIsNone(unpriced["lane_usd_median"])
+
+    def test_headless_fixer_charged_once_and_excluded_from_lead(self):
+        self.rig()
+        sid = "abcdef10-1234-4321-9876-000000000001"
+        self.fix_charge(sid, 0.15)
+        self.fix_charge(sid, 0.15)
+        self.fix_charge(sid[:-1]+"2", 0.87, project="elsewhere")
+        self.fix_charge(sid[:-1]+"3", 0.65, task="T-9999")
+        self.fix_charge(sid[:-1]+"4", 0.45, hours=6)
+        self.fix_charge(None, 0.23)
+        self.ev(2, "pilot_fix", "T-0001", {"usd": 0.15, "cap_usd": 5})
+        self.stop(2, "sampo:fixer", "fix", [self.reply("f", 10, 2000, 0, 5, self.HAIKU)], task="T-0001")
+        reply = self.reply("fix_1", 20, 5, 2, 3, self.SONNET, self.at(1.75), cmd="sampo task show T-0001")
+        self.write(os.path.join(self.folder, sid + ".jsonl"), [dict(reply, sessionId=sid)] * 2)
+        got = self.vs()
+        a = got["lanes"]["T-0001"]
+        self.assertEqual(a["lead"]["tokens"]["input"], 20)
+        self.assertEqual(a["fixer"]["tokens"]["input"], 30)
+        self.assertEqual(a["fixer"]["tokens"]["cache_write"], 2)
+        self.assertAlmostEqual(a["fixer"]["usd"], .150235, places=8)
+        self.assertEqual(got["unmatched_fixes"], 1)
+        self.assertNotIn("T-9999", got["lanes"])
+
+    def test_fixer_transcript_alone_does_not_measurably_lower_lead_turns(self):
+        from sampo import budget, core as c, cost
+        self.rig()
+        sid = "abcdef10-1234-4321-9876-000000000001"
+        self.fix_charge(sid, 0.15)
+        reply = (c.iso(self.at(1.75)), {}, self.SONNET, {"T-0001"}, budget.session_hash(sid))
+        self.assertIsNone(cost.per_lane(self.p, 14, lead_replies=[reply])["lead_turns_per_lane"])
+        got = cost.per_lane(self.p, 14, lead_replies=[reply, (*reply[:4], None)])
+        self.assertEqual(got["lead_turns_per_lane"], 0.5)
+
+    def test_unpriced_or_estimated_fixer_does_not_create_a_free_lane(self):
+        self.rig()
+        sid = "abcdef10-1234-4321-9876-000000000001"
+        self.fix_charge(sid, 1.0, estimated=True)
+        self.fix_charge(sid[:-1]+"2", None, task="T-0002")
+        got = self.vs()
+        self.assertIn("fix", got["no_price"])
+        self.assertIsNone(got["lane_usd_median"])
+        for t in ("T-0001", "T-0002"):
+            self.assertIsNone(got["lanes"][t]["fixer"]["usd"])
+
     def review(self, hours, task, usd, model=None, tokens=(100, 10, 0, 0)):
         """A review_cost event as `fm audit run` writes it (T-5842): one per run, the usd and the tokens of its lenses."""
         i, o, cr, cw = tokens
@@ -1228,6 +2382,45 @@ class VsNative(HookCase):
         self.assertIn("review_cost $0.0500 (2 run(s))", text, "T-0001's two reviews, summed")
         self.assertIn("review_cost $0.0400 (1 run(s))", text, "a lane only the pilot reviewed shows it too")
 
+    def test_review_cost_events_large_finite_lanes_keep_the_median_and_omit_overflowed_ratios(self):
+        from sampo import core, cost
+        self.rig()
+        for tid in ("T-0001", "T-0002"):
+            self.review(3.1, tid, 1e308)
+        got = self.vs()
+        self.assertEqual(got["median"]["reviewer"]["usd"], 1e308)
+        self.assertEqual(got["lane_usd_median"], 1e308)
+        self.assertIsNone(got["ratio"])
+        got["landed_at"] = {tid: core.now() for tid in got["lanes"]}
+        day = cost.native_series(self.p, 1, got)["days"][0]
+        self.assertEqual((day["usd"], day["ratio"]), (1e308, None))
+        json.dumps([got, day], allow_nan=False)
+        self.assertNotIn("inf", cost.vs_native_text(got).lower())
+
+    def test_review_cost_events_overflow_across_roles_is_unpriced(self):
+        from sampo import cost
+        self.rig()
+        got = self.vs()
+        with unittest.mock.patch.object(cost, "priced_lanes", return_value=got["lanes"]):
+            for name in ("builder", "reviewer"):
+                got["lanes"]["T-0001"][name]["usd"] = 1e308
+            report = cost.vs_native(self.p, 1, r={"landed": 2})
+        self.assertIsNone(report["lane_usd_median"])
+        self.assertIsNone(report["ratio"])
+        self.assertIn("lane total", report["no_price"])
+        self.assertNotIn("inf", cost.vs_native_text(report).lower())
+        json.dumps(report, allow_nan=False)
+
+    def test_review_cost_events_nonfinite_prices_stay_unknown(self):
+        from sampo import cost
+        for bad in (float("nan"), float("inf"), -float("inf")):
+            row = cost._review_new()
+            cost._review_add(row, {"usd": bad})
+            priced = cost._with_receipt(None, row, cost.prices(), "review_cost")
+            self.assertIsNone(priced["usd"])
+            self.assertIn("review_cost", priced["unpriced"])
+            json.dumps(priced, allow_nan=False)
+
     def test_review_cost_overflowing_usd_is_unknown_not_a_crash_or_infinity(self):  # T-7146: two 1e308 runs sum to inf
         self.rig()
         self.review(3.1, "T-0001", 1e308)
@@ -1236,6 +2429,13 @@ class VsNative(HookCase):
         self.assertIsNone(got["lanes"]["T-0001"]["reviewer"]["usd"], "the lane's dollars are unknown, not inf")
         self.assertIn("review_cost", got["no_price"])
         self.assertAlmostEqual(got["lanes"]["T-0002"]["reviewer"]["usd"], 0.00141, places=8, msg="other lanes unchanged")
+
+    def test_review_cost_an_integer_too_big_for_a_float_is_unknown_not_a_crash(self):  # T-7146 round 2: math.isfinite(10**400) raises
+        self.rig()
+        self.review(3.1, "T-0001", 10 ** 400)
+        got = self.vs()  # must not raise OverflowError
+        self.assertIsNone(got["lanes"]["T-0001"]["reviewer"]["usd"], "no float price for it: unknown, not a crash")
+        self.assertIn("review_cost", got["no_price"])
 
     def test_review_cost_a_non_numeric_usd_makes_the_lane_unknown_not_zero(self):  # T-7146: "0.05" was counted as $0
         self.rig()
@@ -1286,6 +2486,21 @@ class CpuOrigin(HookCase):
                          {"builder": 30.0, "land": 15.0, "verify": 30.0, "ship": 5.0})
         self.assertEqual((got["cpu_s"], got["per_lane_cpu_s"], by["builder"]["runs"]), (160.0, 80.0, 2))
 
+    def test_cache_and_cli_agree_on_landed_tasks_for_the_same_rows(self):
+        import cachecost
+        import run
+        from sampo import core
+        self.merge("Merge T-0001: lane A")
+        self.merge("Merge T-0002: lane B")
+        self.log("builder", 10.0)
+        self.log("land", 30.0)
+        with unittest.mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache}):
+            rows = run.read_cpu_log(self.common())
+            cache = cachecost.origin_report(rows, project=core.find_project(self.repo))["per_landed_lane"]
+        report = self.cpu()
+        self.assertEqual((cache["cpu_s"], cache["lanes"], cache["cpu_s_per_lane"]), (40.0, 2, 20.0))
+        self.assertEqual((report["cpu_s"], report["landed"], report["per_lane_cpu_s"]), (40.0, 2, 20.0))
+
     def test_the_text_names_each_origin_and_what_reuse_saved(self):
         self.merge("Merge T-0001: lane A")
         self.log("land", 12.0, saved=300.0, reused=40)
@@ -1294,6 +2509,24 @@ class CpuOrigin(HookCase):
         self.assertRegex(text, r"land\s+12\.0 CPU s")
         self.assertIn("reused 40 classes", text)
         self.assertIn("300", text)
+
+    def test_the_closes_and_start_probes_are_summed_by_hour_with_a_before_and_an_after(self):  # T-14123
+        from sampo import core, cost
+        p = core.find_project(self.repo)
+        now = 1_800_000_000.0
+        ev = lambda ago_h, kind, **data: {"ts": core.iso(now - ago_h * 3600), "event": kind, "data": data}
+        events = [ev(40, "close_cpu", cpu_s=480.0), ev(30, "guard_probe", seconds=24.0), ev(2, "close_cpu", cpu_s=20.0),
+                  ev(2, "close_cpu", cpu_s=28.0), ev(1, "guard_probe", seconds=2.5), ev(1, "close_cpu", cpu_s="bad"),
+                  ev(60, "close_cpu", cpu_s=999.0)]
+        with unittest.mock.patch.object(core, "ledger_events", return_value=events):
+            got = cost.overhead_by_hour(p, 2, now=now)
+        self.assertEqual([list(g.values()) for g in got["hours"].values()],
+                         [[1, 480.0, 0, 0.0], [0, 0.0, 1, 24.0], [2, 48.0, 0, 0.0], [0, 0.0, 1, 2.5]])
+        self.assertEqual(got["halves"], [{"close_cpu_s_per_hour": 20.0, "probe_s_per_hour": 1.0},
+                                         {"close_cpu_s_per_hour": 2.0, "probe_s_per_hour": 0.1}])
+        self.assertIn("close CPU 20 then 2, start probes 1 then 0.1", cost._overhead_text(got, 2))
+        core.log_event(p, "close_cpu", task="T-0001", data={"cpu_s": 3.5})
+        self.assertRegex(self.fm("cost", "--cpu", "--days", "1", env={"XDG_CACHE_HOME": self.cache}).stdout, r"1 close\(s\) 3\.5 CPU s")
 
     def test_no_log_or_no_landed_lane_is_a_sentence_not_a_traceback(self):
         proc = self.fm("cost", "--cpu", env={"XDG_CACHE_HOME": self.cache})
@@ -1478,7 +2711,9 @@ class LeadContext(HookCase):
             f.write(b"\x7fELF\x00 no such settings key in this build \x00")
         self.assertFalse(setup.cc_knows("autoCompactWindow", binary=fake), "an older build: the key is not written")
         self.assertFalse(setup.cc_knows("autoCompactWindow", binary=os.path.join(self.tmp, "absent")), "no binary: no key")
-        self.assertEqual(setup.lead_window({}, knows=True), {"autoCompactWindow": 120000})
+        window = setup.lead_window({}, knows=True)
+        self.assertEqual(window, {"autoCompactWindow": 1_000_000})
+        self.assertEqual(window["autoCompactWindow"] * int(setup.ENV["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]) // 100, 750_000)
         self.assertEqual(setup.lead_window({}, knows=False), {}, "an unknown key is never written")
         self.assertEqual(setup.lead_window({"autoCompactWindow": 90000}, knows=True), {}, "the user's own value stays")
 
@@ -1493,13 +2728,16 @@ class LeadContext(HookCase):
                 f.write(body)
             return path
         big = settings("a", '{"autoCompactWindow": 1000000, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1M"}}')
-        before = open(big).read()
+        with open(big, encoding="utf-8") as f:
+            before = f.read()
         r = doctor.check_lead_window([big])
         self.assertEqual((r.name, r.status), ("lead window", "WARN"))
         self.assertIn("autoCompactWindow 1000000", r.detail)
         self.assertIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW 1000000", r.detail)
-        self.assertIn("120000", r.detail, "it names the value Sampo sets")
-        self.assertEqual(open(big).read(), before, "information only: the user's file is never written")
+        self.assertIn("750k", r.detail, "it names the compaction point")
+        self.assertIn("Sampo sets autoCompactWindow 1000000", r.detail, "it names the configured window")
+        with open(big, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before, "information only: the user's file is never written")
         env_only = settings("b", '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "900k"}}')
         self.assertEqual(doctor.check_lead_window([env_only]).status, "WARN")
         small = settings("c", '{"autoCompactWindow": 120000, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "120k"}}')
@@ -1510,6 +2748,27 @@ class LeadContext(HookCase):
                      '{"autoCompactWindow": "x" , "env": []}', '{"autoCompactWindow": true}', "[]"):
             self.assertEqual(doctor.check_lead_window([settings("d", body)]).status, "PASS", body)
         self.assertEqual(doctor.check_lead_window([os.path.join(self.tmp, "none.json")]).status, "PASS")
+
+    def test_doctor_judges_the_compact_point_window_times_pct_not_the_raw_window(self):
+        """T-12650: Claude Code compacts at CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of the window, so a 1M window at 75
+        compacts at the lead's 750K and is not late; the same window at 80 or with no pct is."""
+        from sampo import doctor
+        def settings(name, body):
+            path = os.path.join(self.tmp, name, "settings.json")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(body)
+            return path
+        mk = lambda pct, win=1000000: settings(f"p{pct}{win}", json.dumps(  # noqa: E731
+            {"autoCompactWindow": win, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(win), "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(pct)}}))
+        self.assertEqual(doctor.check_lead_window([mk(75)]).status, "PASS", "1M x 75% = 750k, the lead's chosen point")
+        r = doctor.check_lead_window([mk(80)])
+        self.assertEqual(r.status, "WARN")
+        self.assertIn("800000", r.detail, "it names the compact point, not the raw window")
+        self.assertEqual(doctor.check_lead_window([mk(100)]).status, "WARN")
+        self.assertEqual(doctor.check_lead_window([mk("x")]).status, "WARN", "an unreadable pct counts as no pct")
+        later = settings("later", '{"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}}')
+        self.assertEqual(doctor.check_lead_window([mk(100), later]).status, "PASS", "a later file's pct wins, key by key")
 
     def test_lead_cache_read_per_turn_before_and_after_the_first_compact(self):
         import datetime
@@ -1542,9 +2801,9 @@ class SpawnTable(HookCase):
         from sampo import serve
         args = types.SimpleNamespace(permission_mode=None, sandbox=False, no_sandbox=False)
         p = c.find_project(self.repo)
-        with mock.patch.dict(os.environ, env), mock.patch.object(serve, "_prompt", lambda *a: "x"), \
+        with mock.patch.dict(os.environ, env), mock.patch.object(serve, "_prompt", lambda *a, **k: "x"), \
                 mock.patch.object(serve, "_sandbox_available", lambda: False):
-            return serve._claude_cmd(p, types.SimpleNamespace(tier=tier), args, models)
+            return serve._claude_cmd(p, types.SimpleNamespace(id="T-0001", tier=tier), args, models)
 
     def _spend(self):
         path = os.path.join(self.home, "state", "spend.jsonl")
@@ -1553,23 +2812,44 @@ class SpawnTable(HookCase):
         with open(path) as f:
             return [json.loads(x) for x in f if x.strip()]
 
+    def _launched(self, argv, routed, env):
+        from sampo import serve
+        self.assertFalse([r for r in self._spend() if r["feature"] == "spawn:builder"])
+        with unittest.mock.patch.dict(os.environ, env):
+            serve._record_builder_spawn(argv, routed)
+
     def test_spawn_headless_fills_the_builders_model_when_the_route_gave_none(self):
         self.fm("init")
         from sampo import spawn
         env = {"SAMPO_SPAWN_TABLE": "on", "FOREMAN_SPAWN_TABLE": "on"}
         argv = self._cmd({}, **env)
-        self.assertEqual(argv[argv.index("--model") + 1], spawn.model_for("fm-builder"))
-        rows = [r for r in self._spend() if r["feature"] == "spawn:fm-builder"]
+        self.assertEqual(argv[argv.index("--model") + 1], spawn.model_for("builder"))
+        self._launched(argv, None, env)
+        rows = [r for r in self._spend() if r["feature"] == "spawn:builder"]
         self.assertEqual(len(rows), 1)
         self.assertIn("filled=1", rows[0]["detail"])
-        self.assertIn("model=" + spawn.model_for("fm-builder"), rows[0]["detail"])
+        self.assertIn("model=" + spawn.model_for("builder"), rows[0]["detail"])
+
+    def test_the_agents_table_says_what_a_merged_lane_cost(self):  # T-5502: a type is kept while it beats what it replaces
+        from sampo import budget
+        from sampo import core as c
+        self.fm("init")
+        p = c.find_project(self.repo)
+        self.assertNotIn("tokens per lane merged", self.fm("usage", "--agents").stdout)
+        for n in (300_000, 100_000):
+            budget.record("subagent:sampo:builder", tokens=n, detail=f"a{n}")
+        self.assertNotIn("tokens per lane merged", self.fm("usage", "--agents").stdout, "nothing merged yet")
+        for t in ("T-0001", "T-0002"):
+            c.log_event(p, "lane_merge", task=t)
+        self.assertIn("builder: 200k tokens per lane merged", self.fm("usage", "--agents").stdout)
 
     def test_spawn_headless_a_routed_model_stands(self):
         self.fm("init")
         env = {"SAMPO_SPAWN_TABLE": "on", "FOREMAN_SPAWN_TABLE": "on"}
         argv = self._cmd({"S": "opus"}, **env)
         self.assertEqual(argv[argv.index("--model") + 1], "opus")
-        rows = [r for r in self._spend() if r["feature"] == "spawn:fm-builder"]
+        self._launched(argv, "opus", env)
+        rows = [r for r in self._spend() if r["feature"] == "spawn:builder"]
         self.assertEqual([("model=opus" in r["detail"], "filled=0" in r["detail"]) for r in rows], [(True, True)])
 
     def test_spawn_headless_off_switch_leaves_the_argv_as_before(self):
@@ -1577,28 +2857,47 @@ class SpawnTable(HookCase):
         for off in ({"SAMPO_SPAWN_TABLE": "off", "FOREMAN_SPAWN_TABLE": "off"},):
             argv = self._cmd({}, **off)
             self.assertNotIn("--model", argv)
+            self._launched(self._cmd({"S": "opus"}, **off), "opus", off)
             self.assertEqual([r for r in self._spend() if str(r["feature"]).startswith("spawn:")], [])
+
+    def test_tower_charges_keep_the_original_spawn_and_tokens_without_counting_twice(self):
+        self.fm("init")
+        from sampo import budget
+        with unittest.mock.patch.dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_SPEND_AS="kalevala",
+                                      FOREMAN_SPEND_TOWER="north"):
+            start = budget.record("spawn:builder", detail="model=sonnet filled=1")
+            stop = budget.record("subagent:sampo:builder", usd=.125, tokens=321)
+            other = budget.record("run.review", usd=.25, tokens=567, detail="model=opus filled=1")
+        entries = [start, stop, other]
+        self.assertTrue(all(e["feature"] == "kalevala" for e in entries))
+        self.assertEqual(budget.spent(entries), (.375, 321))
+        self.assertEqual(budget.spent([dict(feature="subagent:a", tokens=7)]), (0, 7))
+        agents = self.fm_json("usage", "--agents")["agents"]
+        builder = agents["builder"]
+        self.assertEqual((builder["spawns"], builder["tokens"], builder["filled"]), (1, 321, 1))
+        self.assertEqual(builder["models"], {"sonnet": 1})
+        self.assertNotIn("kalevala", agents)
 
     def test_spawn_models_cost_agents_shows_models_and_filled_per_type(self):
         self.fm("init")
         from sampo import budget
         env = {"FOREMAN_HOME": self.home}
         os.environ.update(env)
-        budget.record("subagent:sampo:fm-scout", tokens=1000, detail="a1")
-        budget.record("subagent:sampo:fm-builder", tokens=5000, detail="a2")
-        budget.record("spawn:fm-scout", detail="model=haiku filled=1")
-        budget.record("spawn:fm-scout", detail="model=haiku filled=0")
-        budget.record("spawn:fm-builder", detail="model=sonnet filled=1")
-        budget.record("spawn:fm-builder", detail="model=opus filled=0")
-        budget.record("spawn:fm-builder", detail="model=sonnet filled=1")
+        budget.record("subagent:sampo:scout", tokens=1000, detail="a1")
+        budget.record("subagent:sampo:builder", tokens=5000, detail="a2")
+        budget.record("spawn:scout", detail="model=haiku filled=1")
+        budget.record("spawn:scout", detail="model=haiku filled=0")
+        budget.record("spawn:builder", detail="model=sonnet filled=1")
+        budget.record("spawn:builder", detail="model=opus filled=0")
+        budget.record("spawn:builder", detail="model=sonnet filled=1")
         got = self.fm_json("usage", "--agents")["agents"]
-        self.assertEqual(got["fm-scout"]["models"], {"haiku": 2})
-        self.assertEqual(got["fm-scout"]["filled"], 1)
-        self.assertEqual(got["fm-builder"]["models"], {"sonnet": 2, "opus": 1})
-        self.assertEqual(got["fm-builder"]["filled"], 2)
-        self.assertEqual(got["fm-builder"]["tokens"], 5000)
+        self.assertEqual(got["scout"]["models"], {"haiku": 2})
+        self.assertEqual(got["scout"]["filled"], 1)
+        self.assertEqual(got["builder"]["models"], {"sonnet": 2, "opus": 1})
+        self.assertEqual(got["builder"]["filled"], 2)
+        self.assertEqual(got["builder"]["tokens"], 5000)
         text = self.fm("usage", "--agents").stdout
-        line = [x for x in text.splitlines() if x.strip().startswith("fm-builder:")][0]
+        line = [x for x in text.splitlines() if x.strip().startswith("builder:")][0]
         self.assertIn("sonnet 2", line)
         self.assertIn("opus 1", line)
         self.assertIn("table filled 2", line)
@@ -1608,11 +2907,11 @@ class SpawnTable(HookCase):
         from sampo import budget
         os.environ["FOREMAN_HOME"] = self.home
         budget.record("spawn:Explore", detail="model=haiku filled=1")
-        budget.record("spawn:fm-scout", detail="garbage")  # a row with no model: no model count, and no crash
+        budget.record("spawn:scout", detail="garbage")  # a row with no model: no model count, and no crash
         got = self.fm_json("usage", "--agents")["agents"]
         self.assertEqual(got["Explore"]["models"], {"haiku": 1})
         self.assertEqual(got["Explore"]["spawns"], 1)
-        self.assertEqual(got["fm-scout"].get("models", {}), {})
+        self.assertEqual(got["scout"].get("models", {}), {})
 
     def test_spawn_models_json_gives_every_type_tokens_and_filled(self):
         self.fm("init")
@@ -1624,41 +2923,111 @@ class SpawnTable(HookCase):
         self.assertEqual(got["Explore"]["filled"], 1)
         self.assertIn("filled", got["Explore"])
 
+    def test_report_distinguishes_applied_model_changes_and_unchanged_requests(self):
+        self.fm("init")
+        from sampo import core as c
+        os.environ["FOREMAN_HOME"] = self.home
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as stream:
+            base = dict(ts=c.now(), kind="spawn", type="sampo:fm-scout", model="haiku", filled=1)
+            for row in [dict(asked="claude-opus-private"), dict(asked="Opus", type="sampo:scout"), dict(asked="Sonnet"),
+                        dict(asked="claude-sonnet-private", filled=0, reason="not bypass"),
+                        dict(filled=0, reason="not bypass"), dict(asked="inherit"),
+                        dict(asked="opus", filled="0"), dict(asked="opus", kind="unrelated"),
+                        dict(asked="opus", filled=0, reason="untyped denied")]:
+                stream.write(json.dumps(dict(base, **row)) + "\n")
+        agents = self.fm_json("usage", "--agents")["agents"]
+        self.assertNotIn("fm-scout", agents, "one row a role, whichever name launched it")
+        got = agents["scout"]
+        self.assertEqual(got["models"], {"haiku": 4, "sonnet": 1})
+        self.assertEqual(got["filled"], 4)
+        self.assertEqual(got["model_changes"], {"opus to haiku": 2, "sonnet to haiku": 1})
+        self.assertEqual(got["unchanged_requests"], {"sonnet": 1})
+        self.assertEqual(got["spawns"], 7)
+        text = self.fm("usage", "--agents").stdout
+        self.assertIn("input changed from opus to haiku 2", text)
+        self.assertIn("sonnet unchanged 1", text)
+        self.assertNotIn("private", text)
+        self.assertNotIn("private", str(got))
+
+    def test_an_old_fm_builder_launch_counts_with_builder(self):  # merge da97bb1991 lost this line: the rename kept old launches
+        self.fm("init")
+        from sampo import core as c
+        os.environ["FOREMAN_HOME"] = self.home
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as stream:
+            stream.write(json.dumps(dict(ts=c.now(), kind="spawn", type="fm-builder", model="sonnet", filled=1)) + "\n")
+        agents = self.fm_json("usage", "--agents")["agents"]
+        self.assertEqual(agents["builder"]["spawns"], 1)
+        self.assertEqual(agents["builder"]["models"], {"sonnet": 1})
+        self.assertNotIn("fm-builder", agents)
+
+    def test_model_changes_survive_rotation_and_more_than_four_hundred_thousand_events(self):
+        import gzip
+        from sampo import core as c
+        self.fm("init")
+        os.environ["FOREMAN_HOME"] = self.home
+        root = os.path.join(self.home, "state")
+        folder = os.path.join(root, "logs")
+        os.makedirs(folder, exist_ok=True)
+
+        def row(family):
+            return (json.dumps(dict(ts=c.now(), kind="spawn", type="Explore", asked=family, model="haiku",
+                                    filled=1)) + "\n").encode()
+
+        with open(os.path.join(folder, "events-0.jsonl.gz"), "wb") as f:
+            f.write(b"broken archive")
+        with gzip.open(os.path.join(folder, "events-1.jsonl.gz"), "wb") as f:
+            f.write(row("opus"))
+        with open(os.path.join(folder, "events-2.jsonl"), "wb") as f:
+            f.write(row("sonnet"))
+            f.write(b'{"kind":"spawn","ts":"2000-01-01","type":"old"}\n')
+        with open(os.path.join(root, "events.jsonl"), "ab") as f:
+            f.write(row("opus"))
+            f.write(b"{}\n" * 400001)
+            f.write(b"x" * (1 << 20) + row("opus"))
+            f.write(b'{"kind":"spawn",')
+        report = self.fm_json("usage", "--agents")
+        self.assertEqual(report["spawn_history_skipped"], {"invalid_rows": 1, "long_lines": 1, "unreadable_files": 1})
+        got = report["agents"]
+        self.assertNotIn("old", got)
+        self.assertEqual(got["Explore"]["model_changes"], {"opus to haiku": 2, "sonnet to haiku": 1})
+        self.assertEqual(got["Explore"]["spawns"], 3)
+        self.assertEqual(got["Explore"]["models"], {"haiku": 3})
+
     def test_spawn_models_reads_the_hooks_spawn_events_too(self):
         self.fm("init")
         from sampo import core as c
         os.environ["FOREMAN_HOME"] = self.home
         with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
-            for ev in ({"kind": "spawn", "type": "sampo:fm-scout", "model": "haiku", "filled": 1},
+            for ev in ({"kind": "spawn", "type": "sampo:scout", "model": "haiku", "filled": 1},
                        {"kind": "spawn", "type": "general-purpose", "model": "", "filled": 0},
-                       {"kind": "spawn", "type": "fm-scout", "model": "haiku", "filled": 0},
-                       {"kind": "other", "type": "fm-scout", "model": "opus", "filled": 1}):
+                       {"kind": "spawn", "type": "scout", "model": "haiku", "filled": 0},
+                       {"kind": "other", "type": "scout", "model": "opus", "filled": 1}):
                 f.write(json.dumps(dict({"ts": c.now()}, **ev)) + "\n")
         got = self.fm_json("usage", "--agents")["agents"]
-        self.assertEqual(got["fm-scout"]["models"], {"haiku": 2})
-        self.assertEqual(got["fm-scout"]["filled"], 1)
+        self.assertEqual(got["scout"]["models"], {"haiku": 2})
+        self.assertEqual(got["scout"]["filled"], 1)
 
     def test_spawn_models_a_busy_events_log_does_not_push_a_spawn_out_of_the_count(self):
         self.fm("init")
         from sampo import core as c
         os.environ["FOREMAN_HOME"] = self.home
         with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
-            f.write(json.dumps({"ts": c.now(), "kind": "spawn", "type": "fm-scout", "model": "haiku", "filled": 1}) + "\n")
+            f.write(json.dumps({"ts": c.now(), "kind": "spawn", "type": "scout", "model": "haiku", "filled": 1}) + "\n")
             f.writelines(json.dumps({"ts": c.now(), "kind": "hook_ms", "ms": 1}) + "\n" for _ in range(25000))
         got = self.fm_json("usage", "--agents")["agents"]
-        self.assertEqual(got["fm-scout"]["models"], {"haiku": 1})
-        self.assertEqual(got["fm-scout"]["spawns"], 1)
+        self.assertEqual(got["scout"]["models"], {"haiku": 1})
+        self.assertEqual(got["scout"]["spawns"], 1)
 
     def test_spawn_models_a_torn_line_in_the_busy_log_does_not_end_the_read_back_early(self):
         self.fm("init")
         from sampo import core as c
         os.environ["FOREMAN_HOME"] = self.home
         with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
-            f.write(json.dumps({"ts": c.now(), "kind": "spawn", "type": "fm-scout", "model": "haiku", "filled": 1}) + "\n")
+            f.write(json.dumps({"ts": c.now(), "kind": "spawn", "type": "scout", "model": "haiku", "filled": 1}) + "\n")
             f.writelines(json.dumps({"ts": c.now(), "kind": "hook_ms", "ms": 1}) + "\n" for _ in range(25000))
             f.write('{"ts": "2026')  # a torn last line, as a killed hook leaves
         got = self.fm_json("usage", "--agents")["agents"]
-        self.assertEqual(got["fm-scout"]["models"], {"haiku": 1})
+        self.assertEqual(got["scout"]["models"], {"haiku": 1})
 
 
 class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside the SessionStart cap, with the core
@@ -1725,9 +3094,12 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         self.task("Fix login " + "x" * 1500)  # the core fills the room it is given
         reboot = "Machine restarted: 3 lanes were interrupted; sampo recover resumes them. " + "z" * 120
         healed = "Healed after a crash: 2 empty tracked files came back from HEAD. " + "h" * 120
+        # Startup may finish a clean scan without calling the synchronous repair helper.
+        finish = mock.Mock(return_value=healed)
         with mock.patch.object(recover, "note", return_value=reboot), \
-                mock.patch.object(hooks, "_heal_note", return_value=healed):
+                mock.patch.object(hooks, "_prepare_heal", return_value=finish):
             out = hooks.session_start({"source": "startup", "session_id": "s-reboot", "cwd": self.repo})
+        finish.assert_called_once_with()
         out = out.get("hookSpecificOutput", out)
         ctx = out["additionalContext"]
         self.assertIn(reboot, ctx, "the reboot line is kept whole")
@@ -1741,10 +3113,13 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         leads = "Leads: " + "l" * 700
         reboot = "Machine restarted: " + "z" * 300
         healed = "Healed after a crash: " + "h" * 300
+        # Startup may finish a clean scan without calling the synchronous repair helper.
+        finish = mock.Mock(return_value=healed)
         with mock.patch.object(hooks, "_leads_note", return_value=leads), \
                 mock.patch.object(recover, "note", return_value=reboot), \
-                mock.patch.object(hooks, "_heal_note", return_value=healed):
+                mock.patch.object(hooks, "_prepare_heal", return_value=finish):
             out = hooks.session_start({"source": "startup", "session_id": "s-post", "cwd": self.repo})
+        finish.assert_called_once_with()
         ctx = out.get("hookSpecificOutput", out)["additionalContext"]
         self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "the leads, the post lines and the core, inside the cap")
         self.assertIn(reboot[:40], ctx, "the reboot line is still told, at least its head")
@@ -1768,6 +3143,7 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
                          "no room for either form: the addon is dropped, the core stays whole")
 
     def test_a_repo_config_note_is_told_once_and_not_again_at_the_next_start(self):  # T-6342: the digest is persisted
+        wire_rules()
         self.fm("init")
         self.task("Fix login")
         os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
@@ -1780,6 +3156,45 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         self.assertIn("echo one", first, "the model gets the note itself: the hook commands it names, as the user's note does")
         second = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
         self.assertNotIn("Claude config", second, "the next start, same files, does not tell it again")
+
+    def test_a_profile_headline_and_card_survive_a_full_start_with_repo_rules_and_routines(self):
+        self.check_profile_card("")
+
+    def test_changed_automations_keep_the_warning_and_profile_headline(self):
+        from unittest import mock
+        from sampo import automations
+        with mock.patch.object(automations, "_text", return_value="changed"), \
+                mock.patch.object(automations, "trusted", return_value=False):
+            warning = automations.session_line(self.repo)
+        self.assertIn("nothing runs", warning)
+        self.check_profile_card(warning)
+
+    def check_profile_card(self, warning):
+        from unittest import mock
+        from sampo import automations, callcards, hooks, macros, plugins, profile
+        self.fm("init")
+        self.task("Fix login")
+        pref = profile.DIGEST_HEAD + "\nUse plain words. " + "é" * 100
+        cards = "Cards: verify-input (" + "purpose " * 26 + ") new in your deck: another-card"
+        with mock.patch.object(hooks, "_headless", return_value=False), \
+                mock.patch.object(hooks, "_profile_note", return_value=pref), \
+                mock.patch.object(hooks, "_cards_line", return_value=cards) as offer, \
+                mock.patch.object(hooks, "session_context", side_effect=lambda *a, **kw: "x" * a[4]), \
+                mock.patch.object(automations, "session_line", return_value=warning), \
+                mock.patch.object(plugins, "repo_config", return_value=("digest", plugins.REPO_MODEL_SHORT + "x" * 250)), \
+                mock.patch.object(callcards, "settle_deck") as settled:
+            out = hooks.session_start({"source": "startup", "session_id": "with-cards", "cwd": self.repo})
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET)
+        self.assertIn(plugins.REPO_MODEL_SHORT, ctx)
+        self.assertTrue(macros.count_line() in ctx or macros.start_line() in ctx)
+        self.assertIn(profile.DIGEST_HEAD, ctx)
+        self.assertIn("Cards: verify-input", ctx)
+        if warning:
+            self.assertIn(warning, ctx)
+        self.assertNotIn("another-card", ctx)
+        offer.assert_called_once()
+        settled.assert_called_once_with(False)  # news omitted here must remain available on the next start
 
     def test_a_profile_short_form_fits_the_room_the_core_leaves_beside_the_repo_line(self):  # T-6342 review
         from sampo import hooks
@@ -1879,6 +3294,7 @@ class RepoNoteAfterFilesGone(HookCase):
     again in full. The reset is hooks.py's `if digest is None: meta["repo_model_config"] = None`."""
 
     def test_the_repo_config_note_is_told_again_when_its_files_come_back(self):
+        wire_rules()
         self.fm("init")
         self.task("Fix login")
         os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
@@ -1947,6 +3363,21 @@ class RequestTextCap(unittest.TestCase):  # T-6342 review: the request's words u
         self.assertIn("### T-0002 (active) Fix login", note)
         self.assertIn("sampo task show T-0002", note, "no words fit, so the note names where they are")
 
+    def test_a_tight_compaction_keeps_the_next_focus_command_and_whole_id(self):
+        from unittest import mock
+        from sampo import hooks
+        head = _Brief("T-0002", "active", "Request 1: Add f1(): rule 1. " + "字" * 30, "> " + "word " * 600)
+        second = _Brief("T-12345", "queued", "Second request", "> later")
+        ledger = [{"event": "first_brief", "session_id": "s1", "task": t} for t in ("T-0002", "T-12345")]
+        with mock.patch.object(hooks.c, "ledger_tail", return_value=ledger), \
+                mock.patch.object(hooks.c, "load_briefs", return_value=[second, head]):
+            for cap in (90, 120, 180, 240, 300):
+                note = hooks._requests_note(None, "s1", cap=cap)
+                self.assertLessEqual(len(note.encode()), cap)
+                self.assertIn("sampo task show T-0002", note)
+                self.assertIn("sampo focus ID", note)
+                self.assertIn("T-12345", note)
+
     def test_a_long_title_at_a_small_room_still_leaves_the_pointer(self):  # T-6342 review: the title gives way to the pointer
         from unittest import mock
         from sampo import hooks
@@ -1982,6 +3413,132 @@ class RequestTextCap(unittest.TestCase):  # T-6342 review: the request's words u
         self.assertEqual(hooks._fit_bytes("abcdef", 5), "ab…")
 
 
+class Changelog(unittest.TestCase):
+    # T-8244, T-8078, T-8082: the Unreleased bullets are what users read, so an internal note (a known limitation, a
+    # no-user-visible-change line, an unresolved alarm, research) does not belong there; it goes to the fleet notes
+    INTERNAL_NOTES = ("known limitation", "no user-visible change", "not yet resolved", "internal:", "research only:")
+
+    def test_no_unreleased_bullet_is_an_internal_note(self):
+        from pathlib import Path
+        release = (Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text().split("## Unreleased", 1)[1]
+        bullets = [s for s in release.split("\n## ", 1)[0].splitlines() if s.startswith("- ")]
+        found = [s[:100] for s in bullets if any(m in s.lower() for m in self.INTERNAL_NOTES)]
+        self.assertEqual(found, [], "an internal note in the Unreleased log: cut it, or reword it for a user")
+
+
+class BuilderParity(unittest.TestCase):  # T-8198
+    def test_a_merged_claude_lane_counts_as_landed_without_a_finish_in_the_window(self):
+        from sampo import localruns
+        outs = {"T-5": {"type": "FEATURE", "tier": "M", "merged": True}}
+        r = localruns.builder_parity([], outs, {}, {})
+        side = r["M/FEATURE"]["claude"]
+        self.assertEqual((side["tasks"], side["landed"], side["first_pass"]), (1, 1, 0))
+
+    def test_the_first_pass_needs_an_observed_green_check_and_no_requested_changes(self):
+        from sampo import core as c, cost, localruns, outcomes
+        from types import SimpleNamespace
+
+        def finish(tid, **data):
+            return {"task": tid, "event": "finish", "data": data}
+
+        events = [finish("T-1", runs=1, failed=0), finish("T-2", runs=1, failed=1),
+                  finish("T-2", runs=1, failed=0), finish("T-3", runs=0, failed=0),
+                  {"event": "changes_asked", "task": "T-4", "data": {}}, finish("T-4", runs=2, failed=0),
+                  finish("T-6", failed=0), finish("T-7", runs="?", failed=0),
+                  {"event": "lane_landed", "task": "T-1,T-2,T-2", "data": {}}]
+        briefs = [SimpleNamespace(id=f"T-{i}", meta={"lane_stop": "merged 2026-11-01" if i == 5 else ""})
+                  for i in range(1, 8)]
+        outs = {b.id: {"type": "FIX", "tier": "S"} for b in briefs}
+        patch = unittest.mock.patch.object
+        with patch(c, "ledger_events", return_value=events) as read, patch(c, "load_briefs", return_value=briefs), \
+                patch(outcomes, "outcomes", return_value=outs), patch(localruns, "read_attempts", return_value=[]), \
+                patch(c, "ledger_tail", side_effect=AssertionError("a tail cannot measure all done tasks")):
+            rows = cost.builder_parity_rows(object())
+        read.assert_called_once()
+        self.assertEqual(set(read.call_args.args[1]),
+                         {"finish", "changes_asked", "audit_prepped", "lane_landed", "correction", "smoke"})
+        side = rows["S/FIX"]["claude"]
+        self.assertEqual((side["tasks"], side["first_pass"], side["landed"]), (7, 1, 3))
+        self.assertEqual(side["measured"], 3)
+        self.assertIn("33% of 3", cost.builder_parity_text(rows))
+        self.assertIn("4 unmeasured, 1 with zero checks", cost.builder_parity_text(rows))
+
+    def test_parity_and_followups_share_one_ledger_read_including_archived_smoke(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from sampo import core as c, cost, localruns, outcomes
+
+        def brief(n, month):
+            return SimpleNamespace(id=f"T-{n}", title="", type="FEATURE", tier="M", status="done",
+                                   meta={"updated": f"2025-{month}-01T00:00:00Z"}, section=lambda _: "")
+
+        folder = self.enterContext(TemporaryDirectory())
+        archive = Path(folder, "archive")
+        archive.mkdir()
+        records = [{"event": "finish", "task": "T-1", "data": {"runs": 1, "failed": 0}},
+                   {"event": "lane_landed", "task": "T-1"},
+                   {"event": "smoke", "data": {"defects": 1}}]  # covers T-1 even without a task id
+        (archive / "ledger-2025-01.jsonl").write_text("".join(
+            json.dumps({**r, "ts": "2025-01-02T00:00:00Z"}) + "\n" for r in records), encoding="utf-8")
+        Path(folder, "ledger.jsonl").write_text(json.dumps({
+            "event": "correction", "task": "T-2", "ts": "2025-02-03T00:00:00Z", "data": {"text": "fix"}}) + "\n",
+            encoding="utf-8")
+        patch = unittest.mock.patch.object
+        self.enterContext(patch(outcomes, "reverts", return_value=[]))
+        self.enterContext(patch(c, "load_briefs", return_value=[brief(1, "01"), brief(2, "02")]))
+        self.enterContext(patch(localruns, "read_attempts", return_value=[]))
+        read = self.enterContext(patch(c, "ledger_events", wraps=c.ledger_events))
+        side = cost.builder_parity_rows(SimpleNamespace(dir=folder))["M/FEATURE"]["claude"]
+        self.assertEqual((side["tasks"], side["landed"], side["first_pass"], side["followups"]), (2, 1, 1, 2))
+        self.assertEqual(read.call_count, 1)
+
+    def test_mixed_ledger_keeps_unchecked_finishes_out_of_checked_rates(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from sampo import cost, localruns
+        root = Path(self.enterContext(TemporaryDirectory()))
+        live, old = root / "tasks", root / "archive"
+        live.mkdir()
+        old.mkdir()
+        p = SimpleNamespace(root=str(root), dir=str(root))
+        for i in range(1, 7):
+            stop = "lane_stop: merged 2025-01-10\n" if i == 3 else ""
+            path = (old if i in (1, 3) else live) / f"T-{i}-done.md"
+            path.write_text(f"---\nid: T-{i}\ntier: S\ntype: FIX\nstatus: done\nupdated: 2025-02-01T00:00:00Z\n{stop}---\n# Fix\n")
+
+        def ledger(path, rows):
+            path.write_text("".join(json.dumps(dict(event=event, task=task, data=data, ts=stamp)) + "\n"
+                                    for event, task, data, stamp in rows))
+
+        jan, feb = "2025-01-10T00:00:00Z", "2025-02-01T00:00:00Z"
+        empty, green = dict(runs=0, failed=0), dict(runs=2, failed=0)
+        ledger(old / "ledger-2025-01.jsonl", [("finish", "T-1", empty, jan), ("finish", "T-2", green, jan),
+                                             ("changes_asked", "T-4", {}, jan), ("lane_landed", "T-1,T-5", {}, jan)])
+        ledger(root / "ledger.jsonl", [("finish", "T-1", green, feb), ("finish", "T-4", green, feb),
+                                       ("finish", "T-6", empty, feb), ("lane_landed", "T-2,T-5,T-5", {}, feb)])
+        localruns.record_attempt(p, "T-6", "FIX/S/code", "landed")
+        rows = cost.builder_parity_rows(p)
+        remote = rows["S/FIX"]["claude"]
+        self.assertEqual((remote["tasks"], remote["landed"], remote["first_pass"]), (5, 4, 1))
+        self.assertEqual(remote["measured"], 2)
+        self.assertEqual(remote["zero_checks"], 1)
+        self.assertIn("50% of 2 (3 unmeasured, 1 with zero checks)", cost.builder_parity_text(rows))
+        self.assertEqual(rows["S/FIX"]["local"]["first_pass"], 1)
+
+    def test_a_zero_check_or_missing_record_never_inflates_a_pass(self):
+        from sampo import cost, localruns
+        first = cost._built_first([{"task": "T-6", "data": {"runs": 0, "failed": 0}},
+                                   {"task": "T-7", "data": {"runs": 2, "failed": 0}},
+                                   {"task": "T-8", "data": {"failed": 0}},
+                                   {"task": "T-9", "data": {"runs": 1}},
+                                   {"task": "T-8", "data": {"runs": 1, "failed": 0}}])
+        self.assertEqual(first, {"T-6": None, "T-7": True, "T-8": None, "T-9": None})
+        rows = localruns.builder_parity([], {"T-8": {"tier": "M", "type": "FIX"}}, first, {})
+        self.assertIn("1 unmeasured", cost.builder_parity_text(rows))
+
+
 class LocalParity(unittest.TestCase):
     """T-6091: sampo cost --local-parity shows, per lane class, the local and Claude first-pass rates, review rounds and the
     local share of the lanes built, from the local attempts and the Claude-built done lanes of the same class."""
@@ -1995,14 +3552,15 @@ class LocalParity(unittest.TestCase):
             {"task": "T-2", "class": "FEATURE/S/cli", "outcome": "landed", "at": "2026-11-03T00:00:00Z"},
         ]
         self.outs = {"T-1": {"type": "FEATURE", "tier": "S"}, "T-2": {"type": "FEATURE", "tier": "S"},
-                     "T-3": {"type": "FEATURE", "tier": "S"}, "T-4": {"type": "FEATURE", "tier": "S"}}
+                     "T-3": {"type": "FEATURE", "tier": "S", "merged": True},
+                     "T-4": {"type": "FEATURE", "tier": "S", "merged": True}}
         self.first = {"T-3": True, "T-4": False}
         self.rounds = {"T-1": 0, "T-2": 1, "T-3": 2, "T-4": 1}
 
     def test_the_train_result_and_the_post_land_followups_read_per_side(self):
         """T-6091: each side carries its train result (landed) and its follow-ups next to first-pass and rounds."""
         from sampo import cost
-        outs = dict(self.outs, **{"T-3": {"type": "FEATURE", "tier": "S", "fate": "fixed later"}})
+        outs = dict(self.outs, **{"T-3": dict(self.outs["T-3"], fate="fixed later")})
         r = self.rows(self.att, outs, self.first, self.rounds)
         self.assertEqual((r["S/FEATURE"]["local"]["landed"], r["S/FEATURE"]["local"]["followups"]), (2, 0))
         self.assertEqual((r["S/FEATURE"]["claude"]["landed"], r["S/FEATURE"]["claude"]["followups"]), (2, 1))
@@ -2023,7 +3581,7 @@ class LocalParity(unittest.TestCase):
 
     def test_a_claude_lane_with_no_finish_record_is_neither_first_pass_nor_landed(self):
         """A done lane with no recorded first finish is an unmeasured lane: no first-pass success is assumed for it, and
-        its train landing is read only from a finish record (T-7026 review)."""
+        its train landing needs separate merge evidence (T-8198)."""
         outs = dict(self.outs, **{"T-5": {"type": "FEATURE", "tier": "S"}})
         k = self.rows(self.att, outs, self.first, self.rounds)["S/FEATURE"]["claude"]
         self.assertEqual((k["tasks"], k["first_pass"], k["landed"]), (3, 1, 2))
@@ -2065,9 +3623,26 @@ class LocalParity(unittest.TestCase):
         args = mock.Mock()
         with mock.patch.object(cost, "builder_parity_rows", return_value=rows), \
                 mock.patch("sampo.lanepilot.parity_rows", return_value=[]), \
-                mock.patch("sampo.shadow.parity_rows", return_value=[]):  # T-7026: no ledger read here
+                mock.patch("sampo.lanepilot.defective_lanes", return_value=set()), \
+                mock.patch("sampo.shadow.parity_rows", return_value=[]):  # T-7026: no ledger read here (T-6135 added the defect read)
             cost._local_parity(object(), args, cli)
         self.assertEqual(seen["builders"], rows)
+
+    def test_only_a_sampled_reviewer_reads_defects_and_reports_its_actual_recall(self):
+        from unittest import mock
+        from sampo import cost, lanepilot, shadow
+        p = object()
+        cli = mock.Mock(out=lambda args, data, text: data)
+        sample = {"task": "T-0012", "lens": "logic", "class": "S/FIX", "local": "changes needed"}
+        with mock.patch.object(cost, "builder_parity_rows", return_value={}), \
+                mock.patch.object(shadow, "parity_rows", return_value=[]), \
+                mock.patch.object(lanepilot, "parity_rows", side_effect=[[], [sample]]), \
+                mock.patch.object(lanepilot, "defective_lanes", return_value={"T-0012"}) as defects:
+            self.assertEqual(cost._local_parity(p, None, cli)["parity"], [])
+            defects.assert_not_called()
+            result = cost._local_parity(p, None, cli)
+            defects.assert_called_once_with(p)
+        self.assertEqual(result["parity"][0]["outcome"], {"caught": 1, "defective": 1, "recall": 100})
 
 
 class TurnWaste(LaneCostBase):
@@ -2117,6 +3692,25 @@ class TurnWaste(LaneCostBase):
         self.assertEqual([r["score"] for r in cost.turn_waste_rank(ev, turn_tokens=None)], [4, 3, 2],
                          "without a median turn the count alone ranks the causes")
 
+    def test_a_usage_hold_refusal_is_logged_but_not_ranked_as_a_lost_turn(self):  # T-10423: no FIX filed for a held wait
+        from sampo import cost
+        ev = ([{"data": {"cause": "guard_refusal", "what": "Agent", "gap": "usage_hold"}}] * 5
+              + [{"data": {"cause": "guard_refusal", "what": "Workflow", "gap": "usage_hold"}}] * 3
+              + [{"data": {"cause": "guard_refusal", "what": "edit", "gap": "scope"}}])
+        ranked = cost.turn_waste_rank(ev, turn_tokens=None)
+        self.assertEqual([(r["cause"], r["gap"], r["count"]) for r in ranked], [("guard_refusal", "scope", 1)])
+
+    def test_failed_workflow_stages_count_but_real_holds_and_legacy_probes_do_not(self):
+        from sampo import core as c, cost
+
+        def event(sid, gap):
+            return {"session_id": sid, "data": {"cause": "guard_refusal", "what": "Workflow", "gap": gap}}
+
+        events = [event("lead", "usage_hold"), event(c.GUARD_PROBE_SESSION + "-unique", "workflow"),
+                  event("lead", "workflow"), event("other", "workflow")]
+        rows = cost.turn_waste_rank(events)
+        self.assertEqual([(r["cause"], r["gap"], r["count"]) for r in rows], [("guard_refusal", "workflow", 2)])
+
     def test_turn_waste_cost_turns_ranks_causes_summed_over_their_verbs(self):
         from sampo import cost
         ev = ([{"data": {"cause": "refused_command", "what": v, "gap": "g"}} for v in ("check", "edit", "lease")]
@@ -2149,8 +3743,9 @@ class TurnWaste(LaneCostBase):
         out = json.loads(self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
             "file_path": os.path.join(self.repo, "app.py"), "content": "print(1)\n"}}).stdout)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
-                         [("guard_refusal", "Write")], "a guard deny costs the turn; the verb it names is the tool's")
+        # T-8831: the row's label is the refusing rule (its category is the gap), not the tool
+        self.assertEqual([(r["data"]["cause"], r["data"]["gap"], r["data"]["what"].split(":")[0]) for r in self.turn_waste()],
+                         [("guard_refusal", "brief", "brief")], "a guard deny costs the turn; its rule names the row")
 
     def test_turn_waste_retried_command_after_one_failed_sampo_call(self):
         self.fm("init")
@@ -2161,6 +3756,42 @@ class TurnWaste(LaneCostBase):
         self.hook("PostToolUse", bash)
         self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
                          [("retried_command", "check")])
+
+    def test_every_writer_of_a_lost_turn_names_the_focused_lane_and_the_report_counts_it(self):  # T-7440
+        import subprocess
+        import sys
+        from sampo import hooks
+        self.fm("init")
+        self.task()
+        bash = {"tool_name": "Bash", "tool_input": {"command": "sampo check --affected"}}
+        self.hook("PostToolUseFailure", dict(bash, error="refused"))
+        self.hook("PostToolUse", bash)
+        self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
+            "file_path": os.path.join(self.repo, ".fm-scratch", "probe.sh"), "content": "#!/bin/sh\nsampo check\n"}})
+        self.fm("check", "--no-such-flag", check=False)
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        with unittest.mock.patch.object(hooks.os, "getpid", return_value=dead.pid):
+            hooks._mark_watch(self.raw("PreToolUse", bash))
+        hooks._sweep_killed()
+        self.assertEqual({r["data"]["cause"]: r["task"] for r in self.turn_waste()},
+                         dict.fromkeys(("retried_command", "workaround_script", "usage_error", "hook_timeout"), "T-0001"))
+        # A retry of a call that names another task cost that task the turn, not the focused one.
+        other = {"tool_name": "Bash", "tool_input": {"command": "sampo task finish T-0002"}}
+        self.hook("PostToolUseFailure", dict(other, error="refused"))
+        self.hook("PostToolUse", other)
+        self.assertEqual(self.turn_waste()[-1]["task"], "T-0002")
+        rows = self.fm_json("cost", "--per-lane")["lane_rows"]
+        self.assertEqual({r["task"]: r["waste"] for r in rows}, {"T-0001": 4, "T-0002": 1})
+
+    def test_the_per_lane_report_lands_the_spooled_rows_first(self):  # T-7440
+        import fcntl
+        from sampo import core as c
+        self.fm("init")
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a+b") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            c.log_turn_waste(self.p, "hook_timeout", what="PreToolUse", gap="busy", wait=False, task="T-0003")
+        self.assertEqual(self.fm_json("cost", "--per-lane")["lane_rows"], [{"task": "T-0003", "tokens": 0, "waste": 1}])
 
     def test_turn_waste_retry_after_a_success_or_another_verb_is_not_counted(self):
         self.fm("init")
@@ -2179,6 +3810,24 @@ class TurnWaste(LaneCostBase):
                                                                      "content": "#!/bin/sh\nsampo check --affected\n"}})
         self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()
                           if r["data"]["cause"] == "workaround_script"], [("workaround_script", "check")])
+
+    def test_turn_waste_counts_scripts_and_not_notes_plans_or_data_that_name_a_verb(self):  # T-14448
+        self.fm("init")
+        notes = (("plan.json", '{"step": "sampo lane land"}'), ("audits.txt", "sampo check or sampo lane\n"),
+                 ("brainstorm.md", "then run sampo lane land\n"))
+        scripts = (("probe", "#!/bin/sh\nsampo check --affected\n"), ("probe.py", "import os\nos.system('cd x; sampo check')\n"))
+        for name, body in notes + scripts:
+            path = os.path.join(self.repo, ".fm-scratch", name)
+            self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": path, "content": body}})
+        gaps = {r["data"]["gap"] for r in self.turn_waste() if r["data"]["cause"] == "workaround_script"}
+        self.assertEqual(gaps, {"probe", "probe.py"})
+
+    def test_t6344_a_script_that_only_names_a_verb_in_a_comment_is_no_workaround(self):  # T-6344
+        self.fm("init")
+        path = os.path.join(self.repo, ".fm-scratch", "note.sh")
+        self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": path, "content":
+                                                                      "#!/bin/sh\n# sampo check --affected is the step\necho ok\n"}})
+        self.assertEqual([r for r in self.turn_waste() if r["data"]["cause"] == "workaround_script"], [])
 
     def test_turn_waste_scratch_script_that_only_runs_git_is_not_a_workaround(self):
         self.fm("init")
@@ -2206,6 +3855,64 @@ class TurnWaste(LaneCostBase):
         self.assertIn("sampo: refused: T-1 is dropped", err.getvalue())
         self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
                          [("refused_command", "cost")], "the verb, not the words the model typed")
+
+    def test_turn_waste_batch_hold_costs_no_turn_and_a_plain_refusal_still_does(self):  # T-10056
+        import contextlib
+        import io
+        from sampo import cli
+        from sampo import core as c
+        from sampo import lanes
+        self.fm("init")
+        old = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, old)
+
+        def held(args):  # a `lane brief` the batch holds as a wait: the unmerged cap, the builder cap or host strain (err.wait)
+            raise lanes._batch_refusal(c.PolicyError("2 finished lanes wait unmerged (T-1, T-2): merge them first"), wait=True)
+        with unittest.mock.patch("sampo.cost.cmd_cost", held), contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = cli.main(["cost", "--turns"])
+        self.assertEqual(rc, 2)
+        self.assertIn("sampo: refused: 2 finished lanes wait unmerged", err.getvalue())
+        self.assertEqual(self.turn_waste(), [], "a hold says wait for the batch: the lead loses no turn to it")
+
+        def backlog(args):  # a batch hold the criterion does not name (the land backlog, the usage cutoff): it still ledgers
+            raise lanes._batch_refusal(c.PolicyError("3 finished lanes wait to land, more than two trains (2)"))
+        with unittest.mock.patch("sampo.cost.cmd_cost", backlog), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["cost", "--turns"]), 2)
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
+                         [("refused_command", "cost")], "only the named waits are free; the backlog hold is ledgered")
+
+        def refuse(args):  # the same exit for a refusal no batch holds: the lead's turn is lost, and it is ledgered
+            raise c.PolicyError("T-1 is dropped: reopen it first (sampo task set T-1 status=planned)")
+        with unittest.mock.patch("sampo.cost.cmd_cost", refuse), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["cost", "--turns"]), 2)
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
+                         [("refused_command", "cost"), ("refused_command", "cost")])
+
+    def test_single_lane_brief_ledgers_weekly_and_backlog_refusals_but_not_the_unmerged_cap(self):
+        """T-14639: exercise the real holds and CLI, so changing a hold's wait flag cannot hide a lost turn."""
+        import contextlib
+        import io
+        from unittest.mock import patch
+        from sampo import cli, lanes
+        tid = self.fm_json("task", "new", "Only a test", "--type", "FEATURE", "--tier", "S",
+                           "--ac", "ok :: true", "--step", "s")["id"]
+        self.fm("task", "set", tid, "approved=true")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        for message, cutoff, count, expected in (("weekly cap", (0.1, 5, 90, 8), 0, 1),
+                                                  ("wait to land", None, 3, 2),
+                                                  ("wait unmerged", None, 4, 2)):
+            queue = [f"T-{900 + i}" for i in range(count)]
+            with self.subTest(message=message), patch.object(lanes, "_slots", return_value=([], queue, [])), \
+                    patch.object(lanes, "land_backlog_cap", return_value=2), \
+                    patch.object(lanes, "unmerged_max", return_value=4), \
+                    patch.object(lanes, "weekly_cutoff_hold", return_value=cutoff), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["lane", "brief", tid]), 2, err.getvalue())
+                self.assertIn(message, err.getvalue())
+                events = [r["data"]["what"] for r in self.turn_waste() if r["data"]["cause"] == "refused_command"]
+                self.assertEqual(events, ["lane"] * expected)
 
     def test_turn_waste_what_is_a_verb_never_free_text(self):
         from sampo import core as c
@@ -2272,7 +3979,7 @@ class TurnWaste(LaneCostBase):
 
     def test_turn_waste_median_turn_counts_the_lanes_transcripts_too(self):
         from sampo import cost
-        lane = self.folder + "-lanes-t1"  # a lane's lead writes its transcript in its own folder (project_folders)
+        lane = self.folder + "-lanes-T-1"  # a lane's lead writes its transcript in its own folder (project_folders)
         os.makedirs(lane)
         ts = datetime.datetime.fromtimestamp(self.at(2), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         row = {"type": "assistant", "timestamp": ts, "sessionId": "s2", "message": {
@@ -2348,7 +4055,8 @@ class TurnWaste(LaneCostBase):
         self.fm("init")
         dead = subprocess.Popen([sys.executable, "-c", "pass"])  # a real exited pid: never a stub's
         dead.wait()
-        hooks._mark_watch(self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}), dead.pid)
+        with unittest.mock.patch.object(hooks.os, "getpid", return_value=dead.pid):
+            hooks._mark_watch(self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}))
         with unittest.mock.patch.object(hooks.os, "rename", side_effect=OSError(13, "claimed by another sweep")):
             hooks._sweep_killed()
         self.assertEqual(self.turn_waste(), [], "a sweep that loses the claim writes nothing: the winner's row is the one")
@@ -2361,7 +4069,8 @@ class TurnWaste(LaneCostBase):
         self.fm("init")
         dead = subprocess.Popen([sys.executable, "-c", "pass"])  # a process that is gone: the harness killed the call
         dead.wait()
-        hooks._mark_watch(self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}), dead.pid)
+        with unittest.mock.patch.object(hooks.os, "getpid", return_value=dead.pid):
+            hooks._mark_watch(self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}))
         hooks._sweep_killed()
         self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
                          [("hook_timeout", "PreToolUse")])
@@ -2471,10 +4180,23 @@ class TurnWaste(LaneCostBase):
         from sampo import cost
         c.log_turn_waste(self.p, "refused_command", what="check", gap="a\x1b[31mb\x07c")
         self.waste(1, "refused_command", what="cost", gap="d\x1b]0;x\x07e")  # a row written raw, not by the writer
-        self.assertEqual([r["data"]["gap"] for r in self.turn_waste() if r["data"]["what"] == "check"], ["a[31mbc"])
+        # cmd_for_log removes the entire color sequence before screening the joined text.
+        self.assertEqual([r["data"]["gap"] for r in self.turn_waste() if r["data"]["what"] == "check"], ["abc"])
         got = {x["what"]: x["gap"] for x in cost.turn_waste_classes(self.p, 7)}
-        self.assertEqual(got, {"check": "a[31mbc", "cost": "d]0;xe"}, "the reader strips a control character too")
+        self.assertEqual(got, {"check": "abc", "cost": "d]0;xe"}, "the reader strips a control character too")
         self.assertNotIn("\x1b", self.fm("cost", "--turns").stdout)
+
+    def test_usage_error_omits_both_parts_of_a_spaced_password_assignment(self):
+        self.fm("init")
+        refused = self.fm("cost", "--turns", "--pass=synthetic77 example99", "--zz", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        rows = self.turn_waste()
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in rows], [("usage_error", "cost")])
+        with open(os.path.join(self.p.dir, "ledger.jsonl")) as f:
+            output = refused.stdout + refused.stderr + f.read()
+        for part in ("synthetic77", "example99"):
+            self.assertNotIn(part, output)
+            self.assertNotIn(part, json.dumps(rows))
 
     def test_turn_waste_mistyped_verb_or_flag_is_a_usage_error_row(self):  # T-8610: logged for the record, never ranked
         import contextlib
@@ -2546,6 +4268,70 @@ class SquashLanding(LaneCostBase):  # T-6345: a squash landing ("subject (T-ID)"
         merges, _ = cost._trunk_merges(self.p, c.iso(self.at(0))[:19])
         self.assertEqual(merges, [([], when)], "a trunk merge, but no ledger touched its file: not attributed")
 
+    def test_close_bookkeeping_cannot_credit_an_unrelated_squash(self):
+        from sampo import cost, core as c
+        self.ev(0.5, "touched", "T-0002", {"file": os.path.join(self.repo, "CHANGELOG.md")})
+        when = self.squash("Fix typo (T-0002)", "CHANGELOG.md", 1)
+        merges, _ = cost._trunk_merges(self.p, c.iso(self.at(0))[:19])
+        self.assertEqual(merges, [([], when)])
+
+    def test_a_shared_close_path_cannot_substitute_for_the_task_change(self):
+        from sampo import core as c
+        subject = "Fix typo (T-0002)"
+        for path in ("CHANGELOG.md", ".sampo/tasks/file.md", ".foreman/log.jsonl", ".sampo/.gitattributes"):
+            touched = {"T-0002": {path: 1, "a.py": 2}}
+            with self.subTest(path=path):
+                self.assertIsNone(c.squash_task(subject, [path, "b.py"], touched))
+                self.assertEqual(c.squash_task(subject, [path, "a.py"], touched), "T-0002")
+        for path in ("docs/CHANGELOG.md", ".sampo/policy.toml", "docs/page.md"):
+            self.assertEqual(c.squash_task(subject, [path], {"T-0002": {path: 1}}), "T-0002")
+
+    def test_an_empty_squash_is_no_landing_or_task_credit(self):
+        from sampo import cost, core as c
+        stamp = c.iso(self.at(1))
+        env = dict(os.environ, GIT_COMMITTER_DATE=stamp, GIT_AUTHOR_DATE=stamp)
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "--allow-empty", "-m", "Empty (T-0003)"],
+                       check=True, env=env)
+        self.assertEqual(cost._trunk_merges(self.p, stamp[:19])[0], [])
+
+    def test_one_file_read_for_multiple_squashes_keeps_order_and_exact_paths(self):
+        from sampo import cost, core as c
+        odd = "src/first\npart"
+        self.ev(0.5, "touched", "T-0001", {"file": os.path.join(self.repo, odd)})
+        first = self.squash("Small (T-0001)", odd, 1)
+        second = self.squash("Small (T-0002)", "another", 2)
+        with unittest.mock.patch.object(c, "_git", wraps=c._git) as calls:
+            merges, _ = cost._trunk_merges(self.p, c.iso(self.at(0))[:19])
+        reads = [args for args, _ in calls.call_args_list if "--name-only" in args]
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(merges, [([], second), (["T-0001"], first)])
+
+    def test_a_short_squash_file_read_cannot_return_partial_landing_counts(self):
+        from sampo import cost, core as c
+        self.squash("Small (T-0001)", "a.py", 1)
+        self.squash("Small (T-0002)", "b.py", 2)
+        real = c._git
+
+        def short(root, *args, **kwargs):
+            if "--name-only" in args:
+                return "\0" + "a" * 40 + "\0\nwrong\0"
+            return real(root, *args, **kwargs)
+
+        with unittest.mock.patch.object(c, "_git", side_effect=short):
+            self.assertIsNone(cost._trunk_merges(self.p, c.iso(self.at(0))[:19]))
+
+    def test_a_squash_landing_names_its_task_when_the_touch_is_older_than_the_window(self):  # T-7686
+        from unittest import mock
+        from sampo import cost
+        from sampo import core as c
+        self.ev(0.5, "touched", "T-0001", {"file": os.path.join(self.repo, "plugin/a.py")})
+        for h in (0.6, 0.7, 0.8):  # three later ledger lines push the touch out of a 2-line window
+            self.ev(h, "evidence", task="T-0009", data={"step": 1, "result": "✓ passing"})
+        when = self.squash("Squash lane A (T-0001)", "plugin/a.py", 1)
+        with mock.patch.object(c, "TASK_WINDOW", 2):
+            merges, _ = cost._trunk_merges(self.p, c.iso(self.at(0))[:19])
+        self.assertEqual(merges, [(["T-0001"], when)], "the touch is read whole-ledger by kind, not from the window")
+
     def test_squash_task_names_a_task_only_when_its_ledger_touched_one_of_the_files(self):
         from sampo import core as c
         touched = {"T-0001": {"plugin/a.py": 1.0}}
@@ -2567,6 +4353,20 @@ class RetryWindowsListStep(LaneCostBase):  # T-9652: an evidence event whose ste
                                         (c.iso(self.at(1))[:19], c.iso(self.at(3))[:19])],
                          "each step in the list opens its own failure at hour 1 and closes at its own passing run: "
                          "step 1 at hour 2, step 2 at hour 3")
+
+
+class PerLaneTaskShape(LaneCostBase):  # T-8420 review: a ledger line whose task is a list or a dict is no lane id: no crash
+    def test_per_lane_survives_a_task_field_that_is_a_list_or_a_dict(self):
+        self.rig()
+        self.ev(5, "turn_waste", task=["T-0001"], data={"tokens": 9})
+        self.ev(5, "turn_waste", task={"id": "T-0002"}, data={"tokens": 9})
+        self.ev(5, "lane_landed", task=["T-0003"], data={"tasks": ["T-0003"]})
+        self.ev(5, "pilot_fix", task={"id": "T-0001"}, data={"lenses": ["intent"]})
+        self.ev(5, "pilot_review", task=["T-0002"], data={"read": {"intent": 10}})
+        got = self.per_lane()  # each of these crashed --per-lane before: an unhashable task key
+        self.assertEqual(got["landed"], 2, "the two landed lanes of the rig still count")
+        self.assertIn("T-0001", got["lanes"])
+        self.assertIn("first try: ", self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout)
 
 
 class SemicolonTail(unittest.TestCase):  # T-6459: a ';' tail can't hide a test run, nor make an fm call look like none
@@ -2640,6 +4440,700 @@ class RealFailuresOnly(LaneCostBase):
             c.log_event(self.p, "pilot_lens", task="T-1", data={"lens": "intent", "scope": "delta", "since": "abc",
                                                                 "tip": "t2" * 6, "cached": cached, "verdict": "ok"})
         self.assertEqual(outcomes.review_rounds(c.ledger_events(self.p)), before)
+
+
+class TranscriptsDirWorktree(LaneCostBase):  # T-3938: a session whose cwd was a worktree or a lane counts in every reader
+    def lane_session(self):
+        lane = self.folder + "--claude-worktrees-agent-w1"  # the folder Claude Code makes for a session run in a worktree
+        os.makedirs(lane)
+        self.write(os.path.join(lane, "s9.jsonl"), [self.reply("wt1", 100, 0, 0, 50, ts=self.at(2))])
+        return lane
+
+    def test_transcripts_dir_worktree_where_message_strips_control_characters(self):  # T-6702 review LOW
+        from sampo import cost
+        text = cost._where(["/a/b\x1b[31m", "/a/c\nforged line"])
+        self.assertEqual(text, "/a/b?[31m, /a/c?forged line")
+        self.assertEqual(cost._where("/x\x00y"), "/x?y")
+
+    def test_transcripts_dir_worktree_sessions_count_in_fm_cost_and_the_size_walk(self):
+        from sampo import cost
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), [self.reply("m1", 10, 0, 0, 5, ts=self.at(1))])
+        env = {"CLAUDE_CONFIG_DIR": self.cfg}
+        before = self.fm_json("cost", env=env)["messages"]
+        with unittest.mock.patch.dict(os.environ, env):
+            size = cost._transcripts_size(self.p)
+            self.lane_session()
+            self.assertGreater(cost._transcripts_size(self.p), size, "the size walk (the cache's key) sees the worktree's file")
+        after = self.fm_json("cost", env=env)["messages"]
+        self.assertEqual((before, after), (1, 2), "fm cost reads the worktree's session too")
+
+    def test_transcripts_dir_worktree_lead_reads_the_main_session_only(self):  # T-6702 review MEDIUM: the keeper's lead is the main thread
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), [self.reply("m1", 10, 40, 0, 5, ts=self.at(1))])
+        env = {"CLAUDE_CONFIG_DIR": self.cfg}
+        before = self.fm_json("cost", "--lead", env=env)["last_24h"]["turns"]
+        self.lane_session()
+        after = self.fm_json("cost", "--lead", env=env)["last_24h"]["turns"]
+        self.assertEqual((before, after), (1, 1), "a lane's session is not the lead, so it does not move the lead's median")
+
+    def test_transcripts_dir_worktree_sessions_count_in_the_task_costs_burden_and_outputs(self):
+        from sampo import cost
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), [self.reply("m1", 10, 0, 0, 5, ts=self.at(1))])
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.cfg}):
+            main_only = sum(cost.task_costs(self.p, 7).values())
+            self.lane_session()
+            both = sum(cost.task_costs(self.p, 7).values())
+            self.assertGreater(both, main_only, "task_costs (fm cost's by-task table) reads the worktree's session")
+            self.assertEqual(len(cost.burden(cost.project_folders(self.p), cost._since(7))), 2,
+                             "burden (fm burden) reads a session in each folder")
+        self.assertEqual(self.fm_json("cost", "--outputs", env={"CLAUDE_CONFIG_DIR": self.cfg})["main"]["calls"], 2,
+                         "fm cost --outputs counts the worktree's calls as the lead's")
+
+    def test_repeat_reads_counts_a_repeat_in_a_worktree_session(self):  # T-6064 path, folders from project_folders
+        lane = self.folder + "--claude-worktrees-agent-w2"  # the folder Claude Code makes for a session run in a worktree
+        os.makedirs(lane)
+        iso = lambda h: datetime.datetime.fromtimestamp(self.at(h), datetime.timezone.utc).strftime(  # noqa: E731
+            "%Y-%m-%dT%H:%M:%S.000Z")  # the readers compare an ISO text, not epoch seconds
+        rows = [{"type": "assistant", "timestamp": iso(2), "message": {"id": "mr1", "content": [
+                    {"type": "tool_use", "id": "rr1", "name": "Read", "input": {"file_path": "/p/f.py"}}]}},
+                {"type": "user", "timestamp": iso(2), "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "rr1", "content": "a" * 998}]}},
+                {"type": "assistant", "timestamp": iso(3), "message": {"id": "mr2", "content": [
+                    {"type": "tool_use", "id": "rr2", "name": "Read", "input": {"file_path": "/p/f.py"}}]}},
+                {"type": "user", "timestamp": iso(3), "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "rr2", "content": "a" * 998}]}}]
+        self.write(os.path.join(lane, "s10.jsonl"), rows)
+        got = self.fm_json("cost", "--repeat-reads", env={"CLAUDE_CONFIG_DIR": self.cfg})
+        self.assertEqual(got["repeat_bytes"], 1000, "the worktree session's second identical Read is a repeat")
+        self.assertEqual([r["session"] for r in got["sessions"]], ["s10"])
+
+
+def child_envelope(usd=0.25, model="claude-sonnet-5-0", total=True):
+    """T-8635: a claude -p json result the way the CLI writes it: usage, modelUsage (camelCase, per model) and total_cost_usd."""
+    d = {"type": "result", "subtype": "success", "result": "ok",
+         "usage": {"input_tokens": 11, "output_tokens": 7, "cache_read_input_tokens": 1300, "cache_creation_input_tokens": 90},
+         "modelUsage": {model: {"inputTokens": 11, "outputTokens": 7, "cacheReadInputTokens": 1300,
+                                "cacheCreationInputTokens": 90, "costUSD": usd}}}
+    if total:
+        d["total_cost_usd"] = usd
+    return json.dumps(d)
+
+
+class ChildUsage(ForemanTestCase):  # T-8635: every paid child leaves one spend row with its task, role, model, tokens and USD
+    def test_session_attribution_is_stable_without_storing_raw_ids(self):
+        from sampo import budget
+        def fields(sid):
+            return budget.child_fields(json.dumps(dict(json.loads(child_envelope()), session_id=sid)))
+        sid = "12345678-abcd-abcd-abcd-123456789abc"
+        self.assertEqual(fields(sid)["session_hash"], fields(sid.upper())["session_hash"])
+        self.assertNotIn(sid, str(fields(sid)))
+        for bad in ("unexpected text", [], None):
+            self.assertNotIn("session_hash", fields(bad))
+
+    def test_interrupted_builder_counts_only_the_launched_session_once_per_message(self):
+        from sampo import budget, cost, serve
+        from types import SimpleNamespace
+        import uuid
+        sid, other = str(uuid.uuid4()), str(uuid.uuid4())
+        project = SimpleNamespace(slug="p")
+        key = budget.child_fields(json.dumps(dict(result="", session_id=sid)))["session_hash"]
+        with unittest.mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.tmp):
+            folder = cost.transcripts_dir(self.repo)
+            os.makedirs(folder, exist_ok=True)
+            def row(mid, n, session=sid):
+                return json.dumps(dict(sessionId=session, type="assistant", message=dict(
+                    id=mid, usage=dict(input_tokens=2, output_tokens=n, cache_read_input_tokens=40)))) + "\n"
+            with open(os.path.join(folder, other + ".jsonl"), "w") as f:
+                f.write(row("a", 100, other))
+            serve._record_session(project, "T-1", "", key, self.repo)
+            with open(os.path.join(folder, sid + ".jsonl"), "w") as f:
+                f.write(row("a", 1) + row("a", 4) + row("b", 2) + row("c", 100, other) + '{"cut":')
+            serve._record_session(project, "T-2", "", key, self.repo)
+            serve._record_session(project, "T-3", child_envelope(), key, self.repo)
+        absent, lost, final = [r for r in budget.ledger(1) if r.get("role") == "builder"]
+        self.assertFalse(any(absent["use"].values()))
+        self.assertEqual(lost["use"], dict(input=4, output=6, cache_read=80, cache_write=0))
+        self.assertEqual((lost["usage_source"], lost["session_hash"], lost["usd"]), ("transcript", key, None))
+        self.assertNotIn(sid, str(lost))
+        self.assertEqual((final["use"]["output"], final["usd"]), (7, 0.25))
+        self.assertNotEqual(final.get("usage_source"), "transcript")
+
+    def test_a_stubbed_envelope_leaves_one_row_with_task_role_model_tokens_and_usd(self):
+        from sampo import budget
+        so = child_envelope(0.25)
+        _text, usd = budget.result(so)
+        budget.record("fix", usd, project="p", detail="T-1 round 1", child=budget.child_fields(so, "T-1", "fixer"))
+        rows = [e for e in budget.ledger(1) if e.get("feature") == "fix"]
+        self.assertEqual(len(rows), 1)
+        e = rows[0]
+        self.assertEqual((e["task"], e["role"], e["model"]), ("T-1", "fixer", "claude-sonnet-5-0"))
+        self.assertEqual(e["use"], {"input": 11, "output": 7, "cache_read": 1300, "cache_write": 90})
+        self.assertEqual(e["usd"], 0.25)
+
+    def test_project_wide_checks_and_playbook_samples_have_distinct_roles_without_a_task_charge(self):
+        import contextlib
+        from unittest import mock
+        from sampo import budget, core as c, cost, ideas, lanes, playbooks
+        p = c.init_project(self.repo)
+        proc = mock.Mock(returncode=0, pid=4242)
+        proc.communicate.return_value = (child_envelope(0.25), "")
+        with mock.patch.object(ideas, "fresh_cwd", return_value=contextlib.nullcontext(self.tmp)), \
+                mock.patch.object(ideas, "child_env", return_value={}), mock.patch.object(ideas, "_popen", return_value=proc), \
+                mock.patch.object(playbooks, "local_profile", return_value=None):
+            lanes._checklist_ask(p)("system", "T-0001 is one of many findings")
+            playbooks.real_model("haiku", project=p)("T-0001", "a book")
+        rows = [r for r in budget.ledger(1) if r.get("project") == p.slug]
+        self.assertCountEqual([(r["feature"], r.get("role"), r.get("task")) for r in rows],
+                              [("checklist", "checklist", None), ("playbook-eval", "playbook-eval", None)])
+        summary = cost.child_spend(project=p.slug)
+        self.assertEqual((summary["rows"], summary["usd"]), (2, 0.5))
+        self.assertEqual(cost.child_spend("T-0001", project=p.slug)["rows"], 0)
+
+    def test_only_direct_card_authorship_in_the_owning_project_charges_the_task(self):
+        import contextlib
+        from unittest import mock
+        from sampo import budget, cardauthor, core as c, cost, hooks, ideas, models
+        p = c.init_project(self.repo)
+        sid = "abcdef10-1234-4321-9876-00000000000"
+        proc = mock.Mock(returncode=0, pid=4242)
+        proc.communicate.side_effect = [
+            (json.dumps(dict(json.loads(child_envelope(model="claude-haiku-4-5")),
+                             result="=== unfit\nreason\n", session_id=sid + str(i))), "") for i in range(5)]
+
+        def author(**kw):
+            cardauthor.author(p, {"text": "T-0009 is an example"}, writer="haiku", root=self.repo, **kw)
+
+        with mock.patch.object(ideas, "fresh_cwd", return_value=contextlib.nullcontext(self.tmp)), \
+                mock.patch.object(ideas, "child_env", return_value={}), mock.patch.object(ideas, "_popen", return_value=proc), \
+                mock.patch.object(models, "complete", side_effect=AssertionError("unexpected model")), \
+                mock.patch.object(hooks, "_drive_task", return_value="T-0001") as task:
+            author()
+            author(_queued_id="abc012345678")  # grow processes global requests, even from a lane
+            with mock.patch.object(c, "find_project", return_value=c.Project("other", self.repo, self.tmp)):
+                author()
+            task.return_value = "kalevala-example"
+            author()
+            task.return_value = None
+            with mock.patch.object(c, "find_project", return_value=c.Project(p.slug, p.root, p.dir, self.repo)), \
+                    mock.patch.object(c, "active_brief_fast", return_value=mock.Mock(id="T-0002")):
+                author()
+        rows = [r for r in budget.ledger(1) if r.get("project") == p.slug]
+        self.assertEqual([(r["role"], r.get("task")) for r in rows],
+                         [("card", "T-0001"), ("card", None), ("card", None), ("card", None), ("card", "T-0002")])
+        self.assertEqual(rows[0]["session_hash"], budget.session_hash(sid + "0"))
+        self.assertEqual(cost.child_spend(project=p.slug)["usd"], 1.25)
+        self.assertEqual(cost.child_spend("T-0001", project=p.slug)["usd"], 0.25)
+
+    def test_each_paid_child_launcher_leaves_one_row_with_its_role(self):
+        import types
+        import unittest.mock as mock
+        from sampo import budget, ideas, serve
+        root = os.path.join(self.tmp, "root")
+        os.makedirs(root, mode=0o700)
+
+        def popen(argv, timeout, **kw):
+            pr = mock.Mock(pid=4242, returncode=0)
+            pr.communicate.return_value = (child_envelope(0.25), "")
+            return pr
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(ideas, "safe_root", return_value=root), \
+                mock.patch.object(ideas, "_popen", side_effect=popen), mock.patch.object(ideas, "_reap"):
+            ideas.run_child("moons-grow", "sys", "prompt", "haiku", 30, role="card")  # a card writer
+            ideas.run_children([(ideas.child_cmd("haiku", "s"), "prompt", "")], 30, "research", role="research")
+            ideas.run_children([(ideas.child_cmd("sonnet", "s"), "prompt", "")], 30, "run", task="T-1", role="builder")
+            ideas.run_child("fix-probe", "sys", "prompt", "haiku", 30, task="T-1", role="fixer")  # any run_child caller
+        p = types.SimpleNamespace(slug="x")
+        serve._record_session(p, "T-1", child_envelope(0.4))  # the builder's session row (serial and pool)
+        rows = [e for e in budget.ledger(1) if e.get("role")]
+        self.assertEqual(sorted(e["role"] for e in rows), ["builder", "builder", "card", "fixer", "research"])
+        self.assertEqual(sorted(e["usd"] for e in rows), [0.25, 0.25, 0.25, 0.25, 0.4])
+        for e in rows:
+            self.assertEqual(e["use"]["cache_read"], 1300)
+
+    def test_bad_token_count_keeps_the_spend_for_successful_and_failed_rivals(self):
+        import contextlib
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import budget, ideas, second
+
+        for code in (0, 1):
+            data = json.loads(child_envelope())
+            data["session_id"] = f"abcdef10-1234-4321-9876-{code:012d}"
+            if code:
+                del data["usage"]
+                data["modelUsage"]["claude-sonnet-5-0"]["inputTokens"] = 10**400
+            else:
+                data["usage"]["input_tokens"] = 10**400
+            proc = mock.Mock(pid=4242, returncode=code)
+            proc.communicate.return_value = (json.dumps(data), "")
+            args = (SimpleNamespace(slug="p"), "second-rival", "system", "prompt", "sonnet", 30)
+            with mock.patch.object(ideas, "fresh_cwd", return_value=contextlib.nullcontext(self.tmp)), \
+                    mock.patch.object(ideas, "child_env", return_value={}), \
+                    mock.patch.object(ideas, "_popen", return_value=proc):
+                if code:
+                    with self.assertRaisesRegex(ValueError, "exit 1"):
+                        second._child(*args, task="T-1", role="rival")
+                else:
+                    self.assertEqual(second._child(*args, task="T-1", role="rival"), "ok")
+        rows = [row for row in budget.ledger(1) if row.get("role") == "rival"]
+        self.assertEqual(len({row["session_hash"] for row in rows}), 2)
+        self.assertEqual([(r["task"], r["usd"]) for r in rows], [("T-1", .25)] * 2)
+        for row in rows:
+            self.assertEqual(row["use"], dict(input=0, output=7, cache_read=1300, cache_write=90))
+
+    def test_a_timed_out_child_leaves_one_unpriced_row(self):
+        import unittest.mock as mock
+        from sampo import budget, ideas
+        root = os.path.join(self.tmp, "root")
+        os.makedirs(root, mode=0o700)
+        pr = mock.Mock(pid=4243, returncode=None)
+        pr.communicate.side_effect = subprocess.TimeoutExpired("claude", 30)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(ideas, "safe_root", return_value=root), \
+                mock.patch.object(ideas, "_popen", return_value=pr), mock.patch.object(ideas, "_reap"):
+            with self.assertRaises(ValueError):
+                ideas.run_child("moons-grow", "sys", "prompt", "haiku", 30, role="card")
+        rows = [e for e in budget.ledger(1) if e.get("role") == "card"]
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]["usd"])
+        self.assertEqual(rows[0]["use"]["input"], 0)
+
+
+class ChildUsageByTask(ForemanTestCase):  # T-8635: sampo cost sums a task's child rows per role; a null USD is unpriced
+    def test_task_cost_does_not_borrow_the_same_task_number_in_another_project(self):
+        from sampo import budget, core as c
+        self.fm("init")
+        tid = json.loads(self.fm("task", "new", "Measure", "--type", "FIX", "--tier", "S", "--json").stdout)["id"]
+        project = c.find_project(self.repo).slug
+        for slug, amount in ((project, 0.25), ("another", 0.5), (None, 1)):
+            budget.record("audit", amount, project=slug, child=budget.child_fields(child_envelope(amount), tid, "reviewer"))
+        result = json.loads(self.fm("cost", "--task", tid, "--json").stdout)["children"]
+        self.assertEqual((result["rows"], result["usd"]), (1, 0.25))
+
+    def test_timeout_estimate_is_a_budget_debit_but_not_a_reported_charge(self):
+        from sampo import budget, cost
+        child = dict(budget.child_fields("", "T-9", "planner"), estimated=True)
+        budget.record("run-plan", 0.25, project="x", child=child)
+        budget.record("run-plan", 0.1, project="x", child=budget.child_fields(child_envelope(0.1), "T-9", "planner"))
+        spend = cost.child_spend("T-9", project="x")
+        self.assertEqual((spend["usd"], spend["unpriced"]), (0.1, 1))
+        self.assertEqual(spend["estimated_usd"], 0.25)
+        self.assertEqual(spend["roles"]["planner"]["estimated_usd"], 0.25)
+        self.assertIn("$0.25 estimated", cost.child_spend_text(spend))
+        self.assertAlmostEqual(sum(e["usd"] for e in budget.ledger(1)), 0.35)
+
+    def test_sums_per_role_and_says_unpriced_for_a_null_usd(self):
+        from sampo import budget, cost
+        budget.record("fix", 0.5, project="x", detail="", child=budget.child_fields(child_envelope(0.5), "T-9", "fixer"))
+        budget.record("fix", 0.25, project="x", detail="", child=budget.child_fields(child_envelope(0.25), "T-9", "fixer"))
+        budget.record("run", None, project="x", detail="", child=budget.child_fields("plain text", "T-9", "builder"))
+        budget.record("fix", 1.0, project="x", detail="", child=budget.child_fields(child_envelope(1.0), "T-8", "fixer"))
+        spend = cost.child_spend("T-9")
+        self.assertEqual(spend["rows"], 3, "the other task's row is not this task's")
+        self.assertEqual(spend["roles"]["fixer"]["usd"], 0.75)
+        self.assertEqual(spend["roles"]["fixer"]["use"]["input"], 22, "the two fixer rows' input tokens, summed")
+        self.assertEqual(spend["roles"]["builder"]["unpriced"], 1)
+        self.assertEqual((spend["usd"], spend["unpriced"]), (0.75, 1))
+        text = cost.child_spend_text(spend)
+        self.assertIn("Spend by task", text)
+        self.assertIn("builder $0.00 (1 row, 1 unpriced", text)
+        self.assertIn("fixer $0.75 (2 rows", text)
+        self.assertEqual(cost.child_spend("T-404")["rows"], 0)
+        self.assertEqual(cost.child_spend_text(cost.child_spend("T-404")), "")
+
+
+class ChildUsageCacheBilled(ForemanTestCase):  # T-8635: a row says whether its envelope priced the cache reads and writes
+    def test_the_envelope_total_bills_the_cache_and_plain_text_does_not(self):
+        from sampo import budget, cost
+        billed = budget.child_fields(child_envelope(0.3), "T-9", "judge")
+        plain = budget.child_fields("plain text", "T-9", "builder")
+        unbilled = budget.child_fields(child_envelope(0.3, total=False), "T-9", "planner")  # usage, no total
+        self.assertIs(billed["cache_billed"], True)
+        self.assertIs(plain["cache_billed"], False)
+        self.assertEqual(plain["use"], {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0})
+        self.assertIs(unbilled["cache_billed"], False)
+        self.assertEqual(unbilled["use"]["cache_read"], 1300)
+        for role, f in (("judge", billed), ("builder", plain), ("planner", unbilled)):
+            budget.record("review", 0.3 if role != "builder" else None, project="x", detail="", child=f)
+        spend = cost.child_spend("T-9")
+        self.assertEqual(spend["roles"]["judge"]["cache_billed"], 1)
+        self.assertEqual(spend["roles"]["planner"]["cache_billed"], 0)
+        self.assertIn("cache billed on 1 of 1", cost.child_spend_text(spend))
+
+    def test_a_local_model_row_costs_nothing_as_t13207_says(self):
+        from sampo import budget
+        so = child_envelope(0.9, model="qwen4-35b")
+        _text, usd = budget.result(so)
+        self.assertEqual(usd, 0.0)
+        self.assertEqual(budget.child_fields(so, "T-9", "fixer")["model"], "qwen4-35b")
+
+
+class TurnWasteSpoolCap(LaneCostBase):
+    """T-6344: while the ledger stays busy every hook call adds a spool file; past the cap (files, then bytes) a new row is
+    dropped and counted, never written, and the count rides in the next row a reader lands."""
+
+    def spool(self):
+        from sampo import core as c
+        return sorted(n for n in os.listdir(self.p.dir) if n.startswith(c.TURN_WASTE_SPOOL))
+
+    def waste_rows(self):
+        from sampo import core as c
+        return c.ledger_events(self.p, ("turn_waste",))
+
+    def busy(self, n, gap="busy"):
+        import fcntl
+        from sampo import core as c
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a+b") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)  # another writer holds the ledger
+            for i in range(n):
+                c.log_turn_waste(self.p, "hook_timeout", what="PreToolUse", gap=f"{gap} {i}", wait=False)
+
+    def test_turn_waste_spool_cap_files_drops_and_counts_a_row_past_the_cap(self):
+        from sampo import core as c
+        with unittest.mock.patch.object(c, "TURN_WASTE_SPOOL_FILES", 3):
+            self.busy(5)
+        self.assertEqual(len(self.spool()), 3, "the third row is the last the spool keeps: two were dropped, not written")
+        self.assertEqual(self.waste_rows(), [])
+        c.flush_turn_waste(self.p)
+        rows = self.waste_rows()
+        self.assertEqual(len(rows), 3, "only the kept rows land")
+        self.assertEqual(sum(r["data"].get("dropped", 0) for r in rows), 2, "the drop count (2) rides in the landed rows")
+        self.assertEqual(len([r for r in rows if r["data"].get("dropped")]), 1, "once, in one row")
+        self.assertEqual(self.spool(), [])
+        c.flush_turn_waste(self.p)
+        self.assertEqual(sum(r["data"].get("dropped", 0) for r in self.waste_rows()), 2, "the count is spent, not repeated")
+
+    def test_turn_waste_spool_cap_bytes_drop_a_row_that_would_pass_the_byte_cap(self):
+        from sampo import core as c
+        self.busy(1)
+        one = os.path.getsize(os.path.join(self.p.dir, self.spool()[0]))
+        for n in self.spool():
+            os.remove(os.path.join(self.p.dir, n))
+        with unittest.mock.patch.object(c, "TURN_WASTE_SPOOL_BYTES", one * 2 + one // 2):
+            self.busy(6)
+        self.assertEqual(len(self.spool()), 2, "two rows fit the byte cap, the rest were dropped")
+        c.flush_turn_waste(self.p)
+        self.assertEqual(sum(r["data"].get("dropped", 0) for r in self.waste_rows()), 4)
+
+    def test_turn_waste_spool_cap_below_the_cap_nothing_is_dropped(self):
+        from sampo import core as c
+        self.busy(2)
+        self.assertEqual(len(self.spool()), 2)
+        c.flush_turn_waste(self.p)
+        self.assertEqual([r["data"].get("dropped", 0) for r in self.waste_rows()], [0, 0])
+
+    def test_turn_waste_spool_cap_a_failing_count_never_raises_into_the_hook(self):
+        from sampo import core as c
+        with unittest.mock.patch.object(c, "TURN_WASTE_SPOOL_FILES", 0):
+            with unittest.mock.patch.object(c, "_count_turn_waste_drop", side_effect=OSError(28, "full")):
+                self.busy(1)  # the row is dropped and its count cannot be kept: still no exception
+        self.assertEqual(self.spool(), [])
+
+    def test_competing_writer_cannot_publish_past_a_reserved_slot(self):
+        from sampo import core as c
+        with c._turn_waste_counter(self.p):
+            self.busy(1)
+        self.assertEqual(self.spool(), [])
+        self.busy(1)
+        self.assertEqual(len(self.spool()), 1)
+
+    def test_untrusted_counter_link_is_not_touched(self):
+        from sampo import core as c
+        other = os.path.join(self.tmp, "other")
+        with open(other, "w") as stream:
+            stream.write("keep")
+        os.symlink(other, os.path.join(self.p.dir, c.TURN_WASTE_DROPPED))
+        with unittest.mock.patch.object(c, "TURN_WASTE_SPOOL_FILES", 0):
+            self.busy(1)
+        with open(other) as stream:
+            self.assertEqual(stream.read(), "keep")
+        self.assertFalse(self.spool())
+
+    def test_reader_retry_keeps_bounded_count_and_does_not_consume_space(self):
+        from sampo import core as c
+        with unittest.mock.patch.object(c, "TURN_WASTE_SPOOL_FILES", 1):
+            self.busy(101)
+            self.assertLessEqual(os.path.getsize(os.path.join(self.p.dir, c.TURN_WASTE_DROPPED)), 20)
+            with unittest.mock.patch.object(c, "log_event", return_value=None):
+                c.flush_turn_waste(self.p)
+            self.assertEqual(len(self.spool()), 1)
+            c.flush_turn_waste(self.p)
+            self.assertEqual([r["data"]["dropped"] for r in self.waste_rows()], [100])
+
+    def test_oversize_utf8_row_rejected_even_when_spool_empty(self):
+        from sampo import core as c
+        with unittest.mock.patch.object(c, "TURN_WASTE_SPOOL_BYTES", 32):
+            c._spool_turn_waste(self.p, {"gap": "頭" * 12})
+            self.assertEqual(self.spool(), [])
+        self.busy(1)
+        c.flush_turn_waste(self.p)
+        self.assertEqual(self.waste_rows()[0]["data"]["dropped"], 1)
+
+
+class StageScorecard(ForemanTestCase):
+    def test_StageScorecard_the_six_stages_keep_retries_across_model_switches_and_contract_multiple_gaps(self):
+        from sampo import core as c, flowreport
+        self.fm("init")
+        p = c.find_project(self.repo)
+
+        def event(name, **data):
+            c.log_event(p, name, task="T-1", data=data)
+
+        event("plan_refused", model="small", refused="the reply has no entry for it")
+        event("gate_passed", gates=["plan"])
+        event("run_route", model="proposed")
+        event("run_lane", model="small")
+        event("run_stalled")
+        event("run_session", exit=1, stop="stalled")
+        event("run_serial", model="strong")
+        event("run_return")
+        event("pilot_review")
+        event("review_cost", model="small")
+        event("review_cost", model="strong")
+        event("reviewed")
+        event("gate_refused", gate="accept:gaps", why="must never appear here")
+        event("accepted_tip")
+        event("accepted")
+        event("lane_landed", tasks=["T-1", "T-2", "T-1"])
+        event("task_done", verified="strong")
+        doc = self.fm_json("cost", "--stages")["stages"]
+        self.assertEqual(set(doc), {"1", "7"})
+        rows = doc["1"]
+        self.assertEqual(set(rows), set(flowreport.SCORE_STAGES))
+        self.assertEqual(rows["plan"]["starts"], 2)
+        self.assertEqual(rows["plan"]["reasons"], {"missing-id": 1})
+        self.assertEqual(rows["plan"]["first_passes"], 0)
+        self.assertEqual(rows["build"]["retries_per_task"], 1)
+        self.assertEqual(rows["build"]["models"]["strong"]["first_passes"], 0)
+        self.assertEqual(rows["build"]["models"]["strong"]["retries"], 1)
+        self.assertEqual(rows["build"]["reasons"], {"stalled": 1})
+        self.assertEqual(rows["review"]["models"]["mixed"]["first_passes"], 1)
+        self.assertEqual(rows["accept"]["starts"], 2)
+        self.assertEqual(rows["land"]["first_passes"], 2)
+        self.assertEqual(rows["close"]["first_passes"], 1)
+        text = self.fm("cost", "--stages").stdout
+        for label in (*flowreport.SCORE_STAGES, "Last 1d", "Last 7d", "accept:gaps", "retries/task", "small"):
+            self.assertIn(label, text)
+        self.assertNotIn("must never appear", text)
+        self.assertNotIn("proposed", text)
+
+    def test_windows_missing_receipts_multi_gate_refusal_and_top_five(self):
+        from sampo import core as c, flowreport
+        now = c.clock().timestamp()
+        events = [dict(ts=c.iso(now - age), event="run_lane", task="T-1", data={})
+                  for age in (9 * 86400, 3 * 86400, 10, -600)]
+        events.extend(dict(ts=c.iso(now - 5), event="gate_refused", task="T-1",
+                           data=dict(where="finish", gate="close:" + x))
+                      for x in ("fields", "audit", "other", "held", "run", "lens", "fields"))
+        with unittest.mock.patch.object(c, "ledger_events", return_value=events) as read:
+            windows = flowreport.stage_windows(None)
+            read.assert_called_once()
+        self.assertEqual(windows["1"]["build"]["unresolved"], 1)
+        self.assertEqual(windows["7"]["build"]["unresolved"], 2)
+        self.assertEqual(windows["7"]["build"]["first_passes"], 0)
+        self.assertEqual(windows["7"]["close"]["starts"], 2)
+        self.assertEqual(len(windows["7"]["close"]["reasons"]), 5)
+        self.assertEqual(windows["7"]["close"]["reasons"]["close:fields"], 2)
+
+
+class CardsLineCap(unittest.TestCase):  # T-14176: the cards line names the newest-rows cap only when the cap was hit
+    def test_the_cap_note_shows_only_when_the_scan_hit_the_cap(self):
+        from sampo import cost
+        base = {"calls": 3, "saved_tokens": 2000, "missed_asks": 7}
+        self.assertEqual(cost.cards_line(dict(base, capped=False)), "cards: 3 calls, ~2k tokens saved, 7 asks missed")
+        self.assertIn("7 asks missed (newest 20000 rows)", cost.cards_line(dict(base, capped=True)))
+        self.assertNotIn("newest", cost.cards_line(dict(base)))  # a summary from before the flag stays unchanged
+
+    def test_the_scan_reports_the_cap_only_when_the_file_fills_it(self):
+        from sampo import cardmine
+        row = {"text": "how do I x", "at": "2026-12-01T00:00:00Z"}
+        for rows, capped in (([row] * cardmine.MAX_ROWS, True), ([row] * (cardmine.MAX_ROWS - 1), False)):
+            with unittest.mock.patch.object(cardmine.callcards, "requests_path", return_value="/none"), \
+                    unittest.mock.patch.object(cardmine.c, "tail_jsonl", return_value=rows):
+                self.assertEqual(cardmine.miss_scan("2026-11-01T00:00:00Z"), (len(rows), capped))
+
+    def test_a_torn_line_does_not_hide_the_cap(self):  # a real log: the tail drops an unreadable line from its rows
+        import tempfile
+        from sampo import cardmine
+        line = json.dumps({"text": "how do I x", "at": "2026-12-01T00:00:00Z"}) + "\n"
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(cardmine, "MAX_ROWS", 5):
+            for name, lines, want in (("full", [line] * 6 + ['{"text": "ho\n', line], (4, True)),
+                                      ("short", [line] * 2 + ["{\n"], (2, False))):
+                path = os.path.join(tmp, name)
+                with open(path, "w") as f:
+                    f.write("".join(lines))
+                with unittest.mock.patch.object(cardmine.callcards, "requests_path", return_value=path):
+                    self.assertEqual(cardmine.miss_scan("2026-11-01T00:00:00Z"), want, name)
+
+
+class ByCards(LaneCostBase):
+    """T-8268 step 21 (T-8204): `sampo cost --by-cards --json` reads each lane's arm (lane_cards, held out or live) and per
+    arm gives the lanes launched and landed, the medians of tokens and turns, the first-pass rate, the review rounds and
+    a sign-test p; with 40 landed lanes in each arm the holdout turns itself off."""
+
+    def arms(self, held, live):
+        for t in held:
+            self.ev(0, "lane_cards", t, {"arm": "held"})
+        for t in live:
+            self.ev(0, "lane_cards", t, {"arm": "live"})
+
+    def test_each_arm_counts_its_lanes_and_carries_the_medians_rounds_and_sign_test(self):
+        held = ["T-0001", "T-0002"]
+        live = [f"T-00{n:02d}" for n in range(3, 11)]
+        self.arms(held, live)
+        for t in [held[0], *live[:6]]:
+            self.ev(0.5, "lane_landed", t, {"tasks": [t]})
+        out = json.loads(self.fm("cost", "--by-cards", "--json", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout)
+        rows = {r["arm"]: r for r in out["by_cards"]}
+        self.assertEqual((rows["held"]["launched"], rows["held"]["landed"]), (2, 1), out)
+        self.assertEqual((rows["live"]["launched"], rows["live"]["landed"]), (8, 6), out)
+        for arm in ("held", "live"):
+            for key in ("median_tokens", "median_turns", "first_pass", "rounds", "sign_p"):
+                self.assertIn(key, rows[arm], (arm, key))
+        self.assertIsInstance(rows["live"]["sign_p"], float)
+        self.assertEqual(out["holdout"], "on", out)
+
+    def test_forty_landed_in_each_arm_turns_the_holdout_off(self):
+        held = [f"T-H{n:03d}" for n in range(40)]
+        live = [f"T-L{n:03d}" for n in range(40)]
+        self.arms(held, live)
+        for t in held + live:
+            self.ev(0.5, "lane_landed", t, {"tasks": [t]})
+        out = json.loads(self.fm("cost", "--by-cards", "--json", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout)
+        self.assertEqual(out["holdout"], "off", out)
+
+
+class ReserveByPrice(unittest.TestCase):
+    """T-3975: an exam-arm scenario reserves its model's price, never more than --budget; an unpriced model gets the old
+    flat reservation as its cap, and no budget never reserves $0 (the reserve of a Haiku arm was 5x its price)."""
+
+    def setUp(self):
+        from sampo import budget as sbudget
+        self.sb = sbudget
+        patch = unittest.mock.patch.object(sbudget, "_recent_runs", return_value=[])  # no ledger: the price alone
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_haiku_scenario_reserves_its_price_not_the_flat_half_dollar(self):
+        got = self.sb.estimate("exam-arm", 1, 0.5, model="claude-haiku-5-5", budget=0.5)
+        self.assertLess(got, 0.2, f"a Haiku scenario reserved ${got}")
+
+    def test_the_budget_caps_the_reservation_of_a_dear_model(self):
+        got = self.sb.estimate("exam-arm", 1, 0.5, model="claude-opus-5-5", budget=0.2)
+        self.assertLessEqual(got, 0.2, f"an Opus scenario reserved ${got} past its --budget")
+        self.assertGreater(got, 0)
+
+    def test_an_unpriced_model_is_capped_at_the_flat_reservation(self):
+        self.assertEqual(self.sb.estimate("exam-arm", 1, 0.5, model="mystery-model-1"), 0.5)
+        self.assertEqual(self.sb.estimate("exam-arm", 1, 0.5, model="mystery-model-1", budget=0.1), 0.1)
+
+    def test_no_budget_never_reserves_zero(self):
+        self.assertGreater(self.sb.estimate("exam-arm", 1, 0.5, model="claude-haiku-5-5", budget=None), 0)
+        self.assertGreater(self.sb.estimate("exam-arm", 1, 0.5, model="claude-haiku-5-5", budget=0), 0)
+
+
+class SampoVerb(unittest.TestCase):  # T-10686: the verb of every Bash call, past a cd, an env, a chain or a quiet prefix
+    def test_the_verb_is_found_past_a_cd_an_env_a_chain_or_a_quiet_prefix(self):
+        from sampo import core as c
+        for cmd, want in {"cd /x && sampo capture --new 'a'": "capture", "env X=1 sampo task show T-1": "task show",
+                          'sampo quiet -- sampo capture "x"': "capture",
+                          "sampo quiet --tail 5 -- sampo task log T-1": "task log",
+                          "sampo check --affected | tail -5": "check", "git status": None}.items():
+            with self.subTest(cmd=cmd):
+                self.assertEqual(c.sampo_verb(cmd), want)
+
+
+class LeadSequences(LaneCostBase):
+    """T-6312: `sampo cost --turns` ranks the lead's repeated sampo call sequences (pairs and triples of verbs in one turn
+    chain; a user's typed message ends a chain) and its inline python3 script shapes, each by count, with its tokens."""
+
+    def bash(self, mid, cmd, ts=1):
+        return {"type": "assistant", "sessionId": "lead-1", "timestamp": self.iso(ts), "message": {
+            "id": mid, "model": "claude-lead", "usage": {"input_tokens": 10, "cache_read_input_tokens": 1000,
+                                                          "cache_creation_input_tokens": 100, "output_tokens": 5},
+            "content": [{"type": "tool_use", "id": "tu" + mid, "name": "Bash", "input": {"command": cmd}}]}}
+
+    def iso(self, hours):
+        return datetime.datetime.fromtimestamp(self.at(hours), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    def test_lead_sequences_rank_repeated_verb_chains_and_script_shapes_by_count_with_tokens(self):
+        chain = ["sampo task new T --type FIX", "sampo task plan --file p.json", "sampo focus T-1"]
+        rows = []
+        for k in range(3):
+            rows += [self.bash(f"a{k}{j}", cmd) for j, cmd in enumerate(chain)]
+            rows.append(self.prompt("next one"))  # the user's message ends the chain
+        rows += [self.bash("s0", "python3 - <<'EOF'\nimport json\nprint(1)\nEOF"),
+                 self.bash("s1", "python3 - <<'EOF'\nimport json\nEOF")]
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), rows)
+        got = self.fm_json("cost", "--turns", env={"CLAUDE_CONFIG_DIR": self.cfg})
+        seqs = {x["calls"]: x for x in got["sequences"]}
+        self.assertEqual(seqs["task new > task plan"]["count"], 3)
+        self.assertEqual(seqs["task plan > focus"]["count"], 3)
+        self.assertEqual(seqs["task new > task plan > focus"]["count"], 3, "a triple is ranked too")
+        self.assertEqual(seqs["task new > task plan"]["tokens"], 3 * 2 * 1115, "two replies of 1,115 tokens, three times")
+        self.assertNotIn("focus > task new", seqs, "the user's message between two chains joins neither")
+        self.assertEqual(got["scripts"], [{"shape": "import json", "count": 2, "tokens": 2 * 1115}])
+        self.assertIn("task new > task plan", self.fm("cost", "--turns", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout)
+
+    def test_the_sequences_parse_no_tool_result_and_still_end_a_chain_at_the_users_words(self):  # T-6893
+        from sampo import cost
+        result = {"type": "user", "timestamp": self.iso(1), "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": "RESULT-BODY " * 50}]}}
+        rows = []
+        for i in range(2):
+            rows += [self.bash(f"n{i}", "sampo task new T"), result, self.bash(f"f{i}", "sampo focus T-1"), result, self.prompt("next")]
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), rows)
+        with unittest.mock.patch.object(cost.json, "loads", side_effect=json.loads) as read:
+            got = cost.lead_sequences([self.folder], self.iso(-1))
+        self.assertEqual([(x["calls"], x["count"]) for x in got["sequences"]], [("task new > focus", 2)])
+        self.assertFalse([1 for call in read.call_args_list if "RESULT-BODY" in str(call.args[0])], "a tool result is skipped unparsed")
+
+    def test_unmeasured_replies_break_a_sequence_without_losing_valid_neighbors(self):
+        from sampo import cost
+        rows = []
+        for i, value in enumerate(("unreadable", False, -1, None)):
+            missing = self.bash(f"gap{i}", "sampo status")
+            missing["message"]["usage"] = {"input_tokens": value}
+            rows.extend([self.bash(f"new{i}", "sampo task new T"), missing,
+                         self.bash(f"pick{i}", "sampo focus T-1"), self.bash(f"plan{i}", "sampo task plan"),
+                         self.prompt("next")])
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), rows)
+        result = cost.lead_sequences([self.folder], self.iso(-1))
+        self.assertEqual(result["sequences"], [{"calls": "focus > task plan", "count": 4, "tokens": 4 * 2 * 1115}])
+
+    def test_lead_sequences_a_single_call_or_a_subagents_calls_are_not_a_repeated_sequence(self):
+        self.write(os.path.join(self.folder, "lead-1.jsonl"), [self.bash("x1", "sampo cost --turns"), self.bash("x2", "git log")])
+        sub = os.path.join(self.folder, "lead-1", "subagents", "agent-z.jsonl")
+        self.write(sub, [self.bash("y1", "sampo task new T"), self.bash("y2", "sampo focus T-1")] * 2)
+        got = self.fm_json("cost", "--turns", env={"CLAUDE_CONFIG_DIR": self.cfg})
+        self.assertEqual(got["sequences"], [], "one call is not repeated, and a subagent's calls are not the lead's")
+        self.assertEqual(got["scripts"], [])
+
+
+class ToolCallCount(unittest.TestCase):  # T-6015: a subagent reply's tool calls, one per distinct id, across its lines
+    def test_replies_count_each_tool_call_of_a_reply_once(self):
+        import tempfile
+        from sampo import cost
+        usage = {"input_tokens": 5, "output_tokens": 7, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+        lines = [{"type": "assistant", "message": {"id": "m1", "model": "x", "usage": usage, "content": [block]}}
+                 for block in ({"type": "tool_use", "id": "t1", "name": "Read", "input": {}},
+                               {"type": "tool_use", "id": "t2", "name": "Bash", "input": {}})]
+        lines.append({"type": "assistant", "message": {"id": "m2", "model": "x", "usage": usage,
+                                                      "content": [{"type": "text", "text": "done"}]}})
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "run.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(x) + "\n" for x in lines))
+            got = cost._replies(path)
+        self.assertEqual(sorted(u["tool_calls"] for u, _ in got), [0, 2])
+
+    def test_a_lanes_cost_line_reads_its_tool_calls_against_the_sessions_turn_cap(self):  # T-6015 (T-6810)
+        from sampo import cost
+        share = {**dict.fromkeys(cost.PER_LANE_KINDS, 10), "turns": 2, "models": {}, "tool_calls": 143}
+        r = {"days": 1, "landed": 1, "git": {"source": "git", "merges": 1, "tasks": 1}, "ledger": {"tasks": 1, "events": 1},
+             "lanes": {"T-0001": {"builder": share, "other": share}}, "median": {}, "unattributed": {"subagents": [], "lead": {"turns": 0}}}
+        text = cost._per_lane_text(r)
+        self.assertRegex(text, r"builder: .*tool calls 143 \(a session's cap is \d+ turns\)")
+        self.assertRegex(text, r"other: .*tool calls 143\b(?! \()", "a role with no agent file has no cap to show")
 
 
 if __name__ == "__main__":

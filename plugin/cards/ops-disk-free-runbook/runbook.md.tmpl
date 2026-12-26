@@ -1,0 +1,27 @@
+# Disk free: ${path}
+
+Get ${path} back under ${threshold_pct}% full without deleting anything the owner has not confirmed.
+
+## Dry run
+
+Read only. Shows usage and the biggest directories, and deletes nothing:
+
+    df -h ${path}
+    du -xh --max-depth=1 ${path} | sort -rh | head -n 15
+
+## Steps
+
+1. Confirm the mount in the dry run is the one you expect. Stop if it is not.
+2. Read the biggest directories from the dry run. Do not delete from them yet.
+3. Remove only what the owner has confirmed is safe, such as old rotated logs or a cache. Write down what was removed and why.
+4. If usage is still above ${threshold_pct}%, escalate to the owner of the largest directory.
+
+## Verify
+
+    df -h ${path}
+
+Usage must be at or below ${threshold_pct}%.
+
+## Rollback
+
+Removed files cannot be recovered from this runbook. Restore from backup if something needed was removed, and keep the list from step 3.

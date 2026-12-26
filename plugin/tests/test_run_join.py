@@ -45,8 +45,21 @@ def wait_for(cond, secs=180):
     return False
 
 
+def joining_env(**extra):
+    # mirror_env may already have moved the switch to FOREMAN_NO_JOIN in a shared interpreter.
+    return outer(SAMPO_NO_JOIN="", FOREMAN_NO_JOIN="", **extra)
+
+
+class FixtureEnv(unittest.TestCase):
+    def test_a_mirrored_operator_switch_does_not_disable_the_scratch_join(self):
+        with mock.patch.dict(os.environ, SAMPO_NO_JOIN="1", FOREMAN_NO_JOIN="1"):
+            with mock.patch.dict(os.environ, joining_env(), clear=True):
+                self.assertEqual(run._env(run.NO_JOIN) or "0", "0")
+
+
 class Fixture(unittest.TestCase):
     """The real run.py in two worktrees of one scratch repo, one shared cache, one counter file the class appends to."""
+    RUNS_TEST_RUNNER = True
 
     def setUp(self):
         self.top = os.path.realpath(tempfile.mkdtemp())
@@ -61,8 +74,8 @@ class Fixture(unittest.TestCase):
         git(self.a, "worktree", "add", "-q", "--detach", self.b)
         self.counter = os.path.join(self.top, "counter")
         self.hold = os.path.join(self.top, "hold")
-        self.env = outer(XDG_CACHE_HOME=os.path.join(self.top, "cache"), FOREMAN_SLOTS="0", JOIN_COUNTER=self.counter,
-                         JOIN_HOLD=self.hold, FM_TEST_TIMES=os.path.join(self.top, "t.json"), SAMPO_NO_JOIN="")
+        self.env = joining_env(XDG_CACHE_HOME=os.path.join(self.top, "cache"), FOREMAN_SLOTS="0",
+                               JOIN_COUNTER=self.counter, JOIN_HOLD=self.hold, FM_TEST_TIMES=os.path.join(self.top, "t.json"))
         self.procs = []
         self.addCleanup(self.reap)
         self.lines()
@@ -300,6 +313,23 @@ class Marker(unittest.TestCase):
         self.assertEqual(self.joins(times={"m.A": 5}).limit("m.A"), 120)
         self.assertEqual(self.joins(times={"m.A": 100}).limit("m.A"), 300)
 
+    def test_an_unshareable_result_explains_why_without_publishing_test_output(self):
+        for rc, message, read, reason in (
+                (1, "private diagnostic", [], "nonzero"),
+                (0, "OK (skipped=1)", [], "skip_or_expected_failure"),
+                (0, "OK (expected failures=1)", [], "skip_or_expected_failure"),
+                (0, "OK", None, "untracked_inputs")):
+            with self.subTest(reason=reason, message=message):
+                name = f"m.T{len(message)}"
+                owner = self.joins(classes=(name,), read=lambda jobs: read)
+                self.assertTrue(owner.start(name))
+                owner.done((name, rc, message, 1, 0.5))
+                row = run.read_marker(owner.path(name))
+                self.assertEqual(row["state"], "red")
+                self.assertEqual(row.get("reason"), reason)
+                self.assertNotIn(message, str(row))
+                owner.close()
+
     def test_a_red_owner_means_the_waiter_runs_it(self):
         one, two = self.joins(), self.joins()
         one.start("m.A")
@@ -389,6 +419,7 @@ class Marker(unittest.TestCase):
         one.done(("m.A", 0, "OK", 3, 0.5))
         one.flush()
         self.assertEqual(run.read_marker(one.path("m.A"))["state"], "red")
+        self.assertEqual(run.read_marker(one.path("m.A")).get("reason"), "unconfirmed_inputs")
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(two.wait(time.time() + 60), {})
         self.assertTrue(two.start("m.A"))
@@ -441,6 +472,19 @@ class Marker(unittest.TestCase):
         one.start("m.A")
         one.done(("m.A", 0, "OK", 3, 0.5))
         self.assertNotIn("paths", run.read_marker(one.path("m.A")))
+
+    def test_marker_timestamps_must_be_finite_and_not_in_the_future(self):
+        jobs = self.joins(t0=100)
+        self.addCleanup(jobs.close)
+        running = {"state": "running", "at": 199}
+        green = {"state": "green", "n": 3, "done": 150, "sum": run.digest([], jobs.value)}
+        with mock.patch.object(run.time, "time", return_value=200), mock.patch.object(run, "pid_alive", return_value=True):
+            self.assertTrue(jobs._live(running, "m.A"))
+            self.assertEqual(jobs._good(green, "m.A"), 3)
+            for stamp in (float("nan"), float("inf"), 10 ** 500, 201):
+                with self.subTest(stamp=stamp):
+                    self.assertFalse(jobs._live(dict(running, at=stamp), "m.A"))
+                    self.assertIsNone(jobs._good(dict(green, done=stamp), "m.A"))
 
     def test_a_marker_that_is_not_what_a_run_writes_is_no_result(self):
         for bad in ({"n": "3"}, {"n": True}, {"paths": [1]}, {"paths": "x"}, {"sum": None}, {"done": "now"}):

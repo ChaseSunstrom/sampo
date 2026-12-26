@@ -10,7 +10,6 @@ source: discovered
 created: 2026-11-23T03:17:26Z
 updated: 2026-11-29T23:08:23Z
 asked: derived
-done_in: T-6670
 ---
 # T-6112 follow-up from the commit security review: workset TEST_FLAG is a generic regex,…
 ## Raw request
@@ -29,6 +28,4 @@ done_in: T-6670
 ## Log
 - 2026-11-23T03:17:26Z created
 - 2026-11-23T03:17:38Z set tier=S
-- 2026-11-26T01:50:16Z batched into T-6670
-- 2026-11-29T23:08:23Z done in T-6670 (batch)
 ## Follow-ups captured

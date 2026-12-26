@@ -9,9 +9,9 @@ Run (live plugin; compare with a candidate worktree by running the same command 
 `cases[].aggregates.score` in the two JSON files):
 
 ```
-claude plugin eval ~/.claude/foreman/plugin --trust-plugin --scaffold --runs 1 --ablation none \
+claude plugin eval ~/.claude/sampo/plugin --trust-plugin --scaffold --runs 1 --ablation none \
   --max-cost-usd 5 --no-publish --json /tmp/foreman-eval.json --allow-tools Bash Write Edit
 ```
 
-Note: eval runs use a temporary HOME, so `~/.claude/rules/foreman.md` (installed by `fm install-user`) is not loaded;
+Note: eval runs use a temporary HOME, so `~/.claude/rules/sampo.md` (installed by `fm install-user`) is not loaded;
 the cases exercise the plugin's hooks and skills as shipped.

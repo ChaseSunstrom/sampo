@@ -123,6 +123,30 @@ class ExpressLand(ExpressBase):
         r = self.land()
         self.assertEqual(self.trains(r), [f"{ids[0]}, {ids[1]}", ids[2]], r.stderr)
 
+    def test_gated_express_fifo_respects_the_explicit_cap_before_ordinary_work(self):
+        # T-5534: three express requests, deliberately out of creation order.
+        a, b, third, d = self.made(4)
+        for tid in (b, third, d):
+            self.fm("task", "set", tid, "type=PERFORMANCE")
+        self.queue(a, d, b, third)
+        r = self.land("--batch", "2")
+        self.assertEqual(self.trains(r), [f"{d}, {b}", third, a], r.stderr)
+        self.assertTrue(all(self.brief(t).status == "done" for t in (a, b, third, d)))
+
+    def test_an_express_tip_moving_inside_the_gate_is_not_landed_on_its_old_check(self):
+        x, e, a = self.made(3)
+        for tid in (x, e):
+            self.fm("task", "set", tid, "type=PERFORMANCE")
+        self.queue(x, e)
+        late = os.path.join(self.tmp, "lane2")
+        once = os.path.join(self.tmp, "advanced")
+        self.fm("check", "add", f"if [ ! -e {once} ]; then touch {once}; "
+                f"git -C {late} commit -q --allow-empty -m late; fi")
+        r = self.land("--batch", "2", check=False)
+        self.assertEqual(self.trains(r), [f"{x}, {e}", a], r.stderr)
+        self.assertNotEqual(self.brief(e).status, "done", r.stdout + r.stderr)
+        self.assertEqual(self.brief(a).status, "done", r.stdout + r.stderr)
+
     def test_without_first_the_batch_is_unchanged(self):
         ids = self.made(3)
         self.fm("task", "set", ids[2], "type=PERFORMANCE")
@@ -140,7 +164,7 @@ class ExpressLand(ExpressBase):
         with open(script, "w") as f:  # a clean affected run at e's tip, dated now
             f.write("import sys, time\nsys.path.insert(0, %r)\nfrom sampo import core as c\n"
                     "p = c.find_project(%r)\nb = c.find_brief(p, %r)\n"
-                    "b.add_evidence(c.AFFECTED_LABEL + %r, '✓ 10 tests', step=1, ran=True, "
+                    "b.add_evidence(c.AFFECTED_LABEL + %r, 'exit 0 · 10 tests / OK', step=1, affected=True, ran=True, "
                     "ts=time.strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ', time.gmtime()))\nc.save_brief(p, b)\n"
                     % (os.path.dirname(os.path.dirname(c.__file__)), self.repo, e, CLEAN_CMD))
         # gate of train 1: e gets a commit with no check (held at train 2's start); gate of train 2: its check is green
@@ -236,7 +260,7 @@ class ExpressRestart(ExpressBase):
         self.fm("task", "set", p, "type=PERFORMANCE")
         self.restarted([o1], batch=1)
         self.land("--batch", "3")
-        self.assertEqual(train._restart_carry(self.p), {"ready": [], "alone": []})
+        self.assertEqual(train._restart_carry(self.p), {"ready": [], "alone": [], "stamps": {}})
 
 
 if __name__ == "__main__":

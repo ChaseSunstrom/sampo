@@ -165,6 +165,48 @@ class StartTimeWithoutProc(unittest.TestCase):
         self.assertEqual(live._file_progress(os.getpid(), rec)["done"], 5)
 
 
+class LivePageWithoutProc(unittest.TestCase):  # T-15067
+    """The live page's process list on a host with no /proc comes from ps, the folders from lsof."""
+
+    def setUp(self):
+        self.missing = os.path.join(tempfile.mkdtemp(), "no-proc")
+        self.addCleanup(subprocess.run, ["rm", "-rf", os.path.dirname(self.missing)])
+        p = mock.patch.object(live, "PROC", self.missing)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_jobs_list_names_a_running_process(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "sampo-mac-marker"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        got = dict(live._procs())
+        self.assertIn("sampo-mac-marker", got[child.pid])
+        self.assertNotIn(os.getpid(), got)
+        self.assertEqual(live._environ(child.pid), {})  # not readable there: no crash
+
+    def test_the_running_test_classes_come_with_their_folder(self):
+        ps = " 71 /usr/bin/python3 -m unittest test_shop.Cart\n 72 /bin/zsh\n 73 python3 -m unittest test_gone.X\n"
+        run = mock.Mock(return_value=mock.Mock(stdout=ps))
+        with mock.patch.object(live.subprocess, "run", run), \
+                mock.patch("sampo.lanes.proc_table", return_value=[(71, "/home/u/shop"), (72, "/home/u")]):
+            self.assertEqual(live._test_procs(),
+                             [(["/usr/bin/python3", "-m", "unittest", "test_shop.Cart"], "/home/u/shop")])
+
+    def test_a_list_nothing_could_read_removes_no_progress_file(self):
+        state = os.path.dirname(self.missing)
+        os.makedirs(os.path.join(state, "progress"))
+        path = os.path.join(state, "progress", "4242.json")
+        with open(path, "w") as f:
+            f.write("{}")
+        with mock.patch.object(live.subprocess, "run", side_effect=FileNotFoundError("ps")), \
+                mock.patch.object(c, "state_dir", return_value=state):
+            self.assertEqual(live._procs(), [])
+            live._progress_files({pid for pid, _ in live._procs()})
+            self.assertTrue(os.path.exists(path))
+            live._progress_files({1})
+        self.assertFalse(os.path.exists(path))
+
+
 class HealOnMac(unittest.TestCase):
     """T-4672: hooks._heal_note on a host with no boot id file takes the kernel's boot session id (macOS), so the heal
     runs once per boot there too instead of at every SessionStart."""

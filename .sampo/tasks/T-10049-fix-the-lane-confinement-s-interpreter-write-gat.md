@@ -12,7 +12,6 @@ updated: 2026-12-03T19:18:09Z
 asked: derived
 builder: 2026-12-03T18:29:10Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_9d2a4fda-4f5-74
 lane_branch: worktree-wf_9d2a4fda-4f5-74
 base: edfdf46c8314fb0fd09d10b4fb57d0263822e213
@@ -67,7 +66,6 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/lanes.py, plugin/l
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6625 [SECURITY M, active, 2 steps] Batch: Guard: _proved_writes trusts exec(open(…; Guard follow-ups from T-4736's review: … — lesson: a check keyed on exec-call nodes…
 - T-6668 [FIX L, blocked, 8 steps] Batch: The guard refuses scratch .py drafts th…; Builders hit Claude Code's worktree iso…; A heredoc write of a scratch… — lesson: a new…
 - T-6675 [FIX M, active, 9 steps] Batch: The Ward resolves a relative path writt…; Ward: a builder in another project's la…; FIX: the coordinator can't m…
 - decision 2026-12-02: A write-mode string on the same line as an open() reading a sibling path is not refined (over-refusal accepted)

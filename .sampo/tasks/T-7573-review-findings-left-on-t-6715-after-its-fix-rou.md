@@ -13,7 +13,6 @@ asked: derived
 deferred_from: T-6715
 inferred_deps: [T-6715]
 inferred_why: T-6715: named in its request
-batched_in: T-8421
 ---
 # Review findings left on T-6715 after its fix rounds
 ## Raw request
@@ -35,5 +34,4 @@ batched_in: T-8421
 ## Verification evidence
 ## Log
 - 2026-11-28T03:40:07Z created
-- 2026-11-29T23:27:55Z batched into T-8421
 ## Follow-ups captured

@@ -75,8 +75,6 @@ Reading 1 (chosen): process cost scales with a model-free risk score. A pure fun
 4) A haiku classifier names the risk of each diff. Fails if: it adds a paid call to every task and a model verdict then gates a close, which the standing rule (models advise, proof decides) forbids.
 Choice 1 (82%): it reuses six existing signals and five existing gates, adds no verb and no model call, is escalate-only so a mis-score can only cost review, not skip it, and FOREMAN_PROCESS_TIER=off restores today's flow exactly; option 3 alone would not make a doc fix cheaper.
 ## Risks and rollback
-Fails: a risky change scored small gets one haiku lens instead of two reviewers. Guards: sensitive paths, SECURITY type and L+ are floors the score cannot lower; the tier is re-scored from the real diff at accept and close and only moves up; the lens requirement for sensitive code (cli.py:2773, train.py:4107) is unchanged and tested at every tier. Undo: FOREMAN_PROCESS_TIER=off returns every gate to the claimed S/M/L tier (today's behaviour); each child is its own commit and reverts alone.
-Blast radius (sampo graph blast): co-changes plugin/lib/sampo/hooks.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/core.py, docs/map/ops-2.md, plugin/tests/test_hooks.py; past FIXes T-7146.
 ## Execution prompt
 ## Steps
 1. [x] Land the children in order (T-5713 first; T-5714, T-5715, T-5716, T-5717 after it), then close this task with the numbers: cost of a doc-only fix before and after
@@ -202,7 +200,6 @@ CHANGELOG.md: the process-cost bullet says what is built and that the automatic 
 - 2026-11-30T10:05:19Z lane: ~/.claude/foreman.lanes/T-5704 on foreman/T-5704
 - 2026-11-30T10:05:20Z focused
 - 2026-11-30T10:05:28Z rewind: the working files (tree a6fe2bbe2aca) are back to before the proof of step(s) 1: reopened, their proofs kept as rewound
-- 2026-11-30T10:22:01Z scope: plugin/tests/test_ptier_audits.py: the T-5862 env -i PATH case contradicted the round-5 PATH rule in the same file; the expectation follows the rule (red in the five-module gate)
 - 2026-11-30T10:32:56Z done
 - 2026-11-30T10:33:05Z committed 767d48aadd (1 file)
 - 2026-11-30T10:33:27Z fm run: its session returned; the lane pilot reviews it

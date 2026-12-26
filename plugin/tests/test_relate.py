@@ -3,6 +3,7 @@ child's 'T-B -> T-A: why' and 'group: …' lines — stored as inferred_deps and
 inbox, and undone by --clear. Runs on its own once a day when 3+ open tasks are new."""
 import json
 import os
+import re
 import time
 
 from helpers import ForemanTestCase
@@ -64,6 +65,7 @@ class _Stubbed(ForemanTestCase):
         return [q["id"] for q in json.loads(self.fm("queue", "--json").stdout)["order"]]
 
     def seven(self, gap=False):
+        self.fm("triggers", "set", "discovered", "--budget", "60")  # T-5480 holds what is past a new project's small allowance; not the matter
         for n, (title, typ) in enumerate((("export the report as CSV", "FEATURE"), ("settings page layout", "FEATURE"),
                                           ("rename the CLI", "FEATURE"), ("parse the report", "FEATURE"),
                                           ("settings page crashes on save", "FIX"), ("add the API client", "FEATURE"),
@@ -82,16 +84,27 @@ class Mentions(_Stubbed):
         self.fm("capture", "export the report as CSV, reading what T-0003 parses", "--tier", "M")
         self.fm("capture", "rename the CLI", "--tier", "M")
         self.fm("capture", "parse the report", "--tier", "M")
-        # T-6940: the asks sort by a one-second stamp, so the captures' order is only what the stamps say under load; the
-        # claim is that the mentioned task moves ahead of the one that names it, and the rest keep their order
+        # T-6940: tie the asks explicitly. Wall time can tick between any two CLI calls.
+        from sampo import core as c
+        p = c.find_project(self.repo)
+        stamp = "2026-01-01T00:00:00Z"
+        for task in c.load_briefs(p):
+            task.meta["created"] = stamp
+            c.save_brief(p, task)
         before = self.inbox()
-        self.assertEqual(sorted(before), ["T-0001", "T-0002", "T-0003"])
+        self.assertEqual(before, ["T-0001", "T-0002", "T-0003"])
         self.fm("relate", "--no-child", env=self.env)
         after = self.inbox()
         self.assertEqual(after[0], "T-0003")
         self.assertLess(after.index("T-0003"), after.index("T-0001"))
         self.assertEqual([i for i in after if i != "T-0003"], [i for i in before if i != "T-0003"])
         self.assertIn("inferred_deps: [T-0003]", self.fm("task", "show", "T-0001").stdout)
+        # T-5494: across a second boundary the older independent request is first.
+        # The task that names the younger prerequisite still has to follow it.
+        later = c.find_brief(p, "T-0003")
+        later.meta["created"] = "2026-01-01T00:00:01Z"
+        c.save_brief(p, later)
+        self.assertEqual(self.inbox(), ["T-0002", "T-0003", "T-0001"])
         self.assertEqual(self.calls(), [])  # mentions are free: no child
 
 
@@ -298,6 +311,19 @@ class Review(_Stubbed):
         self.assertIn("fm relate --drop T-0001 T-0002", out)
 
 
+class Chunks(_Stubbed):
+    def test_a_project_past_max_tasks_gets_one_call_per_chunk_that_covers_every_id(self):  # T-14173
+        for n in range(151):
+            self.fm("task", "new", f"ship widget {n:03d}", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                    "--step", "a")
+        self.fm("relate", env=self.env)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2)
+        listed = [re.findall(r"^(T-\d{4}) \[", call["stdin"], re.M) for call in calls]
+        self.assertEqual([len(x) for x in listed], [150, 1])
+        self.assertEqual(sorted(i for x in listed for i in x), [f"T-{n:04d}" for n in range(1, 152)])
+
+
 class Order(ForemanTestCase):
     @staticmethod
     def brief(id, status="planned", priority="normal", inferred=(), group=None):
@@ -357,6 +383,30 @@ class OpenDeps(ForemanTestCase):
         b.meta["depends_on"] = ["T-0099"]  # archived by fm tidy, or never made
         self.assertEqual(c.open_deps(b, self.by_id(b)), [])
 
+    def test_explicit_deps_follow_folds_until_the_survivor_closes(self):
+        from sampo import core as c
+        a, b = self.brief("T-0001", "dropped"), self.brief("T-0002", "dropped")
+        child, survivor = self.brief("T-0003", priority="urgent"), self.brief("T-0004")
+        child.meta["depends_on"] = [a.id, b.id]
+        a.append_log(f"dropped: backlog consolidation 2026-12-14: folded into {b.id} (work on T-9999)")
+        b.append_log(f"backlog decision: folded into {survivor.id}: matching task")
+        by_id = self.by_id(a, b, child, survivor)
+        self.assertEqual(c.open_deps(child, by_id), [survivor.id])
+        self.assertEqual([x.id for x in c.order_queue(list(by_id.values()))[0]], [survivor.id, child.id])
+        survivor.meta["status"] = "done"
+        self.assertEqual(c.open_deps(child, by_id), [])
+        survivor.meta["status"] = "planned"
+        b.append_log("dropped: no longer needed, unrelated to T-0004")
+        self.assertEqual(c.open_deps(child, by_id), [])
+
+    def test_a_fold_cycle_never_passes_the_start_gate(self):
+        from sampo import core as c
+        a, b, child = self.brief("T-0001", "dropped"), self.brief("T-0002", "dropped"), self.brief("T-0003")
+        child.meta["depends_on"] = [a.id]
+        a.append_log(f"folded into {b.id}: red set")
+        b.append_log(f"folded into {a.id}: red set")
+        self.assertEqual(c.open_deps(child, self.by_id(a, b, child)), [a.id])
+
     def test_an_inferred_dep_holds_only_while_its_task_is_worked(self):
         from sampo import core as c
         lane = "2026-11-30T00:00:00Z"
@@ -409,6 +459,52 @@ class OpenDeps(ForemanTestCase):
         self.assertNotIn("deps open", serve._held_back(p, set(), [], head))
         self.assertIn("T-0004", ids(serve._plan_group(p, None, c.load_briefs(p), set(), 3)))
 
+    def test_the_lead_sees_another_lanes_dependencies_without_picking_its_task(self):
+        from sampo import core as c
+        p = self.queue()
+        base, child, free, _ = sorted(c.load_briefs(p), key=lambda b: b.id)
+        base.meta.update(status="active", lane="other", builder="builder")
+        for kind in ("depends_on", "inferred_deps"):
+            for status in ("planned", "captured"):
+                with self.subTest(kind=kind, status=status):
+                    child.meta.update(status=status, depends_on=[], inferred_deps=[])
+                    child.meta[kind] = [base.id]
+                    free.meta["status"] = status
+                    picked, _, _ = c._next_for(p, [base, child, free])
+                    self.assertEqual(picked.id, free.id)
+                    picked, stage, action = c._next_for(p, [base, child])
+                    self.assertIsNone(picked)
+                    self.assertIn(child.id, action)
+                    self.assertIn(base.id, action)
+                    self.assertNotIn("queue is empty", action)
+        child.meta.update(status="planned", priority="urgent")
+        self.assertEqual(c._next_for(p, [base, child, free])[0].id, child.id)  # urgency bypasses only inferred holds
+        child.meta.update(depends_on=[base.id])
+        self.assertEqual(c._next_for(p, [base, child, free])[0].id, free.id)
+        base.meta["status"] = "done"
+        self.assertEqual(c._next_for(p, [base, child, free])[0].id, child.id)
+
+    def test_lead_ranks_the_inbox_once_when_searching_for_concerns_and_urgent_work(self):
+        from unittest import mock
+        from sampo import core as c
+        p = self.queue()
+        a, b, older, linked = sorted(c.load_briefs(p), key=lambda x: x.id)
+        for x in (a, b, older):
+            x.meta.update(status="captured", inferred_deps=[])
+        linked.meta.update(status="blocked", inferred_deps=[])  # no boost passed to the captured tasks
+        with mock.patch.object(c, "rank_inbox", wraps=c.rank_inbox) as rank:
+            self.assertEqual(c._next_for(p, [a, b, older, linked], {linked.id: {"said": 2}})[0].id, a.id)
+            self.assertEqual(rank.call_count, 1)
+            older.meta["priority"] = "urgent"
+            self.assertEqual(c._next_for(p, [a, b, older, linked])[0].id, older.id)
+            self.assertEqual(rank.call_count, 2)  # new decision, new snapshot
+            linked.meta["inferred_deps"] = [a.id]
+            rank.reset_mock()
+            self.assertEqual(c._next_for(p, [a, b, older, linked], {linked.id: {"said": 2}})[0].id, a.id)
+            self.assertEqual(rank.call_count, 2)  # the batch suggestion needs the order without a concern boost
+            self.assertIn(a.id, rank.call_args_list[0].args[1])
+            self.assertEqual(len(rank.call_args_list[1].args), 1)
+
     def test_a_guessed_base_in_the_same_pick_or_in_a_lane_still_holds(self):
         from sampo import core as c
         from sampo import serve
@@ -419,7 +515,8 @@ class OpenDeps(ForemanTestCase):
         self.set_meta(p, "T-0001", builder="2026-11-30T00:00:00Z")  # its builder lane runs
         running = [c.find_brief(p, "T-0001")]
         self.assertEqual(ids(serve._batch(p, None, set(), 3, running)), ["T-0003"])
-        self.assertIn("1 deps open", serve._held_back(p, {"T-0001"}, running))
+        self.assertIn("2 deps open", serve._held_back(p, {"T-0001"}, running),  # T-9177: the unscoped T-0004 is named by its deps
+                      "T-8848 review: T-0002 and the unscoped T-0004 both wait on the running T-0001")
         self.assertNotIn("T-0004", ids(serve._plan_group(p, None, c.load_briefs(p), set(), 3)))
 
     def test_a_dependent_that_heads_the_queue_never_starts_beside_its_free_guessed_base(self):
@@ -437,7 +534,7 @@ class OpenDeps(ForemanTestCase):
         from sampo import draft, drill, night
         self.fm("init")
         self.fm("task", "new", "base", "--type", "FEATURE", "--tier", "L", "--scope", "a.txt", "--ac", "ok :: true",
-                "--step", "a")
+                "--step", "work in notes.md")
         self.fm("task", "new", "builds on it", "--type", "FEATURE", "--tier", "S", "--scope", "b.txt", "--ac", "ok :: true",
                 "--step", "a")
         p = c.find_project(self.repo)

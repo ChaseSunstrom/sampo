@@ -14,8 +14,6 @@ batched_in: T-8303
 ---
 # Headless push refusal is a prefix deny list only: the guard's git check (fmguard…
 ## Raw request
-> headless push refusal is a prefix deny list only: the guard's git check (fmguard _check_git) refuses tag, force and default-branch pushes, not a plain lane-branch push, so a headless run can push a non-default branch through a spelling the deny list misses (/usr/bin/git, env, git --no-pager, git -c k=v)
-> (a follow-up captured on T-5860)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

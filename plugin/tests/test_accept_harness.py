@@ -21,12 +21,18 @@ from test_accept_check import AcceptCase, stub
 from sampo import train
 
 SHOW = "import os; print('child=' + os.environ.get('SAMPO_LANE_CHILD', 'unset'))"
+LANE_MARKERS = ("SAMPO_LANE_CHILD", "FOREMAN_LANE_CHILD")  # T-14089: py.lane_reexec honours either spelling
+
+
+def trunk_env():
+    """The environment a trunk check runs in: the caller's, without either spelling of the lane-child marker."""
+    return {k: v for k, v in os.environ.items() if k not in LANE_MARKERS}
 USAGE = "import sys; print('usage: sampo check'); print('sampo: error: unrecognized arguments: --hold'); sys.exit(2)"
 
 
 class Trunk(AcceptCase):
     def test_the_check_runs_the_trunk_sampo_with_no_hand_over_to_the_lane_plugin(self):  # trunk
-        env = {k: v for k, v in os.environ.items() if k != "SAMPO_LANE_CHILD"}
+        env = trunk_env()
         old = dict(os.environ)
         os.environ.clear()
         os.environ.update(env)
@@ -42,6 +48,13 @@ class Trunk(AcceptCase):
         before = os.environ.get("SAMPO_LANE_CHILD")
         train._run_check([sys.executable, "-c", SHOW], self.repo)
         self.assertEqual(os.environ.get("SAMPO_LANE_CHILD"), before)
+
+
+class TrunkMarkers(unittest.TestCase):  # T-14089: a trunk check never inherits the lane's marker, in either spelling
+    def test_trunk_env_drops_both_spellings_of_the_marker(self):
+        with mock.patch.dict(os.environ, SAMPO_LANE_CHILD="1", FOREMAN_LANE_CHILD="1"):
+            env = trunk_env()
+        self.assertFalse({"SAMPO_LANE_CHILD", "FOREMAN_LANE_CHILD"} & set(env), "the trunk check would hand over to the lane")
 
 
 class LaneMarker(unittest.TestCase):  # T-6650: the lane-child marker, either spelling, stops py.lane_reexec before any checkout test
@@ -174,7 +187,8 @@ class Turn(AcceptCase):
         return held
 
     def log_of(self, tid):
-        return open(self.brief(tid).path).read()
+        with open(self.brief(tid).path, encoding="utf-8") as f:
+            return f.read()
 
     def until(self, done, seconds=20):
         end = time.time() + seconds
@@ -188,16 +202,56 @@ class Turn(AcceptCase):
         held = self.another_check_runs()
         t = threading.Thread(target=self.child, args=(tid, 1, marks(ran)), daemon=True)
         t.start()
-        self.until(lambda: "check queued" in self.log_of(tid) or os.path.exists(ran))
-        self.assertFalse(os.path.exists(ran), "its command started while the lane checks were all running")
-        self.assertIn("check queued", self.log_of(tid))
-        hold = train._check_hold(self.brief(tid), self.tip(1), self.repo) or ""  # waits
-        self.assertIn("check queued", hold, "a check that waits is still the lane's one check")
-        for f in held:
-            f.close()
-        t.join(30)
+        try:
+            self.until(lambda: "check queued" in self.log_of(tid) or os.path.exists(ran))
+            self.assertFalse(os.path.exists(ran), "its command started while the lane checks were all running")
+            self.assertIn("check queued", self.log_of(tid))
+            hold = train._check_hold(self.brief(tid), self.tip(1), self.repo) or ""  # waits
+            self.assertIn("check queued", hold, "a check that waits is still the lane's one check")
+        finally:
+            for f in held:
+                f.close()
+            t.join(30)
+        self.assertFalse(t.is_alive(), "the check thread did not finish")
         self.assertTrue(os.path.exists(ran), "it starts when the other one ends")
         self.assertEqual(self.meta_of(tid)["check_state"], "green")
+
+    def test_queued_note_and_hold_publish_together(self):
+        from sampo import core
+
+        tid = self.a_lane(1)
+        self.accept(tid)
+        tip, save = self.tip(1), core.save_brief
+        note = "check queued: waiting for a slot"
+        other = "another writer during the check"
+        seen = []
+
+        def before_save(p, b):
+            # Observe the unlocked reader's view just before mutate publishes the metadata.
+            reader = self.brief(tid)
+            seen.append((note in reader.section("Log"), train._check_hold(reader, tip, self.repo)))
+            reader.append_log(other)
+            return save(p, b)
+
+        with mock.patch.object(core, "save_brief", before_save):
+            self.assertTrue(train._set_check(self.p, tid, note, check_queued="1"))
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0][0], "the queue note escaped before its hold")
+        self.assertIn("check running", seen[0][1])
+        current = self.brief(tid)
+        self.assertIn("check queued", train._check_hold(current, tip, self.repo))
+        for line in (note, other):
+            self.assertEqual(current.section("Log").count(line), 1)
+
+    def test_a_failed_check_save_does_not_leave_a_queue_note(self):
+        from sampo import core
+
+        tid = self.a_lane(1)
+        self.accept(tid)
+        before = self.log_of(tid)
+        with mock.patch.object(core, "save_brief", side_effect=OSError("write failed")), self.assertRaises(OSError):
+            train._set_check(self.p, tid, "check queued: no slot", check_queued="1")
+        self.assertEqual(self.log_of(tid), before, "a failed record must not publish a queued check")
 
     def test_a_free_turn_is_taken_without_a_word(self):  # turn
         tid = self.a_lane(1)

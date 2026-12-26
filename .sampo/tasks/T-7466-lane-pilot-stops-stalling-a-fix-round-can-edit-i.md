@@ -52,7 +52,6 @@ resume_why: the land parked the lane: merge_conflict; its andon: # ANDON: T-7466
 parked_tip: 418d6a01df4683fddfb6a075d485c300781d4017
 parked_for: T-10119
 builder: 2026-12-03T05:15:09Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_ad56f92a-023-100
 base_note: Calibration: this plan states Choice 65% where FIX M closes (506) held on the first finish 91% of the time: 26 points under the record. State what you believe; the ledger scores it (fm outcomes --judgment).
 lane_started: 2026-12-03T07:15:38Z
@@ -175,7 +174,6 @@ none: internal pilot behaviour, no user docs
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6846 [FIX M, active, 2 steps] Batch: The pilot's 'tip moved during review' e…; The lane pilot reports 'tip moved X->X'… — lesson: none: the lane's branch carries merge…
 - T-8374 [FEATURE M, active, 3 steps] Batch: T-6977 residual (adversary): a builder …; Builders omit LESSON and DOCS close lin…; A cheap Haiku close-field wr… — lesson: a …
 - T-6620 [FIX M, active, 8 steps] Batch: A builder edited a file whose lease ano…; A lane's edits are credited to the sess…; A whole-file lease on cli.py…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …

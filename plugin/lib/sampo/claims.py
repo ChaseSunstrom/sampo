@@ -1,10 +1,12 @@
 """T-3321 (Fleet part 1): cross-machine claims on git refs. A claim is the ref refs/sampo/<slug>/claim/<key> (key: a
 task id, tower:<name>, kgen:<N>; ':' is written %3A) pointing at an empty-tree commit whose message is JSON
 {key, machine, clone, host, name?, session, at, until, fingerprint, parts, n}. The slug is the repo's root commit, so
-every clone agrees on it (a shallow clone's root can differ: a known gap, captured as a follow-up).
+every clone agrees on it. A shallow clone can't see that commit: it takes the slug a full clone published under the repo's
+address (refs/sampo-id/<hash>/<slug>, written with a full clone's claims), and with none there it takes no claim.
 Every write is `git push --atomic --force-with-lease=<ref>:<old-or-empty>`, so the remote picks exactly one winner among
 racers; no leader, any git remote works. A claim is expired only when its body parsed and until + 5 min slack has passed
-on the taker's clock, and the writer's `at` is not more than the slack ahead of the taker's clock (a writer far ahead
+on the taker's clock, no local holder still matches,
+and the writer's `at` is not more than the slack ahead of the taker's clock (a writer far ahead
 may have a skewed clock: its claim is not taken). An unreadable holder is never taken over. Takeover sets the lease to
 the old sha, so exactly one taker wins. Renewals of all of a machine's claims go in one atomic push, at most every 10
 minutes. Remote: FOREMAN_CLAIMS_REMOTE, else origin. Results: taken|held|lost (the race was lost)|offline (remote
@@ -39,12 +41,24 @@ def _epoch(s):
         return None
 
 
+def _holder_tag(session):
+    """A fleet ref carries an opaque binding to an observed local session, never its PID, boot ID or host name.
+    Other machines cannot probe this PID. They keep the atomic lease protocol and its clock-skew guard."""
+    from sampo import bus
+    owner = bus.session_holder(session)
+    if owner and bus.holder_live(owner):
+        return hashlib.sha256(json.dumps(owner, sort_keys=True).encode()).hexdigest()
+    return None
+
+
 def expired(body, now):
     """A parsed claim body whose until + slack has passed, from a writer not far ahead of this clock."""
     until, at = _epoch((body or {}).get("until")), _epoch((body or {}).get("at"))
     if until is None or now <= until + SLACK:
         return False
-    return not (at is not None and at > now + SLACK)
+    if at is not None and at > now + SLACK:
+        return False
+    return not body.get("holder") or body["holder"] != _holder_tag(body.get("session"))
 
 
 def _failed():
@@ -80,10 +94,50 @@ class Claims:
         # stable per machine and project: a CLI call each time is still the same holder
         self.session = session or os.environ.get("CLAUDE_CODE_SESSION_ID") or f"{self.me['id']}-{self.slug[:8]}"
 
+    unshared = ""  # why a shallow clone knows no slug to claim under, "" when it knows one
+
     def _root_slug(self):
+        r = self._git("rev-parse", "--is-shallow-repository")
+        if r.returncode == 0 and r.stdout.strip() == "true":
+            slug, self.unshared = self._shared_slug()
+            if slug:
+                return slug
         r = self._git("rev-list", "--max-parents=0", "HEAD")
         roots = sorted(r.stdout.split()) if r.returncode == 0 else []
         return roots[0][:16] if roots else "noroot"  # ponytail: a repo without commits shares one namespace per remote
+
+    def _identity(self):
+        """T-9295: refs/sampo-id/<a hash of the origin's address>, under which a full clone names the repo's slug for the
+        shallow ones, "" without an origin. The address is read the same over ssh, https and a path, and never written out."""
+        r = self._git("remote", "get-url", "origin")
+        url = r.stdout.strip() if r.returncode == 0 else ""
+        url = re.sub(r"^[a-z][a-z0-9+.-]*://", "", url, flags=re.I)
+        host = re.match(r"(?:[^@/]*@)?([^/:]+)(?::\d+(?=/)|:)?(.*)", url)
+        if host and not url.startswith("/"):
+            url = f"{host[1].lower()}/{host[2].lstrip('/')}"
+        url = re.sub(r"(?:\.git)?/*$", "", url)
+        return f"refs/sampo-id/{hashlib.sha256(url.encode()).hexdigest()[:32]}" if url else ""
+
+    def _shared_slug(self):
+        """(the slug a full clone published, why there is none). A shallow clone can't see the first commit the slug is made of.
+        Two slugs under one address (a rewritten history) are none: it must never claim under the wrong one."""
+        ident = self._identity()
+        refs = self._remote_refs([ident + "/*"]) if ident else {}
+        if refs is None:
+            return "", "offline"
+        slugs = [r[len(ident) + 1:] for r in refs if re.fullmatch(r"[0-9a-f]{16}", r[len(ident) + 1:])]
+        return (slugs[0], "") if len(slugs) == 1 else ("", "shallow clone")
+
+    def _publish(self, ident, refs, sha):
+        """After a full clone's claim: its slug under the repo's identity, and an older slug there taken away (refs: what is under
+        it now). Best effort: the claim stands whatever the remote says to this."""
+        if not ident or not re.fullmatch(r"[0-9a-f]{16}", self.slug) or self._git("rev-parse", "--is-shallow-repository").stdout.strip() != "false":
+            return
+        mine = f"{ident}/{self.slug}"
+        updates = [] if mine in refs else [(mine, "", sha)]
+        updates += [(ref, old, None) for ref, old in refs.items() if ref != mine]
+        if updates:
+            self._push(updates)
 
     def ref(self, key):
         if not _KEY.fullmatch(key or "") or ".." in key or key.endswith((".", ".lock")):
@@ -107,9 +161,11 @@ class Claims:
             return None
         return {p[1]: p[0] for p in (ln.split() for ln in r.stdout.splitlines()) if len(p) == 2}
 
-    def _body(self, ref, sha):
-        """The claim's JSON, or None when it can't be read (fetch failed, not JSON): never read as expired."""
-        if self._git("cat-file", "-e", sha).returncode and self._git("fetch", "--quiet", "--", self.remote, f"+{ref}:{ref}").returncode:
+    def _body(self, ref, sha, fetch=True):
+        """The claim's JSON, or None when it can't be read (fetch failed, not JSON): never read as expired. The object
+        is fetched without a local ref (T-14007): nothing under refs/sampo accumulates in the client clone."""
+        if self._git("cat-file", "-e", sha).returncode and (not fetch or self._git(
+                "fetch", "--quiet", "--no-write-fetch-head", "--", self.remote, ref).returncode):
             return None
         try:
             data = json.loads(self._git("log", "-1", "--format=%B", sha).stdout)
@@ -122,6 +178,9 @@ class Claims:
                 "at": iso(now),
                 "until": iso(now + TTL), "fingerprint": fingerprint(self.parts), "parts": self.parts,
                 "n": os.urandom(4).hex()}
+        holder = _holder_tag(self.session)
+        if holder:
+            body["holder"] = holder
         if self.me["named"]:  # a hostname is never written unasked
             body["name"] = self.me["name"]
         self._git("hash-object", "-t", "tree", "-w", "--stdin", input="")
@@ -152,13 +211,20 @@ class Claims:
         """{result: taken|held|lost|offline|error, by?, sha?}. Taking your own live claim renews it; same_machine also
         takes one an earlier session of this clone left (a resumed or restarted session is still us)."""
         now = time.time() if now is None else now
+        if self.unshared:  # T-14052: a shallow clone's root can differ, so no claim until a full clone named the slug
+            return {"result": "offline"} if self.unshared == "offline" else {"result": "refused", "why": self.unshared}
         ref = self.ref(key)
-        refs = self._remote_refs()
+        ident = self._identity()
+        refs = self._remote_refs([f"refs/sampo/{self.slug}/claim/*"] + ([ident + "/*"] if ident else []))  # one read for both
         if refs is None:
             return {"result": "offline"}
+        named = {r: s for r, s in refs.items() if ident and r.startswith(ident + "/")}
+        refs = {r: s for r, s in refs.items() if r not in named}
         old = refs.get(ref, "")
         if key.startswith("tower:") and self.parts:  # T-3334: a drifted machine works no tower
             d = self.drift(now, refs)
+            if d is None:
+                return {"result": "offline"}
             if d:
                 return {"result": "drift", "differs": d}
         if old:
@@ -170,6 +236,8 @@ class Claims:
         if not new:
             return {"result": "error"}
         st = self._push([(ref, old, new)])
+        if st == "ok":
+            self._publish(ident, named, new)
         return {"result": {"ok": "taken"}.get(st, st), "sha": new}
 
     def release(self, key):
@@ -257,30 +325,41 @@ class Claims:
         return {"result": "renewed", "keys": [r["key"] for r in rows]}
 
     def list(self, now=None, refs=None):
-        """Every claim on the remote [{key, machine, name, session, at, until, fingerprint, parts, expired, sha}], or
-        None offline. refs: the {ref: sha} the caller just read, so a second ls-remote is skipped."""
+        """Every claim on the remote [{key, machine, name, session, at, until, fingerprint, parts, expired, sha, unread}],
+        or None offline. refs: the {ref: sha} the caller just read, so a second ls-remote is skipped. unread: the claim's
+        object could not be fetched, so who holds it and its parts are unknown, not absent."""
         now = time.time() if now is None else now
         refs = self._remote_refs() if refs is None else refs
         if refs is None:
             return None
         pre = f"refs/sampo/{self.slug}/claim/"
-        if refs:  # one fetch for all of them
-            self._git("fetch", "--quiet", "--", self.remote, *[f"+{r}:{r}" for r in refs])
+        fetch = lambda r: not r or self._git(  # noqa: E731
+            "fetch", "--quiet", "--no-write-fetch-head", "--", self.remote, *r).returncode == 0
+        fetched = fetch(refs)  # T-14007: one fetch for all of them, no local refs; when it fails, the rows are the local objects
+        if not fetched:  # git fetches none of them when one was released since the refs were read: the refs as they are now
+            again = self._remote_refs()
+            if again is not None and again != refs:
+                refs, fetched = again, fetch(again)
         out = []
         for ref, sha in sorted(refs.items()):
-            b = self._body(ref, sha) or {}
+            b = self._body(ref, sha, fetch=fetched) or {}
             out.append({"key": b.get("key") or ref[len(pre):].replace("%3A", ":"), "machine": b.get("machine"),
                         "name": b.get("name"), "session": b.get("session"), "at": b.get("at"),
                         "until": b.get("until"), "fingerprint": fingerprint(b.get("parts")),
                         "parts": b.get("parts") if isinstance(b.get("parts"), dict) else {},
-                        "expired": expired(b, now), "sha": sha})
+                        "expired": expired(b, now), "sha": sha,
+                        "unread": not fetched and not b and bool(self._git("cat-file", "-e", sha).returncode)})
         return out
 
     def drift(self, now=None, refs=None):
         """T-3334: the enforced parts of ours that differ from the fleet's, [] when none. One vote per other machine
-        (its newest live claim); the fleet's is the most common fingerprint. A tie that includes ours is no drift."""
+        (its newest live claim); the fleet's is the most common fingerprint. A tie that includes ours is no drift.
+        None when a claim could not be fetched (T-14007): its vote is unknown, which is not "no drift"."""
         newest = {}
-        for r in self.list(now=now, refs=refs) or []:
+        rows = self.list(now=now, refs=refs)
+        if rows is None or any(r["unread"] for r in rows):
+            return None
+        for r in rows:
             who = (r["machine"], r["session"])
             if r["expired"] or who == (self.me["id"], self.session) or not r["parts"]:
                 continue

@@ -54,6 +54,56 @@ class Scorecard(ForemanTestCase):
 
     # ---- the verb: each measure, its bar and a mark
 
+    def test_fix_round_counts_each_reviewed_task_once_and_separates_unproven_findings(self):
+        for event, tid in (("audit", "T-1"), ("pilot_review", "T-1"), ("audit", "T-2"), ("pilot_review", "T-3"),
+                           ("changes_asked", "T-2"), ("pilot_changes", "T-2"), ("changes_asked", "T-4")):
+            c.log_event(self.p, event, task=tid)
+        for tid, verdict, text, sev in (("T-1", "confirmed", "MED a.py:1 race", ""),
+                                        ("T-1", "reported", "internal detail", "HIGH"),
+                                        ("T-3", "reported", "LOW a.py:2 nit", ""),
+                                        ("T-3", "rejected", "HIGH genuine?", "HIGH"),
+                                        ("T-3", "hypothesis", "HIGH mystery", ""),
+                                        ("T-4", "reported", "MED a.py:1 race", "")):
+            c.log_event(self.p, "finding", task=tid, data={"lens": "edge", "verdict": verdict, "text": text, "severity": sev})
+        data = first(self.fm("scorecard", "--json").stdout)
+        self.assertEqual(data["fix_round"], {"reviewed": 3, "asked": 2, "pct": 66.7,
+                                              "top_lenses": {"edge": 1}, "top_classes": {}})
+        self.assertEqual([r["name"] for r in data["measures"]], NAMES)
+        self.assertNotIn("fix_round", data["failing"])
+        out = self.fm("scorecard").stdout
+        self.assertIn("2 of 3 reviewed tasks", out)
+        self.assertIn("edge (1)", out)
+        self.assertNotIn("internal detail", out)
+
+    def test_fix_round_uses_only_this_week_and_never_prints_untrusted_lenses(self):
+        c.log_event(self.p, "audit", task="T-1")
+        c.log_event(self.p, "finding", task="T-1", data={"lens": "unsafe", "verdict": "reported", "severity": "HIGH"})
+        self.assertEqual(scorecard.fix_round(self.p)["top_lenses"], {"other": 1})
+        for now in (time.time() + 8 * 86400, time.time() - 86400):
+            self.assertEqual(scorecard.fix_round(self.p, now), {"reviewed": 0, "asked": 0, "pct": None,
+                                                             "top_lenses": {}, "top_classes": {}})
+
+    def test_fix_round_marks_actual_pilot_repairs_even_without_finding_text(self):
+        c.log_event(self.p, "pilot_review", task="T-10")
+        c.log_event(self.p, "pilot_fix", task="T-10", data={"findings": 1, "classes": ["lock-race", "unsafe\n", None]})
+        c.log_event(self.p, "pilot_review", task="T-11")
+        c.log_event(self.p, "finding", task="T-11", data={"verdict": "reported", "severity": "HIGH", "class": "lock-race"})
+        c.log_event(self.p, "finding", task="T-10", data={"verdict": "rejected", "severity": "HIGH", "class": "false-alarm"})
+        got = scorecard.fix_round(self.p)
+        self.assertEqual(got["pct"], 100.0)
+        self.assertEqual(got["top_classes"], {"lock-race": 2})
+        self.assertIn("lock-race (2)", self.fm("scorecard").stdout)
+
+    def test_fix_round_read_failure_does_not_hide_the_eight_measures(self):
+        from sampo import cli
+        with unittest.mock.patch.object(cli, "resolve", return_value=self.p), unittest.mock.patch.object(cli, "out") as out, \
+                unittest.mock.patch.object(scorecard, "fix_round", side_effect=OSError("read error")):
+            scorecard.cmd_scorecard(None)
+        _, data, text = out.call_args.args
+        self.assertEqual([r["name"] for r in data["measures"]], NAMES)
+        self.assertIsNone(data["fix_round"])
+        self.assertIn("Review fix rounds unavailable", text)
+
     def test_every_measure_names_its_value_bar_and_mark(self):
         rows = scorecard.compute(self.p, time.time())
         self.assertEqual([r["name"] for r in rows], NAMES)
@@ -210,6 +260,25 @@ class Scorecard(ForemanTestCase):
         self.assertEqual((r["count"], r["ok"]), (1, False), "past ASK_DAYS is neglect, not recovery")
         self.assertGreaterEqual(r["value"], 119)
 
+    def test_compute_reads_active_and_archived_tasks_once_and_keeps_archives_out_of_lanes(self):
+        live = self.ask("open ask", 32)
+        closed = self.ask("archived ask", 30)
+        b = c.find_brief(self.p, closed)
+        b.meta.update(status="done", updated=ago(1))
+        c.save_brief(self.p, b)
+        folder = os.path.join(self.p.dir, "archive", "a")
+        os.makedirs(folder, exist_ok=True)
+        os.replace(b.path, os.path.join(folder, os.path.basename(b.path)))
+        with unittest.mock.patch.object(c, "load_briefs", wraps=c.load_briefs) as load, \
+                unittest.mock.patch("sampo.lanes.awaiting_merge", return_value=[]) as waiting, \
+                unittest.mock.patch("sampo.cost.task_costs", return_value={closed: 600}):
+            rows = self.rows()
+        self.assertEqual(rows["asks"]["count"], 1)
+        self.assertIn(live, rows["asks"]["detail"])
+        self.assertEqual(rows["tokens"]["value"], 600)
+        self.assertEqual([b.id for b in waiting.call_args.args[1]], [live])
+        load.assert_called_once_with(self.p, include_archive=True)
+
     def test_tokens_spend_is_cached_for_a_day_so_the_tick_does_not_rescan(self):
         t = self.ask("a task that closes", 3)
         b = c.find_brief(self.p, t)
@@ -276,6 +345,17 @@ class Scorecard(ForemanTestCase):
 
     def tasks(self):
         return [b for b in c.load_briefs(self.p) if b.meta.get("trigger") == "scorecard"]
+
+    def test_only_sampo_queues_repairs_to_its_own_efficiency(self):
+        rows = [self.miss("tokens"), self.miss("cpu")]
+        for t in (1000, 4600):
+            self.assertEqual(scorecard.drift(self.p, rows, t), [])
+        self.assertEqual(scorecard._load(self.p)["misses"], {"tokens": 2, "cpu": 2})
+        self.assertFalse(self.tasks())
+        with unittest.mock.patch.object(c, "sampo_shape_checkout", return_value=True):
+            scorecard.drift(self.p, [], 8200)
+            scorecard.drift(self.p, rows[:1], 11800)
+            self.assertEqual(len(scorecard.drift(self.p, rows[:1], 15400)), 1)
 
     def test_drift_one_miss_files_nothing_two_in_a_row_file_one_task_naming_value_and_bar(self):
         self.assertEqual(scorecard.drift(self.p, [self.miss()], 1000), [])
@@ -363,6 +443,25 @@ class Scorecard(ForemanTestCase):
             res = night.tick(self.p, fetch_ci=False)
         self.assertEqual(len(self.tasks()), 1, "two ticks with a miss in a row: a task")
         self.assertEqual(res["drift"], [{"task": self.tasks()[0].id, "measure": "shipped"}])
+
+    def test_drift_becomes_work_once_with_current_value_bar_and_persistent_task_id(self):
+        from sampo import night
+        # The second sample, not the first, is the actionable reading.
+        with unittest.mock.patch("sampo.scorecard.compute",
+                                 side_effect=[[self.miss(value=n)] for n in (7, 11, 15)]):
+            night.tick(self.p, fetch_ci=False)
+            self.assertEqual(self.tasks(), [])
+            self.age_state()
+            raised = night.tick(self.p, fetch_ci=False)
+            captured, = self.tasks()
+            self.assertEqual(raised["drift"], [{"measure": "shipped", "task": captured.id}])
+            self.assertIn("landed not shipped", captured.title)
+            body = captured.section("Raw request")
+            self.assertIn("11", body)
+            self.assertIn("<= 2 h", body)
+            self.age_state()
+            night.tick(self.p, fetch_ci=False)
+        self.assertEqual([b.id for b in self.tasks()], [captured.id])
 
     def test_a_scorecard_that_raises_never_costs_the_tick(self):
         from sampo import night

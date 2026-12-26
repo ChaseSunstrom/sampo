@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/motion.md "Infinite marquee and kinetic type".
+     Two marquees run in opposite directions. Each track holds its list twice, so a move of exactly -50% lands the second
+     copy where the first began: the loop has no seam. The copy is aria-hidden, so a screen reader reads the list once.
+     A visible pause button (WCAG 2.2.2) and an IntersectionObserver stop the run; reduced motion turns each row into
+     a plain scrollable strip. The word below hops letter by letter on a staggered CSS delay. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Infinite marquee and kinetic type</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f2efe7, #131519);
+    --ink: light-dark(#1b1e24, #eeebe3);
+    --muted: light-dark(#585c66, #a3a8b1);
+    --line: light-dark(#d5cebf, #323641);
+    --accent: light-dark(#a1361b, #ff9068);
+    --ease: cubic-bezier(.3, .7, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); overflow-x: hidden;
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { padding: 1.25rem 0 1.5rem; }
+  .top { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: 0 1rem; margin-bottom: 1rem; }
+  h1 { margin: 0; font-size: clamp(1.1rem, 4.5vw, 1.6rem); line-height: 1.15; }
+  .pause { flex: none; padding: .4rem .9rem; border: 1px solid var(--accent); border-radius: 999px; background: transparent;
+           color: var(--accent); font: inherit; font-size: .9rem; font-weight: 600; cursor: pointer;
+           transition: background-color .2s var(--ease), color .2s var(--ease); }
+  .pause:hover, .pause[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
+  .pause:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .row { overflow: hidden; border-block: 1px solid var(--line); padding: .4rem 0; margin-bottom: .75rem; }
+  .track { display: flex; width: max-content; animation: slide 24s linear infinite; }
+  .row.back .track { animation-direction: reverse; animation-duration: 32s; }
+  .track ul { display: flex; gap: 1.5rem; margin: 0; padding: 0 1.5rem 0 0; list-style: none; white-space: nowrap; }
+  .row.big li { font-size: clamp(2rem, 11vw, 4.2rem); font-weight: 800; line-height: 1.1; letter-spacing: -.02em; }
+  .row.big li:nth-child(even) { color: transparent; -webkit-text-stroke: 1.5px var(--ink); }
+  .row.small li { font-size: 1rem; text-transform: uppercase; letter-spacing: .18em; color: var(--muted); }
+  .row.small li::before { content: "\2726  "; color: var(--accent); }
+  @keyframes slide { to { transform: translateX(-50%); } }
+  .paused .track, [data-offscreen] .track { animation-play-state: paused; }
+
+  .kinetic { display: flex; justify-content: center; gap: .05em; margin: 1.25rem 0 0; padding: 0; list-style: none;
+             font-size: clamp(2.4rem, 14vw, 5rem); font-weight: 800; line-height: 1; }
+  .kinetic span { display: block; animation: hop 1.8s var(--ease) infinite; animation-delay: calc(var(--i) * 90ms); }
+  .kinetic span:nth-child(odd) { color: var(--accent); }
+  @keyframes hop { 0%, 55%, 100% { transform: translateY(0) scaleY(1); } 25% { transform: translateY(-.28em) scaleY(1.08); } 40% { transform: translateY(0) scaleY(.9); } }
+
+  @media (prefers-reduced-motion: reduce) {
+    .track, .kinetic span { animation: none; }
+    .row { overflow-x: auto; }
+    .track ul[aria-hidden="true"] { display: none; }
+    .pause { display: none; transition: none; }
+  }
+</style>
+</head>
+<body>
+<main id="page">
+  <div class="top">
+    <h1>Infinite marquee and kinetic type</h1>
+    <button class="pause" id="pause" type="button" aria-pressed="false">Pause</button>
+  </div>
+  <div class="row big" aria-label="Words that scroll past">
+    <div class="track">
+      <ul><li>Slow</li><li>Loud</li><li>Round</li><li>Plain</li><li>Warm</li></ul>
+      <ul aria-hidden="true"><li>Slow</li><li>Loud</li><li>Round</li><li>Plain</li><li>Warm</li></ul>
+    </div>
+  </div>
+  <div class="row small back" aria-label="Small print that scrolls the other way">
+    <div class="track">
+      <ul><li>Two copies, one seam</li><li>Transform only</li><li>Paused when hidden</li><li>Read once by a screen reader</li></ul>
+      <ul aria-hidden="true"><li>Two copies, one seam</li><li>Transform only</li><li>Paused when hidden</li><li>Read once by a screen reader</li></ul>
+    </div>
+  </div>
+  <p class="kinetic" role="img" aria-label="Kinetic">
+    <span aria-hidden="true" style="--i:0">K</span><span aria-hidden="true" style="--i:1">I</span><span aria-hidden="true" style="--i:2">N</span><span aria-hidden="true" style="--i:3">E</span><span aria-hidden="true" style="--i:4">T</span><span aria-hidden="true" style="--i:5">I</span><span aria-hidden="true" style="--i:6">C</span>
+  </p>
+</main>
+<script>
+// One class stops every track: the visitor's pause button, or the page being offscreen.
+const page = document.getElementById("page"), pause = document.getElementById("pause");
+pause.addEventListener("click", () => {
+  const on = pause.getAttribute("aria-pressed") !== "true";
+  pause.setAttribute("aria-pressed", String(on)); pause.textContent = on ? "Play" : "Pause";
+  page.classList.toggle("paused", on);
+});
+new IntersectionObserver(entries => {
+  if (entries.at(-1).isIntersecting) page.removeAttribute("data-offscreen"); else page.setAttribute("data-offscreen", "");
+}).observe(page);
+</script>
+</body>
+</html>

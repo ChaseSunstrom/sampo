@@ -11,8 +11,7 @@ created: 2026-11-29T23:25:28Z
 updated: 2026-12-01T06:05:42Z
 asked: derived
 batch: [T-5956, T-6000, T-7561, T-7998, T-8019]
-inferred_deps: [T-5909]
-inferred_why: T-5909: named in its request
+inferred_deps: []
 planned_by: run-plan
 plan_verify: [python3 plugin/tests/run.py test_draft_verify]
 base: dd48616afac59521641da8d4f7ffcf9308e96e72
@@ -48,12 +47,6 @@ lane_stop: merged 2026-12-01T06:05:21Z
 ---
 # Batch: Check test_smith_cards.Portable and tes…; 20 non-pm git merge-base --is-ancestor …; Four test classes are red at…
 ## Raw request
-> T-5956: Check test_smith_cards.Portable and test_code_loop_break.ForcedEdit against trunk: T-5909's builder saw them red at 2026-11-22 ~13:45 and did not check the base; if trunk-red, file FIXes
-> T-6000: 20 non-pm git merge-base --is-ancestor sites (release, rune, train, update, cli...) read the exit code as truthy; T-5981's AncestorExitCodes allowlists them: make each compare 0/1 explicitly and shrink the allowlist to zero
-> T-7561: four test classes are red at HEAD of the lane base, before T-6698's change: test_smith_budget.Looking, test_smith_small.PlanForm.test_m_form_downgrade_twice…, test_code_loop_break.ForcedEdit, test_code_tui.Editors (the fake answers 5 input tokens: the truncation check fires)
-> (a follow-up captured on T-6698)
-> T-7998: AncestorExitCodes red on the base: sampo/control.py:202 main and sampo/pilotsig.py:198 settled read an --is-ancestor exit code as a truth value (test_pm_reopen)
-> T-8019: test_code_tui Cards: reuse the registry writer helper instead of the hand-written record format
 ## Interpretation
 Reading 1: do T-5956, T-6000, T-7561, T-7998, T-8019 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8298. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)

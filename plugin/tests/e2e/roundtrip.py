@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -36,8 +37,59 @@ def read(path):
         return None
 
 
-def main():
-    argv = sys.argv
+def scratch_base():
+    """T-8134: the folder the round trip's temporary home goes in, XDG_RUNTIME_DIR or ~/.cache, made when missing (a
+    fresh account has no ~/.cache, and TemporaryDirectory(dir=...) fails there)."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache")
+    os.makedirs(base, exist_ok=True)
+    return base
+
+
+def carry_edits(repo, clone):
+    """T-8134: the repo's uncommitted edits of tracked files, put into its clone: a clone holds the commit alone, so an
+    installer edited and not yet committed passed on its old text. '' or git's error."""
+    diff = subprocess.run(["git", "-C", repo, "diff", "--binary", "HEAD"], capture_output=True)
+    if diff.returncode or not diff.stdout:
+        return diff.stderr.decode(errors="replace").strip()
+    r = subprocess.run(["git", "-C", clone, "apply", "--whitespace=nowarn", "-"], input=diff.stdout, capture_output=True)
+    return r.stderr.decode(errors="replace").strip() if r.returncode else ""
+
+
+def sandbox_env(home, fhome):
+    # T-8119: --purge-state must never follow either spelling of the caller's state or home.
+    state = os.path.join(fhome, "state")
+    return dict(os.environ, HOME=home, FOREMAN_HOME=fhome, SAMPO_HOME=fhome, FOREMAN_STATE=state, SAMPO_STATE=state,
+                CLAUDE_CONFIG_DIR=os.path.join(home, ".claude"), XDG_CACHE_HOME=os.path.join(home, ".cache"),
+                XDG_CONFIG_HOME=os.path.join(home, ".config"), XDG_DATA_HOME=os.path.join(home, ".local", "share"))
+
+
+def deny_ok(deny, env):
+    # T-3704: no rm rule (CC reads "*" as a wildcard and asks).
+    return (len(deny) >= 10 and "Bash(mkfs *)" in deny and not any(r.startswith("Bash(rm ") for r in deny)
+            and "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP" in env)
+
+
+def rules_link(claude_dir):
+    return os.path.join(claude_dir, "rules", "sampo.md")
+
+
+def installers(home):
+    return os.path.join(home, "install.sh"), os.path.join(home, "plugin", "uninstall.sh")
+
+
+def offline_probe():
+    """The real scripts and policies, with no installer or clone."""
+    from sampo import setup
+
+    for script in installers(REPO):
+        if not read(script):
+            raise ValueError(f"missing installer {script}")
+    if not deny_ok(setup.DENY_RULES, setup.ENV):
+        raise ValueError("roundtrip expectation and install defaults disagree")
+
+
+def main(argv=None):
+    argv = sys.argv if argv is None else argv  # a pytest run's own arguments are not this script's
     original = argv[argv.index("--original") + 1] if "--original" in argv else None
     checks = []
 
@@ -45,8 +97,7 @@ def main():
         checks.append((name, bool(ok), detail))
         print(f"{'PASS' if ok else 'FAIL'}  {name}{': ' + detail if detail else ''}", flush=True)
 
-    base = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache")
-    with tempfile.TemporaryDirectory(dir=base, prefix="fm-roundtrip-") as tmp:
+    with tempfile.TemporaryDirectory(dir=scratch_base(), prefix="fm-roundtrip-") as tmp:
         home = os.path.join(tmp, "home")
         claude_dir = os.path.join(home, ".claude")
         fhome = os.path.join(claude_dir, "foreman")
@@ -73,8 +124,10 @@ def main():
         if rc == 0 and got != want:  # clone landed elsewhere: pin to the source commit
             rc, out = run(["git", "-C", fhome, "checkout", "-q", want], os.environ)
         check("clone repo into sandbox FOREMAN_HOME", rc == 0, out.strip()[-200:])
-        env = dict(os.environ, HOME=home, FOREMAN_HOME=fhome)
-        env.pop("CLAUDE_CONFIG_DIR", None)
+        why = carry_edits(REPO, fhome)
+        check("uncommitted edits carried into the clone", not why, why[-200:])
+        env = sandbox_env(home, fhome)
+        install, uninstall = installers(fhome)
 
         def plugin_ids():
             _, out = run(["claude", "plugin", "list", "--json"], env)
@@ -84,22 +137,22 @@ def main():
                 return set()
 
         # ---- install
-        rc, out = run([os.path.join(fhome, "install.sh"), "--no-plugins", "--bypass"], env)  # T-0871: opted in
+        rc, out = run([install, "--no-plugins", "--bypass"], env)  # T-0871: opted in
         check("install.sh --no-plugins exits 0", rc == 0, out.strip().splitlines()[-1] if out.strip() else "")
         s1 = load(os.path.join(claude_dir, "settings.json")) or {}
         wrapper = os.path.join(fhome, "plugin", "hooks", "statusline")
         check("installed: statusLine is the Foreman wrapper", (s1.get("statusLine") or {}).get("command") == wrapper)
-        deny1 = (s1.get("permissions") or {}).get("deny", [])  # T-3704: no rm rule (CC reads "*" as a wildcard and asks)
-        check("installed: deny rules + drive env", len(deny1) >= 10 and "Bash(mkfs *)" in deny1 and
-              not [r for r in deny1 if r.startswith("Bash(rm ")] and "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP" in (s1.get("env") or {}))
+        deny1 = (s1.get("permissions") or {}).get("deny", [])
+        check("installed: deny rules + drive env", deny_ok(deny1, s1.get("env") or {}))
         check("installed: bypass default mode", (s1.get("permissions") or {}).get("defaultMode") == "bypassPermissions")
         check("installed: CLAUDE.md block", "<!-- foreman:begin -->" in (read(os.path.join(claude_dir, "CLAUDE.md")) or ""))
-        link = os.path.join(claude_dir, "rules", "foreman.md")
-        check("installed: rules symlink", os.path.islink(link) and os.path.realpath(link).startswith(fhome))
+        link = rules_link(claude_dir)
+        check("installed: rules symlink", os.path.islink(link) and
+              os.path.realpath(link).startswith(os.path.realpath(fhome) + os.sep))
         check("installed: plugin sampo@sampo", "sampo@sampo" in plugin_ids())
 
         # ---- uninstall
-        rc, out = run([os.path.join(fhome, "plugin", "uninstall.sh"), "--yes", "--purge-state"], env)
+        rc, out = run([uninstall, "--yes", "--purge-state"], env)
         check("uninstall.sh exits 0", rc == 0, out.strip().splitlines()[-1] if out.strip() else "")
         s2 = load(os.path.join(claude_dir, "settings.json")) or {}
         diff = {k: s2.get(k) for k in set(s2) | set(orig_settings) if s2.get(k) != orig_settings.get(k)}
@@ -117,15 +170,23 @@ def main():
         check("uninstalled: state/ removed only after archiving", not os.path.exists(os.path.join(fhome, "state")) and archives)
 
         # ---- reinstall
-        rc, out = run([os.path.join(fhome, "install.sh"), "--no-plugins", "--bypass"], env)
+        rc, out = run([install, "--no-plugins", "--bypass"], env)
         s3 = load(os.path.join(claude_dir, "settings.json")) or {}
         diff = {k: s3.get(k) for k in set(s3) | set(s1) if s3.get(k) != s1.get(k)}
         check("reinstall: identical wiring", rc == 0 and not diff, json.dumps(diff)[:300])
-        run([os.path.join(fhome, "plugin", "uninstall.sh"), "--yes"], env)
+        run([uninstall, "--yes"], env)
         shutil.rmtree(tmp, ignore_errors=True)
     failed = [c for c in checks if not c[1]]
     print(f"\nroundtrip: {len(checks) - len(failed)}/{len(checks)} checks passed")
     return 1 if failed else 0
+
+
+def test_roundtrip():
+    """T-15018: `pytest plugin/tests/e2e/roundtrip.py` found no test here and left with exit 5. It now runs the same
+    scenario as the script. Without the claude program there is nothing to install into."""
+    if not shutil.which("claude"):
+        raise unittest.SkipTest("the round trip needs the claude program")
+    assert main([]) == 0, "a check of the round trip failed: its FAIL lines are above"
 
 
 if __name__ == "__main__":

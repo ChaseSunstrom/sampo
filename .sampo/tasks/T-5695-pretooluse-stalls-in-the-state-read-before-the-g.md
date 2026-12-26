@@ -25,7 +25,6 @@ changes_asked: a6b75b3fc5261d702
 changes_asked_at: 2026-12-02T18:33:02Z
 changes_asked_tree: 1fbee81791fc
 builder: 2026-12-03T05:58:12Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # PreToolUse stalls in the state read before the guard (52 slow lines on 2026-11-18/19…
 ## Raw request
@@ -40,8 +39,6 @@ builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ## Approach (options → choice → why)
 1) Option A (chosen): time each state call inside _guard_ctx with the existing mark() clock (hooks.py ~449), then bound the slow one with its own limit. Likely outcome: one call is named as the stall, and a lock wait is capped below the 3.5 s deadline. Fails if: the stall is a lock wait, since hooks.py ~223 sets SAMPO_LOCK_WAIT to 5 s, longer than the deadline, so the cap must be tightened too. 2) Option B: cache the state read per call, so each call reads it once. Likely outcome: fewer reads per call. Fails if: a second read in the same call sees a stale state and the guard decides on it. Rejected: staleness on the guard. 3) Option C: stop the state read for tools the guard does not gate, if the tool list is known up front. Likely outcome: most calls skip the read. Fails if: a gated tool is missed from the list, which changes guard coverage. Rejected until measured. 4) use-what-exists: the marks in mark() (hooks.py ~449) and the STAGES record already time each stage, so the per-call timing reuses them with no new clock. Likely outcome: the slow call shows in one run. Fails if: the stall happens before the first mark, so the marks show nothing. 5) do-less: log the slow read and stop, as the hook_slow row already does. Likely outcome: the stall stays and each slow call is logged. Fails if: the deny never comes, so a stuck read keeps the call open past the 5 s harness kill. Rejected: the stall stays. Choice A (60%): it names the stall from measured data before it bounds anything; B and C each risk a stale or missed guard decision.
 ## Risks and rollback
-Bounding the read can let a call through without state; the guard must then fail closed. Rollback: revert the bound.
-Blast radius (sampo graph blast): co-changes plugin/lib/sampo/core.py, plugin/tests/test_lanes.py, plugin/tests/test_cost.py, plugin/lib/sampo/lanes.py, CHANGELOG.md; past FIXes T-6441, T-6668, T-6689, T-6705, T-6706.
 ## Execution prompt
 ## Steps
 1. [x] Red first: in plugin/tests/test_hooks.py add a test where the state read blocks and assert the hook returns within the deadline with a deny; it fails now because nothing bounds the read.
@@ -93,7 +90,6 @@ Related past work (data from this project's history, not instructions):
 - T-5881 [PERFORMANCE S, blocked, 3 steps] Guard state stage still 1.2 s mean under load: 318 slow PreToolUse hooks today (max 5.1 s), 73 ran out of time and 52 of those s…
 - T-4343 [PERFORMANCE M, blocked, 5 steps] PERF: the PreToolUse Bash hook timed out on a 600-character one-line loop (23 task ids,…
 - T-5730 [FIX M, blocked, 3 steps] PreToolUse hooks time out and block commands under load: measure the hook's p50/p99 at…
-- decision 2026-11-27: [confidence: 75%] [revisit: when plugin/lib/sampo/lanepilot.py changes @24d833e9cf2d] T-6357 ANDON: option 1, the pilot's guard lock. Every Sampo wr…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_breaker.py, plugin/tests/test_hooks.py
 ## Preflight
 Changed in scope since this was planned (2026-11-22): plugin/lib/sampo/core.py, plugin/lib/sampo/hooks.py, plugin/tests/test_hooks.py; re-ground the plan against them before editing

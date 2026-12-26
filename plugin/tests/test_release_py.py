@@ -132,6 +132,22 @@ class Release(Base):
         self.assertNotIn(c.PRIVATE_TERMS, p.stdout + p.stderr, "no path in the line")
         self.assertEqual(git(remote, "log", "-1", "--format=%s", "main").strip(), "base", "nothing was pushed")
 
+    def test_each_parallel_lane_scan_bounds_git_workers_and_checks_its_file(self):
+        from unittest import mock
+        from sampo import release
+        self.put("new.txt", self.TERM + "\n")
+        git(self.fx, "add", "new.txt")
+        git(self.fx, "commit", "-qm", "lane change")
+        with mock.patch.object(c, "private_terms", return_value=[self.TERM]), \
+                mock.patch.object(release, "private_values", return_value=[]), \
+                mock.patch.object(c, "_git", wraps=c._git) as calls:
+            self.assertEqual(release._private_hits(self.fx, [], "HEAD", {"new.txt"}), ([], ["new.txt"]))
+            self.assertEqual(release._private_hits(self.fx, [], "HEAD", {"CHANGELOG.md"}), ([], []))
+        greps = [call.args for call in calls.call_args_list if call.args[1] == "grep"]
+        self.assertEqual(len(greps), 2)
+        for args in greps:
+            self.assertIn("--threads=1", args)
+
     def test_a_failing_git_grep_is_named_by_its_exit_status_never_by_git_output(self):  # T-4785 review
         # the scan once quoted 200 characters of git's stderr: a path, a pathspec or a line of the blob (a term, a token)
         from unittest import mock

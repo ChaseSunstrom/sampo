@@ -47,7 +47,7 @@ def groups(b, steps_of):
 
 
 def _git(root, *a, env=None, input=None):
-    return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True, env=env, input=input, timeout=300)
+    return subprocess.run(c.git_argv(root, *a, env=env), capture_output=True, text=True, env=env, input=input, timeout=300)
 
 
 def commit(p, b, files, message, check=None):

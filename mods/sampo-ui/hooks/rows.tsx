@@ -1,14 +1,58 @@
+import { ROW } from './row-faces'
+import type { jobLines } from './jobs'
 import type { EngineInterface, RenderElement, ResolveInput } from 'claude-code'
-import type { LiveAgent } from '../types'
-import { C, MASCOT_COLORS, cells, crest, isBoard, crestText, TONE_COLOR, activityCells, agentColor, barCells, changedLines, clawd, clean, diffRows, elapsed, ganttCells, glyphCells, hex, spin, textBlocks, miniClawd, mix, outputSummary, progressCells, ruleCells, shortPath, sparkCells, sparkText, stageCells, stageLabels, textBar, textComet, toolFace } from './kit'
+import type { FmKit, LiveAgent } from '../types'
+import { cellsFor, svgFor } from './board-kit'
+import { C, MASCOT_COLORS, cells, crest, isBoard, crestText, TONE_COLOR, activityCells, agentColor, barCells, changedLines, clawd, clean, diffRows, elapsed, fixedInk, ganttCells, glyphCells, hex, spin, textBlocks, miniClawd, mix, outputSummary, progressCells, ruleCells, shortPath, sparkCells, sparkText, stageCells, stageLabels, textBar, textComet, toolFace } from './kit'
 import type { DiffRow, LabelRun } from './kit'
-import { OUT_LINES, TINY_OUT, TREE_MS, cfg, diffCap, took } from './state'
+import { FRAME_MS, OUT_LINES, TINY_OUT, TREE_MS, cfg, diffCap, took } from './state'
 import type { FeedItem, Said, ToolUseRender } from './state'
 
 // T-0130: the transcript's Sampo rows and the small drawings the band and pane share; pure but for the
 // atoms they read and the shared timing maps. They take the resolved element table, not $: the engine follows
 // $ only into functions declared in the file that uses it.
 export type UI = ReturnType<EngineInterface['ui']['resolve']>
+
+// Older desktop hosts have no Svg element. In that case keep the kit's accessible words.
+type HostSvg = (p: { key: string; source: string; columns: number; rows: number; alt: string; interactive: boolean }) => RenderElement
+export function kitPicture(ui: UI, e: ResolveInput, kit: FmKit | undefined, name: string, key: string,
+  width: number, frame: number | null, motion?: Motion, limit?: number) {
+  const { Raster, Text } = ui
+  const panel = kit?.panels.find(p => p.key === name)
+  const label = panel ? [panel.title, panel.what, panel.stat].filter(Boolean).join(' · ') : 'Waiting for Board snapshot'
+  const picture = cellsFor(kit, name, width, frame !== null)
+  if (e.surface === 'terminal' && picture && (!limit || picture.rows <= limit)) {
+    const draw = (t: number) => picture.draw(t * FRAME_MS)
+    const { columns, rows } = picture
+    if (motion && frame !== null) motion.set(key, {columns, rows, draw})
+    return <Raster key={key} columns={columns} rows={rows} cells={draw(frame ?? 0)} />
+  }
+  const Svg = (ui as UI & { Svg?: HostSvg }).Svg
+  const image = e.surface !== 'terminal' && Svg && svgFor(kit, name, frame !== null)
+  if (Svg && image) return <Svg key={key} source={image} columns={width} rows={limit ?? picture?.rows ?? 12}
+    alt={label} interactive={frame !== null} />
+  return <Text key={key} wrap="truncate-end" color={hex(C.muted)}>{label}</Text>
+}
+
+/** The same five-row budget in the terminal and on desktop. Preserve the count even when the line clips. */
+export function jobBand(ui: UI, e: ResolveInput, jobs: ReturnType<typeof jobLines>, shells: number,
+  f: number | null, motion?: Motion) {
+  const { Box, Text } = ui
+  return jobs.rows.map((row, i) => {
+    const key = `fm-band-job-${i}`
+    return (
+      <Box key={key} flexDirection="row" height={1} gap={1} overflow="hidden">
+        {jobs.more > 0 && i === jobs.rows.length - 1 ? <Text color={hex(C.dim)}>+{jobs.more}</Text> : null}
+        <Box flexShrink={0}>{meter(ui, e, key + '-bar', 7, row.fraction, row.color, f, motion)}</Box>
+        <Text wrap="truncate-end" color={hex(row.color)}>{row.status}</Text>
+        <Text wrap="truncate-end">{row.name}</Text>
+        <Text wrap="truncate-end" color={hex(C.muted)}>{row.detail}</Text>
+        {i === 0 && shells > 0 ? <Text wrap="truncate-end" color={hex(C.dim)}>
+          {`waiting on ${shells} background shell${shells === 1 ? '' : 's'}`}</Text> : null}
+      </Box>
+    )
+  })
+}
 
 /** A bar: a true-color Raster on the terminal, its text twin elsewhere. `fraction` null draws an activity comet. */
 export function meter(
@@ -49,35 +93,28 @@ export function meter(
 }
 
 export type Part = { text: string; color?: number; bold?: boolean }
-export const LIGHT = 0xd0d5dd // body text that reads, as in the pane
+export const bodyInk = () => fixedInk(0xd0d5dd) // body text that reads, as in the pane
 
-/** T-1031: a chat row's head, as the pane's section titles ('make the full chat UI match the panel look'): a mark, a
- * bold label in the row's colour, its subject, a rule fading out in that colour (a comet runs along it while `frame`),
- * the facts muted on the right. A subject too long to leave room for the rule comes back as `rest`, the body's first
- * line, so nothing is cut. */
+/** T-12891 (the user: "entirely cleanup the entire claude code UI … it looks weird"): a chat row's head is one quiet
+ * line: a mark, the label in the row's colour, its subject, then the facts, dim, after a ' · '. No kind chip and no
+ * full-width rule (T-1031's section look read as noise), and the head stands still: a running row's spinning one-cell
+ * mark and its ticking facts are what say it runs (T-12891 review: the old comet branch was unreachable, every caller
+ * stills the heads). A subject too long for the line comes back as `rest`, the body's first line, so nothing is cut. */
 export function sectionHead(ui: UI, e: ResolveInput, o: { key: string; color: number; label: string; mark?: string;
-  markColor?: number; markKey?: string; subject?: string; meta?: Part[]; frame?: number | null; width?: number }): { head: RenderElement; rest: string } {
-  const { Box, Raster, Text } = ui
+  markColor?: number; markKey?: string; subject?: string; meta?: Part[]; width?: number }): { head: RenderElement; rest: string } {
+  const { Box, Text } = ui
   const width = Math.max(30, (o.width ?? (e.viewport?.columns ?? 100) - (treeOn(e) ? TREE_INDENT : 0)) - 2) // T-1040: beside the gutter
   const metaLen = (o.meta ?? []).reduce((n, p) => n + p.text.length, 0)
-  const kc = kindChip(o.label) // T-3701: in the Board's look the icon becomes a chip naming the kind
-  const label = kc ? kc.rest : o.label
-  const room = width - (o.mark ? 2 : 0) - label.length - 1 - (kc ? kc.word.length + 3 : 0) - (metaLen ? metaLen + 1 : 0)
-  const fits = !!o.subject && o.subject.length <= room - 8
-  const rw = Math.max(3, room - (fits ? o.subject!.length + 1 : 0))
-  const rule = e.surface === 'terminal'
-    ? <Raster key={`${o.key}-rule`} columns={rw} rows={1} cells={o.frame == null ? ruleCells(rw, o.color) : activityCells(rw, o.color, o.frame)} />
-    : <Text key={`${o.key}-rule`} color={hex(mix(C.track, o.color, 0.5))}>{'─'.repeat(rw)}</Text>
+  const room = width - (o.mark ? 2 : 0) - o.label.length - 1 - (metaLen ? metaLen + 3 : 0)
+  const fits = !!o.subject && o.subject.length <= room
   const head = (
     <Box key={`${o.key}-head`} flexDirection="row" gap={1} height={1} overflow="hidden">
       {o.mark ? <Box key={o.markKey ?? `${o.key}-mark`} flexShrink={0}><Text weight="bold" color={hex(o.markColor ?? o.color)}>{o.mark}</Text></Box> : null}
-      {kc ? <Box key={`${o.key}-chip`} flexShrink={0}>{chip(ui, `${o.key}-chip`, kc.word, o.color)}</Box> : null}
-      <Box flexShrink={0}><Text weight="bold" color={hex(o.color)}>{label}</Text></Box>
-      {fits ? <Box flexShrink={0}><Text color={hex(LIGHT)}>{o.subject}</Text></Box> : null}
-      <Box flexShrink={0}>{rule}</Box>
+      <Box flexShrink={0}><Text weight="bold" color={hex(o.color)}>{o.label}</Text></Box>
+      {fits ? <Box flexShrink={0}><Text color={hex(bodyInk())}>{o.subject}</Text></Box> : null}
       {metaLen ? (
         <Box flexShrink={0}>
-          <Text>{(o.meta ?? []).map((p, i) => <Text key={i} weight={p.bold ? 'bold' : 'regular'} color={hex(p.color ?? C.muted)}>{p.text}</Text>)}</Text>
+          <Text><Text color={hex(C.dim)}>· </Text>{(o.meta ?? []).map((p, i) => <Text key={i} weight={p.bold ? 'bold' : 'regular'} color={hex(p.color ?? C.dim)}>{p.text}</Text>)}</Text>
         </Box>
       ) : null}
     </Box>
@@ -92,44 +129,29 @@ export const fit = (s: string, n: number) => (n <= 0 ? '' : s.length <= n ? s : 
  * words, no block behind them (T-0122). */
 export function pill(ui: UI, key: string, word: string, color: number, width = 0) {
   const { Text } = ui
-  return <Text key={key} color={hex(color)} backgroundColor={isBoard() ? hex(mix(C.bg, color, 0.22)) : undefined}>{` ${word.padEnd(width)} `}</Text>
+  return <Text key={key} color={hex(color)}>{` ${word.padEnd(width)} `}</Text> // T-12916: a coloured word, no fill
 }
 
-/** T-3701: a Board chip: the word on its colour, in the ground's colour, bold (elsewhere a bold coloured word). */
+/** T-3701: a chip: a bold coloured word. T-12916: the Board's fill is gone, so every palette draws it the same. */
 export function chip(ui: UI, key: string, word: string, color: number) {
   const { Text } = ui
-  return isBoard()
-    ? <Text key={key} weight="bold" color={hex(C.on)} backgroundColor={hex(color)}>{` ${word} `}</Text>
-    : <Text key={key} weight="bold" color={hex(color)}>{` ${word} `}</Text>
+  return <Text key={key} weight="bold" color={hex(color)}>{` ${word} `}</Text>
 }
 
-// T-3701: a tool row's chip names its kind, from the icon its label starts with
-const KIND_CHIP: Record<string, string> = { '✎': 'EDIT', '❯': 'RUN', '◔': 'READ', '⌕': 'FIND', '◍': 'WEB', '◆': 'AGENT', '✦': 'SKILL', '⬡': 'MCP', '◇': 'REVIEW', '⚠': 'ASK', '•': 'TOOL' }
-/** The kind chip a label gets in the Board's look and the label without its icon; null in the other palettes. */
-export function kindChip(label: string): { word: string; rest: string } | null {
-  const m = /^(\S+) (.*)$/su.exec(label)
-  const word = m && isBoard() ? KIND_CHIP[m[1]!] : undefined
-  return word ? { word, rest: m![2]! } : null
-}
-
-/** T-3701: a Board panel's head, exactly `width` columns: ┌, the number on the panel's accent (a chip), the UPPERCASE
- * name, a dim "· what it does", a rule fading out, the accent label, ┐. On a narrow pane the what goes first, then the
+/** T-3701: a Board panel's head, exactly `width` columns: the UPPERCASE
+ * name, a dim "· what it does", a rule fading out, the accent label. On a narrow pane the what goes first, then the
  * label shortens, then the name. */
 export function panelHead(ui: UI, e: ResolveInput, o: { key: string; n: number; name: string; what: string; label: string; color: number; width: number }) {
   const { Box, Raster, Text } = ui
-  const num = String(o.n).padStart(2, '0')
-  const fixed = 2 + num.length + 2 + 1 + 1 + 2 // '┌ ', the chip, a space, the space before the label, ' ┐'
+  // T-12916: no brackets and no numbered chip: the head is one row of name, what, a rule and the label
+  const fixed = 2 // the space before the rule and the space before the label
   const name = fit(o.name, Math.max(1, o.width - fixed - 1))
   const label = fit(o.label, Math.max(0, o.width - fixed - name.length - 2))
   const room = o.width - fixed - name.length - label.length
   const what = room - 3 - 4 >= o.what.length ? o.what : '' // ' · ' and a rule of 4 at least; whole or none (T-3701)
-  const rw = Math.max(1, room - (what ? what.length + 3 : 0) - 1)
-  const bracket = hex(C.bracket)
+  const rw = Math.max(1, room - (what ? what.length + 3 : 0))
   return (
     <Box key={`${o.key}-head`} flexDirection="row" height={1} overflow="hidden" flexShrink={0}>
-      <Text color={bracket}>┌ </Text>
-      <Box key={`${o.key}-chip`} flexShrink={0}>{chip(ui, `${o.key}-chip-text`, num, o.color)}</Box>
-      <Text> </Text>
       <Box key={`${o.key}-name`} flexShrink={0}><Text weight="bold" color={hex(C.ink)}>{name}</Text></Box>
       {what ? <Text key={`${o.key}-what`} color={hex(C.dim)}>{` · ${what}`}</Text> : null}
       <Text> </Text>
@@ -138,28 +160,25 @@ export function panelHead(ui: UI, e: ResolveInput, o: { key: string; n: number; 
         : <Text key={`${o.key}-rule`} color={hex(C.line)}>{'─'.repeat(rw)}</Text>}
       <Text> </Text>
       <Box key={`${o.key}-label`} flexShrink={0}><Text weight="bold" color={hex(o.color)}>{label}</Text></Box>
-      <Text color={bracket}> ┐</Text>
     </Box>
   )
 }
 
-/** T-3701: a Board panel's footer, exactly `width` columns: └, a dim caption, a small meter when given, the stat in the
- * panel's accent, ┘. The caption gives way first. */
+/** T-3701: a Board panel's footer, exactly `width` columns: a dim caption, a small meter when given, the stat in the
+ * panel's accent, a space. The caption gives way first. */
 export function panelFoot(ui: UI, e: ResolveInput, o: { key: string; caption: string; stat: string; color: number; width: number; frac?: number }) {
   const { Box, Text } = ui
-  const stat = fit(o.stat, Math.max(0, o.width - 6))
+  const stat = fit(o.stat, Math.max(0, o.width - 2)) // T-12916: no brackets, so the stat keeps a space either side
   const mw = o.frac !== undefined && o.width >= 40 ? 6 : 0
-  const room = Math.max(0, o.width - 4 - stat.length - (mw ? mw + 1 : 0) - 1)
-  const bracket = hex(C.bracket)
+  const room = Math.max(0, o.width - stat.length - (mw ? mw + 1 : 0) - 2) // a space before the stat and one after
   return (
     <Box key={`${o.key}-foot`} flexDirection="row" height={1} overflow="hidden" flexShrink={0}>
-      <Text color={bracket}>└ </Text>
       <Text key={`${o.key}-caption`} color={hex(C.dim)}>{fit(o.caption, room)}</Text>
       <Box flexShrink={0} width={Math.max(0, room - fit(o.caption, room).length) + 1} />
       {mw ? meter(ui, e, `${o.key}-meter`, mw, o.frac!, o.color, null) : null}
       {mw ? <Text> </Text> : null}
       <Text key={`${o.key}-stat`} weight="bold" color={hex(o.color)}>{stat}</Text>
-      <Text color={bracket}> ┘</Text>
+      <Text> </Text>
     </Box>
   )
 }
@@ -355,7 +374,7 @@ export function crestTree(ui: UI, e: ResolveInput, width: number, height: number
 export function diffLines(ui: UI, e: ResolveInput, rows: readonly DiffRow[], key: string) {
   const { Text } = ui
   const width = String(Math.max(0, ...rows.map(r => ('n' in r ? r.n : 0)))).length
-  const BG = 0x181a21
+  const BG = fixedInk(0x181a21)
   return rows.map((r, i) => {
     if (r.kind === 'hunk') return <Text key={`${key}-${i}`} color={hex(C.track)}>{`  ┆ ${'┄'.repeat(width)}`}</Text>
     const gutter = [
@@ -400,6 +419,40 @@ export function takeChanges(rows: readonly DiffRow[], max: number): { rows: Diff
   return { rows: out, left: changes - n }
 }
 
+/** T-12891: a row draws in full under ctrl+o (isExpanded), in "chat full" and off the terminal (no tree); in the tree
+ * it is one quiet line with its details folded. */
+export const fullRow = (e: ToolUseRender) => (!!e.props.isExpanded && !unfolded.has(callKey(e.props))) || !treeOn(e)
+
+/** T-12891: the calls of a group the mod opened itself (T-0137: a shell command gets its own row). The engine hands such
+ * a group's rows isExpanded too, which is not ctrl+o: those rows stay quiet until a group arrives expanded (ctrl+o). */
+export const unfolded = new Set<string>()
+/** T-12891 review: the key is the call's own id when the engine gives one, so two runs of the same command are two
+ * calls — ctrl+o on one leaves the other quiet — and a lone row under ctrl+o is never mistaken for a mod-opened one.
+ * Without an id a bounded fingerprint stands in (tool, length, FNV-1a), so a group holding a huge Write never keys
+ * the set by megabytes of content (the old key was the whole input JSON, kept for the session's life). */
+export const callKey = (c: { tool?: unknown; input?: unknown; tool_use_id?: unknown }) => {
+  const tool = String(c.tool ?? '')
+  if (typeof c.tool_use_id === 'string' && c.tool_use_id) return `${tool}#${c.tool_use_id}`
+  const s = JSON.stringify(c.input ?? null)
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) }
+  return `${tool}~${s.length}~${(h >>> 0).toString(36)}`
+}
+export function markUnfolded(calls: readonly { tool?: unknown; input?: unknown; tool_use_id?: unknown }[], on: boolean) {
+  for (const c of calls) {
+    const k = callKey(c)
+    if (!on) unfolded.delete(k)
+    else {
+      unfolded.delete(k) // newest last, so the oldest go first
+      unfolded.add(k)
+    }
+  }
+  for (const k of unfolded) {
+    if (unfolded.size <= 500) break
+    unfolded.delete(k)
+  }
+}
+
 export const more = (n: number, what: string) => `… ${n} more ${what}${n === 1 ? '' : 's'}`
 
 /** T-0137/T-0143: a finished shell command as a Sampo row that reads like the running one: its mark, `❯ Ran` and the
@@ -422,37 +475,41 @@ export function shellRow(ui: UI, e: ToolUseRender) {
   const input = (e.props.input ?? {}) as { command?: unknown; description?: unknown }
   const lines = String(input.command ?? '').split('\n').map(clean)
   const desc = typeof input.description === 'string' ? clean(input.description).trim() : ''
-  // T-1040: in the tree one line of the command, cut at the edge, and a count of the rest: what ran stays in view (a
-  // description must not stand in for a chained command: the T-0095 review), in a line, not a block
-  const cap = treeOn(e) ? 1 : 3
-  const shown = desc ? lines.slice(0, cap) : lines.slice(1, treeOn(e) ? 2 : 3) // without a description the first line is the title
+  // T-1040: one line of the command, cut at the edge, and a count of the rest: what ran stays in view (a description
+  // must not stand in for a chained command: the T-0095 review), in a line, not a block. T-12891: that is every row's
+  // shape in the tree now; ctrl+o (isExpanded) and "chat full" show up to three lines whole.
+  const full = fullRow(e)
+  const cap = full ? 3 : 1
+  const shown = desc ? lines.slice(0, cap) : lines.slice(1, 1 + (full ? 2 : 1)) // without a description the first line is the title
   const unseen = lines.length - (desc ? 0 : 1) - shown.length
   const bad = !!e.props.isErrored // the exit status decides, not words in the output
   const all = typeof e.props.output === 'string' ? outputSummary(e.props.output, '', OUT_LINES, bad) : outputSummary(o.stdout, o.stderr, OUT_LINES, bad)
-  const s = treeOn(e) && !bad && all.total > TINY_OUT ? { ...all, lines: [], more: 0 } : all // T-1040: a pass folds its output
+  // T-12891: a pass folds its output (ctrl+o shows it); a failure keeps its failing lines in view
+  const s = !full && !bad && all.total > TINY_OUT ? { ...all, lines: [], more: 0 } : all
   const ms = took.get(e.props.tool_use_id)
   const bg = typeof o.backgroundTaskId === 'string'
   const stopped = e.props.isInterrupted || o.interrupted
-  const mark = stopped ? '■' : bg ? '◷' : bad ? '✗' : '✓'
+  const state = stopped ? 'stopped' : bg ? 'background' : bad ? 'error' : 'ok'
+  const mark = ROW.marks[state]
   const meta = [ms !== undefined ? elapsed(ms) : '', bg ? 'in the background' : s.total ? `${s.total} line${s.total === 1 ? '' : 's'}` : ''].filter(Boolean)
   const files = Array.isArray(o.bashEditDiff?.hunks) ? (o.bashEditDiff.hunks as { path?: unknown; hunks?: unknown }[]) : []
   const unshown = [o.bashEditDiff?.skippedLarge, o.bashEditDiff?.restricted].reduce<number>((n, x) => n + (Array.isArray(x) ? x.length : 0), 0)
-  let budget = diffCap(treeOn(e))
+  let budget = full ? diffCap(treeOn(e)) : 0 // T-12891: a file's +N −M only; ctrl+o shows its changed lines
   const commit = o.gitOperation?.commit
   const color = bad ? C.err : stopped ? C.warn : C.accent2
   const { head, rest } = sectionHead(ui, e, {
-    key: 'fm-shell', color, mark, markColor: mark === '✗' ? C.err : mark === '✓' ? C.steel : mark === '◷' ? C.accent2 : C.warn,
-    label: `❯ ${stopped ? 'Stopped' : bg ? 'Started' : bad ? 'Failed' : 'Ran'}`, subject: desc || lines[0] || '',
+    key: 'fm-shell', color, mark, markColor: state === 'error' ? C.err : state === 'ok' ? C.steel : state === 'background' ? C.accent2 : C.warn,
+    label: `${ROW.tools.Bash.icon} ${state === 'ok' ? ROW.tools.Bash.done : ROW.outcomes[state]}`, subject: desc || lines[0] || '',
     meta: meta.length ? [{ text: meta.join(' · ') }] : [],
   })
   return (
     <Box flexDirection="column" width="100%" marginTop={gapTop(e)} key="fm-shell">
       {head}
-      {rest ? <Text key="fm-shell-title" wrap={treeOn(e) ? 'truncate-end' : 'wrap'} color={hex(0xd0d5dd)}>{`  ${rest}`}</Text> : null}
+      {rest ? <Text key="fm-shell-title" wrap={treeOn(e) ? 'truncate-end' : 'wrap'} color={hex(bodyInk())}>{`  ${rest}`}</Text> : null}
       {shown.map((line, i) => (
         <Box flexDirection="row" key={`fm-shell-cmd-${i}`}>
           <Text color={hex(C.track)}>{'  ┆ '}</Text>
-          <Text wrap={cap === 1 ? 'truncate-end' : 'wrap'} color={hex(mix(C.accent, C.dim, 0.45))}>
+          <Text wrap={cap === 1 ? 'truncate-end' : 'wrap'} color={hex(mix(C.accent, C.dim, 0.6))}>
             {line}
           </Text>
         </Box>
@@ -479,17 +536,17 @@ export function shellRow(ui: UI, e: ToolUseRender) {
         return (
           <Box flexDirection="column" key={`fm-shell-file-${i}`}>
             <Text wrap="truncate-start">
-              <Text color={hex(C.edit)}>{'  ✎ '}</Text>
-              <Text color={hex(0xd0d5dd)}>{shortPath(clean(String(f.path ?? '')))}</Text>
+              <Text color={hex(C.edit)}>{`  ${ROW.tools.Edit.icon} `}</Text>
+              <Text color={hex(bodyInk())}>{shortPath(clean(String(f.path ?? '')))}</Text>
               <Text color={hex(C.ok)}>{` +${add}`}</Text>
               {del > 0 && <Text color={hex(C.err)}>{` −${del}`}</Text>}
             </Text>
             {diffLines(ui, e, take.rows, `fm-shell-diff-${i}`)}
-            {take.left > 0 && <Text color={hex(C.dim)}>{`  └ ${more(take.left, 'changed line')}`}</Text>}
+            {full && take.left > 0 && <Text color={hex(C.dim)}>{`  └ ${more(take.left, 'changed line')}`}</Text>}
           </Box>
         )
       })}
-      {unshown > 0 && <Text color={hex(C.dim)}>{`  ✎ ${more(unshown, 'file')} changed (too large or private to show)`}</Text>}
+      {unshown > 0 && <Text color={hex(C.dim)}>{`  ${ROW.tools.Edit.icon} ${more(unshown, 'file')} changed (too large or private to show)`}</Text>}
       {typeof commit?.sha === 'string' && (
         <Text>
           <Text color={hex(C.accent2)}>{'  ⎇ '}</Text>
@@ -499,7 +556,7 @@ export function shellRow(ui: UI, e: ToolUseRender) {
         </Text>
       )}
       {typeof o.timedOutAfterMs === 'number' && (
-        <Text color={hex(C.warn)}>{`  ◷ timed out after ${elapsed(o.timedOutAfterMs)} · moved to the background`}</Text>
+        <Text color={hex(C.warn)}>{`  ${ROW.marks.background} timed out after ${elapsed(o.timedOutAfterMs)} · moved to the background`}</Text>
       )}
     </Box>
   )
@@ -525,11 +582,13 @@ export function editRow(ui: UI, e: ToolUseRender) {
   const { changed, created } = c
   const add = changed.filter(l => l.sign === '+').length
   const del = changed.length - add
-  const take = takeChanges(c.rows, diffCap(treeOn(e)))
+  const full = fullRow(e) // T-12891: in the tree the path and +N −M only; ctrl+o shows the changed lines
+  const take = takeChanges(c.rows, full ? diffCap(treeOn(e)) : 0)
   const face = toolFace(e.props.tool, e.props.input, cfg.root)
   const { Box, Text } = ui
   const { head, rest } = sectionHead(ui, e, {
-    key: 'fm-edit', color: C.edit, mark: '✓', markColor: C.steel, label: `${face.icon} ${e.props.tool === 'Write' ? 'Wrote' : 'Edited'}`,
+    key: 'fm-edit', color: face.color, mark: ROW.marks.ok, markColor: C.steel,
+    label: `${face.icon} ${e.props.tool === 'Write' ? ROW.tools.Write.done : ROW.tools.Edit.done}`,
     subject: face.target,
     meta: [{ text: `+${add}`, color: C.ok }, ...(del ? [{ text: ` −${del}`, color: C.err }] : []),
       ...(created ? [{ text: ' · new file' }] : []), ...(c.userModified ? [{ text: ' · you changed it' }] : [])],
@@ -537,9 +596,9 @@ export function editRow(ui: UI, e: ToolUseRender) {
   return (
     <Box flexDirection="column" width="100%" marginTop={gapTop(e)} key="fm-edit">
       {head}
-      {rest ? <Text key="fm-edit-path" wrap="truncate-start" color={hex(0xd0d5dd)}>{`  ${rest}`}</Text> : null}
+      {rest ? <Text key="fm-edit-path" wrap="truncate-start" color={hex(bodyInk())}>{`  ${rest}`}</Text> : null}
       {diffLines(ui, e, take.rows, 'd')}
-      {take.left > 0 && <Text color={hex(C.dim)}>{`  └ ${more(take.left, 'changed line')}`}</Text>}
+      {full && take.left > 0 && <Text color={hex(C.dim)}>{`  └ ${more(take.left, 'changed line')}`}</Text>}
     </Box>
   )
 }
@@ -567,13 +626,14 @@ export function agentRow(ui: UI, e: ToolUseRender) {
     : [`${n} tool${n === 1 ? '' : 's'}`, elapsed(Number(o.totalDurationMs) || 0), `${Math.round((Number(o.totalTokens) || 0) / 1000)}k tokens`].join(' · ')
   const { Box, Text } = ui
   const { head, rest } = sectionHead(ui, e, {
-    key: 'fm-agent', color: C.agent, mark: bg ? '◷' : '✓', markColor: bg ? C.accent2 : C.steel, label: `◆ ${type}`,
+    key: 'fm-agent', color: C.agent, mark: bg ? ROW.marks.background : ROW.marks.ok, markColor: bg ? C.accent2 : C.steel,
+    label: `${ROW.tools.Agent.icon} ${type}`,
     subject: clean(String(input.description ?? '')), meta: [{ text: meta }],
   })
   return (
     <Box flexDirection="column" width="100%" marginTop={gapTop(e)} key="fm-agent">
       {head}
-      {rest ? <Text key="fm-agent-desc" wrap="wrap" color={hex(0xd0d5dd)}>{`  ${rest}`}</Text> : null}
+      {rest ? <Text key="fm-agent-desc" wrap="wrap" color={hex(bodyInk())}>{`  ${rest}`}</Text> : null}
       {!bg && first ? bodyLine(ui, 'fm-agent-first', first.slice(0, 200)) : null}
     </Box>
   )
@@ -634,15 +694,17 @@ export function toolRow(ui: UI, e: ToolUseRender) {
   const color = face.color === C.dim ? C.accent2 : face.color
   const all = e.props.tool === 'Skill' ? [] : shortResult(e.props.output) ?? [] // a skill's head says it; a long result keeps the engine's block
   const ms = took.get(e.props.tool_use_id)
+  const shown = all.slice(0, fullRow(e) ? 3 : 1) // T-12891 review: the engine's block is blank here, so the rest is counted
   const { head, rest } = sectionHead(ui, e, {
-    key: 'fm-done', color, mark: '✓', markColor: C.steel, label: `${face.icon} ${face.verb}`, subject: face.target,
+    key: 'fm-done', color, mark: ROW.marks.ok, markColor: C.steel, label: `${face.icon} ${face.verb}`, subject: face.target,
     meta: ms !== undefined ? [{ text: elapsed(ms) }] : [],
   })
   return (
     <Box flexDirection="column" width="100%" marginTop={gapTop(e)} key="fm-done">
       {head}
-      {rest ? <Text key="fm-done-subject" wrap="wrap" color={hex(0xd0d5dd)}>{`  ${rest}`}</Text> : null}
-      {all.map((l, i) => bodyLine(ui, `fm-done-${i}`, l.slice(0, 240)))}
+      {rest ? <Text key="fm-done-subject" wrap="wrap" color={hex(bodyInk())}>{`  ${rest}`}</Text> : null}
+      {shown.map((l, i) => bodyLine(ui, `fm-done-${i}`, l.slice(0, 240)))}
+      {all.length > shown.length && <Text key="fm-done-more" color={hex(C.dim)}>{`  ┆ ${more(all.length - shown.length, 'line')}`}</Text>}
     </Box>
   )
 }
@@ -664,7 +726,8 @@ export function findingsRow(ui: UI, e: ToolUseRender) {
     return n
   }, {})).map(([k, n]) => `${n} ${k}`).join(' · ')
   const { head } = sectionHead(ui, e, {
-    key: 'fm-review', color: C.warn, mark: '✓', markColor: C.steel, label: '◇ Review',
+    key: 'fm-review', color: C.warn, mark: ROW.marks.ok, markColor: C.steel,
+    label: `${ROW.tools.ReportFindings.icon} ${ROW.tools.ReportFindings.verb}`,
     subject: fs.length ? `${fs.length} finding${fs.length === 1 ? '' : 's'}${typeof input.level === 'string' ? ` at ${clean(input.level)}` : ''}` : 'nothing found',
     meta: tally ? [{ text: tally }] : [],
   })
@@ -680,7 +743,7 @@ export function findingsRow(ui: UI, e: ToolUseRender) {
             <Text color={hex(C.track)}>{'  │ '}</Text>
             <Text color={hex(color)}>{word.padEnd(W).slice(0, W)}</Text>
             <Text color={hex(C.accent)}>{`${shortPath(where, 36)}  `}</Text>
-            <Text color={hex(0xd0d5dd)}>{clean(String(f.short_summary ?? f.summary ?? ''))}</Text>
+            <Text color={hex(bodyInk())}>{clean(String(f.short_summary ?? f.summary ?? ''))}</Text>
           </Text>
         )
       })}
@@ -718,7 +781,7 @@ export type TreeIn = {
  * one call each before the session's older calls go, then the least recent agents fold into a count. */
 export function liveTree(ui: UI, e: ResolveInput, t: TreeIn): RenderElement[] {
   const { Box, Text } = ui
-  const mine = t.feed.filter(x => x.agent === null && x.icon !== '◆')
+  const mine = t.feed.filter(x => x.agent === null && x.icon !== ROW.tools.Agent.icon)
   const agents = t.subs.filter(s => !s.done || t.now - (s.lastAt ?? s.startedAt) < TREE_MS)
     .sort((x, y) => Number(x.done) - Number(y.done) || (y.lastAt ?? y.startedAt) - (x.lastAt ?? x.startedAt))
   const callsOf = (id: string) => t.feed.filter(x => x.agent === id)
@@ -771,10 +834,10 @@ export function liveTree(ui: UI, e: ResolveInput, t: TreeIn): RenderElement[] {
         <Box flexShrink={0}>
           {!done
             ? t.frame === null ? <Text color={hex(x.color)}>▸</Text> : glyph(`${key}-spin`, x.at, x.color)
-            : <Text color={hex(x.ok === false ? C.err : C.steel)}>{x.ok === false ? '✗' : '✓'}</Text>}
+            : <Text color={hex(x.ok === false ? C.err : C.steel)}>{x.ok === false ? ROW.marks.error : ROW.marks.ok}</Text>}
         </Box>
         <Box flexShrink={0}><Text weight="bold" color={hex(x.color)}>{`${x.icon} ${done ? PAST[x.verb] ?? x.verb : x.verb}`}</Text></Box>
-        <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end" color={hex(0xd0d5dd)}>{clean(x.target)}</Text></Box>
+        <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end" color={hex(bodyInk())}>{clean(x.target)}</Text></Box>
         {bar(key, { start: x.at, end: x.end ?? null, marks: [], color: x.color }, !done)}
         {right(time)}
       </Box>
@@ -790,7 +853,7 @@ export function liveTree(ui: UI, e: ResolveInput, t: TreeIn): RenderElement[] {
     <Box key="tree-root" flexDirection="row" gap={1} height={1} overflow="hidden">
       <Box flexShrink={0}>{t.live && t.frame !== null ? glyph('tree-root-spin', 0, C.accent, true) : <Text weight="bold" color={hex(C.accent)}>●</Text>}</Box>
       <Box flexShrink={0}><Text weight="bold" color={hex(C.accent)}>this session</Text></Box>
-      <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end" color={hex(0xd0d5dd)}>{t.task}</Text></Box>
+      <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end" color={hex(bodyInk())}>{t.task}</Text></Box>
       {bar('root', { start: Math.min(t.now, ...mine.map(x => x.at)), end: null, marks: mine.map(x => x.at), color: C.accent }, t.live)}
       {right([facts || 'starting', ...(t.live && t.turnMs ? [elapsed(t.turnMs)] : [])].join(' · '))}
     </Box>
@@ -801,7 +864,7 @@ export function liveTree(ui: UI, e: ResolveInput, t: TreeIn): RenderElement[] {
       <Box key={`${key}-said-${w.at}`} flexDirection="row" gap={1} height={1} overflow="hidden">
         <Box flexShrink={0}><Text color={hex(lines)}>{prefix}</Text></Box>
         <Box flexShrink={0}>{w.live && t.frame !== null ? glyph(`${key}-said-spin-${w.at}`, 0, color) : <Text color={hex(color)}>›</Text>}</Box>
-        <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end" color={hex(j === k - 1 || w.live ? 0xc9d1dc : C.muted)}>{w.text}</Text></Box>
+        <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end" color={hex(j === k - 1 || w.live ? fixedInk(0xc9d1dc) : C.muted)}>{w.text}</Text></Box>
       </Box>
     ))
   const out: RenderElement[] = [head, ...words('', kn, branches.length ? '│' : ' ', C.accent, 'tree-root')]
@@ -822,11 +885,11 @@ export function liveTree(ui: UI, e: ResolveInput, t: TreeIn): RenderElement[] {
     out.push(
       <Box key={`tree-agent-${a.id}`} flexDirection="row" gap={1} height={1} overflow="hidden">
         <Box flexShrink={0}><Text color={hex(lines)}>{prefix}</Text></Box>
-        <Box flexShrink={0}>{a.done || t.frame === null ? <Text color={hex(color)}>{a.done ? '✓' : '◆'}</Text> : glyph(`tree-agent-${a.id}-spin`, a.startedAt, color)}</Box>
-        <Box flexShrink={0}><Text weight="bold" color={hex(color)}>{`◆ ${a.type}`}</Text></Box>
+        <Box flexShrink={0}>{a.done || t.frame === null ? <Text color={hex(color)}>{a.done ? ROW.marks.ok : ROW.tools.Agent.icon}</Text> : glyph(`tree-agent-${a.id}-spin`, a.startedAt, color)}</Box>
+        <Box flexShrink={0}><Text weight="bold" color={hex(color)}>{`${ROW.tools.Agent.icon} ${a.type}`}</Text></Box>
         <Box flexGrow={1} flexShrink={1}>
           <Text wrap="truncate-end">
-            <Text color={hex(0xd0d5dd)}>{clean(a.description || a.last)}</Text>
+            <Text color={hex(bodyInk())}>{clean(a.description || a.last)}</Text>
             {wt(a.id) ? <Text color={hex(C.accent2)}>{`  ⎇ ${clean(wt(a.id)!)}`}</Text> : null}
           </Text>
         </Box>

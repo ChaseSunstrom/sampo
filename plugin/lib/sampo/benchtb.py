@@ -218,7 +218,8 @@ def bare_agent(profile, task, box, log, max_steps=40):
         if left <= 0:
             return "agent_timeout"
         try:
-            r = m.complete(profile, msgs, tools=tools, max_tokens=smith.MAX_TOKENS, timeout=max(5, min(600, left)))
+            r = m.complete(profile, msgs, tools=tools, max_tokens=smith.MAX_TOKENS, timeout=max(5, min(600, left)),
+                           purpose="code")
         except (m.ModelError, OSError, ValueError) as e:
             log("model_error", error=str(e)[:300])
             return "model_error"
@@ -254,7 +255,8 @@ def agent(profile, task, box, log, max_steps=40):
         if left <= 0:
             return "agent_timeout"
         try:
-            r = m.complete(profile, smith.trim(msgs), tools=tools, max_tokens=smith.MAX_TOKENS, timeout=max(5, min(600, left)))
+            r = m.complete(profile, smith.trim(msgs), tools=tools, max_tokens=smith.MAX_TOKENS, timeout=max(5, min(600, left)),
+                           purpose="code")
         except (m.ModelError, OSError, ValueError) as e:
             log("model_error", error=str(e)[:300])
             return "model_error"
@@ -309,16 +311,31 @@ def _check_room():
         raise Stop(f"only {have:.0f} GB free, under the {need:.0f} GB budget: free disk (or set SAMPO_BENCH_MIN_FREE_GB)")
 
 
+def _tokens(profile, usage):
+    """T-4513: a reported turn. Missing, malformed or all-zero usage cannot establish a free call."""
+    if not isinstance(usage, dict):
+        return None
+    counts = [usage.get("in"), usage.get("out")]
+    if profile.get("kind") == "anthropic":  # direct API's input excludes reads and writes; CLI already adds both
+        counts.extend(usage.get(k, 0) for k in ("cache_read", "cache_write"))
+    if all(type(n) is int and 0 <= n < 2**53 for n in counts):
+        return sum(counts) or None
+    return None
+
+
 def run_task(profile, task, out, max_steps=40, harness="sampo"):
     """One task end to end; the container and the image are gone after it, whatever happened."""
     stamp = f"{os.getpid()}-{int(time.time())}-{harness}"
     tag = f"sampo-bench-tb-{re.sub(r'[^a-z0-9_.-]', '-', task['id'].lower())}:{stamp}"
     name = f"sampo-bench-tb-{re.sub(r'[^a-z0-9_.-]', '-', task['id'].lower())}-{stamp}"
     rec = {"id": task["id"], "harness": harness, "category": task["category"], "passed": False, "ended": None,
-           "seconds": 0}
+           "seconds": 0, "tokens": None}
+    turns = []
     t0 = time.time()
     with open(os.path.join(out, f"{task['id']}.{harness}.jsonl"), "w", encoding="utf-8") as tr:
         def log(event, **d):
+            if event in ("model", "model_error"):  # both harnesses use this sink; never sum a partial trajectory
+                turns.append(_tokens(profile, d.get("usage")))
             tr.write(json.dumps(dict(d, event=event, ts=round(time.time() - t0, 1)), default=str) + "\n")
             tr.flush()
         log("start", task=task["id"], harness=harness, instruction=task["instruction"][:2000], agent_sec=task["agent_sec"])
@@ -328,7 +345,7 @@ def run_task(profile, task, out, max_steps=40, harness="sampo"):
             with dockershim.Container(name, tag, task["workdir"], prefix="") as box:  # removed on the way out
                 rec["ended"] = (bare_agent if harness == "bare" else agent)(profile, task, box, log, max_steps)
                 rec["passed"], tests = grade(task, box)
-                log("graded", passed=rec["passed"], tests=core.redact(tests[-1500:]))
+                log("graded", passed=rec["passed"], tests=core.redact(tests)[-1500:])
         except dockershim.DockerError as e:  # a build or start that fails is the task's result, not the run's
             rec["ended"] = rec["ended"] or "build_failed"
             log("error", error=str(e)[:600])
@@ -338,12 +355,9 @@ def run_task(profile, task, out, max_steps=40, harness="sampo"):
         finally:
             dockershim.rmi(tag)
     rec["seconds"] = round(time.time() - t0, 1)
+    if turns and None not in turns:
+        rec["tokens"] = sum(turns)
     return rec
-
-
-def summary(res):
-    """{harness: passed count} over the finished tasks."""
-    return {h: sum(x["passed"] for x in res["tasks"] if x["harness"] == h) for h in res["harnesses"]}
 
 
 def run_bench(model, tasks_dir, out, n=20, category=None, only=None, max_steps=40, harnesses=HARNESSES):
@@ -351,32 +365,66 @@ def run_bench(model, tasks_dir, out, n=20, category=None, only=None, max_steps=4
     if why := dockershim.unavailable():
         raise Stop(f"{why}: sampo bench tbench builds each task's image with docker")
     _check_room()
-    profile = m.resolve(model)
+    profile = m.resolve(model, purpose="code")
     m.gate_here("bench tbench", profile=profile)  # T-5584: a Claude profile is refused unless claude_bench is on
     chosen = pick(load_tasks(tasks_dir), category, n, only)
     if not chosen:
         raise Stop(f"no task matches in {tasks_dir}" + (f" for category {category!r}" if category else ""))
     os.makedirs(out, exist_ok=True)
-    res = {"model": profile.get("name"), "harnesses": list(harnesses), "tasks": [], "n": len(chosen), "passed": {},
-           "stopped": None}
+    harnesses = tuple(dict.fromkeys(harnesses))
+    res = {"model": profile.get("name"), "harnesses": list(harnesses), "tasks": [], "n": len(chosen),
+           "passed": dict.fromkeys(harnesses, 0), "quality": dict.fromkeys(harnesses),
+           "tokens": dict.fromkeys(harnesses), "stopped": None}
     try:
         for t in chosen:
             for h in harnesses:
                 res["tasks"].append(run_task(profile, t, out, max_steps, h))
-                res["passed"] = summary(res)
+                res["passed"][h] += int(res["tasks"][-1]["passed"])
                 core.write_atomic(os.path.join(out, "results.json"), json.dumps(res, indent=1))
     except Stop as e:  # the disk budget hit between tasks: keep what finished
         res["stopped"] = str(e)
-    res["passed"] = summary(res)
+    # The chosen tasks are one exam. Derive quality once per completed harness from the independent grades.
+    for h in harnesses:
+        tokens = [x["tokens"] for x in res["tasks"] if x["harness"] == h]
+        if len(tokens) == res["n"]:
+            res["quality"][h] = res["passed"][h] / res["n"]
+            res["tokens"][h] = sum(tokens) if None not in tokens else None
     core.write_atomic(os.path.join(out, "results.json"), json.dumps(res, indent=1))
     return res
 
 
-def table(r):
-    """Side by side: passes per harness out of n, and sampo minus bare."""
-    p, n = r["passed"], r["n"]
-    cells = "  ".join(f"{h} {p.get(h, 0)}/{n}" for h in r["harnesses"])
-    return cells + (f"  delta {p['sampo'] - p['bare']:+d}" if "bare" in p and "sampo" in p else "")
+def table(r, *, details=True):
+    """One exam score per harness, then paired task grades and tokens. Preserve old summaries without usage."""
+    p, n, hs = r["passed"], r["n"], r["harnesses"]
+    quality = r.get("quality")
+    incomplete = {h for h in hs if isinstance(quality, dict) and quality.get(h) is None}
+
+    def headline(h):
+        if h in incomplete:
+            return f"{h} incomplete"
+        score = f"{h} {p.get(h, 0)}/{n}"
+        if details and h in (r.get("tokens") or {}):
+            total = r["tokens"][h]
+            score += f" ({total if total is not None else '?'} tok)"
+        return score
+
+    title = "  ".join(map(headline, hs))
+    if not incomplete and "bare" in p and "sampo" in p:
+        title += f"  delta {p['sampo'] - p['bare']:+d}"
+    if not details or not any("tokens" in row for row in r.get("tasks", ())):
+        return title
+    pairs = {}
+    for row in r["tasks"]:
+        pairs.setdefault(row["id"], {})[row["harness"]] = row
+
+    def cell(h, row):
+        if row is None:
+            return f"{h} missing"
+        tokens = row.get("tokens")
+        return f"{h} {'pass' if row['passed'] else 'fail'} {tokens if tokens is not None else '?'} tok"
+
+    return "\n".join([title] + [f"  {tid}: " + "  ".join(cell(h, pair.get(h)) for h in hs)
+                                for tid, pair in pairs.items()])
 
 
 def saved_runs():
@@ -387,7 +435,7 @@ def saved_runs():
             with open(d, encoding="utf-8") as f:
                 r = json.load(f)
             row = {"suite": "tbench", "run": os.path.basename(os.path.dirname(d)), "model": r["model"],
-                   "passed": r["passed"], "n": r["n"], "harnesses": r["harnesses"], "table": table(r)}
+                   "passed": r["passed"], "n": r["n"], "harnesses": r["harnesses"], "table": table(r, details=False)}
         except (OSError, ValueError, KeyError, TypeError):
             continue
         out.append((row, f"{row['run']}  tbench  {row['model']}: {row['table']}"))
@@ -414,8 +462,8 @@ def cmd(args):
         res = run_bench(args.model, tasks, out, args.n, args.category, args.only, args.max_steps, hs)
     except Stop as e:
         raise cli.UsageError(f"bench tbench stopped: {e}")
-    lines = [f"{res['model']}: {table(res)}  ({out})"] + \
-        [f"  {'PASS' if x['passed'] else 'FAIL'} {x['id']} [{x['harness']}] ({x['ended']}, {x['seconds']} s)"
+    lines = [f"{res['model']}: {table(res, details=False)}  ({out})"] + \
+        [f"  {'PASS' if x['passed'] else 'FAIL'} {x['id']} [{x['harness']}] ({x['ended']}, {x['seconds']} s, {x['tokens'] if x['tokens'] is not None else '?'} tok)"
          for x in res["tasks"]]
     if res["stopped"]:
         lines.append(f"stopped early: {res['stopped']}")

@@ -9,11 +9,20 @@ from sampo import cli
 from sampo import doctor
 
 
+REAL_GIT = cli.c._git
+
+
+def git(root, *args, **kw):
+    """T-14901: a module the change adds is judged too; here the base tree holds every file, so none is new."""
+    return SimpleNamespace(returncode=0) if args[0] == "cat-file" else REAL_GIT(root, *args, **kw)
+
+
 def gap(changed, status):
     """_self_docs_gaps with a stubbed diff and a stubbed self docs check."""
     with mock.patch.object(cli.c, "git_root", return_value="/x"), \
-            mock.patch.object(cli.c, "task_base", return_value="abc"), \
+            mock.patch.object(cli.c, "lane_base", return_value="abc"), \
             mock.patch("sampo.map.changed", return_value=changed), \
+            mock.patch.object(cli.c, "_git", side_effect=git), \
             mock.patch("sampo.doctor.check_self_docs", return_value=doctor.Result("self docs", status, "stale")):
         return cli._self_docs_gaps(SimpleNamespace(root="/x", lane=None), SimpleNamespace(id="T-0001", meta={}))
 

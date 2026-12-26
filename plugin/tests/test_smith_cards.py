@@ -5,9 +5,11 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
-from test_callcards import confined
+from test_callcards import Base as CardBase, confined
 from test_code import CLOSE, CodeCase, call, journal_text, plan, text_action
 
 GUARD = {"path": "calc.py", "function": "add", "param": "a", "value": "0"}
@@ -21,6 +23,104 @@ def card(name, inputs):  # test_code's call() takes the action's name as its own
 
 def card_text(name, inputs):
     return {"text": "I'll do this:\n" + json.dumps({"action": "card", "name": name, "inputs": inputs})}
+
+
+class ExampleCalls(CardBase):
+    """T-5654: only a completed card test can supply an example. Rendering never runs card code."""
+
+    def note(self):
+        from sampo import callcards, smith
+        run = smith.Run(types.SimpleNamespace(), self.repo, self.tmp)
+        run.request = "uppercase the text file a.txt"
+        run.emit = mock.Mock()
+        with mock.patch.object(callcards, "run_tests", side_effect=AssertionError("hidden test run")), \
+                mock.patch.object(callcards, "_spawn", side_effect=AssertionError("hidden card execution")):
+            return run.cards_note({"tools": True})
+
+    @confined
+    def test_example_call_first_passing_case_one_per_card_no_other_lines_change(self):
+        from sampo import callcards
+        names = ("shout", "whisper")
+        for name in names:
+            path = f"{name}.txt"
+            self.card(name, tests=[{"inputs": {"path": "missing.txt"}},
+                                   {"files": {path: "ok"}, "inputs": {"path": path}, "after": {path: "OK"}}])
+        cold = self.note()
+        self.assertIn("shout (changes files)", cold)
+        self.assertNotIn("example:", cold)
+        for name in names:
+            results = callcards.run_tests(callcards.cards(self.repo)[0][name])
+            self.assertTrue(results[0][1])
+            self.assertFalse(results[1][1])
+        warm = self.note()
+        for name in names:
+            example = '\n    example: {"path":"' + name + '.txt"}'
+            self.assertEqual(warm.count(example), 1, warm)
+            warm = warm.replace(example, "")
+        self.assertEqual(warm, cold)
+
+    def _checked_card(self, name, cases):
+        from sampo import callcards
+        self.card(name, tests=cases)
+        cd = callcards.cards(self.repo)[0][name]
+        answers = [callcards._result(name, case.get("expect", "applied")) for case in cases]
+        with mock.patch.object(callcards, "call", side_effect=answers):
+            self.assertFalse(any(why for _, why in callcards.run_tests(cd)))
+        return cd
+
+    def test_example_call_first_pass_decides_even_a_refusal_empty_or_long_case(self):
+        from sampo import callcards
+        short = {"inputs": {"path": "a.txt"}}
+        self._checked_card("refused", [{"expect": "bad_input", "inputs": {"path": "gone"}}, short])
+        self._checked_card("empty", [{"inputs": {}}, short])
+        self._checked_card("long", [{"inputs": {"path": "a" * 109}}, short])  # 120 after JSON framing
+        self._checked_card("brief", [{"inputs": {"path": "a" * 108}}])
+        lines = [line.strip() for line in self.note().splitlines() if "example:" in line]
+        self.assertEqual(lines, ['example: {"path":"' + "a" * 108 + '"}'])
+        self.assertNotIn("example", callcards.pick("uppercase the text file a.txt", root=self.repo)["cards"][0])
+
+    def test_example_call_stale_tests_or_checker_and_corrupt_evidence_are_ignored(self):
+        from sampo import callcards
+        case = {"inputs": {"path": "a.txt"}}
+        cd = self._checked_card("shout", [case])
+        self.assertIn('example: {"path":"a.txt"}', self.note())
+        with open(os.path.join(cd["dir"], "tests.json"), "w") as f:
+            json.dump([{"inputs": {"path": "new.txt"}}], f)
+        self.assertNotIn("example:", self.note())
+        with open(os.path.join(cd["dir"], "tests.json"), "w") as f:
+            json.dump([case], f)
+        self.assertIn('example: {"path":"a.txt"}', self.note())
+        with open(callcards._example_path(cd)) as f:
+            proof = f.read()
+        self.assertNotIn("a.txt", proof)
+        with open(callcards._example_path(cd), "w") as f:
+            f.write("{")
+        self.assertNotIn("example:", self.note())
+        with open(callcards._example_path(cd), "w") as f:
+            f.write(proof)
+        with open(os.path.join(cd["dir"], "check.py"), "a") as f:
+            f.write("\n# changed\n")
+        self.assertNotIn("example:", self.note())
+
+    def test_example_call_private_inputs_and_unreadable_private_terms_are_omitted(self):
+        from sampo import core as c
+        self._checked_card("shout", [{"inputs": {"path": "privateword.txt"}}])
+        terms = os.path.join(c.state_dir(), c.PRIVATE_TERMS)
+        c.write_atomic(terms, '["privateword"]')
+        self.assertNotIn("example:", self.note())
+        c.write_atomic(terms, "{")
+        self.assertNotIn("example:", self.note())
+
+    def test_example_call_mutation_tests_and_unwritable_evidence_never_launch_fallback_tests(self):
+        from sampo import callcards
+        self.card("shout", tests=[{"inputs": {"path": "a.txt"}}])
+        cd = callcards.cards(self.repo)[0]["shout"]
+        with mock.patch.object(callcards, "call", return_value=callcards._result("shout", "applied")):
+            callcards.run_tests(cd, deadline=float("inf"))
+            self.assertNotIn("example:", self.note())
+            with mock.patch.object(callcards.c, "write_atomic", side_effect=OSError("full")):
+                self.assertEqual(callcards.run_tests(cd), [("case 1", [])])
+        self.assertNotIn("example:", self.note())
 
 
 @confined
@@ -42,7 +142,10 @@ class Cards(CodeCase):
         f = self.serve("openai", plan(), card_text("py-outline", {"path": "calc.py"}),
                        text_action("edit", file="calc.py", old="a - b", new="a + b"),
                        text_action("done", summary="adds"), CLOSE, tools=False)
-        r = self.code("outline calc.py, then make calc.add add instead of subtract", "--model", "fake", check=False)
+        # T-8287: the ranker drops stop-words and weighs rare ones, so the request says what the card's facts are
+        # (`sampo card why-not` scores this 0.355 against the 0.15 floor)
+        r = self.code("outline calc.py: list its functions, classes and decorators, then make calc.add add instead of "
+                      "subtract", "--model", "fake", check=False)
         self.assertIn('\\"action\\": \\"card\\"', f.said(1), "the text form is taught")
         self.assertIn("py-outline", f.said(1))
         self.assertIn("card py-outline: facts", f.said(2))
@@ -77,7 +180,8 @@ class Cards(CodeCase):
                        pick, card("locate-function", {"path": "calc.py", "description": "adds two numbers"}), pick,
                        card("locate-function", {"path": "calc.py", "description": "sums two values"}), wrong,
                        call("done", summary="calc.add (calc.py line 1) subtracts"))
-        self.code("which function in calc.py adds two numbers, and which lines does it span", "--model", "fake", check=False)
+        self.code("locate the function in calc.py that adds two numbers, and which lines it spans", "--model", "fake",
+                  check=False)  # T-8287: scores 0.209 against the 0.15 floor (`sampo card why-not`)
         self.assertIn("locate-function (reads)", f.said(1), "a chain card is offered by name like any card")
         self.assertIn("card pick-function: facts", f.said(3), "a model-step card returns its checked answer")
         self.assertIn('\\"name\\": \\"add\\"', f.said(3))
@@ -110,6 +214,14 @@ class Harness(CodeCase):  # T-3181: the harness runs the read cards before turn 
             if body:
                 with open(os.path.join(self.repo, name), "w") as f:
                     f.write(body)
+
+    def test_multiline_failure_keeps_the_location_next_to_the_first_line(self):
+        self.seed_none_bug('raise AssertionError("bad sum\\nsecond line of detail")\n')
+        f = self.serve("openai", plan(), call("done", summary="looked"), CLOSE)
+        self.code("make calc.add add", "--model", "fake", check=False)
+        prompt = f.said(1)
+        self.assertIn("AssertionError: bad sum at test_calc.py:1", prompt)
+        self.assertIn("second line of detail", prompt)  # the full error remains in the facts
 
     def test_read_cards_run_before_turn_one_and_their_facts_reach_the_prompt(self):
         f = self.serve("openai", plan(), call("done", summary="looked"), CLOSE)  # the seeded assertion: no fix card
@@ -340,3 +452,122 @@ class Portable(unittest.TestCase):
                            capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         self.assertIn("skipped=", r.stderr)
+
+
+class FirstOffer(unittest.TestCase):
+    """T-14502. Inspect Smith's first system message, before any model or card can run."""
+
+    def setUp(self):
+        from sampo import callcards, smith
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.run_ = smith.Run(types.SimpleNamespace(), tmp.name, tmp.name)
+        self.run_.request = "fix the calculation"
+        self.run_.emit = mock.Mock()
+        self.read = dict(name="outline", read=True, purpose="inspect a file", inputs={})
+        self.write = dict(name="repair", read=False, purpose="fix a file", inputs={})
+        self.enterContext(mock.patch.object(callcards.c, "state_dir", return_value=tmp.name))
+        self.enabled = self.enterContext(mock.patch.object(callcards, "enabled", return_value=True))
+        self.pick = self.enterContext(mock.patch.object(callcards, "pick", return_value={"cards": [self.read, self.write]}))
+        self.path = callcards.offers_path()
+        for target, methods in ((smith, ("selfstate_block", "variant_note", "user_note")),
+                                (self.run_, ("small_playbook", "lib_note", "skills_note", "spec_note"))):
+            for method in methods:
+                self.enterContext(mock.patch.object(target, method, return_value=""))
+
+    def rows(self):
+        if not os.path.exists(self.path):
+            return []
+        with open(self.path) as f:
+            return [(row["site"], row["card"]) for row in map(json.loads, f)]
+
+    def prompt(self, name, *, tools=True):
+        # Stop at the following user message, after the system message has been accepted.
+        with mock.patch.object(self.run_, "add", side_effect=[None, StopIteration]) as add, self.assertRaises(StopIteration):
+            self.run_.phase(name, {"tools": tools}, "request")
+        self.assertEqual(add.call_args_list[0].args[1]["role"], "system")
+        return add.call_args_list[0].args[1]["content"]
+
+    def test_an_empty_measurement_pick_is_retried_with_the_first_real_plan_title(self):
+        run = self.run_
+        run.read_only = run.measuring = True
+        self.pick.side_effect = lambda text, **kw: {"cards": [self.read] if "outline" in text else []}
+        self.assertNotIn("outline (reads)", self.prompt("measure"))
+        self.assertFalse(self.rows())
+        run.read_only = run.measuring = False
+        run.plan = {"title": "outline the calculation"}
+        self.assertIn("outline (reads)", self.prompt("step:1"))
+        self.assertIn("outline (reads)", self.prompt("step:2"))
+        self.assertEqual(self.pick.call_count, 2)
+        self.assertFalse(self.pick.call_args_list[0].kwargs["file_miss"])
+        self.assertTrue(self.pick.call_args_list[1].kwargs["file_miss"])
+        self.assertEqual(self.rows(), [("smith", "outline")])
+
+    def test_a_frozen_empty_deck_is_never_replaced_when_the_title_arrives(self):
+        run = self.run_
+        run.read_only = run.measuring = True
+        self.pick.return_value = {"cards": []}
+        self.prompt("measure")
+        run.read_only = run.measuring = False
+        run.cards_offer = []  # the container benchmark explicitly disables local cards
+        run.plan = {"title": "outline"}
+        self.assertNotIn("outline (reads)", self.prompt("step:1"))
+        self.pick.assert_called_once()
+        self.assertFalse(self.rows())
+
+    def test_only_shown_cards_are_counted_once_when_the_read_only_phase_ends(self):
+        run = self.run_
+        run.read_only = run.measuring = True
+        self.assertEqual(run.offered(), [self.read])
+        self.assertFalse(self.rows(), "looking up tools is not a delivered offer")
+        prompt = self.prompt("measure")
+        self.assertIn("outline (reads)", prompt)
+        self.assertNotIn("repair (changes files)", prompt)
+        self.assertEqual(self.rows(), [("smith", "outline")])
+        self.assertEqual(run.emit.call_args.kwargs["cards"], ["outline"])
+        run.read_only = run.measuring = False
+        run.plan = {"title": "repair the calculation"}
+        self.assertIn("repair (changes files)", self.prompt("step:1"))
+        self.prompt("step:2")
+        self.assertEqual(self.rows(), [("smith", "outline"), ("smith", "repair")])
+        self.pick.assert_called_once()
+
+    def test_no_offers_for_a_frozen_deck_disabled_cards_or_unwritten_prompt(self):
+        run = self.run_
+        run.cards_offer = []
+        run.plan = {"title": "outline"}
+        self.assertNotIn("outline (reads)", self.prompt("frozen"))
+        run.cards_offer = None
+        self.enabled.return_value = False
+        self.assertNotIn("outline (reads)", self.prompt("off"))
+        self.pick.assert_not_called()
+        run.cards_offer = None
+        self.enabled.return_value = True
+        with mock.patch.object(run, "add", side_effect=OSError("full")), self.assertRaises(OSError):
+            run.phase("step:1", {"tools": False}, "request")
+        self.assertFalse(self.rows())
+
+    def test_json_action_first_turn_records_one_real_row_and_no_unrelated_names(self):
+        run = self.run_
+        run.plan = {"title": "outline the calculation"}
+        self.pick.return_value = {"cards": [self.read]}
+        note = self.prompt("step:1", tools=False)
+        self.assertIn('"action": "card"', note)
+        self.assertIn("outline (reads)", note)
+        self.assertEqual(self.rows(), [("smith", "outline")])
+
+    def test_a_failed_offer_log_cannot_block_work(self):
+        run = self.run_
+        run.plan = {"title": "outline the calculation"}
+        with mock.patch("sampo.callcards.record_offers", side_effect=OSError("log full")):
+            self.assertIn("outline (reads)", self.prompt("step:1"))
+        self.assertFalse(self.rows())
+
+    def test_a_genuine_miss_has_a_diagnostic_but_never_an_offer_row(self):
+        run = self.run_
+        run.plan = {"title": "out of scope"}
+        self.pick.return_value = {"cards": []}
+        self.prompt("step:1")
+        self.assertEqual(run.emit.call_args.kwargs["cards"], [])
+        self.assertIn("none fits", run.emit.call_args.args[1])
+        self.assertFalse(self.rows())

@@ -121,9 +121,18 @@ def ledger(state, kinds):
     }
 
 
+TEST_LINE = "^[[:space:]]*def test_"  # as the README chart counts them (demo/readme_figures.py): no fixture text
+
+
 def test_count(rev):
     """def test_ lines under plugin/tests at `rev`."""
-    return sum(int(r.rsplit(":", 1)[1]) for r in git("grep", "-c", "def test_", rev, "--", "plugin/tests").splitlines())
+    # A merge precheck runs in a git archive. Count that tree directly, excluding generated files.
+    # In a checkout (including a worktree with a .git file), or for a release, require the real revision.
+    if rev == "HEAD" and not os.path.lexists(os.path.join(ROOT, ".git")):
+        rows = git("grep", "--no-index", "--exclude-standard", "--threads=1", "-cE", TEST_LINE, "--", "plugin/tests")
+    else:
+        rows = git("grep", "-cE", TEST_LINE, rev, "--", "plugin/tests")
+    return sum(int(r.rsplit(":", 1)[1]) for r in rows.splitlines())
 
 
 def releases():
@@ -165,7 +174,7 @@ def decisions(state, limit=200):
         cells = re.split(r"(?<!\\)\|", row)
         if len(cells) >= 3:
             tags, text = re.match(r"^((?:\[[^\]]*\] )*)(.*)$", cells[2].strip()).groups()
-            parsed.append((cells[1].strip(), tags, text))
+            parsed.append((cells[1].strip(), tags, text.replace("\\|", "|")))
     out = []
     for i, (date, tags, text) in enumerate(parsed):
         conf = re.search(r"\[confidence: (\d+)%\]", tags)
@@ -176,6 +185,16 @@ def decisions(state, limit=200):
         out.append({"date": date, "text": text[:200], "later": later, "confidence": int(conf.group(1)) if conf else None,
                     "kind": next((k for k in ("costly", "outward") if f"[{k}]" in tags), "reversible")})
     return out[::-1][:limit]
+
+
+DOORS = ("costly", "outward")  # the kinds the public page shows
+OURS = re.compile(r"(?i)\bpid \d|\btmux\b|\bconversation [0-9a-f]{6,}|\b[0-9a-f]{8}-[0-9a-f]{4}-|\bthe user\b|^read T-\d+:")
+
+
+def published(rows):
+    """T-7531 review: the decision rows for the public page: doors only, and none that names a process, a session, a
+    terminal or the owner (OURS), nor the line Sampo writes by itself when it reads a standing rule."""
+    return [r for r in rows if r["kind"] in DOORS and not OURS.search(r["text"])]
 
 
 def self_running(state):
@@ -413,9 +432,10 @@ def proving(state):
                      **got}
     from sampo import core as c
     srows = shadow.parity_rows(c.Project(os.path.basename(state), ROOT, state))  # the ledger reads a project, not its path
+    by_class, by_model = shadow.rollup(srows), shadow.per_model(srows)
     return {"runs": list(runs.values()),
-            "parity": {"rows": len(srows), "per_class": shadow.rollup(srows), "per_model": shadow.per_model(srows),
-                       "matches": shadow.matches(srows)}}
+            "parity": {"rows": sum(v["n"] for v in by_class.values()), "per_class": by_class, "per_model": by_model,
+                       **shadow.model_verdicts(by_model)}}
 
 
 def moons(state):
@@ -519,7 +539,8 @@ def duel(state, model=None, kind=""):
         return mod[0] if mod else (" ".join(re.sub(r"[:(].*", "", t).split()[:5]).rstrip(",;.") or cid)
     cases = [{"case": name(x["id"]), "id": x["id"], "foreman": pick(x), "bare": pick(b[x["id"]])}
              for x in fm_.get("cases", []) if x["id"] in b]  # T-1261: the id and label fm bench repro takes
-    return {"model": fm_.get("model"), "at": (fm_.get("at") or "")[:10], "claude": fm_.get("claude"), "cases": cases,
+    return {"model": fm_.get("model"), "at": (fm_.get("at") or "")[:10], "cases": cases,
+            "claude": fm_.get("claude"), "bare_claude": bare.get("claude"),
             "label": os.path.basename(path)[:-len(".json")],
             **({"compact_at": fm_.get("compact_at"), "marathon": fm_.get("marathon")} if kind else {}),
             **({"history": long_history(res, model)} if kind == "long" else {})}
@@ -550,7 +571,7 @@ def long_history(res, model=None):
 
 
 def code_counts():
-    """T-1246: the Sampo Code page's figures, counted from the repo: the model client's tests and the endpoints
+    """T-1246: the Smith page's figures, counted from the repo: the model client's tests and the endpoints
     fm code finds (local servers and keyed clouds)."""
     with open(os.path.join(ROOT, "plugin", "tests", "test_models.py"), encoding="utf-8") as f:
         tests = len(re.findall(r"(?m)^    def test_", f.read()))
@@ -559,26 +580,61 @@ def code_counts():
     return {"model_tests": tests, "endpoints": len(smodels.LOCAL) + len(smodels.CLOUD), "tests": test_count("HEAD")}
 
 
+def public(obj, terms):
+    """T-7531: obj as a public page may hold it. A row (a list's item) whose own text names one of the terms is left out;
+    any other text loses the name, and this machine's paths and addresses (core.redact_local)."""
+    from sampo import core
+    if isinstance(obj, str):
+        return core.redact_local(obj, terms)
+    if isinstance(obj, dict):
+        return {k: public(v, terms) for k, v in obj.items() if not core.has_private(k, terms)}
+    if isinstance(obj, list):
+        def named(row):
+            own = row.values() if isinstance(row, dict) else row if isinstance(row, list) else [row]
+            return any(core.has_private(x, terms) for x in own)
+        return [public(x, terms) for x in obj if not named(x)]
+    return obj
+
+
+def save(stats):
+    """Writes the site's figures without what `sampo private` lists. A list that can't be read writes nothing."""
+    sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
+    from sampo import core
+    try:
+        stats = public(stats, core.private_terms())
+    except core.PrivateTermsUnreadable as e:
+        sys.exit(str(e))
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT, "w", encoding="utf-8") as f:
+        json.dump(stats, f, indent=1)
+        f.write("\n")
+    return stats
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--state")
     ap.add_argument("--duel", action="append", metavar="NAME=DIR",
-                    help="a Sampo project state folder whose newest duel to show, named (repeatable); default: this "
-                         "repo's, as the quality duel")
+                    help="a Sampo project state folder whose newest duel to show, named (repeatable); the saved duels stay "
+                         "as they are when none is named")
     ap.add_argument("--no-bench", action="store_true", help="keep the hook timings already in stats.json")
     ap.add_argument("--models-only", action="store_true", help="refresh only the model bench snapshot (after a Rune "
                     "generation's bench run) and keep every other figure in stats.json")
+    ap.add_argument("--tree", action="store_true", help="refresh only what is counted from this checkout (tests, stack "
+                    "cards, releases) and keep every other figure; reads no Sampo state")
     a = ap.parse_args()
     old = {}
     if os.path.isfile(OUT):
         with open(OUT, encoding="utf-8") as f:
             old = json.load(f)
+    if a.tree:
+        new = save({**old, "releases": releases(), "cards": cards(), "code": code_counts()})
+        print(f"wrote {OUT}: {new['code'].get('tests')} tests, {sum(new['cards'].values())} stack cards")
+        return
     bench_rows, bench_frozen, bench_proj = model_rows()  # T-10347: the Pages site's model bench, published as a snapshot
     models_bench = keep_model_history(old.get("models_bench"), model_snapshot(bench_rows, bench_frozen, bench_proj))
     if a.models_only:
-        with open(OUT, "w", encoding="utf-8") as f:
-            json.dump({**old, "models_bench": models_bench}, f, indent=1)
-            f.write("\n")
+        save({**old, "models_bench": models_bench})
         print(f"wrote {OUT}: model bench over {len(bench_rows)} rows, "
               f"{len(models_bench.get('history') or {})} uses with a history")
         return
@@ -586,16 +642,13 @@ def main():
     if not state:
         sys.exit("no Sampo state for this repo (SAMPO_HOME/state/projects/foreman-*)")
     stats = {"generated": datetime.date.today().isoformat(), **ledger(state, None), "releases": releases(),
-             "cards": cards(), "code": code_counts(), "calibration": calibration(), "proof": proof(old.get("proof")), "self_running": self_running(state), "models": models(state), "decisions": decisions(state),
+             "cards": cards(), "code": code_counts(), "calibration": calibration(), "proof": proof(old.get("proof")), "self_running": self_running(state), "models": models(state), "decisions": published(decisions(state, None))[:30],
              "louhi": louhi(state), "proving": proving(state), "moons": moons(state), "underworld": underworld(state),"bench": old.get("bench", {}) if a.no_bench else bench(),
-             "models_bench": models_bench,
+             "models_bench": models_bench, "first_duel": old.get("first_duel") or {},
              "duels": merge_duels(old.get("duels") or [], [dict(d, name=n) for n, d in ((x.partition("=")[0], duel(
                  *x.partition("=")[2].split("@", 1), kind=next((k for k in ("long", "marathon") if x.startswith(k)), "")))
-                                                     for x in (a.duel or [f"quality={state}"])) if d])}
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="utf-8") as f:
-        json.dump(stats, f, indent=1)
-        f.write("\n")
+                                                     for x in (a.duel or [])) if d])}
+    stats = save(stats)
     print(f"wrote {OUT}: {stats['totals']['tasks_done']} tasks, {len(stats['daily'])} days, "
           f"{len(stats['releases'])} releases, {len(stats['bench'])} hook timings, "
           f"{len(stats['models_bench'].get('history') or {})} model bench uses")

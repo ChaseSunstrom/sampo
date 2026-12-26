@@ -1,7 +1,7 @@
 # Brainstorm — lens: local models without limit
 
 - **Run a free-lane background queue on the local model** — FEATURE — value 5 — effort M — risk med — category: local lane
-  Why: user wants "local models used without limit for background volume"; triggers (Mission 6) will spawn runs and today they all spend frontier budget ($0/$200 shown, usage limits waited out).
+  Why: user wants "local models used without limit for background volume"; triggers (Mission 6) will spawn runs and today they all spend frontier budget ($N/$N shown, usage limits waited out).
   Done when: a trigger-fired task tagged `free` runs end to end on the local profile with zero frontier tokens, shown by a ledger row with `frontier_tokens=0`.
 
 - **Order the local queue by resident model** — PERFORMANCE — value 4 — effort S — risk low — category: scheduling

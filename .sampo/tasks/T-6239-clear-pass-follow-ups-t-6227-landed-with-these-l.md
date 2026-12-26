@@ -93,9 +93,8 @@ lane_stop: merged 2026-11-27T22:15:52Z
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-5041 [FEATURE M, active, 1 steps] Kalevala levels: one generic level type that selects among the setups below it, behind a signal floor (slice of T-4339)
-- T-6831 [PERFORMANCE M, done, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesson: …
 - T-5331 [FEATURE M, done, 1 steps] Generation-process setups a level chooses among — lesson: A review finding's short summary must fit 60 chars; a shared-cache test run c…
-- decision 2026-11-27: Widen the inventory walk to plugin/lib's top level; cap 242 measured (was 238 on the sampo package)
+- decision 2026-11-27: Widen the inventory walk to plugin/lib's top level; cap N measured (was 238 on the sampo package)
 - similar past tasks were M: consider --tier M
 - similar finished tasks took 1–3 steps
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_kalevala.py, plugin/tests/test_kalevala_giant.py, plugin/tests/test_kalevala_landed.py, plugin/tests/test_kalevala_levels.py

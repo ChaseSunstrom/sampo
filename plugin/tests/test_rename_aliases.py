@@ -12,7 +12,7 @@ from unittest import mock
 
 from helpers import LIB, PLUGIN, SampoTestCase
 
-SHIM = re.compile(r'"""Old import path, kept for two releases \(T-2742\): the module is (sampo\.\w+)\."""\n'
+SHIM = re.compile(r'"""Old import path, [^"\n]*?\(T-2742\): the module is (sampo\.\w+)\."""\n'
                   r'import sys\nimport \1\nsys\.modules\[__name__\] = sys\.modules\["\1"\]\n\Z')
 CALLS = {"lazy", "import_module", "__import__", "find_spec", "patch"}  # their first argument names a module
 
@@ -75,10 +75,12 @@ def old_names(tree, old):
 class RenameAliases(SampoTestCase):
     def test_every_old_module_is_a_shim_and_every_sampo_module_has_one(self):
         got = shims()
-        self.assertEqual([k for k, v in got.items() if v is None], [], "not exactly the shim")
+        self.assertEqual([k for k, v in got.items() if v is None], [],
+                         "not exactly the shim: sampo rules --diff names the shim text to write (T-10647)")
         moved = {"sampo." + f[:-3] for f in os.listdir(os.path.join(LIB, "sampo"))
                  if f.endswith(".py") and f != "__init__.py"}
-        self.assertEqual(sorted(set(got.values()) ^ moved), [], "a sampo module without its shim, or the reverse")
+        self.assertEqual(sorted(set(got.values()) ^ moved), [],
+                         "a sampo module without its shim: sampo module new NAME writes it, its MASTER bullet and its map line; or the reverse (T-10647)")
         self.assertEqual(len(set(got.values())), len(got), "two shims name one module")
         self.assertTrue(os.path.isfile(os.path.join(LIB, "fmguard.py")), "fmguard stays where it is (T-2745)")
         with open(os.path.join(LIB, "sampo", "__init__.py"), encoding="utf-8") as fh:
@@ -171,6 +173,28 @@ class RenameAliases(SampoTestCase):
                          "importlib.import_module(f'fm{name}')\nlazy('sampo.x', 'fmx')\nfind_spec(name=f'fmx.{y}')\n"
                          "print(f'fm{name}')\nlazy(f'{p}.x', 'f')\nlazy('sampo.x', 'f', 'fmxy')\n")
         self.assertEqual([line for line, _ in old_names(tree, {"fmx"})], [1, 2, 3, 4, 5])
+
+
+class AffectedNewSampoModule(SampoTestCase):  # T-3640: a lane that adds plugin/lib/sampo/X.py gets its shim tests in its own run
+    def test_a_new_sampo_module_pulls_the_docs_and_alias_tests_into_its_affected_run(self):
+        from sampo import cli
+        from sampo import core as c
+        self.fm("init")
+        self.fm("check", "affected", "python3 -m pytest -q {tests}")
+        for rel in ("plugin/tests/test_docs.py", "plugin/tests/test_rename_aliases.py"):
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w", encoding="utf-8") as f:
+                f.write("N = 1\n")
+        for args in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed"]):
+            subprocess.run(["git", "-C", self.repo, *args], check=True)
+        self.fm("task", "new", "add a module", "--type", "FIX", "--tier", "S", "--ac", "a :: true", "--step", "s", "--focus")
+        p = c.find_project(self.repo, create=False)
+        os.makedirs(os.path.join(self.repo, "plugin", "lib", "sampo"), exist_ok=True)
+        with open(os.path.join(self.repo, "plugin", "lib", "sampo", "newmod.py"), "w", encoding="utf-8") as f:
+            f.write("N = 1\n")
+        _, tests, _ = cli.affected(p)
+        self.assertIn("plugin/tests/test_docs.py", tests)
+        self.assertIn("plugin/tests/test_rename_aliases.py", tests)
 
 
 if __name__ == "__main__":

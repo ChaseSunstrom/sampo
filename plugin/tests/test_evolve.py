@@ -71,17 +71,19 @@ class Evolve(ForemanTestCase):
         git(self.repo, "add", "calc.py")
         git(self.repo, "commit", "-qm", "calc")
         tid = json.loads(self.fm("task", "new", "double() is off by one", "--type", "FIX", "--tier", "S", "--ac",
-                                 "fixed :: PYTHONPATH=. python3 tests/test_calc.py", "--step", "fix", "--json").stdout)["id"]
+                                 "fixed :: PYTHONPATH=. python3 tests/test_calc.py", "--step",
+                                 "fix calc and write tests/test_calc.py", "--json").stdout)["id"]
         self.fm("focus", tid)
+        self.write("calc.py", "def double(x):\n    return x * 2\n")
+        self.write("tests/test_calc.py", "from calc import double\nassert double(3) == 6\nprint('ok')\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", f"fix ({tid})")
+        self.fm("task", "evidence", tid, "--step", "1", "--run", "PYTHONPATH=. python3 tests/test_calc.py")
         self.fm("task", "step", tid, "done", "1", "--evidence", "x", "ok")
         self.fm("task", "ac", tid, "check", "1", "--evidence", "x", "ok")
         self.fm("task", "audit", tid, "self", "x", "ok")
         self.fm("task", "set", tid, "--section", "Regression test", "--text", "none: fixture")
         self.fm("task", "done", tid)
-        self.write("calc.py", "def double(x):\n    return x * 2\n")
-        self.write("tests/test_calc.py", "from calc import double\nassert double(3) == 6\nprint('ok')\n")
-        git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-qm", f"fix ({tid})")
         self.fm("bench", "build", env=self.env)
 
     def write(self, rel, text):

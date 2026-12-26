@@ -113,14 +113,50 @@ class FinishedLanesBatch(unittest.TestCase):
         ids, cold = self.calls()
         self.assertEqual(ids, ["clone", "detached", "done"])
         listed = [x for x in cold if x[1] != self.paths["clone"]]
-        self.assertEqual(sum(1 for cmd, _ in listed if cmd != "status"), 3, "rev-parse, worktree list, one log walk")
+        # T-11715: one git call for the whole cold scan (the ticket's wanted behaviour: 1 git call, not 3)
+        # (status and ls-files are each lane's own tree, read while its index is new: T-6980 keeps the flagged files)
+        self.assertEqual(sum(1 for cmd, _ in listed if cmd not in ("status", "ls-files")), 1, "one git call for the cold scan")
+        trees = [path for cmd, path in listed if cmd == "ls-files"]
+        self.assertEqual(len(trees), len(set(trees)), "at most one ls-files per lane")
         self.expire()
         ids, warm = self.calls()
         self.assertEqual(ids, ["clone", "detached", "done"])
         self.assertEqual(sorted(x for x in warm if x[1] != self.paths["clone"]),
-                         sorted([("rev-parse", self.main), ("worktree", self.main), ("status", self.paths["dirty"]),
-                                 ("status", self.paths["staged"])]), "only a dirty lane's tree is read again")
+                         sorted([("status", self.paths["dirty"]), ("status", self.paths["staged"])]),
+                         "only a dirty lane's tree is read again (T-11715: the one-call scan holds main's answer, so none)")
         self.assertEqual(self.calls(0)[0], ["clone", "detached", "done", "young"], "the cache holds for any quiet_min")
+
+    def test_a_file_hidden_from_status_after_the_facts_were_kept_is_listed_at_the_next_refresh(self):  # T-6980
+        lane = self.paths["done"]
+        self.calls()
+        self.assertEqual(c.kept_lane_facts(self.p)["done"]["hidden"], [])
+        name = git(lane, "ls-files").split()[0]
+        git(lane, "update-index", "--skip-worktree", name)  # another index at the same tip, and status stays clean
+        self.expire()
+        self.calls()
+        facts = c.kept_lane_facts(self.p)["done"]
+        self.assertTrue(facts["clean"])
+        self.assertEqual(facts["hidden"], [f"S {name}"])
+
+    def test_the_slot_count_asks_git_only_about_lanes_whose_builder_has_not_returned(self):  # T-14325
+        """The Stop hook counts builder slots at each stop. A returned builder's lane waits on a merge whatever its tree
+        says and a lane with no builder holds no slot, so neither is worth a git status; the shared answer stays whole."""
+        from sampo import lanes
+        c.finished_lanes(self.p, self.briefs)
+        shared = os.path.join(self.p.dir, "finished.json")
+        with open(shared) as f:
+            before = f.read()
+        self.expire()
+        out = {"builder": "2026-01-01T00:00:00Z", "updated": c.now()}
+        for b in self.briefs:
+            b.meta.update({"done": out, "dirty": out, "young": {**out, "builder_returned": "2026-01-02T00:00:00Z"}}.get(b.id, {}))
+        asked, real = [], c.lane_clean
+        with mock.patch.object(c, "lane_clean", lambda path, *a, **k: asked.append(os.path.realpath(path)) or real(path, *a, **k)):
+            working, waiting, _ = lanes._slots(self.p, self.briefs)
+        self.assertEqual((working, sorted(waiting)), (["dirty"], ["done", "young"]))
+        self.assertEqual(sorted(asked), sorted([self.paths["done"], self.paths["dirty"]]))
+        with open(shared) as f:
+            self.assertEqual(f.read(), before, "the slot count evicted the shared lane set")
 
     def test_a_clone_outside_the_worktree_list_is_done_at_its_reviewed_tip(self):  # T-5362 (1): its tip is read directly
         os.environ["FM_STALL_CACHE_S"] = "0"
@@ -139,6 +175,57 @@ class FinishedLanesBatch(unittest.TestCase):
         ids, seen = self.calls(30)
         self.assertNotIn("clone", ids, "its tip moved since the cached answer: not done until the walk runs again")
         self.assertEqual([x for x in seen if x[0] == "log"], [], "the cache holds: no lane is walked again inside the window")
+
+    def test_a_merged_tip_with_old_clean_facts_cannot_expire_every_other_lane(self):
+        self.assertIn("done", self.calls()[0])
+        git(self.main, "merge", "-q", "--no-ff", "-m", "finish done", "lane/done", env=OLD)
+        # The next rebuild sees no work on this branch. Its old clean result is now irrelevant.
+        self.assertNotIn("done", self.calls()[0])
+        start = time.time()
+        with mock.patch.object(time, "time", return_value=start + 61):
+            ids, _ = self.calls()
+            self.assertNotIn("done", ids)
+            # Match the file's real write time to the simulated clock for the hot read.
+            os.utime(os.path.join(self.p.dir, "finished.json"), (start + 61, start + 61))
+            again, calls = self.calls()
+        self.assertEqual(ids, again)
+        self.assertEqual([entry for entry in calls if entry[0] == "status"], [])
+
+        # A new tip must still pass the usual clean check before it can appear.
+        git(self.paths["done"], "commit", "-q", "--allow-empty", "-m", "follow-up", env=OLD)
+        with open(os.path.join(self.paths["done"], "pending.py"), "w") as f:
+            f.write("x = 1\n")
+        self.assertNotIn("done", c.finished_lanes(self.p, self.briefs, fresh=True))
+
+    def test_stop_cause_reads_cannot_extend_clean_status_after_an_untracked_edit(self):
+        from sampo import lanes
+        path = self.paths["done"]
+        b = next(b for b in self.briefs if b.id == "done")
+        tip = git(path, "rev-parse", "HEAD").strip()
+        start = time.time()
+        self.assertIn(b.id, self.calls()[0])
+        reader = lanes._LaneReads(self.p, self.briefs)
+        self.assertTrue(reader.clean(b, tip))
+        with open(os.path.join(path, "untracked.py"), "w") as f:
+            f.write("x = 1\n")
+        with mock.patch.object(time, "time", return_value=start + 120):
+            self.assertIsNone(reader.clean(b, tip))
+            self.assertIn("untracked.py", reader(path, "status", "--porcelain").stdout)
+        with mock.patch.dict(os.environ, FM_STALL_CACHE_S="0"):
+            self.assertIsNone(lanes._LaneReads(self.p, self.briefs).clean(b, tip))
+
+    def test_a_new_untracked_edit_expires_even_if_the_clean_index_did_not_move(self):
+        self.assertIn("done", self.calls()[0])
+        with open(os.path.join(self.paths["done"], "keep.py"), "w") as f:
+            f.write("x = 1\n")
+        start = time.time()
+        with mock.patch.object(time, "time", return_value=start + 30):
+            # A refresh of the candidate set cannot renew an old status it did not check.
+            c.finished_lanes(self.p, self.briefs, fresh=True)
+        with mock.patch.object(time, "time", return_value=start + 61):
+            ids, calls = self.calls()
+        self.assertNotIn("done", ids)
+        self.assertIn(("status", self.paths["done"]), calls)
 
     def test_a_new_tip_main_or_index_is_read_again(self):
         self.calls()
@@ -191,6 +278,30 @@ class FinishedLanesBatch(unittest.TestCase):
         self.assertIn("young", c.finished_lanes(self.p, self.briefs, quiet_min=30, fresh=True))
         young.meta["accepted_at"] = "not a time"  # a damaged stamp is no acceptance, and no crash
         self.assertNotIn("young", c.finished_lanes(self.p, self.briefs, quiet_min=30, fresh=True))
+
+    def test_accepted_old_stamps_cannot_finish_a_new_commit_in_the_same_second(self):
+        young = next(b for b in self.briefs if b.id == "young")
+        path = young.meta["lane"]
+        old, ct = git(path, "log", "-1", "--format=%H %ct").split()
+        young.meta.update(accepted_at=int(ct) + .9, accepted_tip=old, reviewed_tip=old,
+                          builder_returned=c.iso(int(ct)), returned_tip=old)
+        self.assertIn("young", self.finished())
+        git(path, "commit", "-q", "--allow-empty", "-m", "second", env={"GIT_COMMITTER_DATE": f"@{ct} +0000"})
+        tip, same = git(path, "log", "-1", "--format=%H %ct").split()
+        self.assertEqual(same, ct)
+        self.assertNotEqual(tip, old)
+        self.assertNotIn("young", self.finished())
+        self.assertNotIn("young", c.finished_lanes(self.p, self.briefs))
+        young.meta["returned_tip"] = tip
+        self.assertIn("young", c.finished_lanes(self.p, self.briefs))
+        young.meta.pop("builder_returned")
+        self.assertNotIn("young", self.finished())
+        young.meta["accepted_tip"] = tip
+        self.assertIn("young", self.finished())
+        young.meta.pop("accepted_tip")
+        self.assertNotIn("young", self.finished(), "the review names the old tip")
+        young.meta["reviewed_tip"] = tip
+        self.assertIn("young", self.finished())
 
     def test_accepted_a_lane_whose_builder_proc_is_alive_is_finished_by_its_accept_alone(self):
         # T-5344: a workflow agent's lane has builder_proc = the launching session, alive for days, and no

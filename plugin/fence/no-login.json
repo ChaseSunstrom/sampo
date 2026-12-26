@@ -1,0 +1,1 @@
+{"sampo": "Claude's login is hidden from programs that a Claude session without prompts starts (T-6374). A program that itself starts claude finds no login here: run it in your own terminal."}

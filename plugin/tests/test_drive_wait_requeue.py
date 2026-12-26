@@ -13,6 +13,7 @@ reruns: HookCase fixtures (a focused task, a queued research task no builder lan
 import json
 import os
 import time
+from unittest import mock
 
 from test_hooks import HookCase, parse
 
@@ -54,6 +55,143 @@ class Wait(HookCase):
         m = c.read_meta(p)
         m["closing"] = {str(pid): {"task": tid, "pid": pid, "root": p.root, "at": c.now()}}
         c.write_meta(p, m)
+
+
+class SubagentJobs(Wait):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("autonomy", "full")
+        self.task("Fix the pipeline")
+
+    def start(self, job, agent="", mode="bash", transcript=""):
+        pl = {"tool_name": "Monitor" if mode == "monitor" else "Bash", "session_id": "sess-1",
+              "tool_input": {"command": "echo secret-command", "run_in_background": mode == "bash"},
+              "tool_response": {"bash": {"backgroundTaskId": job}, "monitor": f"Monitor started (task {job})",
+                                "moved": f"moved to the background (ID: {job})"}[mode]}
+        if agent:
+            pl["agent_id"] = agent
+        if transcript:
+            pl["transcript_path"] = transcript
+        self.hook("PostToolUse", pl)
+
+    def test_subagent_transcript_without_agent_field_never_becomes_lead_wait(self):
+        self.start("child-only", transcript="/fixture/sess-1/subagents/agent-child.jsonl")
+        self.start("lead")
+        self.stop({"id": "child-only", "type": "shell"}, {"id": "lead", "type": "shell"})
+        self.assertEqual(set(self.drive_state()["wait_jobs"]["since"]), {"lead"})
+        rows = [r for r in self.events() if r.get("kind") == "bg_start"]
+        self.assertNotIn("/fixture/", str(rows))
+
+    def test_headless_wait_includes_only_this_owners_jobs(self):
+        self.start("child-job", "sub1")
+        self.start("lead-job")
+        pl = {"session_id": "sess-1"}
+        with mock.patch.object(hooks, "_headless", return_value=True), \
+                mock.patch.object(hooks, "_cc_version", return_value=(2, 1, 291)):
+            for bg in (None, [{"id": "child-job"}, {"id": "lead-job"}, {"id": "other-job", "agent_id": "sub2"}]):
+                pl["background_tasks"] = bg
+                lead = hooks._headless_wait(pl)
+                self.assertIn("lead-job", lead)
+                self.assertNotIn("child-job", lead)
+                self.assertNotIn("other-job", lead)
+                child = hooks._headless_wait(dict(pl, agent_id="sub1"))
+                self.assertIn("child-job", child)
+                self.assertNotIn("lead-job", child)
+                self.assertNotIn("other-job", child)
+            pl["background_tasks"] = [{"id": "child-job"}]
+            self.assertIsNone(hooks._headless_wait(pl))
+
+    def test_event_only_drive_excludes_child_jobs_including_moved_calls_and_monitors(self):
+        for mode in ("bash", "monitor", "moved"):
+            self.start("child-" + mode, "sub1", mode)
+        self.start("lead")
+        self.hook("Stop", {"session_id": "sess-1", "last_assistant_message": "Waiting."})
+        self.assertEqual(set(self.drive_state()["wait_jobs"]["since"]), {"lead"})
+        self.assertEqual(set(hooks._running("sess-1", owner="sub1")), {"child-bash", "child-monitor", "child-moved"})
+        rows = [r for r in self.events() if r.get("kind") == "bg_start"]
+        self.assertEqual(len(rows), 4)
+        self.assertNotIn("secret-command", str(rows))
+
+    def test_any_owner_counts_a_helpers_job_as_the_sessions_work(self):
+        # T-14547: the default is the waiting agent's own jobs. The evidence question asks about every job of the session
+        p = c.find_project(self.repo)
+        act = c.active_brief(c.load_briefs(p))
+        self.assertFalse(hooks._step_work_running(p, act, "sess-1"))
+        self.start("child", "sub1")
+        self.assertTrue(hooks._step_work_running(p, act, "sess-1"), "a helper's job is the step's work")
+        self.assertEqual(hooks._running("sess-1", owner=None), ["child"])
+        self.assertEqual(hooks._running("sess-1"), [])
+        self.start("lead")
+        self.assertEqual(set(hooks._running("sess-1", owner=None)), {"child", "lead"})
+        self.assertEqual(hooks._running("sess-1"), ["lead"])
+
+    def test_a_resume_ends_the_dead_process_helper_jobs_too(self):
+        self.start("child", "sub1")
+        self.start("lead")
+        self.hook("SessionStart", {"session_id": "sess-1", "source": "compact"})
+        self.assertEqual(hooks._running("sess-1", owner="sub1"), ["child"], "a compaction keeps the same process")
+        self.hook("SessionStart", {"session_id": "sess-1", "source": "resume"})
+        self.assertEqual(hooks._running("sess-1", owner="sub1"), [])
+        self.assertEqual(hooks._running("sess-1"), [])
+
+    def test_engine_list_does_not_restore_child_jobs_and_keeps_builders(self):
+        self.start("sub-job", "sub1")
+        self.start("lead")
+        self.stop({"id": "sub-job", "type": "shell"},
+                  {"id": "sub-monitor", "type": "monitor", "agent_id": "sub2"},
+                  {"id": "sub1", "type": "agent", "agent_id": "sub1"},
+                  {"id": "lead", "type": "shell"})
+        state = self.drive_state()
+        self.assertEqual(set(state["since"]), {"lead", "sub1"})
+        self.assertEqual(set(state["wait_jobs"]["since"]), {"lead"})
+
+    def test_engine_only_transcript_identifies_the_child_without_a_start_event(self):
+        # A child's start can be outside the event tail. Only the engine names its transcript.
+        child = {"id": "child-monitor", "type": "monitor",
+                 "transcript_path": "/fixture/sess-1/subagents/agent-child.jsonl"}
+        lead = {"id": "lead-shell", "type": "shell", "transcript_path": "/fixture/sess-1.jsonl"}
+        self.stop(child, lead)
+        self.assertEqual(set(self.drive_state()["wait_jobs"]["since"]), {"lead-shell"})
+        pl = {"session_id": "sess-1", "background_tasks": [child]}
+        with mock.patch.object(hooks, "_headless", return_value=True), \
+                mock.patch.object(hooks, "_cc_version", return_value=(2, 1, 291)):
+            self.assertIsNone(hooks._headless_wait(pl))
+            self.assertIsNone(hooks._headless_wait(dict(pl, agent_id="sibling")))
+            message = hooks._headless_wait(dict(pl, agent_id="child"))
+            self.assertIn("child-monitor", message)
+            self.assertNotIn("/fixture/", message)
+
+    def test_reuse_of_an_id_by_the_lead_restores_its_wait(self):
+        self.start("again", "sub1")
+        self.start("again")
+        self.stop({"id": "again", "type": "shell"})
+        self.assertEqual(set(self.drive_state()["wait_jobs"]["since"]), {"again"})
+        self.assertEqual(hooks._running("sess-1", owner="sub1"), [])
+
+
+class DriveDependencies(Wait):
+    def test_a_stop_checks_only_candidates_it_reaches_against_the_whole_index(self):
+        self.fm("init")
+        p = self.project()
+        active, other, blocked, free, later = [
+            c.Brief.new(f"T-{i:04}", "ordinary work", "FIX", "S", status="planned") for i in range(1, 6)]
+        active.meta["status"] = "active"
+        other.meta.update(status="active", lane="/other")
+        blocked.meta.update(depends_on=[other.id])
+        later.meta.update(depends_on=[other.id])
+        all_tasks = [active, other, blocked, free, later]
+        for focus, expected, examined in ((active, active, []), (None, free, [blocked.id, free.id])):
+            with self.subTest(focus=bool(focus)):
+                sd = dict(active=c.brief_summary(focus) if focus else None, drive=True, paused=False, inbox=[],
+                          queue=[c.brief_summary(b) for b in (blocked, free, later)])
+                with mock.patch.object(c, "open_deps", wraps=c.open_deps) as probe, \
+                        mock.patch.object(c, "waits_on_user", return_value=True) as wait:
+                    hooks._drive_push(p, sd, all_tasks, {"session_id": "sess-1"}, {"drive": {}})
+                self.assertEqual(wait.call_args.args[0].id, expected.id)
+                self.assertEqual([x.args[0].id for x in probe.call_args_list], examined)
+                for call in probe.call_args_list:
+                    self.assertIn(other.id, call.args[1])
 
 
 class RepeatOffer(Wait):

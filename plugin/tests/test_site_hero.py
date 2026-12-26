@@ -93,6 +93,15 @@ class Proof(unittest.TestCase):
         self.assertNotIn("hero-scene", page)
         self.assertNotRegex(hero(page), r'(?:src|href)="https?:')
 
+    def test_the_hero_call_to_action_row_is_built_with_relative_links(self):  # T-7899
+        with tempfile.TemporaryDirectory() as tmp:
+            page = built_index(tmp)
+        row = re.search(r'<div class="hero-cta">.*?</div>', hero(page))
+        self.assertIsNotNone(row, "the hero has no call-to-action row")
+        self.assertIn('href="#install"', row.group(0))
+        self.assertIn('href="features/index.html"', row.group(0))
+        self.assertNotIn("hero-cta:", page, "the row's mark was left in the built page")
+
     def test_a_changed_stats_json_changes_the_ledger_and_zero_shows_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             got = ledger(built_index(tmp, {"tasks_done": 123456, "proofs": 0}))

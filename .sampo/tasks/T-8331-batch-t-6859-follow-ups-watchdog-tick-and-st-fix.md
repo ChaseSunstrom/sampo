@@ -11,8 +11,7 @@ created: 2026-11-29T23:26:07Z
 updated: 2026-12-03T06:12:57Z
 asked: derived
 batch: [T-6882, T-7086, T-7132, T-7549, T-7550]
-inferred_deps: [T-5247, T-6300]
-inferred_why: T-5247: named in its request; T-6300: named in its request
+inferred_deps: [T-5247]
 lane_branch: foreman/T-8331
 base: d566f9daa953220c3c6026600e0f988f21b8ca41
 base_tree: 92d9ea0cbe9dc9d3e87b481af7d8dec124c30a78
@@ -31,14 +30,6 @@ run_kept: ~/.claude/foreman.lanes/T-8331
 ---
 # Batch: T-6859 follow-ups: watchdog tick and St…; FIX: no test makes a real stage cut thr…; louhi.adopt_models (louhi.py…
 ## Raw request
-> T-6882: T-6859 follow-ups: watchdog tick and Stop sweep read-modify-write watchdog.json with no lock (last write wins, drops advice); not_run advice never expires so a stuck stage goes silent; the 40-lane replay stubs _slots/builders_cap/awaiting_merge, add one census test on real lane fixtures
-> T-7086: FIX: no test makes a real stage cut through a caller and checks that the caller moves on to its next item (the Deadline tests call stop() themselves). Add one per caller: land (_accept), replay (gate), verify (builder_brief), ship (release).
-> T-7132: louhi.adopt_models (louhi.py ~1524) takes a caller-supplied result, the same class as the placebench adopt fix in T-5247; make it read its own rows
-> (a follow-up captured on T-5247)
-> T-7549: the land-restart test stubs the restart flag (train.land returns restart True) so the restart decision and Sampo-module change detection are never run; add a case where a real lane touches plugin/lib/sampo/*.py (T-7189 reviewer, intent LOW)
-> (a follow-up captured on T-7189)
-> T-7550: T-6168 class-wall fix still to make at train.py::_run: each named test takes the raw run wall, and class_load/class_wall are deleted (its andon: one edit blocked by T-6300's lease on _run). The review's edge and intent findings on train.py:2434 stay open until it lands.
-> (a follow-up captured on T-7189)
 ## Interpretation
 Reading 1: do T-6882, T-7086, T-7132, T-7549, T-7550 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8331. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
@@ -100,7 +91,6 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/lanes.py, plugin/t
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-6659 [FIX L, blocked, 9 steps] Batch: An active task's focus dropped without …; Merge train probes run each lane on the…; T-4487 follow-ups: a securit… — lesson: a fix…
-- T-6831 [PERFORMANCE M, blocked, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesso…
 - T-6620 [FIX M, done, 8 steps] Batch: A builder edited a file whose lease ano…; A lane's edits are credited to the sess…; A whole-file lease on cli.py… — lesson: A state …
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_batch.py, plugin/tests/test_accept_check.py, plugin/tests/test_accept_harness.py, plugin/tests/test_accept_restart.py, plugin/tests/t…

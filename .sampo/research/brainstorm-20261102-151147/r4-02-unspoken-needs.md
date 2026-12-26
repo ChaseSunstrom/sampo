@@ -24,7 +24,7 @@
   Why: the moonshot rule requires novelty, but nothing measures whether ordinary Missions drift outside gen-0 §2. Assumption: gen-0's capability list is text a cold child can match against.
   Done when: each generation report lists every closed task mapped to a §2 capability or tagged "unmapped", with counts.
 
-- **Keep a per-Mission spend envelope visible against the $200 cap** — FEATURE — value 4 — effort S — risk low — category: budget
+- **Keep a per-Mission spend envelope visible against the $N cap** — FEATURE — value 4 — effort S — risk low — category: budget
   Why: the environment shows a hard $200 budget, and `--stall-usd` (T-2669) only watches dollars since the last close. The user will want to see what each remaining Mission may spend before one eats the rest.
   Done when: `fm run` start prints remaining dollars divided over unstarted Missions, and a Mission that passes 150% of its share files a note.
 

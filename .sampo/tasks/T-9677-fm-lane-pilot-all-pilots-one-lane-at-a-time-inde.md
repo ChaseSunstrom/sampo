@@ -12,7 +12,6 @@ updated: 2026-12-03T23:36:41Z
 asked: derived
 builder: 2026-12-01T21:01:39Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman.lanes/T-9677
 lane_branch: foreman/T-9677
 base: 6cb83238f2204ea6dea7cc00345ed47f287f7c07
@@ -74,7 +73,6 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanepilot.py, plu
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7145 [PERFORMANCE M, blocked, 4 steps] Pilot's Haiku review of an M lane takes 255-469 s and 100k-150k output tokens per round (5 lenses): run the lenses concurrently …
-- T-6681 [FIX M, blocked, 9 steps] Batch: Train smart blame (T-3602) blamed T-365…; FIX: merge train 4 left T-3931 out on a…; test_left_out prints a Resou… — lesson: Mod t…
 - T-8419 [FIX M, done, 3 steps] Batch: Lanes past RECOVERIES_MAX or blocked ge…; train.EXCEPTION_TRIES dead-ends a lane …; A verify command that matche… — lesson: Full tes…
 - decision 2026-11-28: T-6587: lane pilot takes several ids and --all-held; several ids run through the sweep's pass at sweep width, each in its own process; --all-held is…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_baseline_close.py, plugin/tests/test_lanepilot.py, plugin/tests/test_lanepilot_fix.py

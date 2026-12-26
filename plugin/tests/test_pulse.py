@@ -310,5 +310,50 @@ class WaitShared(ForemanTestCase):  # T-5788: pulse --wait and sampo task wait p
         self.assertGreater(len(polls), after_pulse, "sampo task wait polls through the same helper")
 
 
+class LoopsPilots(ForemanTestCase):  # T-10426: the run loop, the land loop and the lane pilots in one row of the pulse
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.lane = argparse.Namespace(id="T-7", status="active", meta={"lane": "/tmp/lane-T-7"})
+        self.train = {"landed": [], "landed_24h": 0, "trains_24h": 0, "minutes_per_lane": None, "left_out": 0,
+                      "running": False, "overdue": None}
+
+    def snap(self, briefs, held, run=False, train_running=False):
+        train = dict(self.train, running=train_running)
+        with mock.patch("sampo.live._briefs", return_value=briefs), \
+                mock.patch("sampo.pilotsig.held", return_value=held), \
+                mock.patch("sampo.serve._run_active", return_value=run), \
+                mock.patch("sampo.board.part_lanes", return_value=[]), \
+                mock.patch("sampo.board.part_train", return_value=train):
+            return pulse.pulse(self.p)
+
+    def test_LoopsPilots_the_pulse_shows_run_land_and_pilots_in_one_row(self):
+        snap = self.snap([self.lane], held=True)
+        self.assertEqual(snap["loops"], {"run": False, "pilots": ["T-7"]})
+        self.assertIn("loops: run idle · land idle · pilots: 1 live (T-7)", pulse.text(snap))
+
+    def test_LoopsPilots_a_lane_without_a_live_pilot_is_not_listed(self):
+        snap = self.snap([self.lane], held=False)
+        self.assertEqual(snap["loops"]["pilots"], [])
+        self.assertIn("pilots: 0 live", pulse.text(snap))
+
+    def test_LoopsPilots_a_running_run_loop_and_a_running_train_are_said(self):
+        snap = self.snap([], held=False, run=True, train_running=True)
+        self.assertIn("loops: run running · land running · pilots: 0 live", pulse.text(snap))
+
+    def test_LoopsPilots_an_unwritable_state_dir_reads_as_no_run_and_never_raises(self):
+        # T-10426: a PermissionError from the run.lock open used to escape pulse() and kill the board
+        from sampo import serve
+        with mock.patch("builtins.open", side_effect=PermissionError("read-only state dir")):
+            self.assertFalse(serve._run_active(self.p))
+        self.assertIn("run", pulse.pulse(self.p)["loops"])
+
+    def test_LoopsPilots_a_pilot_starting_changes_the_digest(self):
+        d0 = pulse.digest(self.snap([self.lane], held=False))
+        d1 = pulse.digest(self.snap([self.lane], held=True))
+        self.assertNotEqual(d0, d1)
+
+
 if __name__ == "__main__":
     unittest.main()

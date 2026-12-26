@@ -89,6 +89,22 @@ class Grade(_Ground):
                              ["at", "digest", "evidence", "id", "state"])
         self.assertEqual((r["kept"], r["grounded"], r["new"], r["partial"], r["built"]), (5, 5, 1, 2, 2))
 
+    def test_the_pooled_low_tier_never_reads_as_moons_kept_in_a_day(self):
+        # T-5181: a ground grades the pool too, but a funnel's count leaves it out: the two days must read the same count
+        from sampo import measure
+        kept = self.seed(BUILT, NEW)
+        cell = {"problem": "slow tests", "source": "pain", "kind": "bugs", "mechanism": "biology", "scale": "file",
+                "surface": "terminal"}
+        pooled = self.ms.add(self.p, [moon(OPEN)], cell, "haiku", 1)[0][0]
+        self.c.append_line(os.path.join(self.ms._dir(self.p), self.ms.FUNNEL), json.dumps(
+            {"id": pooled, "at": "2026-11-03T00:00:00Z", "stage": "tier", "verdict": "pooled", "reason": "", "tier": "low"}))
+        self.c.log_event(self.p, "moons_funnel", data={"survivors": self.ms.survivors(self.p)}, ts="2026-11-03T10:00:00Z")
+        self.assertEqual(self.mg.ground(self.p)["kept"], len(kept) + 1, "the pooled moon is graded with the kept ones")
+        evs = [dict(e, ts="2026-11-04T10:00:00Z") if e["event"] == "moons_ground" else e for e in self.c.ledger_events(self.p)]
+        since = self.c.parse_ts("2026-11-01T00:00:00Z").timestamp()
+        self.assertEqual(measure.moons_kept_per_day(evs, since), [0.0])
+        self.assertEqual(measure.moons_kept(evs, since), [2.0])
+
     def test_a_moon_that_is_not_kept_is_not_graded(self):
         ids = self.seed(BUILT, REJECTED)
         self.ms.add(self.p, [moon(NEW)], {"kind": "bugs"}, "haiku", 1)  # written, never funnelled: not kept
@@ -125,7 +141,51 @@ class Cost(_Ground):
         with self.c.lock(self.p.dir):
             self.cli._create(self.p, "Add a dark theme", "FEATURE", "S", "done", raw="Add a dark theme")
         r = self.mg.ground(self.p)
-        self.assertEqual(r["grounded"], 2, "a task closed since: every kept moon is graded again")
+        self.assertEqual(r["grounded"], 1, "a task closed since: each moon not already built is graded again")
+        self.assertEqual(len(self.lines()), n + 1, "graded again, but its grade, evidence and digest are unchanged: no row")
+
+    def test_grounding_row_on_change_carries_its_mark_and_compacts_past_the_cap(self):  # T-6623 (T-5780)
+        ids = self.seed(NEW, VERB, OPEN)
+        with mock.patch.object(self.mg, "COMPACT_BYTES", 1):  # past one byte, the file keeps each moon's last row only
+            self.mg.ground(self.p)
+            self.assertEqual(len(self.lines()), 3)
+            self.assertTrue(all("mark" in x for x in self.lines()), "each row carries the mark it was graded at")
+            for title in ("Add a dark theme", "Add a light theme"):
+                with self.c.lock(self.p.dir):
+                    self.cli._create(self.p, title, "FEATURE", "S", "done", raw=title)
+                self.mg.ground(self.p)  # the new mark regrades the moons not built; an unchanged grade writes no row
+                self.assertEqual(sorted(x["id"] for x in self.lines()), sorted(ids), "one row per moon, its last")
+
+    def test_two_compactions_never_share_a_temp_file(self):  # T-6623 (T-5780): two sessions compacting at once
+        self.seed(NEW)
+        self.mg.ground(self.p)
+        seen, real = [], os.replace
+
+        def record(src, dst):
+            seen.append(src)
+            return real(src, dst)
+
+        with mock.patch.object(self.mg, "COMPACT_BYTES", 1), mock.patch.object(self.mg.os, "replace", side_effect=record):
+            self.mg._compact(self.p)
+            self.mg._compact(self.p)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(set(seen)), 2, "each compaction writes its own temp file")
+
+    def test_moons_grow_grades_the_kept_moons(self):  # T-6623 (T-5780): the grounding row reaches the verb
+        self.seed(BUILT, NEW)
+        with mock.patch.object(self.ms, "_grow", return_value={"stopped": "target"}):
+            self.ms.grow(self.p, target=0)
+        self.assertEqual(len(self.lines()), 2, "each kept moon is graded when moons grow runs")
+
+    def test_verb_help_is_tokenised_once_per_run_not_once_per_moon(self):  # T-6623 (T-5780)
+        self.seed(NEW, VERB, OPEN, MODULE, BUILT)
+        docs = {"task prove": ("Prove each claim with a test run", ""), "lane list": ("List the open lanes now", "")}
+        helps = {h for h, *_ in docs.values()}  # not moon titles: only the verbs' own tokenising is counted
+        with mock.patch.object(self.recall, "verb_docs", return_value=docs), \
+                mock.patch.object(self.recall, "_tokens", wraps=self.recall._tokens) as tok:
+            self.mg.ground(self.p)
+        told = [a[0][0] for a in tok.call_args_list if a[0] and a[0][0] in helps]
+        self.assertEqual(len(told), len(docs), "each verb's help is tokenised once for the run, however many moons")
 
     def test_a_run_completes_while_another_process_holds_the_store_lock(self):
         self.seed(BUILT, NEW)

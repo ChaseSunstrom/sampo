@@ -12,7 +12,7 @@ assume yes. The command it installs is `sampo`; `fm` still works as an alias for
 2. **Read the installer before running it.** Fetch
    `https://raw.githubusercontent.com/ChaseSunstrom/sampo/main/install.sh` and read it. Tell the person, in plain
    words, what it will do by default:
-   - clone Sampo to `~/.claude/foreman` and, with Claude Code, register it as a Claude Code plugin; without Claude
+   - clone Sampo to `~/.claude/sampo` and, with Claude Code, register it as a Claude Code plugin; without Claude
      Code, put `sampo` on PATH and run `sampo agents install` for each of Codex, Gemini CLI and opencode it finds;
    - install a set of third-party Claude Code plugins it works well with (skip with `--no-plugins`);
    - install the sampo-ui mod: a status band and dashboard pane (skip with `--no-mod`);
@@ -22,7 +22,7 @@ assume yes. The command it installs is `sampo`; `fm` still works as an alias for
      blocks dangerous commands instead of Claude Code asking about every one. Use `--bypass` to turn it on without the
      question or `--no-bypass` to keep the current mode. Running non-interactively, the installer can't ask, so
      without `--bypass` the mode stays as it was.
-   Every change is recorded so `~/.claude/foreman/plugin/uninstall.sh` can undo it.
+   The installer records its settings so `plugin/uninstall.sh` in the installation directory can undo them.
 
 3. **Ask which of those they want**, and build the command from the answers, for example
    `curl -fsSL https://raw.githubusercontent.com/ChaseSunstrom/sampo/main/install.sh | bash -s -- --no-plugins --bypass`.
@@ -42,12 +42,15 @@ assume yes. The command it installs is `sampo`; `fm` still works as an alias for
    | `--build` | open Claude Code on the Sampo build (rebuild or resume from `BUILD_PROMPT.md`) |
    | anything else | passed through to `setup-plugins.sh` (for example `--security`, `--docs`, `--apply-conflicts`) |
 
-   Environment: `SAMPO_REPO` (git URL to clone), `SAMPO_HOME` (where to put it, default `~/.claude/foreman`). The old `FOREMAN_*` names still work; `SAMPO_*` wins when both are set.
+   Environment: `SAMPO_REPO` (git URL to clone), `SAMPO_HOME` (where to put it, default `~/.claude/sampo`). The old `FOREMAN_*` names still work; `SAMPO_*` wins when both are set.
 
-4. **Check it worked:** `~/.claude/foreman/plugin/bin/sampo doctor`. It lists only warnings and failures; "sampo doctor: OK"
+   The installer updates an existing `~/.claude/foreman` checkout in place. To move it later, run `sampo migrate home`.
+   Preview the move with `sampo migrate home --dry-run`. Use the home the installer prints for the paths below.
+
+4. **Check it worked:** `~/.claude/sampo/plugin/bin/sampo doctor`. It lists only warnings and failures; "sampo doctor: OK"
    at the end means it's healthy. Fix or explain anything it reports.
 
-5. **Hand over.** Tell them to restart their agent (in Claude Code, or run `/reload-plugins`), then give it any request
+5. **Hand over.** Tell them: To pick up an install or update, run `/reload-plugins` in Claude Code; after a plugin move (`sampo migrate plugins`), restart Claude Code instead. Then give it any request
    in plain words, for example "fix the login timeout". `sampo demo` shows what Sampo does in about a minute, without using
    the model. `sampo --help` lists the everyday commands.
 
@@ -55,17 +58,17 @@ To update it later: `sampo update` (`--check` shows the commits and migrations f
 refuses, in one line each, a checkout with uncommitted changes, one not on `main`, a diverged history or no network, and
 runs the plugin and home migrations only when they have work.
 
-To remove it later: `~/.claude/foreman/plugin/uninstall.sh` (`--dry-run` previews; `state/` is kept unless
+To remove it later: `~/.claude/sampo/plugin/uninstall.sh` (`--dry-run` previews; `state/` is kept unless
 `--purge-state`).
 
 **Upgrading an install from before the plugin rename.** The marketplace is now `sampo` and the plugins `sampo`,
 `sampo-ui` and `sampo-design`: ids `sampo@sampo`, `sampo-ui@sampo` and `sampo-design@sampo`, commands `/sampo:next`,
-agents `sampo:fm-builder`. Claude Code keeps a marketplace under the name it was added with, so an install made
+agents `sampo:builder`. Claude Code keeps a marketplace under the name it was added with, so an install made
 before still has ids ending `@foreman` (the old plugin names, or `sampo` once the marketplace's renames map moved it).
 It keeps working; to move it, run `sampo migrate plugins --dry-run` to see the change, then `sampo migrate plugins`
 (install.sh does this for you). It re-adds the marketplace as `sampo` from the same folder and swaps the ids, with the
 mod's options, in one write per file (`settings.json`, `plugins/installed_plugins.json`,
-`plugins/known_marketplaces.json`), so the old and new ids are never enabled together; a copy of each file goes to
+the known-marketplaces file in the plugins folder), so the old and new ids are never enabled together; a copy of each file goes to
 `~/.claude/sampo-migrate-plugins/`, and `sampo migrate plugins --undo` puts them back byte for byte. It moves a
 marketplace read from a folder (install.sh's); one added from GitHub keeps its old ids and works, or is re-added by
 hand (`/plugin marketplace add ChaseSunstrom/sampo`, `/plugin install sampo@sampo`, then uninstall the old id).

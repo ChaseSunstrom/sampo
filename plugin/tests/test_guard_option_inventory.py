@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 import test_guard as tg
-from helpers import read_text
+from helpers import read_text, scrub_python_env
 
 from sampo import cli
 from sampo import core as c
@@ -538,8 +538,10 @@ def explain(f, entry):
 def handlers_of(fn, trees):
     """[(module, function name)] a parser default `fn` runs: a plain function, what cli.lazy wraps, or, for a lambda that
     picks between lazy(...) calls, each of them (read from the lambda's source line)."""
+    cells = dict(zip(fn.__code__.co_freevars, (x.cell_contents for x in fn.__closure__ or ())))
+    if fn.__qualname__ == "terse.<locals>.run":  # T-10683: porcelain.terse wraps the handler it runs; its .module copies that one's
+        return handlers_of(cells["fn"], trees)
     if getattr(fn, "module", None):  # lazy(module, func): the two names are the closure's cells
-        cells = dict(zip(fn.__code__.co_freevars, (x.cell_contents for x in fn.__closure__)))
         return [(cells["module"], cells["func"])]
     if fn.__name__ == "<lambda>":
         out = []
@@ -656,30 +658,36 @@ NAMED_PROBES = {"conductor words": ("sampo conductor remote add box user@h 'rm -
 _BENCH_VERBS = ("bench", "bench build", "bench compare", "bench court", "bench duel", "bench gate", "bench guard",
                 "bench hygiene", "bench list", "bench models", "bench repro", "bench run", "bench runs", "bench scorecard",
                 "bench seed-review", "bench show", "bench soak", "bench stranger", "bench swe", "bench tbench",
-                "bench versions")
+                "bench versions", "bench yardstick", "bench yardstick pin", "bench yardstick run")
 NOT_RUN_DEST = {
     "project": ("a registry slug, resolved to a folder: the walk reaches it through the project object a helper hands "
                 "to a subprocess's cwd, which is not its command (the container-field imprecision)",
-                {**{v: {"cmd_bench"} for v in _BENCH_VERBS}, "adopt": {"cmd_adopt"}, "blocked": {"cmd_blocked"},
+                {**{v: {"cmd_bench"} for v in _BENCH_VERBS}, "adopt": {"cmd_adopt"},
+                 # TREE 2.3: the slug's folder is the cwd bigjoin starts Sampo's own `big join`, `lane train` and `big close` in
+                 "big": {"cmd_big"},
                  "card": {"cmd_card"}, "cost": {"cmd_cost"}, "code": {"cmd_code"}, "draft": {"cmd_draft"},
-                 "evolve": {"cmd_evolve"}, "exam": {"cmd_exam"}, "genesis": {"cmd_genesis"}, "ideas": {"cmd_ideas"},
+                 "evolve": {"cmd_evolve"}, "exam": {"cmd_exam"}, "genesis": {"cmd_genesis"},
                  "night": {"cmd_night"},
-                 "run": {"cmd_run"},
+                 # both only resolve the slug to its project (cli.resolve); the W2 batches gave the walk a way from there
+                 "intake": {"cmd_intake"}, "tidy": {"cmd_tidy"},
                  # T-6438: the slug's folder is the cwd automations._exec runs a trusted, guard-checked entry of
                  # .sampo/automations.toml in (lanes._declared_cache, cli._profile_resolve), never the command itself
+                 # batch --lane passes the selected worktree to lane_setup. Its commands come from that same profile.
+                 "batch": {"cmd_batch"},
                  "codemod": {"cmd_codemod"}, "concerns": {"cmd_concerns"}, "next": {"cmd_next"},
                  "queue": {"cmd_queue"}, "recover": {"cmd_recover"}, "state": {"cmd_state"}, "steers": {"cmd_steers"},
-                 "ui": {"cmd_ui"}}),
+                 "ui": {"cmd_ui"},
+                 # T-8907: pr --open runs the forge CLI (forge.open_request, an argv list) in the slug's folder
+                 "pr": {"cmd_pr"},
+                 # T-13215: the slug's folder is where the inbox and triage read their state and gh's argv runs
+                 "inbox": {"cmd_inbox"}, "triage": {"cmd_triage"}}),
     "model": ("a model profile's name, looked up (and given to the model CLI as one argument value), never a command",
               {**{v: {"cmd_bench"} for v in ("bench court", "bench duel", "bench run", "bench seed-review", "bench soak",
-                                             "bench stranger", "bench swe", "bench tbench", "bench versions")},
+                                             "bench stranger", "bench swe", "bench tbench", "bench versions",
+                                             "bench yardstick run")},
                "code": {"cmd_code"}, "evolve": {"cmd_evolve"}, "exam": {"cmd_exam"}}),
     "label": ("a bench run's label: a file name under the project's bench folder",
               {"bench run": {"cmd_bench"}, "bench court": {"cmd_bench"}}),
-    "source": ("a git repo's folder that bench versions checks REV out of and runs (its bin/fm and plugin, from a worktree "
-               "of it): a folder, not a command string the guard can read; it is not limited to this repo yet (follow-up "
-               "in the task log: restrict it to the repo this plugin runs from)",
-               {"bench versions": {"cmd_bench"}}),
     "mutate_model": ("a model profile's name, given to the model CLI as one argument value, never a command",
                      {"evolve": {"cmd_evolve"}}),
 }
@@ -693,20 +701,25 @@ def dest_exempt(key, handlers):
 
 
 NOT_RUN = {
-    "exam search": "exam run's --search is a count 1..8 or auto (cli._search_arg refuses any other value): a number, never a "
-                   "command; it reaches the arm's own `fm code --search N` argv as a number",
+    # 2026-12-22: found once the walk was asked as the main session again; each value read in the code
+    "run models": "TIER=MODEL pairs (serve._models refuses a model with any character past [\\w.:-]): argument values",
+    "run runner": "a configured code worker's name (serve: one not among smith.all_runners() is refused)",
+    "run skip": "a task id, only compared with the queue's ids (serve.Skip)",
+    "run task": "a task id (cli._RunTask refuses all but T-N, serve one with no brief)",
+    "pr id": "T-8907: a task id (cli.need_brief refuses one with no brief) or threads/train/comments: the brief's "
+             "title and body reach the forge CLI as argument values of an argv list (forge.open_request), never its command",
     "card name": "a card name looked up in the store",
-    "run models": "TIER=MODEL pairs (serve._models: tier S/M/L checked, model name matched to [\\w.:-]+), each model a claude "
-                  "--model argv value, never a command",
-    "run runner": "a runner name, checked against the runners fm code can run (serve._cmd_run: smith.all_runners with work) "
-                  "before it becomes a --worker argv value",
     "bench repro label": "a bench label",
+    # T-13215: held to this plugin's own repository (bench._common_dir: a folder of another git dir is refused, T-9271);
+    # the code that runs is this repository's own commit at --rev, checked out in a worktree of it
+    "bench versions source": "a checkout of this plugin's own repository (T-9271 refuses any other), never a command",
+    # T-13215: swipe's ID:VERDICT pairs: task ids looked up in state and keep/drop/revive words (eco.swipe_apply)
+    "inbox apply": "ID:VERDICT pairs: task ids and keep/drop/revive, never a command",
     "bench compare a": "a bench label",
     "bench compare b": "a bench label",
     "bench gate a": "a bench label",
     "bench gate b": "a bench label",
     "bench show label": "a bench label",
-    "bench models models": "a comma list of model names",
     "bench duel plugin": "a plugin folder the model CLI loads (--plugin-dir), never a command of this machine's",
     "bench duel ablate": "a comma list of hook feature names",
     "bench run plugin": "a plugin folder the model CLI loads, not a command",
@@ -719,11 +732,13 @@ NOT_RUN = {
     "evolve plugin_dir": "a plugin folder the model CLI loads, not a command",
     "genesis module": "a module's name (a path in the repo to regrow)",
     "exam run": "a run's id",
+    "exam request": "the words a session arm is asked, one argument value of the model CLI (bench._turn builds the argv, session.argv "
+                    "for another agent; no shell): never a command",
     "exam lang": "a comma list of language names",
     "exam kind": "a comma list of scenario kinds",
     "exam model": "a model name, passed as the claude child's --model argv (ideas.child_cmd, no shell): a name, never a command",
-    "exam agent": "an arm's name: oracle, empty, finders, foreman, plain, genesis",
-    "ideas seen": "an earlier ideas.md, read as text",
+    "exam rest": "T-14596: the run id or pack name after exam long/hard (a folder name under the exam's state), read by "
+                 "long.py and examhard.py as the run to grade or replay: a name, never a command",
     "code request": "the request is the model's prompt: the walk reaches it through the run object its proof runs on",
     "code after": "an earlier run's task id, read from its folder",
     "code ping": "a runner's name, looked up in the registry and code.toml before anything runs",
@@ -758,28 +773,24 @@ synth_handler.__module__ = "synth"
 
 class OptionInventory(tg.GuardCase):
     """Every option or positional of sampo whose value is run as a command is read by the guard (T-4240)."""
+    maxDiff = None  # the options are the message
 
     @classmethod
     def setUpClass(cls):
         # T-7857: the probes below run before any setUp, so the PYTHON* scrub GuardCase.setUp does is done here too
-        # (the guard reads the runner's PYTHON* variables): restored in tearDownClass
-        cls._penv = mock.patch.dict(os.environ)
-        cls._penv.start()
-        for k in ("PYTHONINSPECT", *tg.g._PY_PATH_VARS):
-            os.environ.pop(k, None)
+        # (the guard reads the runner's PYTHON* variables): restored when the class's cleanups run
+        cls.addClassCleanup(scrub_python_env().stop)
         super().setUpClass()
         cls.walk, cls.reaching, cls.guarded = analyse()
         cls.found = candidates(cls.walk, cls.reaching, cls.guarded)
         cls.unread = find_unread(cls.found, cls.blocked_line)
 
     @classmethod
-    def tearDownClass(cls):
-        super().tearDownClass()
-        cls._penv.stop()
-
-    @classmethod
     def blocked_line(cls, line):
-        return tg.g.check("Bash", {"command": line}, cls("assertTrue").ctx()) is not None
+        # asked as the main session. In a lane's checkout T-5942 refuses most verbs whole, so every option counted as read there:
+        # nothing was found, and T-13472 took out the reviewed exceptions as stale
+        with mock.patch("sampo.core.caller_is_lane", return_value=False):
+            return tg.g.check("Bash", {"command": line}, cls("assertTrue").ctx()) is not None
 
     def test_every_option_that_runs_its_value_is_read_by_the_guard(self):
         bad = {k: v for k, v in self.unread.items() if k not in NOT_RUN and not dest_exempt(k, v)}
@@ -804,7 +815,7 @@ class OptionInventory(tg.GuardCase):
         # guard through a probe, or by the handler's own guard_stored call).
         self.assertGreater(len(self.walk), 150, "the walk of the parser found few commands")
         for key in ("concerns proof", "task evidence run", "task prove run", "task prove same", "task finish stack_check",
-                    "task assume run", "task ac verify", "quiet words", "record cmd", "whyred cmd", "bench build verify"):
+                    "task assume run", "prove run", "task ac verify", "quiet words", "record cmd", "whyred cmd", "bench build verify"):
             with self.subTest(option=key):
                 self.assertIn(key, self.found, "the walk no longer finds this option reaching a command position")
                 self.assertNotIn(key, self.unread, "the guard doesn't read this option's value as a command")
@@ -835,13 +846,28 @@ class OptionInventory(tg.GuardCase):
 class ExemptionScope(unittest.TestCase):
     """A dest-wide exemption covers only the handlers it was reviewed for: the same name on a new handler is read (T-4240 audit)."""
 
+    def test_batch_lane_project_is_a_registry_lookup(self):
+        from sampo import lanes
+
+        slug = "printf selector"
+        args = cli.build_parser().parse_args(["batch", "T-0001", "T-0002", "--lane", "--project", slug])
+        with mock.patch.object(c, "project_by_slug", return_value=None) as lookup, \
+                mock.patch.object(c, "all_projects", return_value=[]), mock.patch.object(lanes, "open_lane") as lane:
+            with self.assertRaisesRegex(cli.UsageError, "unknown project"):
+                cli.cmd_batch(args)
+        lookup.assert_called_once_with(slug)
+        lane.assert_not_called()
+        self.assertFalse(dest_exempt("batch project", ["cmd_batch", "cmd_other"]))
+        self.assertFalse(dest_exempt("batch sweep", ["cmd_batch"]))
+
     def test_a_name_covers_only_its_reviewed_verbs(self):
-        self.assertTrue(dest_exempt("bench run model", ["cmd_bench"]))
-        self.assertFalse(dest_exempt("bench zap model", ["cmd_bench"]))  # a new verb on a listed handler is read
-        self.assertFalse(dest_exempt("new verb model", ["cmd_new_verb"]))
-        self.assertFalse(dest_exempt("bench run model", ["cmd_bench", "cmd_new_verb"]))
-        self.assertFalse(dest_exempt("bench run model", ["cmd_other"]))  # the same verb on a changed handler is read
-        self.assertFalse(dest_exempt("bench run target", ["cmd_bench"]))
+        self.assertTrue(dest_exempt("card project", ["cmd_card"]))
+        self.assertTrue(dest_exempt("next project", ["cmd_next"]))
+        self.assertFalse(dest_exempt("card project", ["cmd_other"]))  # the same verb on a changed handler is read
+        self.assertFalse(dest_exempt("card project", ["cmd_card", "cmd_other"]))
+        self.assertFalse(dest_exempt("card bench project", ["cmd_card"]))  # a new verb on a listed handler is read
+        self.assertFalse(dest_exempt("next ablate", ["cmd_next"]))  # a listed dest on a verb it was not reviewed with
+        self.assertFalse(dest_exempt("card target", ["cmd_card"]))
 
 
 class TaintReading(unittest.TestCase):
@@ -906,6 +932,21 @@ class FixedGaps(tg.GuardCase):
     def verdict(self, line):
         return tg.g.check("Bash", {"command": line}, self.ctx())
 
+    def test_select_reads_each_example_command_and_never_runs_expectations(self):
+        import json
+        for flag in ("--brief ", "--brief="):
+            safe = {"cmd": "cat result", "expect": "rm -rf ~"}
+            risky = {"cmd": "rm -rf ~", "expect": "ok"}
+            for inputs, block in (([safe], False), ([safe, risky], True)):
+                arg = json.dumps({"inputs": inputs}).replace("~", r"\u007e")
+                self.assertEqual(self.verdict(f"sampo select one two {flag}'{arg}'") is not None, block)
+            self.assertIsNotNone(self.verdict(f"sampo select one two {flag}'rm -rf ~'"))
+
+    def test_select_reads_the_check_option_as_a_command(self):
+        self.assertIsNone(self.verdict("sampo select one two --check 'test -f result'"))
+        for flag in ("--check ", "--check="):
+            self.assertIsNotNone(self.verdict(f"sampo select one two {flag}'rm -rf ~'"))
+
     def test_the_value_of_each_is_read_as_the_command_it_is(self):
         for line in ("sampo ship --test 'rm -rf ~'", "sampo ship --test='rm -rf ~'", "sampo ship --test 'true; rm -rf ~'",
                      "sampo bench guard --tests 'rm -rf ~'", "sampo bench guard --tests='rm -rf ~'",
@@ -929,11 +970,11 @@ class FixedGaps(tg.GuardCase):
         for line in ("sampo ship --test 'python3 plugin/tests/run.py test_x'", "sampo ship --test 'sampo check'",
                      "sampo ship --remote git@example.com:x/y.git", "sampo ship --test",
                      "sampo bench guard --tests \"python3 plugin/tests/run.py -p 'test_guard*.py'\"",
-                     "sampo bench seed-review --reviewer fm-reviewer", "sampo exam gen --test-cmd 'pytest -q tests/test_a.py'",
+                     "sampo bench seed-review --reviewer reviewer", "sampo exam gen --test-cmd 'pytest -q tests/test_a.py'",
                      "sampo code --worker claude", "sampo code --worker 'aider --message {prompt}'",
                      "sampo code --worker codex 'add a flag'", "sampo smith do it --worker gemini",
                      "sampo sandbox run -- python3 -c 'print(1)'", "sampo sandbox run --net allow --allow a.example -- pytest -q",
-                     "sampo sandbox show", "sampo sandbox status", "sampo sandbox allow a.example",
+                     "sampo sandbox show", "sampo sandbox status",
                      "sampo sandbox on --session", "sampo sandbox run"):
             with self.subTest(line=line):
                 self.assertIsNone(self.verdict(line))
@@ -943,3 +984,8 @@ class FixedGaps(tg.GuardCase):
         self.assertIsNone(self.verdict("sampo notify --test"))
         self.assertIsNone(self.verdict("sampo notify --test 'notify-send Sampo'"))
         self.assertIsNone(self.verdict("sampo check list --tests 'rm -rf ~'"))
+
+
+def setUpModule():  # a state folder for the plain TestCases here: never the user's own
+    from helpers import module_state
+    module_state()

@@ -36,7 +36,7 @@ class WrapperSetsSingleSource(SampoTestCase):
         self.assertFalse(c._is_test_run("sudo -u pytest rm -rf /tmp/x"))
         self.assertFalse(c._is_test_run("sudo -u root pytest -k x"))
         self.assertFalse(c._is_test_run("doas -u root pytest"))
-        self.assertTrue(c._is_test_run("sudo pytest -k x"))  # no flag: the command word is pytest
+        self.assertFalse(c._is_test_run("sudo pytest -k x"))  # T-8421: sudo is never a test run, flags or none
 
     def test_a_valued_flag_after_a_wrapper_hides_the_command_word_so_it_is_no_test_run(self):
         # review (T-5383): a wrapper's VALUED flag (env -u, exec -a, time -o, xargs -I, npx -p) takes the next word, so the
@@ -57,10 +57,21 @@ class WrapperSetsSingleSource(SampoTestCase):
         self.assertTrue(c._is_test_run("time -p pytest -k x"))
         self.assertTrue(c._is_test_run("env -i pytest -k x"))
         self.assertTrue(c._is_test_run("env -i PATH=/usr/bin:/bin python3 plugin/tests/run.py test_x"))
-        self.assertTrue(c._is_test_run("sudo -n pytest -k x"))
-        self.assertTrue(c._is_test_run("sudo -nE pytest -k x"))  # a cluster of boolean flags
         self.assertTrue(c._is_test_run("env -i -0 pytest -k x"))  # two boolean flags in a row
         self.assertTrue(c._is_test_run("nice -10 pytest -k x"))  # nice's priority is no value
+
+    def test_nice_with_a_separate_priority_value_is_still_a_test_run(self):  # T-14988
+        # nice -n 10 takes the priority as the next word; the command after it is the test run
+        self.assertTrue(c._is_test_run("nice -n 10 python3 plugin/tests/run.py test_x"))
+        self.assertFalse(c._is_test_run("nice -n 10 rm -rf /tmp/x"))  # the same skip is no test run for rm
+
+    def test_a_dotdot_test_script_path_and_a_sudo_run_are_no_test_run(self):  # T-8421 (T-7596)
+        # a `..` climbs out of the tests folder the name reads as, so the script that runs is not a test; sudo runs as root
+        self.assertFalse(c._is_test_run("python3 tests/../../tmp/evil/run.py"))
+        self.assertFalse(c._is_test_run("python3 plugin/tests/../../evil/run.py test_x"))
+        self.assertFalse(c._is_test_run("sudo python3 plugin/tests/run.py test_x"))
+        self.assertTrue(c._is_test_run("python3 plugin/tests/run.py test_x"))
+        self.assertTrue(c._is_test_run("python3 plugin/tests/a..b/run.py test_x"))
 
     def test_a_python_dash_reads_the_script_from_stdin_so_it_is_no_test_run(self):
         # adversary (T-6797): `python - tests/run.py` runs the text piped to it, not the file named after the dash
@@ -101,11 +112,12 @@ class WrapperSetsSingleSource(SampoTestCase):
 
     def test_every_boolean_flag_table_entry_keeps_the_test_run(self):
         # review (T-6797): one True per table entry, so an entry dropped or mistyped fails here, not silently
+        # T-7596: sudo's entry reads past its flags elsewhere, but a run as root is never the project's test run
         for name, flags in c._WRAPPER_BOOL_FLAGS.items():
             for f in sorted(flags):
                 flag = f if f.startswith("--") else "-" + f
                 with self.subTest(wrapper=name, flag=flag):
-                    self.assertTrue(c._is_test_run(f"{name} {flag} pytest -k x"))
+                    self.assertEqual(c._is_test_run(f"{name} {flag} pytest -k x"), name != "sudo")
 
     def test_the_timeout_duration_is_its_first_word_and_a_flag_after_it_is_no_test_run(self):
         self.assertTrue(c._is_test_run("timeout -v 10 pytest -k x"))  # a boolean flag before the duration
@@ -136,3 +148,17 @@ class WrapperSetsSingleSource(SampoTestCase):
                     "bunx nohup pytest -k x", "sudo npx pytest -k x"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(c._is_test_run(cmd))
+
+    def test_a_package_runner_is_the_program_in_every_scan(self):  # T-11149: npx pytest runs the package, not pytest
+        from sampo import smith
+        self.assertEqual(cost._bash_kind("python3 -m pytest -k x"), "tests")
+        self.assertEqual(cost._bash_kind("npx python3 -m pytest -k x"), "npx", "npx runs its package, the program")
+        self.assertEqual(cost._bash_kind("sudo python3 -m pytest -k x"), "tests", "a plain wrapper is still skipped")
+        self.assertEqual(smith._commands("npx pytest -k x"), [["npx", "pytest", "-k", "x"]])
+        self.assertEqual(smith._commands("sudo pytest -k x"), [["pytest", "-k", "x"]])
+        self.assertEqual(smith._targets("npx ./tool.py data.json")[:2], (set(), {"./tool.py", "data.json"}),
+                         "npx names its package first: no file after it is the program")
+        self.assertEqual(smith._targets("env ./tool.py data.json")[:2], ({"./tool.py"}, {"data.json"}))
+        self.assertFalse(hooks._runs_ci_watch("npx sampo ci-watch"), "npx runs a package named sampo, not the verb")
+        self.assertTrue(hooks._runs_ci_watch("sampo ci-watch"))
+        self.assertTrue(hooks._runs_ci_watch("env sampo ci-watch"), "env is still skipped")

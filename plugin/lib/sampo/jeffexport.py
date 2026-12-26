@@ -40,6 +40,20 @@ class Refused(ValueError):  # a ValueError: `sampo exam` turns it into a usage e
     pass
 
 
+_INTAKE_PREFIX = re.compile(r"\s*([A-Za-z-]+)(?:[ \t]+([A-Za-z]+))?[ \t]*[!?]?[ \t]*:\s*")
+
+
+def untagged(text):
+    """Remove explicit work labels and optional size from classifier inputs, including aliases."""
+    start = 0
+    while m := _INTAKE_PREFIX.match(text, start):
+        tag, size = m.groups()
+        if tag.upper() not in c.WORK_TAGS or (size and size.upper() not in c.TIERS):
+            break
+        start = m.end()
+    return text[start:].strip()
+
+
 def jeff_home():
     # T-3173: core moves a launch-time SAMPO_ name to FOREMAN_ at import, so read both
     return os.environ.get("SAMPO_JEFF_HOME") or os.environ.get("FOREMAN_JEFF_HOME") or os.path.expanduser("~/.local/share/sampo/jeff")
@@ -76,7 +90,7 @@ def _rows_of(r):
         return []
     out = []
     m = TAG.match(text)
-    body = (m.group(2) if m else text).strip()
+    body = untagged(text)
     if m and body:
         t = m.group(1).upper()
         out.append(("intake-type", body, "PERFORMANCE" if t == "PERF" else t))

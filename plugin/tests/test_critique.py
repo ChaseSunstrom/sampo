@@ -368,7 +368,7 @@ class Brief(Case):
         from sampo import core as c
         self.fm("task", "new", "Add the export menu", "--type", "FEATURE", "--tier", "S",
                 "--ac", "the menu says \"Export as CSV\" and “Copy link” :: fm critique p.html --brief \"x y\"",
-                "--step", "build", "--focus")
+                "--step", "build the export menu in p.html", "--focus")
         b = c.find_brief(c.find_project(self.repo), "T-0001")
         self.assertEqual(critique.phrases(b), ["Export as CSV", "Copy link"])
         self.assertEqual(critique.built("Menu\n  export   AS csv", ["Export as CSV", "Copy link"]),
@@ -422,6 +422,40 @@ class InABrowser(Case):
         r = self.fm("critique", page, "--bingo", check=False)
         self.assertIn("■ generic-font (", r.stdout, r.stderr)  # Inter, or the button's and input's own system font
         self.assertEqual((r.returncode, "no bingo:" in r.stdout), (0, True), r.stdout)
+
+    def test_a_surface_is_recorded_as_on_the_kit_only_when_a_kit_panel_is_on_its_page(self):  # T-4236
+        from sampo import core
+        spec = json.loads(self.fm("panels", "sample").stdout)
+        with open(os.path.join(self.repo, "spec.json"), "w") as f:
+            json.dump(dict(spec, panels=spec["panels"][:2]), f)
+        self.fm("panels", "sheet", "spec.json", "--out", os.path.join(self.repo, "sheet"))
+        with open(os.path.join(self.repo, "sheet-dark.svg"), encoding="utf-8") as f:
+            drawn = f.read()
+        for name, body in (("kit.html", drawn), ("own.html", "<svg role=img aria-labelledby=t><desc>bars: a, b</desc></svg>")):
+            with open(os.path.join(self.repo, name), "w", encoding="utf-8") as f:
+                f.write(f"<style>body{{margin:0}}</style>{body}")
+        self.fm("critique", "kit.html", "--surface", "live page", check=False)
+        got = json.loads(self.fm("critique", "own.html", "--surface", "Board", "--json", check=False).stdout)
+        self.assertEqual(got["surface"]["kit"], [])
+        p = core.find_project(self.repo)
+        kit = [e["data"]["surface"] for e in core.ledger_events(p, ["surface_kit"])]
+        self.assertEqual(kit, ["live page"])
+        self.assertEqual([e["data"]["surface"] for e in core.ledger_events(p, ["surface_critique"])], ["live page", "Board"])
+        r = self.fm("measure", "surfaces-off-kit", "--max", "0", check=False)
+        self.assertEqual(r.returncode, 1, "a surface with no record is off the kit")
+        self.assertIn("surfaces-off-kit: ", r.stdout)
+        self.assertNotEqual(self.fm("critique", "own.html", "--surface", "a wall", check=False).returncode, 0)
+
+    def test_the_live_page_is_on_the_kit_by_its_own_pictures(self):  # T-6732: it asks for them by name, not by file
+        from sampo import live
+        from test_panel_feed import snapshot
+        self.assertEqual(critique.kit_drawings(["live tests", "live nothing", "live null", "", "file /api/panel?key=tests"]), ["tiles"])
+        path = os.path.join(self.repo, "snap.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(snapshot(3), f)
+        with live.recorded(path) as url:
+            got = json.loads(self.fm("critique", url + "#view=board", "--surface", "Board", "--json", check=False).stdout)
+        self.assertIn("cluster", got["surface"]["kit"], got["surface"])
 
     def test_a_real_page_census_and_why(self):
         page = os.path.join(self.repo, "p.html")

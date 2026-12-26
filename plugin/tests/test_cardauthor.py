@@ -70,6 +70,28 @@ class Base(SampoTestCase):
 
 @confined
 class Author(Base):
+    def test_onefile_prompt_example_passes_the_actual_gate_and_keeps_the_catalogue(self):
+        prompt = cardauthor._prompt({"text": "list words", "why": "repeat request"}, None, ["- existing: purpose"])
+        self.assertIn("=== NAME.card.py", cardauthor.SYSTEM)
+        self.assertIn("- existing: purpose", prompt)
+        self.assertIn("Why it was filed: repeat request", prompt)
+        example = prompt[prompt.index("=== "):prompt.index("The catalogue:")]
+        self.assertLess(len(cardauthor.SYSTEM + prompt), 5500)
+        writer = Writer(example)
+        row = cardauthor.author(self.p, {"text": "list words"}, ask=writer, root=self.repo, writer="local")
+        self.assertEqual(row["verdict"], "admitted", row)
+        self.assertTrue(cardauthor.sealed(row["card"]))
+        self.assertEqual(len(writer.asked), 1)
+
+    def test_onefile_writer_follows_the_same_refusal_and_repair_path(self):
+        bad = one_file(tests=[TESTS[0], TESTS[0]])
+        writer = Writer(bad, one_file())
+        row = cardauthor.author(self.p, {"text": "count words"}, ask=writer, root=self.repo, writer="local")
+        self.assertEqual((row["verdict"], row["tries"]), ("admitted", 2), row)
+        self.assertIn("must refuse", writer.asked[1][1])
+        self.assertIn("=== count-words.card.py", writer.asked[1][1])
+        self.assertIn("#@ tests.json", writer.asked[1][1])
+
     def test_author_admits_a_draft_whose_own_tests_pass(self):
         w = Writer(reply())
         r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=w, root=self.repo)
@@ -196,6 +218,289 @@ class Author(Base):
         self.assertEqual(r["verdict"], "rejected")
 
 
+class SplitPromptInputs(unittest.TestCase):
+    """T-14788. Inert replies and a mocked admission gate. No card or model runs."""
+
+    req = {"text": "Return the named sample.", "why": "sample purpose"}
+    fixed = {"check.py": "sample checker label\n", "tests.json": '[{"facts":"sample answer label"}]\n'}
+    fill = '=== card.json\n{"kind":"py","name":"sample"}\n=== gen.py\nsample draft label\n'
+
+    def test_fill_request_is_independent_of_answer_contents(self):
+        messages = cardauthor._split_prompt(self.req, [], self.fixed, None)
+        other = {"check.py": "other checker", "tests.json": "other cases"}
+        self.assertEqual(messages, cardauthor._split_prompt(self.req, [], other, None))
+        system, prompt = messages
+        self.assertIn("read_input", system)
+        self.assertIn(self.req["text"], prompt)
+        self.assertIn(self.req["why"], prompt)
+        self.assertIn("'=== card.json' and '=== gen.py'", prompt)
+
+    def test_retry_uses_only_the_fill_draft_and_preserves_fixed_bytes_for_admission(self):
+        from sampo import models, moonscale
+        ask = mock.Mock(side_effect=[(cardauthor._as_blocks(self.fixed), "first"),
+                                     (self.fill, "second"), (self.fill, "second")])
+        outcomes = [(None, "sample diagnostic label", None), ("sample", "", None)]
+        with mock.patch.object(moonscale, "_LOCAL_ONLY", False), mock.patch.object(models, "local_only", return_value=False), \
+                mock.patch.object(c, "read_meta", return_value={}), mock.patch.object(callcards, "cards", return_value=({}, {})), \
+                mock.patch.object(cardauthor, "_try", side_effect=outcomes) as gate, mock.patch.object(cardauthor, "_record"):
+            row = cardauthor.author(None, self.req, ask=ask, split=True)
+        self.assertEqual(row["verdict"], "admitted")
+        self.assertEqual([item.args[2] for item in ask.call_args_list], ["haiku", "local", "local"])
+        self.assertEqual(gate.call_count, 2)
+        for item in gate.call_args_list:
+            self.assertEqual(item.kwargs["fixed"], self.fixed)
+            for name, expected in self.fixed.items():
+                self.assertEqual(item.args[0][name], expected)
+        self.assertIn("sample draft label", ask.call_args_list[-1].args[1])
+        for item in ask.call_args_list[1:]:
+            for message in item.args[:2]:
+                for label in ("sample diagnostic label", "sample checker label", "sample answer label"):
+                    self.assertNotIn(label, message)
+
+    def test_fill_retry_names_the_collision_and_restores_only_relevant_catalogue_entries(self):
+        from sampo import models, moonscale
+        ask = mock.Mock(side_effect=[(cardauthor._as_blocks(self.fixed), "first"),
+                                     (self.fill, "second"), (self.fill, "second")])
+        deck = {"sample": {"purpose": "An existing card."}, "other": {"purpose": "Unrelated section."}}
+        deck.update({f"named-{n}": {"purpose": "named sample " * 14} for n in range(120)})
+        why = "name: a card named 'sample' exists. sample diagnostic label"
+        with mock.patch.object(moonscale, "_LOCAL_ONLY", False), mock.patch.object(models, "local_only", return_value=False), \
+                mock.patch.object(c, "read_meta", return_value={}), mock.patch.object(callcards, "cards", return_value=(deck, {})), \
+                mock.patch.object(cardauthor, "_try", side_effect=[(None, why, None), ("renamed", "", None)]) as gate, \
+                mock.patch.object(cardauthor, "_record"):
+            row = cardauthor.author(None, self.req, ask=ask, split=True, max_calls=3)
+        self.assertEqual((row["verdict"], gate.call_count), ("admitted", 2))
+        self.assertEqual([item.args[2] for item in ask.call_args_list], ["haiku", "local", "local"])
+        first, retry = [item.args[1] for item in ask.call_args_list[1:]]
+        self.assertNotIn("An existing card.", first)
+        self.assertIn("Choose a different card name", retry)
+        self.assertIn("- sample: An existing card.", retry)
+        self.assertIn("- named-", retry)
+        self.assertNotIn("Unrelated section.", retry)
+        self.assertLessEqual(retry.count("\n- "), 5)
+        self.assertLess(len(retry) - len(first) - len(self.fill), 800)
+        self.assertIn("sample draft label", retry)
+        for label in ("sample diagnostic label", "sample checker label", "sample answer label"):
+            self.assertNotIn(label, retry)
+
+    def test_retry_filters_function_words_and_prioritizes_a_colliding_name_without_keyword_overlap(self):
+        deck = ["- unrelated: The first option.", "- sample: Distinct work.", "- words: Count words."]
+        req = {"text": "Count the words."}
+        _, prompt = cardauthor._split_prompt(req, deck, True, (self.fill, "name: sample diagnostic label"))
+        self.assertNotIn("- unrelated:", prompt)
+        self.assertLess(prompt.index("- sample:"), prompt.index("- words:"))
+        self.assertNotIn("sample diagnostic label", prompt)
+
+    def test_retry_uses_only_fixed_category_hints_without_the_grading_diagnostic(self):
+        for prefix, expected in (("load:", "Check the card.json manifest"), ("tests:", "independent test cases"),
+                                 ("name:", "Choose a different card name"), ("unclassified", "independent validation")):
+            with self.subTest(prefix=prefix):
+                def messages(detail):
+                    return cardauthor._split_prompt(self.req, [], True, (self.fill, prefix + " " + detail))
+                before = messages("sample diagnostic label")
+                self.assertEqual(before, messages("sample answer label"))
+                self.assertIn(expected, before[1])
+                self.assertNotIn("sample diagnostic label", before[1])
+
+    def test_format_feedback_does_not_forward_a_rejected_block(self):
+        draft = self.fill + "=== check.py\nrejected sample label\n"
+        _, prompt = cardauthor._split_prompt(self.req, [], self.fixed, (draft, "invalid reply"))
+        self.assertIn("write only card.json and gen.py", prompt)
+        self.assertNotIn("rejected sample label", prompt)
+
+
+@confined
+class Split(Base):
+    """T-5641: --split: a paid writer writes the checker once, a local writer fills gen.py and card.json against it."""
+
+    def checker(self):
+        return f"=== check.py\n{CHECK}=== tests.json\n{json.dumps(TESTS)}\n"
+
+    def fill(self):
+        return "=== card.json\n" + json.dumps(CARD) + "\n=== gen.py\n" + GEN
+
+    def test_split_asks_the_paid_writer_for_the_checker_only_then_a_local_one_for_the_rest(self):
+        w = Writer(self.checker(), self.fill())
+        r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=w, root=self.repo, split=True)
+        self.assertEqual((r["verdict"], r["card"], r["tries"]), ("admitted", "count-words", 2), r)
+        self.assertEqual([x for x, _ in w.asked], ["haiku", "local"])
+        self.assertIn("Reply with the blocks '=== check.py' and '=== tests.json'.", w.asked[0][1])
+        self.assertNotIn(CHECK, w.asked[1][1])
+        self.assertNotIn(json.dumps(TESTS), w.asked[1][1])
+        with open(os.path.join(cardauthor.store(), "count-words", "check.py"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), CHECK)  # byte-identical to the paid writer's reply
+
+    def test_split_refuses_a_checker_reply_that_names_gen_and_asks_no_local_writer(self):
+        w = Writer(self.checker().replace("=== tests.json", "=== gen.py\nprint(1)\n=== tests.json"))
+        r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=w, root=self.repo, split=True)
+        self.assertEqual((r["verdict"], r["writers"]), ("rejected", ["haiku-model"]), r)  # one paid call, no local
+        self.assertIn("write only check.py and tests.json", r["reason"])
+
+    def test_split_fill_may_not_rewrite_the_checker(self):
+        w = Writer(self.checker(), self.fill().replace("=== gen.py", f"=== check.py\nx = 1\n=== gen.py"),
+                   self.fill())
+        r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=w, root=self.repo, split=True)
+        self.assertEqual(r["verdict"], "admitted", r)
+        self.assertIn("the reply holds check.py: write only card.json and gen.py", w.asked[2][1])  # the retry is told
+        with open(os.path.join(cardauthor.store(), "count-words", "check.py"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), CHECK)
+
+    def draft(self, ask, **kwargs):
+        return cardauthor.author(self.p, {"text": "count words"}, ask=ask, root=self.repo, split=True, **kwargs)
+
+    def test_split_preserves_both_files_byte_for_byte_after_checker_mutations_and_accounts_for_each_writer(self):
+        check = "\r\n" + CHECK.replace("\n", "\r\n") + "\r\n"
+        cases = json.dumps(TESTS) + "  \r\n"
+        first = f"=== check.py\r\n{check}=== tests.json\r\n{cases}"
+        ask = mock.Mock(side_effect=Writer(first, self.fill()))
+        row = self.draft(ask, writer="sonnet", max_calls=2)
+        self.assertEqual(row["verdict"], "admitted", row)
+        self.assertEqual([(a.args[2], a.args[3]) for a in ask.call_args_list], [("sonnet", 0), ("local", 1)])
+        self.assertEqual(row["writers"], ["sonnet-model", "local-model"])
+        for name, expected in (("check.py", check), ("tests.json", cases)):
+            self.assertNotIn(expected, ask.call_args_list[1].args[1])
+            with open(os.path.join(cardauthor.store(), "count-words", name), "rb") as f:
+                self.assertEqual(f.read(), expected.encode())
+        self.assertIsNone(callcards._tampered(callcards.cards(self.repo)[0]["count-words"]))
+
+    def test_split_never_asks_on_local_only_sensitive_or_insufficient_budget(self):
+        from sampo import moonscale
+        ask = mock.Mock(side_effect=AssertionError("no writer is authorized"))
+        for options in ({"writer": "local"}, {"max_calls": 1}, {"max_calls": 0}, {"_queued_id": "0" * 12}):
+            with self.assertRaises(ValueError):
+                self.draft(ask, **options)
+        for patch in (mock.patch.dict(os.environ, {"SAMPO_LOCAL_ONLY": "1"}),
+                      mock.patch.object(moonscale, "_LOCAL_ONLY", True),
+                      mock.patch.object(c, "read_meta", return_value={"sensitive": True})):
+            with patch, self.assertRaises(ValueError):
+                self.draft(ask)
+        with mock.patch.object(cardauthor, "_ask", return_value=ask), self.assertRaises(ValueError):
+            self.draft(None)  # no local models in this fixture
+        ask.assert_not_called()
+
+    def test_split_no_smaller_budget_or_paid_fallback_after_a_refusal(self):
+        from sampo import budget, moonscale
+        paid = Writer(budget.BudgetError("no room"))
+        with self.assertRaises(budget.BudgetError):
+            self.draft(paid)
+        self.assertEqual([w for w, _ in paid.asked], ["haiku"])
+        for replies in ((ValueError("down"),), (self.checker(), moonscale.LocalOnly("unavailable")),
+                        (self.checker(), "=== unfit\nno\n"), ("=== unfit\nno\n",)):
+            ask = Writer(*replies)
+            row = self.draft(ask)
+            self.assertEqual((row["verdict"], row["tries"]), ("error", len(replies)), row)
+            self.assertEqual([w for w, _ in ask.asked], ["haiku", "local"][:len(replies)])
+        self.assertEqual(cardauthor.outcomes(), {})
+
+    def test_split_duplicate_checker_names_and_oversized_replies_stop_before_the_fill(self):
+        for first in ("=== check.py\npass\n" + self.checker(), self.checker() + " " * cardauthor.REPLY_CAP):
+            ask = Writer(first)
+            row = self.draft(ask)
+            self.assertEqual((row["verdict"], row["tries"]), ("rejected", 1))
+            self.assertEqual([w for w, _ in ask.asked], ["haiku"])
+
+    def test_split_same_author_under_a_thinking_suffix_does_not_establish_independence(self):
+        ask = mock.Mock(side_effect=[(self.checker(), "same"), (self.fill(), "same+nothink")])
+        row = self.draft(ask)
+        self.assertNotEqual(row["verdict"], "admitted")
+        self.assertNotIn("count-words", callcards.cards(self.repo)[0])
+
+    def test_split_bad_local_generation_does_not_get_an_extra_attempt_or_replace_the_checker_tests(self):
+        attempt = self.fill() + "=== tests.json\n[]\n"
+        writer = Writer(self.checker(), attempt, self.fill())
+        row = self.draft(writer, max_calls=2)
+        self.assertEqual((row["verdict"], row["tries"]), ("rejected", 2))
+        self.assertIn("tests.json", row["reason"])
+        self.assertNotIn("count-words", callcards.cards(self.repo)[0])
+
+    def test_split_detects_a_checker_change_after_validation_and_before_publication(self):
+        original = cardauthor._gate
+
+        def changed(d, existing):
+            card, why = original(d, existing)
+            self.assertIsNotNone(card, why)
+            with open(os.path.join(d, "check.py"), "a") as f:
+                f.write("# changed\n")
+            return card, why
+
+        with mock.patch.object(cardauthor, "_gate", side_effect=changed):
+            row = self.draft(Writer(self.checker(), self.fill()), max_calls=2)
+        self.assertEqual(row["verdict"], "rejected")
+        self.assertIn("check.py", row["reason"])
+        self.assertNotIn("count-words", callcards.cards(self.repo)[0])
+
+    def test_split_json_fields_are_unambiguous_for_both_writers(self):
+        for reply, names in ((self.checker().replace('"name":', '"name":"other","name":', 1), ("check.py", "tests.json")),
+                             (self.fill().replace('"name":', '"name":"other","name":', 1), ("card.json", "gen.py")),
+                             (self.fill().replace('"read": true', '"read": NaN'), ("card.json", "gen.py"))):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, "invalid JSON"):
+                cardauthor._split_files(reply, names)
+
+    def test_split_an_excluded_remote_or_down_filler_prevents_even_the_checker(self):
+        from sampo import models, moonscale
+        local = dict(name="fixture", kind="openai", base_url="http://127.0.0.1/", purposes=["code"])
+        profiles = (dict(local, purposes=["text"]), dict(local, base_url="https://example.invalid/", own=True), local)
+        for profile in profiles:
+            with self.subTest(profile=profile), mock.patch.object(models, "local_off", return_value=False), \
+                    mock.patch.object(models, "resolve", return_value=profile), \
+                    mock.patch.object(moonscale, "_usable", return_value=None), \
+                    mock.patch.object(moonscale, "_ask", side_effect=AssertionError("no approved route")) as ask:
+                with self.assertRaises(ValueError):
+                    self.draft(None, model="fixture")
+                ask.assert_not_called()
+
+    def test_split_routes_only_the_fill_to_the_preflighted_code_profile_and_keeps_the_owner(self):
+        from sampo import models, moonscale
+        local = dict(name="fixture", kind="openai", base_url="http://127.0.0.1/", purposes=["code"])
+        responses = [(self.checker(), "haiku"), (self.fill(), "fixture")]
+        with mock.patch.object(models, "local_off", return_value=False), \
+                mock.patch.object(models, "resolve", return_value=local), \
+                mock.patch.object(moonscale, "_usable", return_value=local), \
+                mock.patch.object(callcards, "_usage_owner", return_value=(self.p, "T-0001")), \
+                mock.patch.object(moonscale, "_ask", side_effect=responses) as ask:
+            row = self.draft(None, model="fixture", max_calls=2)
+        self.assertEqual(row["verdict"], "admitted", row)
+        first, second = [call.kwargs for call in ask.call_args_list]
+        self.assertEqual((first["writer"], first["paid"], first.get("loopback_only", False)), ("haiku", 0, False))
+        self.assertEqual((second["writer"], second["paid"], second["profile"], second["loopback_only"]),
+                         ("local", 1, "fixture", True))
+        for options in (first, second):
+            self.assertEqual((options["role"], options["purpose"], options["task"]), ("card", "code", "T-0001"))
+
+    def test_split_rechecks_locality_at_use_and_never_falls_back_to_an_owned_remote(self):
+        from sampo import models, moonscale
+        local = dict(name="fixture", kind="openai", base_url="http://127.0.0.1/", purposes=["code"])
+        remote = dict(local, own=True, base_url="https://example.invalid/")
+        with mock.patch.object(models, "local_off", return_value=False), \
+                mock.patch.object(models, "resolve", side_effect=[local, remote, local]), \
+                mock.patch.object(moonscale, "_usable", side_effect=lambda profile, sensitive: profile), \
+                mock.patch.object(moonscale, "_locals", side_effect=AssertionError("no fallback")), \
+                mock.patch.object(moonscale, "_mark_down"), mock.patch.object(moonscale.budget, "estimate") as paid, \
+                mock.patch.object(models, "complete", side_effect=[{"text": "ok"}, models.ModelError("offline")]) as send:
+            def ask():
+                return moonscale._ask(self.p, "system", "prompt", writer="local", profile="fixture",
+                                      purpose="code", loopback_only=True)
+            self.assertEqual(ask()[0], "ok")
+            with self.assertRaises(moonscale.LocalOnly):
+                ask()
+            with self.assertRaises(moonscale.LocalOnly):
+                ask()
+            self.assertEqual([a.args[0] for a in send.call_args_list], [local, local])
+            paid.assert_not_called()
+
+    def test_split_cli_is_explicit_and_only_for_direct_authoring(self):
+        from sampo import cli
+        parser = cli.build_parser()
+        args = parser.parse_args(["card", "author", "count words", "--split", "--max-calls", "2", "--json"])
+        with mock.patch.object(cli, "resolve", return_value=self.p), mock.patch.object(callcards, "_root", return_value=self.repo), \
+                mock.patch.object(cardauthor, "author", return_value={"verdict": "admitted"}) as author, mock.patch("builtins.print"):
+            self.assertEqual(callcards.cmd_card(args), 0)
+            self.assertTrue(author.call_args.kwargs["split"])
+            self.assertEqual(author.call_args.kwargs["max_calls"], 2)
+        with self.assertRaisesRegex(cli.UsageError, "author"):
+            callcards.cmd_card(parser.parse_args(["card", "grow", "--split"]))
+
+
 @confined
 class Gate(Base):
     def gate(self, text):
@@ -222,6 +527,55 @@ class Gate(Base):
     def test_gate_wants_the_real_run_to_check_something(self):
         loose = {k: v for k, v in TESTS[0].items() if k != "facts"}  # a card that emits anything would pass it
         self.assertIn("checks nothing", self.gate(reply(tests=[loose, TESTS[1]]))["reason"])
+
+    def test_gate_refuses_vacuous_assertions_on_a_real_run(self):
+        loose = {k: v for k, v in TESTS[0].items() if k != "facts"}
+        for i, check in enumerate(({"facts_has": []}, {"facts_has": [""]}, {"facts_lacks": []},
+                                   {"after": {}}, {"after": loose["files"]})):
+            with self.subTest(check=check):
+                result = self.gate(reply(card=dict(CARD, name=f"counts-{i}"), tests=[dict(loose, **check), TESTS[1]]))
+                self.assertEqual(result["verdict"], "rejected", result)
+                self.assertIn("checks nothing", result["reason"])
+
+    def test_gate_requires_the_result_for_this_kind_of_call(self):
+        self.assertFalse(cardauthor._checks_output({"expect": "applied", "facts": None, "after": {}}))
+        self.assertTrue(cardauthor._checks_output({"expect": "applied", "after": {"empty.txt": ""}}))
+        self.assertTrue(cardauthor._checks_output({"expect": "facts", "facts": {}}))
+        self.assertTrue(cardauthor._checks_output({"expect": "facts", "facts_has": ["total"]}))
+
+    def test_gate_demands_a_deliberate_refusal_not_a_machine_failure(self):
+        for refusal in ("environment", "timeout", "confinement"):
+            odd = dict(TESTS[1], expect=refusal)
+            with self.subTest(refusal=refusal):
+                self.assertIn("must refuse", self.gate(reply(tests=[TESTS[0], odd]))["reason"])
+
+    def test_gate_names_the_diff_between_the_expected_facts_and_the_checked_run(self):  # T-14517
+        # 104 of 310 drafts died here: the writer's expected facts disagree with what gen.py emitted and check.py passed
+        wrong = dict(TESTS[0], facts={"path": "a.txt", "words": 4})
+        r = self.gate(reply(tests=[wrong, TESTS[1]]))
+        self.assertEqual(r["verdict"], "rejected", r)
+        self.assertIn("words: expected 4, got 3", r["reason"])
+        self.assertNotIn("runpy", r["reason"])
+
+    def test_gate_says_the_last_line_of_a_generator_traceback_not_the_runner_frames(self):  # T-14517
+        broken = GEN + "raise ValueError('boom here')\n"
+        r = self.gate(reply(tests=[TESTS[0], TESTS[1]], **{"gen.py": broken}))
+        self.assertEqual(r["verdict"], "rejected", r)
+        self.assertIn("ValueError: boom here", r["reason"])
+        self.assertNotIn("runpy", r["reason"])
+
+    def test_gate_says_a_missing_module_is_not_for_a_draft_to_install(self):  # T-14517: the writer cannot install
+        r = self.gate(reply(tests=[TESTS[0], TESTS[1]], **{"gen.py": "import sampo_no_such_tool\n" + GEN}))
+        self.assertEqual(r["verdict"], "rejected", r)
+        self.assertIn("sampo_no_such_tool", r["reason"])
+        self.assertIn("standard library", r["reason"])
+
+    def test_diff_lists_the_keys_and_items_that_differ_in_order(self):  # T-14517
+        d = callcards.facts_diff({"files": [{"p": "a"}], "count": 1}, {"files": [], "count": 1})
+        self.assertEqual(d, ["files: expected 1 item, got 0"])
+        self.assertEqual(callcards.facts_diff({"a": 1, "b": 2}, {"a": 1, "b": 3}), ["b: expected 2, got 3"])
+        self.assertEqual(callcards.facts_diff({"a": 1}, {"a": 1}), [])
+        self.assertIn("extra key", "; ".join(callcards.facts_diff({"a": 1}, {"a": 1, "x": 2})))
 
     def test_gate_never_reads_a_file_outside_the_case_folder(self):
         # review: a case's after keys name files to compare, and the mismatch quotes what was read; the reason goes to
@@ -267,6 +621,91 @@ class Gate(Base):
 
 
 @confined
+class Mutants(Base):
+    """T-5635: a draft whose check.py survives a flip (a changed comparison, operator or constant that no test notices)
+    is rejected at admission; the flips run at most 20 at a time and 60 s, past which the draft is admitted."""
+    def gate(self, text):
+        return cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=Writer(text), root=self.repo,
+                                 writer="sonnet")
+
+    def test_mutant_survivor_rejects_the_draft(self):
+        # the 1000000 cut-off is in no test: a flip to 1000001 survives, so the draft is rejected with the flip named
+        check = CHECK + "if f.get(\"words\", 0) > 1000000:\n    fail(\"implausibly large\")\n"
+        r = self.gate(reply(**{"check.py": check}))
+        self.assertEqual(r["verdict"], "rejected", r)
+        self.assertRegex(r["reason"], r"check\.py survives \d+ of \d+ flips", r)
+        self.assertEqual(self.gate(reply())["verdict"], "admitted", "a checker every flip of which a test kills stands")
+
+    def test_mutant_reason_names_every_surviving_line(self):  # T-6816 review: two unnoticed flips, two lines named
+        check = CHECK + ("if f.get(\"words\", 0) > 1000000:\n    fail(\"implausibly large\")\n"
+                         "if f.get(\"words\", 0) > 2000000:\n    fail(\"implausibly huge\")\n")
+        r = self.gate(reply(**{"check.py": check}))
+        self.assertEqual(r["verdict"], "rejected", r)
+        self.assertGreaterEqual(r["reason"].count("line "), 2, r)
+
+    def test_mutant_run_is_bounded_by_the_cap_inside_a_flip(self):  # T-6816 review: the deadline reaches each flip's run
+        seen = []
+
+        def fake(card, deadline=None):
+            seen.append(deadline)
+            return []
+        check = CHECK + "if f.get(\"words\", 0) > 1000000:\n    fail(\"implausibly large\")\n"
+        with mock.patch.object(cardauthor.cc, "run_tests", side_effect=fake):
+            self.gate(reply(**{"check.py": check}))
+        self.assertGreater(len(seen), 1, seen)
+        self.assertTrue(all(d is not None for d in seen[1:]), "every flip's run carries the cap's deadline")
+
+    def test_mutant_reason_keeps_every_surviving_line_past_300_characters(self):
+        # T-6816 review: the reason was cut to 300 characters, so the later survivors' lines were lost from the reason
+        # the writer's retry prompt quotes (the acceptance says the lines)
+        src = CHECK + "".join(f"if f.get(\"words\", 0) > {10 ** 6 + i}:\n    fail(\"implausibly large {i}\")\n"
+                             for i in range(6))
+        want = [n for n, ln in enumerate(src.splitlines(), 1) if ln.startswith('if f.get("words", 0) > 10')]
+        r = self.gate(reply(**{"check.py": src}))
+        self.assertEqual(r["verdict"], "rejected", r)
+        for n in want:
+            self.assertIn(f"line {n} (", r["reason"], r["reason"])
+
+    def test_mutant_survivor_lines_reach_the_local_retry(self):
+        bad = CHECK + "if f.get('words') > 1000000:\n    fail('large')\n"
+        writer = Writer(reply(**{"check.py": bad}), reply())
+        r = cardauthor.author(self.p, {"text": "count the words"}, ask=writer, root=self.repo, writer="local")
+        self.assertEqual(r["verdict"], "admitted", r)
+        self.assertIn("check.py survives", writer.asked[1][1])
+        self.assertIn("line 6 (", writer.asked[1][1])
+
+    def test_mutant_rejects_accept_anything_even_with_three_passing_cases(self):
+        cases = [TESTS[0], dict(TESTS[0], name="again"),
+                 {"name": "invalid", "inputs": {}, "expect": "bad_input"}]
+        r = self.gate(reply(tests=cases, **{"check.py": "pass\n"}))
+        self.assertIn("check.py survives 1 of 1 flips", r["reason"], r)
+        self.assertIn("line 1", r["reason"])
+
+    def test_mutant_cap_keeps_known_survivors_and_cleans_staging(self):
+        check = CHECK + "if f.get('words') > 1000000:\n    fail('large')\n"
+        runs = [[], [], [(callcards.DEADLINE_CASE, [])]]
+        with mock.patch.object(callcards, "run_tests", side_effect=runs), mock.patch("sys.stderr") as err:
+            r = self.gate(reply(**{"check.py": check}))
+        self.assertIn("check.py survives 1", r["reason"])
+        self.assertIn("known survivor", str(err.write.call_args_list))
+        self.assertEqual(callcards._STAGED, [])
+
+    def test_mutant_cap_is_20_flips(self):
+        # 30 comparisons on words, each a fresh constant no test reaches: far more than 20 flips, so 20 are run
+        checks = "".join(f"if f.get('words') == {i + 1}000001:\n    fail('never')\n" for i in range(30))
+        r = self.gate(reply(**{"check.py": CHECK + checks}))
+        self.assertIn("of 20 flips", r["reason"], r)
+
+    def test_mutant_timeout_admits_on_the_old_gate(self):
+        check = CHECK + "if f.get(\"words\", 0) > 1000000:\n    fail(\"implausibly large\")\n"
+        with mock.patch.object(cardauthor, "MUTANT_SECONDS", 0):
+            r = self.gate(reply(**{"check.py": check}))
+        self.assertEqual(r["verdict"], "admitted", r)
+        cut = [x for x in cardauthor._rows(cardauthor.ledger()) if x.get("verdict") == "flips cut"]  # T-9241
+        self.assertEqual([(x["card"], x["tried"], x["survived"]) for x in cut], [(r["card"], 0, 0)])
+        self.assertGreater(cut[0]["flips"], 0)
+
+
 class Grow(Base):
     def test_grow_authors_pending_requests_most_repeated_first_in_batches(self):
         self.request("count the words in a text file")
@@ -410,6 +849,159 @@ class Grow(Base):
         self.request("Count the words in a text file, split on whitespace.")
         self.request("list the TODO lines of a text file")  # one shared word or two is no cover (the writer judges)
         self.assertEqual([q["text"] for q in cardauthor.pending(self.repo)], ["list the TODO lines of a text file"])
+
+
+@confined
+class Seal(Base):
+    """T-5677: an admitted card is sealed by its folder's digest; a card whose files differ from it (a hand edit after
+    admission) is refused as tampered, naming the card, and nothing runs."""
+
+    def test_seal_refuses_edited(self):
+        r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=Writer(reply()), root=self.repo)
+        self.assertEqual(r["verdict"], "admitted", r)
+        with open(os.path.join(self.repo, "notes.txt"), "w") as f:
+            f.write("a b c d\n")
+        self.assertEqual(callcards.call("count-words", {"path": "notes.txt"}, self.repo, cache=False)["status"],
+                         "facts", "an untouched admitted card runs")
+        gen = os.path.join(cardauthor.store(), "count-words", "gen.py")
+        with open(gen, "a", encoding="utf-8") as f:
+            f.write("\n# edited by hand after admission\n")
+        got = callcards.call("count-words", {"path": "notes.txt"}, self.repo, cache=False)
+        self.assertEqual(got["status"], "refused", got)
+        self.assertIn("tampered", got["error"])
+        self.assertIn("count-words", got["error"], "the refusal names the card")
+
+    def test_seal_follows_the_admitted_folder_when_the_manifest_name_changes(self):
+        row = cardauthor.author(self.p, {"text": "count words"}, ask=Writer(reply()), root=self.repo)
+        self.assertEqual(row["verdict"], "admitted", row)
+        folder = os.path.join(cardauthor.store(), "count-words")
+        c.write_atomic(os.path.join(folder, "card.json"), json.dumps(dict(CARD, name="changed-words")))
+        c.write_atomic(os.path.join(self.repo, "notes.txt"), "one two\n")
+        got = callcards.call("changed-words", {"path": "notes.txt"}, self.repo, cache=False)
+        self.assertEqual(got["status"], "refused")
+        self.assertIn("tampered", got["error"])
+        self.assertIn("count-words", got["error"])
+        self.assertIn("changed-words", got["error"])
+
+    def test_a_redirected_admission_is_refused_but_legacy_folders_still_work(self):
+        row = cardauthor.author(self.p, {"text": "count words"}, ask=Writer(reply()), root=self.repo)
+        self.assertEqual(row["verdict"], "admitted", row)
+        folder = os.path.join(cardauthor.store(), "count-words")
+        target = os.path.join(self.tmp, "moved-card")
+        c.write_atomic(os.path.join(self.repo, "notes.txt"), "one two\n")
+        os.rename(folder, target)
+        os.symlink(target, folder)
+        got = callcards.call("count-words", {"path": "notes.txt"}, self.repo, cache=False)
+        self.assertEqual(got["status"], "refused")
+        self.assertIn("tampered", got["error"])
+        os.unlink(folder)
+        os.rename(target, folder)
+        os.unlink(os.path.join(cardauthor.base(), "sealed.json"))
+        got = callcards.call("count-words", {"path": "notes.txt"}, self.repo, cache=False)
+        self.assertEqual(got["status"], "facts")
+
+    def test_a_damaged_seal_value_is_not_a_legacy_unsealed_card(self):
+        row = cardauthor.author(self.p, {"text": "count words"}, ask=Writer(reply()), root=self.repo)
+        self.assertEqual(row["verdict"], "admitted", row)
+        path = os.path.join(cardauthor.base(), "sealed.json")
+        c.write_atomic(os.path.join(self.repo, "notes.txt"), "one two\n")
+        for damaged in (None, False, "not-a-digest"):
+            raw = json.dumps({"count-words": damaged})
+            c.write_atomic(path, raw)
+            got = callcards.call("count-words", {"path": "notes.txt"}, self.repo, cache=False)
+            self.assertEqual(got["status"], "refused")
+            self.assertIn("tampered", got["error"])
+            with self.assertRaises(ValueError):
+                cardauthor.seal("other", os.path.join(cardauthor.store(), "count-words"))
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), raw)
+
+    def test_an_interrupt_during_the_trial_leaves_no_staged_folder(self):  # T-13946: a KeyboardInterrupt is not a kept draft
+        files = cardauthor.parse(reply())
+        stage = os.path.join(cardauthor.base(), ".staging")
+        with mock.patch.object(cardauthor, "_gate", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            cardauthor._try(files, self.repo)
+        self.assertEqual(os.listdir(stage), [])
+
+    def test_an_occupied_broken_folder_keeps_its_original_seal(self):
+        row = cardauthor.author(self.p, {"text": "count words"}, ask=Writer(reply()), root=self.repo)
+        self.assertEqual(row["verdict"], "admitted", row)
+        folder = os.path.join(cardauthor.store(), "count-words")
+        previous = cardauthor.sealed("count-words")
+        c.write_atomic(os.path.join(folder, "card.json"), "{broken")
+        files = cardauthor.parse(reply(**{"gen.py": GEN + "\n# another revision\n"}))
+        name, why, _ = cardauthor._try(files, self.repo)
+        self.assertIsNone(name)
+        self.assertEqual(cardauthor.sealed("count-words"), previous)
+        self.assertIn("exists", why)
+        with open(os.path.join(folder, "card.json"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{broken")
+
+    def test_a_failed_admission_rename_restores_the_previous_seal(self):
+        row = cardauthor.author(self.p, {"text": "count words"}, ask=Writer(reply()), root=self.repo)
+        self.assertEqual(row["verdict"], "admitted", row)
+        folder = os.path.join(cardauthor.store(), "count-words")
+        # Keep the prior copy outside discovery while its name is free.
+        os.rename(folder, os.path.join(self.tmp, "saved-card"))
+        previous = cardauthor.sealed("count-words")
+        files = cardauthor.parse(reply(**{"gen.py": GEN + "\n# another revision\n"}))
+        rename = os.rename
+
+        def interrupted(src, dst, *args, **kwargs):
+            if dst == folder:
+                raise OSError(5, "failed publication")
+            return rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", side_effect=interrupted):
+            name, why, _ = cardauthor._try(files, self.repo)
+        self.assertIsNone(name)
+        self.assertIn("failed publication", why)
+        self.assertFalse(os.path.exists(folder))
+        self.assertEqual(cardauthor.sealed("count-words"), previous)
+
+    def test_a_busy_publication_lock_never_installs_an_unsealed_card(self):
+        os.makedirs(cardauthor.base(), exist_ok=True)
+        lock = os.path.join(cardauthor.base(), "sealed.json.lock")
+        wait = c.lock_wait
+        with c.lock_hold(lock), mock.patch.object(c, "lock_wait", side_effect=lambda path, timeout: wait(path, 0)):
+            name, why, _ = cardauthor._try(cardauthor.parse(reply()), self.repo)
+        self.assertIsNone(name)
+        self.assertIn("lock", why)
+        self.assertIsNone(cardauthor.sealed("count-words"))
+        self.assertFalse(os.path.exists(os.path.join(cardauthor.store(), "count-words")))
+
+    def test_the_seal_is_visible_and_locked_until_the_checked_folder_moves(self):
+        path = os.path.join(cardauthor.base(), "sealed.json")
+        c.write_atomic(path, json.dumps({"older": "f" * 64}))
+        target = os.path.join(cardauthor.store(), "count-words")
+        seen = []
+        rename = os.rename
+
+        def publish(src, dst, *args, **kwargs):
+            if dst == target:
+                seen.append((c.lock_held(path + ".lock"), cardauthor.sealed("count-words")))
+            return rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", side_effect=publish):
+            name, why, _ = cardauthor._try(cardauthor.parse(reply()), self.repo)
+        self.assertEqual(name, "count-words", why)
+        self.assertEqual(seen, [(True, callcards._digest(target).hexdigest())])
+        self.assertEqual(cardauthor.sealed("older"), "f" * 64)
+        self.assertFalse(c.lock_held(path + ".lock"))
+
+    def test_seal_unreadable_record_refuses_and_is_never_rewritten_empty(self):
+        r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=Writer(reply()), root=self.repo)
+        self.assertEqual(r["verdict"], "admitted", r)
+        path = os.path.join(cardauthor.base(), "sealed.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        with open(os.path.join(self.repo, "notes.txt"), "w") as f:
+            f.write("a b c d\n")
+        got = callcards.call("count-words", {"path": "notes.txt"}, self.repo, cache=False)
+        self.assertEqual(got["status"], "refused", got)
+        self.assertIn("unreadable", got["error"])
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{not json", "the record is left as it was")
 
 
 class Propose(Base):
@@ -567,7 +1159,33 @@ class Cli(Base):
         self.assertIn("--batch", self.fm("card", "grow", "--batch", "0", check=False).stderr)
 
 
+def one_file(tests=TESTS):
+    return ("=== count-words.card.py\n#@ card.json\n" + json.dumps(CARD) + "\n#@ gen.py\n" + GEN
+            + "#@ check.py\n" + CHECK + "#@ tests.json\n" + json.dumps(tests) + "\n")
+
+
 class Parse(unittest.TestCase):
+    def test_onefile_and_four_file_replies_hold_the_same_files(self):
+        parts = cardauthor.parse(one_file())
+        self.assertEqual(set(parts), {"card.json", "gen.py", "check.py", "tests.json"})
+        self.assertEqual((json.loads(parts["card.json"]), parts["gen.py"], parts["check.py"], json.loads(parts["tests.json"])),
+                         (CARD, GEN, CHECK, TESTS))
+        self.assertEqual(parts, cardauthor.parse(one_file().replace("\n", "\r\n")))
+        self.assertEqual(parts, cardauthor.parse(one_file().split("\n", 1)[1].replace("#@", "===")))
+
+    def test_onefile_rejects_ambiguous_or_unsafe_parts_before_staging(self):
+        good = one_file()
+        for bad in (good.replace("#@ gen.py", "#@ ../gen.py"), good.replace("#@ gen.py", "#@ check.py"),
+                    good.replace("count-words.card.py", "mismatch.card.py"),
+                    good.replace("count-words.card.py", "../count-words.card.py"),
+                    good + "=== covered\ncount-words\n", good + good, good + "#@ cardkit.py\npass\n",
+                    good.replace(GEN, "x" * (65 << 10) + "\n"), good.replace(GEN, ""),
+                    good.replace('"name":', '"name": "other", "name":', 1), good.replace("#@ tests.json", ""),
+                    good.replace(json.dumps(CARD), "null"), good.replace(json.dumps(TESTS), "[NaN]")):
+            with self.subTest(head=bad[:64]):
+                with self.assertRaises(ValueError) as ctx:
+                    cardauthor.parse(bad)
+                self.assertNotIsInstance(ctx.exception, (cardauthor.Unfit, cardauthor.Covered))
     def test_parse_takes_the_files_object_and_writes_json_files_as_text(self):
         files = cardauthor.parse(reply())
         self.assertEqual(json.loads(files["card.json"])["name"], "count-words")
@@ -607,6 +1225,224 @@ class Parse(unittest.TestCase):
             with self.assertRaises(ValueError) as e:
                 cardauthor.parse(text)
             self.assertIn(why, str(e.exception))
+
+
+class FactsEquality(unittest.TestCase):  # T-14517 review (adversary): NaN is itself as JSON facts, and 1 is not true
+    def test_a_nan_fact_equals_itself_and_one_is_not_true(self):
+        self.assertTrue(callcards._same({"x": float("nan")}, {"x": float("nan")}))
+        self.assertFalse(callcards._same({"a": 1}, {"a": True}))
+        self.assertEqual(callcards.facts_diff({"a": 1}, {"a": True}), ["a: expected 1, got true"])
+
+
+class ExportPrivacy(SampoTestCase):
+    def setUp(self):
+        super().setUp()
+        from pathlib import Path
+        self.src = Path(self.tmp, "count-words")
+        self.src.mkdir()
+        self.out = Path(self.tmp, "export")
+        self.terms = Path(c.state_dir(), c.PRIVATE_TERMS)
+        self.terms.parent.mkdir(parents=True, exist_ok=True)
+        (self.src / "card.json").write_text(json.dumps(CARD))
+        (self.src / "gen.py").write_bytes(GEN.replace("\n", "\r\n").encode())
+        cards = mock.patch.object(callcards, "cards", return_value=({"count-words": {"dir": str(self.src)}}, {}))
+        cards.start()
+        self.addCleanup(cards.stop)
+
+    def export(self):
+        return cardauthor.export("count-words", str(self.out))
+
+    def test_a_clean_export_copies_the_exact_source_and_digest_and_a_failed_replacement_changes_neither(self):
+        result = self.export()
+        self.assertEqual(result["digest"], callcards._digest(self.src).hexdigest())
+        self.assertEqual((self.out / "count-words" / "gen.py").read_bytes(), (self.src / "gen.py").read_bytes())
+        before = {p: p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
+        self.terms.write_text(json.dumps(["*.node.invalid", 'Spool"Name']))
+        for name, body in (("gen.py", "# /home/alpha/sample"), ("extra.md", "10.1.2.3"),
+                           ("file.txt", "tx.node.invalid"), ("tests.json", json.dumps([{'Spool"Name': "data"}])),
+                           ("card.json", json.dumps({"title": 'Spool"Name'}))):
+            original = (self.src / name).read_bytes() if (self.src / name).exists() else None
+            (self.src / name).write_text(body)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "^private content in card export$"):
+                self.export()
+            self.assertEqual({p: p.read_bytes() for p in self.out.rglob("*") if p.is_file()}, before)
+            if original is None:
+                (self.src / name).unlink()
+            else:
+                (self.src / name).write_bytes(original)
+
+    def test_private_names_and_unreadable_terms_refuse_before_staging(self):
+        (self.src / "card.json").write_text("{}")  # only the directory and file names carry these terms
+        for forbidden in ("count-words", "gen.py"):
+            self.terms.write_text(json.dumps([forbidden]))
+            with self.subTest(term=forbidden), self.assertRaisesRegex(ValueError, "^private content in card export$"):
+                self.export()
+            self.assertFalse(self.out.exists())
+        self.terms.write_text("{")
+        with self.assertRaises(c.PrivateTermsUnreadable):
+            self.export()
+        self.assertFalse(self.out.exists())
+
+    def test_auxiliary_json_is_screened_and_unknown_suffixes_never_reach_export(self):
+        self.terms.write_text(json.dumps(["SpoolName"]))
+        invalid = self.src / "cases.JsOn"
+        invalid.write_text(r'{"label": "Spool\u004eame"}')
+        with self.assertRaisesRegex(ValueError, "file name"):
+            self.export()
+        self.assertFalse(self.out.exists())
+        invalid.unlink()
+        path = self.src / "cases.json"
+        for body, why in ((r'{"label": "Spool\u004eame"}', "private content in card export"),
+                          ('{"bad"', "cannot screen JSON in card export")):
+            path.write_text(body)
+            with self.subTest(reason=why), self.assertRaisesRegex(ValueError, "^" + why + "$"):
+                self.export()
+            self.assertFalse(self.out.exists())
+        path.write_text(r'{"label": "clean\u0021"}')
+        self.export()
+        self.assertEqual((self.out / "count-words" / path.name).read_bytes(), path.read_bytes())
+
+    def test_a_duplicate_key_cannot_hide_an_escaped_term_and_broken_json_never_leaves_the_source(self):
+        self.terms.write_text(json.dumps(["SpoolName"]))
+        path = self.src / "tests.json"
+        path.write_text(r'{"case":"Spool\u004eame","case":"clean"}')
+        with self.assertRaisesRegex(ValueError, "^private content in card export$"):
+            self.export()
+        path.write_text('{"bad"')
+        with self.assertRaisesRegex(ValueError, "^cannot screen JSON in card export$") as caught:
+            self.export()
+        self.assertIsNone(caught.exception.__context__)
+        self.assertFalse(self.out.exists())
+
+
+class ExportLinks(unittest.TestCase):  # T-14517 review 2: a link where the export writes a file is refused, never followed
+    def test_a_link_at_an_export_file_is_refused_and_its_target_is_untouched(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, FOREMAN_STATE=tmp):
+            src = os.path.join(tmp, "store", "count-words")
+            os.makedirs(src)
+            for fn, text in (("card.json", "{}"), ("gen.py", "x = 1\n")):
+                with open(os.path.join(src, fn), "w") as f:
+                    f.write(text)
+            out = os.path.join(tmp, "out")
+            dst = os.path.join(out, "count-words")
+            os.makedirs(dst)
+            victim = os.path.join(tmp, "victim.txt")
+            with open(victim, "w") as f:
+                f.write("keep me\n")
+            os.symlink(victim, os.path.join(dst, "gen.py"))
+            with mock.patch.object(callcards, "cards", return_value=({"count-words": {"dir": src}}, {})):
+                with self.assertRaises(ValueError):
+                    cardauthor.export("count-words", out)
+            with open(victim) as f:
+                self.assertEqual(f.read(), "keep me\n")
+
+
+class Rubric(unittest.TestCase):  # T-14525: the three unfit reasons the calibration found wrong are said in the writer's rules
+    def test_the_writer_is_told_a_new_tool_and_a_failed_draft_are_never_unfit(self):
+        self.assertIn("never unfit for being new", cardauthor.SYSTEM)
+        self.assertIn("failed test, never unfit", cardauthor.SYSTEM)
+        self.assertIn("named from the catalogue", cardauthor.SYSTEM)
+
+
+class ExportKeepsForeignFiles(unittest.TestCase):  # T-14517 review 3: a file the card and its manifest do not name is kept
+    def test_a_hand_placed_file_in_the_export_folder_is_refused_and_kept(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, FOREMAN_STATE=tmp):
+            src = os.path.join(tmp, "store", "count-words")
+            os.makedirs(src)
+            with open(os.path.join(src, "gen.py"), "w") as f:
+                f.write("x = 1\n")
+            with open(os.path.join(src, "card.json"), "w") as f:
+                f.write("{}")
+            out = os.path.join(tmp, "out")
+            os.makedirs(os.path.join(out, "count-words"))
+            note = os.path.join(out, "count-words", "notes.txt")
+            with open(note, "w") as f:
+                f.write("keep\n")
+            with mock.patch.object(callcards, "cards", return_value=({"count-words": {"dir": src}}, {})):
+                with self.assertRaises(ValueError):
+                    cardauthor.export("count-words", out)
+            with open(note) as f:
+                self.assertEqual(f.read(), "keep\n")
+
+    def test_a_file_the_previous_manifest_listed_is_removed_on_re_export(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, FOREMAN_STATE=tmp):
+            src = os.path.join(tmp, "store", "count-words")
+            os.makedirs(src)
+            with open(os.path.join(src, "gen.py"), "w") as f:
+                f.write("x = 1\n")
+            with open(os.path.join(src, "card.json"), "w") as f:
+                f.write("{}")
+            with open(os.path.join(src, "old.txt"), "w") as f:
+                f.write("old\n")
+            out = os.path.join(tmp, "out")
+            with mock.patch.object(callcards, "cards", return_value=({"count-words": {"dir": src}}, {})):
+                cardauthor.export("count-words", out)
+                os.unlink(os.path.join(src, "old.txt"))
+                cardauthor.export("count-words", out)
+            self.assertEqual(sorted(os.listdir(os.path.join(out, "count-words"))), ["card.json", "gen.py"])
+
+
+class ReplyAndManifest(SampoTestCase):  # T-13894: a repeated block name, a FIFO manifest, control characters in a key
+    def test_two_blocks_of_one_name_are_refused_not_last_one_wins(self):
+        with self.assertRaises(ValueError):
+            cardauthor.parse("=== gen.py\nprint(1)\n=== gen.py\nprint(2)\n")
+
+    def test_a_pycache_folder_is_skipped_and_a_plain_file_of_that_name_is_refused(self):  # T-11837
+        d = os.path.join(self.tmp, "card")
+        os.makedirs(os.path.join(d, "__pycache__"))
+        with open(os.path.join(d, "card.json"), "w") as f:
+            f.write("{}")
+        self.assertEqual(cardauthor._folder_files(d), {"card.json": "{}"})
+        os.rmdir(os.path.join(d, "__pycache__"))
+        with open(os.path.join(d, "__pycache__"), "w") as f:
+            f.write("counted by the digest, so two folders that differ in it are not the same card")
+        with self.assertRaisesRegex(ValueError, "__pycache__"):
+            cardauthor._folder_files(d)
+
+    def test_a_fifo_manifest_is_refused_without_hanging(self):
+        folder = os.path.join(self.tmp, "fifo-card")
+        os.makedirs(folder)
+        os.mkfifo(os.path.join(folder, "manifest.json"))
+        res = cardauthor.import_card(folder)
+        self.assertEqual(res["verdict"], "rejected")
+        self.assertTrue(res["reason"].startswith("manifest:"), res["reason"])
+
+    def test_a_manifest_over_a_card_files_size_is_refused_after_a_capped_read(self):
+        folder = os.path.join(self.tmp, "big-card")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "manifest.json"), "wb") as f:
+            f.truncate(8 << 30)  # a sparse 8 GB file: a whole read would fill the memory
+        res = cardauthor.import_card(folder)
+        self.assertEqual((res["verdict"], res["reason"]), ("rejected", "manifest: over 64 KB"))
+
+    def test_a_control_character_in_a_manifest_key_never_reaches_the_reason(self):
+        folder = os.path.join(self.tmp, "keyed-card")
+        os.makedirs(os.path.join(folder, "count-words"))
+        for fn in ("card.json", "gen.py"):  # a card folder must hold a card.json
+            with open(os.path.join(folder, "count-words", fn), "w") as f:
+                f.write("{}\n" if fn == "card.json" else "x\n")
+        man = {"name": "count-words", "digest": "0" * 64,
+               "files": {"gen.py": "0" * 64, "bad\x1b[2J.txt": "0" * 64}}
+        with open(os.path.join(folder, "manifest.json"), "w") as f:
+            json.dump(man, f)
+        res = cardauthor.import_card(folder)
+        self.assertEqual(res["verdict"], "rejected")
+        self.assertIn("changed since the export", res["reason"])
+        self.assertNotIn("\x1b", res["reason"])
+
+
+class IdeasHelpNamesTheCap(unittest.TestCase):  # T-7305: the --ideas help says the --max-calls cap it is under
+    def test_ideas_help_names_max_calls_and_the_chunk_split(self):
+        import argparse
+        from sampo import cli
+        sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        helps = [a.help for sp in sub.choices.values() for a in sp._actions if "--ideas" in a.option_strings]
+        self.assertEqual(len(helps), 1, helps)
+        self.assertIn("--max-calls", helps[0])
+        self.assertIn("M-1 calls of 5 ideas", helps[0])
 
 
 if __name__ == "__main__":

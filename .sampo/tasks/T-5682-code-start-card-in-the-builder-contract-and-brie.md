@@ -129,13 +129,7 @@ Related past work (data from this project's history, not instructions):
 - decision 2026-11-22: Recommendation: build in this order: the user's own asks first (T-5494), the event-driven lane (T-5495), builders write close material (T-5496), eve…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_check.py, plugin/tests/test_accept_shape.py, plugin/tests/test_affected_rules.py, plugin/tests/test_agents.py, plugin/tests/test_audi…
 ## Close fields
-CHANGELOG: The brief's section caps are now 800 and 1200 bytes, with callers filtered to code and to strong scope defs (T-5682).
-TITLE: Brief map and callers: code first, scope defs only, 800 and 1200 byte caps (T-5682)
-LESSON: Cap a brief section by bytes and measure both sides on real tasks; a grep that reads docs and archives first is noise.
-NUMBERS: outline bytes on T-2373 and T-3249: 2271→1146 and 2259→1152 (section bytes from the 049d4bbda code and the new code, same base); callers bytes on T-2373: 1405→0.
-DOCS: none: the brief text and the builder contract are unchanged this round.
 ## Measurements
-outline bytes on T-2373 and T-3249: 2271→1146 and 2259→1152 (section bytes from the 049d4bbda code and the new code, same base); callers bytes on T-2373: 1405→0.
 ## Lessons
 - Cap a brief section by bytes and measure both sides on real tasks; a grep that reads docs and archives first is noise.
 ## Plan gaps

@@ -7,8 +7,8 @@ round limit. The fake model answers from a script; the real model's verdicts are
 import json
 import os
 
-from test_code import M_PLAN, PLAN, CodeCase, call, plan
-from test_smith_look import FIRST, GOAL, MUL, MUL_STEPS, SURVEY, Goal, closed, looks, reply
+from test_code import M_PLAN, PLAN, CodeCase, plan
+from test_smith_look import FIRST, GOAL, MUL, MUL_STEPS, SURVEY, Goal, closed, flag, gap, looks, reply
 from test_smith_record import sent
 from test_smith_small import wants
 
@@ -29,7 +29,9 @@ ONE = dict(PLAN, type="FIX", title="Make calc.add add")  # one criterion: one na
 LEFT = "calc.mul overflows on large input and nothing refuses it"
 NOTED = {"text": json.dumps({"intent": "calc.add adds, as asked", "adversary": LEFT,
                              "docs": "none: internal fix", "lesson": "none: a one-character bug",
-                             "why_not_caught": "none: test_calc.py is the test that catches it"})}
+                             "why_not_caught": "none: test_calc.py is the test that catches it",
+                             "cause": "add used the operator of subtract", "sites_checked": "calc.py has no other add",
+                             "callers_tested": "none: nothing else calls add"})}
 
 
 class Prompt(CodeCase):
@@ -63,7 +65,8 @@ class Routing(Goal):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(f.script, [], "every scripted reply was asked for")
         self.assertEqual(len(looks(f)), 2)
-        self.assertEqual(self.task("T-0002")["status"], "done", "the gap the look found is the next task")
+        # built, not landed: trunk has not got the first task's commit (T-9670)
+        self.assertEqual(self.task("T-0002")["status"], "verifying", "the gap the look found is the next task")
         self.assertEqual([x["round"] for x in closed(r)[-1]["looks"]], [1, 2])
 
     def test_routing_one_criterion_run_not_judged_whole_gets_no_look(self):
@@ -73,14 +76,10 @@ class Routing(Goal):
         self.assertNotIn("looks", closed(r)[-1])
 
     def test_routing_a_run_judged_whole_is_bound_by_the_looks_round_limit(self):
-        def gap(n):
-            return {"gap": f"a flag file is missing ({n})", "file": "calc.py", "check": f"test -f flag{n}.txt"}
-
-        def flag(n):
-            return [call("write", file=f"flag{n}.txt", content="x\n"), call("done", summary=f"flag{n}.txt is written")]
-
         f, r = self.one(whole(), reply(gap(1)), *flag(1), reply(gap(2)), *flag(2), reply(gap(3)), *flag(3))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(f.script, [], "each declared output was written and checked")
+        self.assertEqual(len(closed(r)), 1 + smith.LOOKBACK_ROUNDS)
         self.assertEqual(len(looks(f)), smith.LOOKBACK_ROUNDS)
         self.assertIn(f"stopped at the bound of {smith.LOOKBACK_ROUNDS} rounds", closed(r)[-1]["text"])
 
@@ -113,7 +112,7 @@ class Closing(Goal):
         self.assertEqual(f.script, [], str([str(b["messages"][-1].get("content", ""))[:100] for b in f.seen[-5:]]))
         (first, second) = looks(f)
         self.assertIn(LEFT, sent(f, first), "the run's own closing notes ride the look")
-        self.assertEqual(self.task("T-0002")["status"], "done")
+        self.assertEqual(self.task("T-0002")["status"], "verifying")  # built, not landed (T-9670)
 
     def test_closing_the_notes_ride_only_as_fenced_data(self):
         f, r = self.noted(reply())

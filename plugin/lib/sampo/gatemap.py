@@ -2,7 +2,8 @@
 fix each. learn() turns refusals (self-change holds, merge refusals, guard blocks, failed closes) into per-gate records
 of trigger (file, rule or command) and count; predict() names the gates a file list will likely hit, with confidence
 h/(h+1) from the history it matched. Read-only, and it runs no gate: selfgate.gate is minutes of bench. Proof decides;
-this only advises."""
+this only advises. T-8896: pass_rate(feats, rows) forecasts a lane's first-pass probability from the recorded first-finish
+verdicts of tasks of its kind, tier, area and builder model; the review queue (lanepilot._awaiting) weighs a review's size by it."""
 import collections
 import json
 import os
@@ -54,10 +55,13 @@ def clean(f):
 
 
 def _files_of(p, sha):
+    """The files a commit changed, or None when git can't list them (predict then counts its refusal for every change)."""
     if not SHA.match(sha):
         return []
-    out = c._git(p.root, "diff-tree", "--no-commit-id", "--name-only", "-r", sha, timeout=5, fail="")
-    return [f for f in (clean(x) for x in out.splitlines()) if f][:MAX_FILES]
+    names = c.git_paths(c._git(p.root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha, timeout=5, fail=None))
+    if names is None:
+        return None
+    return [f for f in (clean(x) for x in names) if f][:MAX_FILES]
 
 
 def learn(p, gates=None):
@@ -72,7 +76,7 @@ def learn(p, gates=None):
     records = {}
 
     def add(gate, pairs):
-        g = records.setdefault(gate, {"count": 0, "triggers": collections.Counter()})
+        g = records.setdefault(gate, {"count": 0, "triggers": collections.Counter(), "unreadable": 0})
         g["count"] += 1
         for kind, value in pairs:
             g["triggers"][(kind, value)] += 1
@@ -92,7 +96,11 @@ def learn(p, gates=None):
             files = files_of.get(sha, [])
             for gate in _refusals(e):  # the one reading of a refusal event's gates, once per gate
                 if gate and wanted(gate):
-                    add(gate, [("file", f) for f in files] or [("rule", "files unknown")])
+                    if files is None:  # git could not list the commit's files: the gate applies to every change (predict)
+                        add(gate, [])
+                        records[gate]["unreadable"] += 1
+                    else:
+                        add(gate, [("file", f) for f in files] or [("rule", "files unknown")])
         elif ev == "enforce" and d.get("kind") == "merge_refused":
             add("merge refused", [("rule", c.fit(re.sub(r"\d+", "N", c.plain(str(d.get("reason") or "?"))), 60))])
         elif ev == "first_brief_close_failed":
@@ -101,7 +109,7 @@ def learn(p, gates=None):
         for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 30000):
             if e.get("kind") == "guard_block" and e.get("project") == p.slug and not c.probe_row(e):
                 add("guard block", [("command", c.fit(c.plain(str(e.get("cmd") or e.get("category") or "?")), 80))])
-    return [{"gate": k, "count": v["count"],
+    return [{"gate": k, "count": v["count"], "unreadable": v["unreadable"],  # unreadable: refusals of commits git couldn't list
              "triggers": [{"kind": kind, "value": val, "count": n} for (kind, val), n in v["triggers"].most_common(20)]}
             for k, v in sorted(records.items(), key=lambda kv: (-kv[1]["count"], kv[0]))]
 
@@ -159,14 +167,17 @@ def predict(files, p=None, records=None):
     owed = [f"plugin/tests/test_{os.path.basename(f)[:-3]}.py" for f in files
             if f.startswith("plugin/lib/") and f.endswith(".py") and not _shim(p, f)]
     if owed:
+        # T-6432: foreman's runner is named only in a repo that has it (kith sessions got 'No such file' from it)
+        runner = "nice -n 10 python3 plugin/tests/run.py <name>" if p is not None and os.path.isfile(
+            os.path.join(p.root, "plugin", "tests", "run.py")) else "your repo's own test command for <name>"
         row("tests", 1.0, "rule: a changed module owes its test file",
-            f"add or update {c.joinmore(owed, 3)} and run it niced: nice -n 10 python3 plugin/tests/run.py <name>")
+            f"add or update {c.joinmore(owed, 3)} and run it niced: {runner}")
     if p is not None:
         base = _base(p)
         new = [f for f in files[:20] if f.startswith("plugin/lib/") and f.endswith(".py") and _new_since(p, f, base)]
         if new:
             row("docs", 1.0, "rule: a new module owes its shim, a MASTER.md bullet and a docs/map line",
-                "add the fm shim, a MASTER.md bullet and a docs/map line for " + c.joinmore(new, 3))
+                "run sampo module new NAME (it writes the fm shim, the MASTER.md bullet and the docs/map line) for " + c.joinmore(new, 3))
     if files:
         row("changelog", 1.0, "rule: every change gets a CHANGELOG line")
     judged = any(selfgate._judged(f) or selfgate._benched(f) for f in files)
@@ -180,6 +191,7 @@ def predict(files, p=None, records=None):
             if gate not in SELF_GATES or gate == "timing" and timing_on is not None:
                 continue  # the cached hook map already decided timing, yes or no
             h = max((t["count"] for t in rec["triggers"] if t["kind"] == "file" and t["value"] in files), default=0)
+            h = max(h, rec.get("unreadable", 0))  # fail closed: a refusal whose commit git couldn't list counts for every change
             if h:
                 row(gate, h / (h + 1), f"{h} past refusal{'s' if h > 1 else ''} on a changed file")
     return sorted(rows, key=lambda r: (-r["confidence"], r["gate"]))
@@ -189,13 +201,15 @@ REFUSAL_EVENTS = ("gate_refused", "plan_gate_refused", "enforce", "self_change_r
                   "finding")  # T-6049: what carries a refusal or a review finding
 # a plan edit or a file edit on the task, by the names the verbs log (cli.task_plan/task_step/task_ac/task_set, second's
 # dissent, split, the edit hooks): a list from memory missed ac_edit, ac_add, step_add and task_set, and read a fixed gate
-# as one that moved nothing
+# as one that moved nothing. T-14347: the rule is the verb's event is the change; each plan_edit is its record, which
+# accompanies a verb listed here, so it is not counted again, and plan_approved is an approval, not a change (recall's
+# _ECHOED agrees).
 CHANGE_EVENTS = ("task_plan", "task_set", "ac_add", "ac_edit", "ac_remove", "step_add", "step_reword", "step_remove",
-                 "step_edit", "dissent", "task_split", "touched")
+                 "step_edit", "step_unchanged", "dissent", "task_split", "touched")
 WINDOW = 50000  # ledger lines read, newest: a gate table is a recent view and the ledger only grows (as cost's tails are)
 MAX_DAYS = 36500
 PASS_EVENTS = ("lane_landed", "task_done")  # the task passed: a change after it answers no refusal
-RED_EVENTS = ("lane_revert_conflict",)  # and an enforce merge_refused whose reason starts "red after merge"
+RED_EVENTS = ("lane_red_after_merge", "lane_revert_conflict")  # and an older ledger's enforce merge_refused whose reason starts "red after merge"
 THRESHOLD = 0.2  # a gate whose refusals were followed by a change or a red less often than this is a removal candidate
 FLOOR = 5  # refusals a gate needs before it can be one: under it the sample says nothing
 UNMEASURED = "(no gate id)"
@@ -291,6 +305,38 @@ def evidence(p, since="", threshold=THRESHOLD, floor=FLOOR):
     return {"gates": out, "unmeasured": {"refusals": unmeasured}, "threshold": threshold, "floor": floor}
 
 
+PRIOR = 0.5  # T-8896: a lane's first-pass rate when no recorded verdict matches any of its features
+
+
+def features(b):
+    """T-8896: a brief's features for the first-pass forecast: its kind, its tier, the area of its first scoped path (the
+    first two parts) and its builder model when one is recorded. A feature without a value is left out."""
+    scope = b.meta.get("scope") or []
+    area = "/".join(str(scope[0]).split("/")[:2]) if scope else ""  # not a list: a path prefix, never a cut
+    feats = {"kind": b.type, "tier": b.tier, "area": area, "model": str(b.meta.get("builder_model") or "")}
+    return {k: v for k, v in feats.items() if v}
+
+
+def first_pass_rows(p):
+    """T-8896: (features, passed) for each brief whose first finish is recorded (outcomes._first_finish). The first
+    verdict is the one that counts: a later pass or fail does not change it. Imported lazily: outcomes reads the ledger."""
+    from sampo import outcomes
+    first = outcomes._first_finish(p)
+    return [(features(b), first[b.id]) for b in c.load_briefs(p, include_archive=True) if b.id in first]
+
+
+def pass_rate(feats, rows):
+    """T-8896: the forecast first-pass probability for a lane with features `feats`: for each feature value that has
+    recorded verdicts, the Laplace-smoothed rate (passed + 1) / (n + 2), averaged over those values. No matching verdict
+    gives PRIOR, so a kind and tier that passed more score above one that failed more."""
+    rates = []
+    for name, value in feats.items():
+        seen = [passed for f, passed in rows if f.get(name) == value]
+        if seen:
+            rates.append((sum(seen) + 1) / (len(seen) + 2))
+    return sum(rates) / len(rates) if rates else PRIOR
+
+
 def cmd_evidence(args):
     """sampo gates --evidence: the cry-wolf table, one row per gate."""
     from sampo import cli
@@ -321,8 +367,11 @@ def cmd_evidence(args):
 
 def _worktree_files(p):
     """The changed files: tracked changes against the merge-base (deleted ones owe nothing), plus untracked ones."""
-    names = c._git(p.root, "diff", "--name-only", "--diff-filter=d", _base(p), timeout=10, fail="").splitlines()
-    names += c._git(p.root, "ls-files", "--others", "--exclude-standard", timeout=10, fail="").splitlines()
+    tracked = c.git_paths(c._git(p.root, "diff", "-z", "--name-only", "--diff-filter=d", _base(p), timeout=10, fail=None))
+    untracked = c.git_paths(c._git(p.root, "ls-files", "-z", "--others", "--exclude-standard", timeout=10, fail=None))
+    if tracked is None or untracked is None:  # decides which gates a change needs: unreadable refuses, never a short list
+        raise c.PolicyError(f"{p.slug}: git could not list the changed files for the gate map. Retry.")
+    names = tracked + untracked
     seen = []
     for f in (clean(x) for x in names):
         if f and f not in seen:

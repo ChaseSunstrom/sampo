@@ -11,7 +11,8 @@ import time
 from sampo import core as c
 
 TIDY_DAYS, DOCTOR_DAYS, SCRATCH_H, WINDOW_DAYS = 7, 7, 1, 30
-READ_ONLY = ("doctor", "tidy", "usage", "repeats")  # verbs the night may run: none writes outside Sampo's state
+READ_ONLY = ("doctor", "tidy")  # verbs the night may run: none writes outside Sampo's state. T-15123, T-15125: not repeats
+# (the night's own `repeats` job files what it finds) nor usage (a report nobody reads at night: selfcheck counts it itself)
 
 
 def _days(ts, now):
@@ -27,8 +28,8 @@ def tidy(p, briefs, now):
     """Scratch worktrees git still lists whose folder is gone, or sits under the temp dir SCRATCH_H+ hours old (a
     verify or train run of now is live), and the days since the last sampo tidy --apply."""
     tmp, stale = tuple(os.path.realpath(d) + os.sep for d in ("/tmp", "/var/tmp", tempfile.gettempdir())), 0
-    for block in c._git(p.root, "worktree", "list", "--porcelain", timeout=10).strip().split("\n\n")[1:]:
-        path = next((ln[9:] for ln in block.splitlines() if ln.startswith("worktree ")), "")
+    for row in c.worktree_entries(p.root, timeout=10)[1:]:  # the first is the main checkout
+        path = row["worktree"]
         try:
             stale += os.path.realpath(path).startswith(tmp) and now - os.path.getmtime(path) >= SCRATCH_H * 3600
         except OSError:
@@ -98,5 +99,5 @@ def hits(p, briefs, now):
 
 
 def due(p, briefs, now):
-    """The READ_ONLY verbs the night runs: one with a probe when its situation holds, a plain report every night."""
-    return [v for v in READ_ONLY if v not in PROBES or _hits(p, briefs, now, [v])]
+    """The READ_ONLY verbs the night runs: each when its situation holds."""
+    return [v for v in READ_ONLY if _hits(p, briefs, now, [v])]

@@ -1,0 +1,25 @@
+{
+  "name": "ops-service-restart-runbook",
+  "kind": "template",
+  "deterministic": true,
+  "purpose": "Write a runbook to restart one systemd service: see its state and dependents first, restart it, confirm it is active and its journal is clean, with a way back if it does not come up.",
+  "examples": [
+    "write a runbook to restart a service",
+    "restart the api service safely",
+    "runbook for restarting a systemd unit",
+    "how do we restart the worker and check it came back"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["out", "service"],
+    "additionalProperties": false,
+    "properties": {
+      "out": {"type": "string", "format": "newpath", "maxLength": 160, "default": "docs/runbooks/service-restart.md",
+              "description": "the runbook file to write, relative to the worktree"},
+      "service": {"type": "string", "pattern": "^[A-Za-z0-9@_][A-Za-z0-9@._-]*$", "maxLength": 128,
+                  "description": "the systemd unit name, such as api.service"}
+    }
+  },
+  "render": {"$out": "runbook.md.tmpl"},
+  "creates": ["$out"]
+}

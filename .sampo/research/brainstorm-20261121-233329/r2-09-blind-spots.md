@@ -1,8 +1,5 @@
 # Brainstorm — lens: blind spots
 
-- **Replay real history through the unattended guard** — FIX — value 4 — effort M — risk low — category: guard
-  Why: T-5379's guard hard-denied ordinary commands because HOME, TMPDIR and similar variables matched its state-variable list. Question missed: "What does a safety control deny that was fine?" Nothing measures the false-positive rate.
-  Done when: `sampo guard replay --days 30` runs logged commands through the current guard and lists every denial that originally ran green. CI fails if the count rises.
 
 - **Give every always-on surface an idle-cost budget** — PERFORMANCE — value 5 — effort M — risk low — category: overhead
   Why: The Board page costs about a core, and the sampo-ui mod costs about half a core per busy session. Question missed: "What does Sampo cost the machine while the user does nothing?" Each surface (page, mod, hook, daemon, MCP server) declares a CPU and memory budget, and `sampo doctor` measures it.

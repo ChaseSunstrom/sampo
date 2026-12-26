@@ -1,0 +1,27 @@
+# Restart ${service}
+
+Restart the systemd unit ${service}, and confirm it is active and its journal is clean afterwards.
+
+## Dry run
+
+Read only. Shows the state and the units that depend on it, and restarts nothing:
+
+    systemctl status ${service} --no-pager
+    systemctl list-dependencies ${service} --reverse --no-pager
+
+## Steps
+
+1. Read the dry run. If a dependent unit is listed, say so before restarting.
+2. Restart: sudo systemctl restart ${service}
+3. Confirm it came back: systemctl is-active ${service} must print active.
+
+## Verify
+
+    systemctl is-active ${service}
+    journalctl -u ${service} --since "5 min ago" --no-pager | tail -n 20
+
+No error lines in the journal since the restart.
+
+## Rollback
+
+If it does not come back: sudo systemctl stop ${service}, then start the last good version from its unit file or package (systemctl cat ${service} shows the unit). Read the journal before trying again.

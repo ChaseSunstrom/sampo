@@ -8,6 +8,7 @@ before and not retried."""
 # map-links: plugin/lib/sampo/train.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/release.py
 import argparse
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -17,14 +18,16 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from test_land_ship import OLD, ShipCase
 from test_lane_train import OK, TrainCase
+from test_lane_land import LandCase
 
 from sampo import cli
 from sampo import core as c
-from sampo import lanes, release, train
+from sampo import hooks, lanes, release, train
 
 CUT_OUT = ("\nRan 40 tests in 898.0s (12 jobs, 6 at a time; slowest: test_x.X 3s)\n\nINCOMPLETE (stopped at its deadline)\n"
            "not run (deadline): 2\n  not run class: test_late.Late\n  not run class: test_later.Later\n"
@@ -166,6 +169,17 @@ class LandOrder(ShipCase):
         train.start_verify(self.p, self.repo, owed)
         self.assertEqual(self.calls, ["verify"])
 
+    def test_order_a_ship_by_itself_starts_the_verify_it_ended_and_a_lands_ship_leaves_it_to_the_land(self):  # T-6132
+        with mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": "true"}):
+            lanes.pm_record(self.p, "b" * 40, "T-2", self.repo, spawn=False)
+        for landing, check, want in ((True, False, []), (False, True, []), (False, False, ["verify"])):
+            args = SimpleNamespace(commits=[], check=check, why=None)
+            with self.subTest(landing=landing, check=check), mock.patch.object(cli, "resolve", return_value=self.p), \
+                    mock.patch.object(release, "ship", side_effect=c.PolicyError("refused")), \
+                    mock.patch.object(train, "landing", return_value=landing), self.assertRaises(c.PolicyError):
+                release.cmd_ship(args)
+            self.assertEqual(self.calls, want)
+
     def test_order_a_two_train_land_starts_the_verify_after_the_last_ship_of_its_trains(self):
         """The verify's suite run is one long run with no per-class boundary to yield at: so it starts only once no
         further train of the land is queued, never between train 1's ship and train 2's."""
@@ -174,6 +188,144 @@ class LandOrder(ShipCase):
             self.land_here()
         self.assertEqual(self.calls.count("verify"), 1)
         self.assertEqual(self.calls[:3], ["ship", "ship", "verify"], "both trains' ships are asked before it starts")
+
+
+class ShipBesideTrain(LandCase):
+    """T-8103: every completed train offers its own verified head before the next train, even without a final drain."""
+    land_here, lanes_ready = LandOrder.land_here, ShipCase.lanes_ready
+
+    def test_a_ship_is_requested_for_each_verified_train_tip(self):
+        self.p = c.find_project(self.repo)
+        self.lanes_ready(2)
+        events = []
+        real = train.train
+        def checked(*args, **kwargs):
+            result = real(*args, **kwargs)
+            if result["merged"]:
+                events.append(("verified", self.git("rev-parse", "HEAD")))
+            return result
+        def offer(p, keep, main):
+            events.append(("keep" if keep else "final", self.git("rev-parse", "HEAD")))
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": "1"}), mock.patch.object(train, "train", checked), \
+                mock.patch.object(train, "_ship", offer), mock.patch.object(train, "_ship_request") as detached, \
+                mock.patch.object(lanes, "pm_spawn"):
+            self.land_here()
+        detached.assert_not_called()
+        self.assertEqual([e[0] for e in events], ["verified", "keep", "verified", "keep", "final"])
+        self.assertEqual(events[0][1], events[1][1])
+        self.assertNotEqual(events[0][1], events[2][1])
+        self.assertEqual(events[2][1], events[3][1])
+
+
+class StaleShipsNow(unittest.TestCase):
+    """T-8117: a stale train can only propose a normal grant-bound ship of a verified main head."""
+    def hit(self, *, mode=True, paused=False, grant="T-9876", live=True, shipping=False, head="a"*40, state="green", age=4000):
+        from sampo import selfcheck
+        p = argparse.Namespace(root="/fixture", dir="/fixture/state", lane=None)
+        with mock.patch.object(selfcheck, "unshipped_read", return_value=(4, age)), \
+                mock.patch.object(c, "lock_held", return_value=live), mock.patch.object(lanes, "train_live", return_value=live), \
+                mock.patch.object(c, "standing_ship", return_value=mode), mock.patch.object(c, "ship_pause", return_value=paused), \
+                mock.patch.object(train, "paused_stop", return_value=""), mock.patch.object(c, "panicked", return_value=False), \
+                mock.patch.object(c, "read_meta", return_value={}), mock.patch.object(train, "_ship_alive", return_value=shipping), \
+                mock.patch.object(c, "git_head", return_value=head), mock.patch.object(lanes, "pm_records", return_value={"a"*40: {"state": state}}), \
+                mock.patch.object(selfcheck, "ship_grant", return_value=grant):
+            return selfcheck.unshipped(p, [], time.time())
+
+    def test_stale_head_offers_the_named_grant_only_in_enabled_mode(self):
+        hit = self.hit()
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.action[1:], ["ship", "--task", "T-9876"])
+        self.assertFalse(self.hit(live=False))
+        self.assertFalse(self.hit(age=2999))
+
+    def test_no_launch_if_another_train_moves_trunk_before_reservation(self):
+        from sampo import selfcheck
+        hit = self.hit()
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(selfcheck, "_live_train", return_value=True), \
+                mock.patch.object(selfcheck, "_train_ship_ready", return_value=("b"*40, "T-9876")):
+            spawn = mock.Mock()
+            selfcheck._act_locked(argparse.Namespace(dir=directory), time.time(), [("unshipped", hit)], spawn)
+            spawn.assert_not_called()
+
+    def test_no_autonomous_publish_without_both_authorizations_and_current_proof(self):
+        for opts in ({"mode": False}, {"paused": True}, {"shipping": True}, {"head": "b"*40},
+                     {"state": "pending"}, {"grant": None}, {"grant": c.STANDING_SHIP}):
+            with self.subTest(**opts):
+                self.assertIsNone(getattr(self.hit(**opts), "action", None))
+
+
+class GrantNotSpentWhenNothingPushed(ShipCase):
+    """T-5308: a land's final ship exited 0 in 1 s having pushed nothing (origin main still lacked 17 commits) and spent
+    the publish grant as 'nothing left to push'; a hand ship on that grant then refused after 3 min of tests ('the
+    publish grant was already spent; nothing was pushed'). A ship that pushed nothing spends nothing."""
+
+    def held(self, tid):
+        return "publish" in (c.find_brief(self.p, tid).meta.get("allow") or [])
+
+    def test_a_final_ship_that_pushed_nothing_leaves_the_grant_held(self):
+        tid = self.lanes_ready(1)[0]
+        with mock.patch.object(train, "_sampo", return_value=(0, "nothing to ship: origin main already has HEAD's "
+                                                                 "changes\n", "")):
+            got = train._ship(self.p, False, self.repo)
+        self.assertEqual(got[0], tid)
+        self.assertTrue(self.held(tid), "nothing was pushed, so nothing was spent")
+
+    def test_a_hand_ship_on_the_same_grant_is_not_refused_after_it(self):
+        tid = self.lanes_ready(1)[0]
+        with mock.patch.object(train, "_sampo", return_value=(0, "nothing to ship: origin main already has HEAD's "
+                                                                 "changes\n", "")):
+            train._ship(self.p, False, self.repo)
+        release._spend(self.p, tid, "fm ship")  # a hand ship's own spend: refused with 'already spent' before the fix
+        self.assertFalse(self.held(tid))
+
+    def _spent_and_given_back(self, tid, end):
+        """A between-trains ship pushes on a grant that ends at `end` (None: no end); the brief once the train gave it back."""
+        b = c.find_brief(self.p, tid)
+        b.meta.pop("publish_expires", None)
+        if end:
+            b.meta["publish_expires"] = end
+        c.save_brief(self.p, b)
+
+        def ship(*a, **k):  # the ship is its own process: all it leaves behind is on the brief
+            release._spend(self.p, tid, "fm ship")
+            return 0, f"shipped: main at {'a' * 40}\n", ""
+        with mock.patch.object(train, "_sampo", side_effect=ship):
+            train._ship(self.p, True, self.repo)
+        return c.find_brief(self.p, tid)
+
+    def test_a_grant_the_train_gives_back_keeps_the_end_it_was_spent_with(self):  # T-12411
+        tid = self.lanes_ready(1)[0]
+        end = str(int(c.clock().timestamp()) + 600)
+        b = self._spent_and_given_back(tid, end)
+        self.assertEqual((b.meta["allow"].count("publish"), str(b.meta.get("publish_expires"))), (1, end))
+        with mock.patch.object(c, "clock", return_value=c.clock() + datetime.timedelta(minutes=11)):
+            self.assertNotIn("publish", c.consent_allow(b), "it lapses when it would have")
+        b = self._spent_and_given_back(tid, None)  # the next yes has no end: the last one's is not put on it
+        self.assertEqual((b.meta["allow"].count("publish"), b.meta.get("publish_expires")), (1, None))
+
+    def test_the_held_grant_lapses_a_day_after_the_no_push_ship(self):  # T-12411
+        tid = self.lanes_ready(1)[0]
+        with mock.patch.object(train, "_sampo", return_value=(0, "nothing to ship: origin main already has HEAD's "
+                                                                 "changes\n", "")):
+            train._ship(self.p, False, self.repo)
+        now = c.clock()
+        with mock.patch.object(c, "clock", return_value=now + datetime.timedelta(hours=23)):
+            self.assertIn("publish", c.consent_allow(c.find_brief(self.p, tid)), "held inside the window")
+        with mock.patch.object(c, "clock", return_value=now + datetime.timedelta(hours=25)):
+            self.assertNotIn("publish", c.consent_allow(c.find_brief(self.p, tid)), "gone after the window")
+
+    def test_a_fresh_grant_after_the_lapse_is_spendable_again(self):  # T-12411
+        tid = self.lanes_ready(1)[0]
+        with mock.patch.object(train, "_sampo", return_value=(0, "nothing to ship: origin main already has HEAD's "
+                                                                 "changes\n", "")):
+            train._ship(self.p, False, self.repo)
+        with mock.patch.object(c, "clock", return_value=c.clock() + datetime.timedelta(hours=25)):
+            b = c.find_brief(self.p, tid)
+            self.assertNotIn("publish", c.consent_allow(b))
+            with mock.patch.object(hooks, "undo_point", return_value={}):
+                hooks._grant(self.p, b, ["publish"], "test-session", "chat")
+            self.assertIn("publish", c.consent_allow(c.find_brief(self.p, tid)))
+            self.assertEqual(train._grant_of(self.p).id, tid)
 
 
 class Yield(TrainCase):
@@ -246,12 +398,17 @@ class Yield(TrainCase):
 
     def test_yield_the_runner_yields_before_each_suite_run(self):
         order = []
-        recs = {"a" * 40: {"state": "pending", "task": "T-1", "n": 1}}
-        with mock.patch.object(lanes, "ship_yield", side_effect=lambda p, cap=None: order.append("yield")), \
-                mock.patch.object(lanes, "pm_records", return_value=recs), \
-                mock.patch.object(lanes, "pm_verify", side_effect=lambda *a: order.append("verify") or False):
+        tid = self.fm_json("task", "new", "Verify after ship", "--type", "FIX", "--tier", "S",
+                           "--ac", "verified :: true", "--step", "run the gate after the ship")["id"]
+        sha = self.git("rev-parse", "HEAD")
+        # The queue and the wait budget read the same persisted record, including concurrent settlements.
+        with mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": "verify"}), \
+                mock.patch.object(lanes, "ship_yield", side_effect=lambda *a, **kw: order.append("yield")), \
+                mock.patch.object(c, "run_command", side_effect=lambda wt, cmd, *a, **kw: order.append(cmd) or (0, "OK")):
+            lanes.pm_record(self.p, sha, tid, self.repo, spawn=False)
             lanes.pm_run(self.p, self.repo)
         self.assertEqual(order, ["yield", "verify"])
+        self.assertEqual(lanes.pm_records(self.p)[sha]["state"], "green")
 
 
 class Cut(unittest.TestCase):
@@ -289,7 +446,7 @@ class Cut(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertEqual(got, ["a", "b"])
         self.assertEqual(len(self.runs), 2)
-        self.assertEqual(self.runs[1], "python3 plugin/tests/run.py test_late.Late test_later.Later")
+        self.assertEqual(self.runs[1], "python3 plugin/tests/run.py test_late.Late test_later.Later --sandbox")  # T-14120
         self.assertIn("ran out of time waiting for test slots (2 classes not run)", said)
 
     def test_cut_a_second_cut_is_a_wait_not_failed_tests_and_not_retried_again(self):

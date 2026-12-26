@@ -1,0 +1,8 @@
+[
+  {"name": "writes a triage runbook for the log, with counts before reading",
+   "files": {"logs/app.log": "ok\nERROR boom\n"},
+   "inputs": {"out": "docs/runbooks/triage.md", "log": "logs/app.log"}, "expect": "applied"},
+  {"name": "known-bad input: a log path that isn't a path is refused",
+   "files": {"logs/app.log": "ok\n"},
+   "inputs": {"out": "docs/runbooks/triage.md", "log": "logs/app.log; rm -rf ."}, "expect": "bad_input"}
+]

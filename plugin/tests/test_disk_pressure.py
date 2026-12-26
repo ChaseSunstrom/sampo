@@ -171,6 +171,20 @@ class NoRealDisk(DiskCase):
         self.assertEqual(r.status, "PASS")
         self.assertNotIn("pinned", r.detail, "a pin that was rejected is not a pin")
 
+    @staticmethod
+    def reads_capacity(line):
+        # A filesystem flag says whether a mount is read-only, independent of available bytes.
+        # Strip just that access so a capacity check on the same line still counts.
+        line = re.sub(r"\bos\.statvfs\(\w+\)\.f_flag\b", "", line)
+        return "lambda" not in line and bool(re.search(r"\b(?:shutil\.)?disk_usage\(|\bstatvfs\(", line))
+
+    def test_mount_flags_are_independent_of_machine_capacity(self):
+        flag = "os.statvfs(p).f_flag & os.ST_RDONLY"
+        self.assertFalse(self.reads_capacity(flag))
+        for access in ("os.statvfs(p)", "os.statvfs(p).f_bavail", "shutil.disk_usage(path).free"):
+            self.assertTrue(self.reads_capacity(access), access)
+            self.assertTrue(self.reads_capacity(flag + " and " + access), access)
+
     def test_no_test_file_reads_the_disk_itself(self):
         here = os.path.dirname(os.path.abspath(__file__))
         bad = []
@@ -179,7 +193,7 @@ class NoRealDisk(DiskCase):
                 continue
             with open(f, encoding="utf-8") as h:
                 for n, ln in enumerate(h, 1):
-                    if re.search(r"\b(?:shutil\.)?disk_usage\(|\bstatvfs\(", ln) and "lambda" not in ln:
+                    if self.reads_capacity(ln):
                         bad.append(f"{os.path.basename(f)}:{n}")
         self.assertEqual(bad, [], "a test that reads the real free disk goes red when the disk fills (T-4543)")
 
@@ -330,6 +344,15 @@ class TidyLists(DiskCase):
         self.assertGreaterEqual(len(sizes), 2)
         self.assertEqual(sizes, sorted(sizes, reverse=True))
 
+    def test_finished_flag_removes_only_clean_merged_worktrees(self):  # T-13538: the disk keeper runs this sweep alone
+        report = self.tidy("--finished", "--apply")
+        self.assertEqual({f["kind"] for f in report["findings"]}, {"finished_lane"}, "no other sweep runs with it")
+        for gone in (self.big, self.small):
+            self.assertFalse(os.path.exists(gone))
+        for kept in (self.dirty, self.unmerged, self.young, self.tip):
+            self.assertTrue(os.path.isdir(kept), f"{kept} stays")
+        self.assertTrue(os.path.exists(os.path.join(self.dirty, "scratch.txt")), "uncommitted work is never touched")
+
     def test_apply_removes_only_the_listed_lanes_without_force_and_a_second_run_does_nothing(self):
         self.tidy("--apply")
         here = self.registered()
@@ -453,6 +476,29 @@ class ApplySafety(DiskCase):
         self.assertIn("lock back failed", got[0]["fix"])
         self.assertIn("cannot lock", got[0]["fix"])
 
+    def test_a_finished_lane_with_an_open_file_no_view_or_an_ignored_notes_file_is_kept_and_named(self):  # T-13908
+        path = self.lane("T-3001", size=1000, merged=True)
+        row = {"path": path, "lock": None, "branch": "foreman/T-3001"}
+        with unittest.mock.patch.object(lanes, "_held_paths", return_value=[os.path.join(path, "log.txt")]):
+            why = lanes._remove_finished(self.repo, row, self.p.slug)
+        self.assertIn("a process holds a file in it", why)
+        with unittest.mock.patch.object(lanes, "_held_paths", return_value=None):
+            self.assertIn("no view of the open files", lanes._remove_finished(self.repo, row, self.p.slug))
+        self.assertTrue(os.path.isdir(path), "no removal on a refusal")
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("notes.local\n")
+        with open(os.path.join(path, "notes.local"), "w", encoding="utf-8") as f:
+            f.write("my own notes, git-ignored\n")
+        with unittest.mock.patch.object(lanes, "_held_paths", return_value=[]):
+            why = lanes._remove_finished(self.repo, row, self.p.slug)
+        self.assertIn("ignored files that removing it would delete", why)
+        self.assertIn("notes.local", why)
+        self.assertTrue(os.path.isfile(os.path.join(path, "notes.local")), "the ignored file is never deleted")
+        os.remove(os.path.join(path, "notes.local"))
+        with unittest.mock.patch.object(lanes, "_held_paths", return_value=[]):
+            self.assertEqual(lanes._remove_finished(self.repo, row, self.p.slug), "", "a lane with nothing held or ignored goes")
+        self.assertFalse(os.path.exists(path))
+
     def test_a_worktree_in_the_middle_of_a_rebase_merge_cherry_pick_or_bisect_is_skipped(self):
         for n, marker in enumerate(("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG")):
             path = self.lane(f"T-50{n}", size=1000, merged=True)
@@ -473,12 +519,13 @@ class ApplySafety(DiskCase):
         self.lane("agent-eee", size=1000, merged=True, parent=scratch)  # worktree-agent-eee
         self.lane("T-511", size=1000, merged=True, branch="release-2.0")  # a branch with its own meaning
         self.lane("T-512", size=1000, merged=True, branch="feature/mine")
-        self.lane("T-513", size=1000, merged=True, branch="draft/x")
+        self.lane("T-513", size=1000, merged=True, branch="draft/T-513")
+        self.lane("T-514", size=1000, merged=True, branch="draft/x")  # draft/ names are Sampo's only in its own two forms
         self.tidy("--apply")
         branches = git(self.repo, "branch", "--list").split()
-        for gone in ("foreman/T-510", "worktree-agent-eee", "draft/x"):
+        for gone in ("foreman/T-510", "worktree-agent-eee", "draft/T-513"):
             self.assertNotIn(gone, branches)
-        for kept in ("release-2.0", "feature/mine"):
+        for kept in ("release-2.0", "feature/mine", "draft/x"):
             self.assertIn(kept, branches, "not a lane's own branch name: the worktree goes, the branch stays")
 
 

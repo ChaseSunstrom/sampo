@@ -1,0 +1,21 @@
+{
+  "name": "module-boundary",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Report, for named top-level definitions in a Python or JavaScript file, their line ranges, the names they use from the rest of the file (what a new module must import), and the lines outside them that use the moved names (what must import the new module).",
+  "examples": [
+    "what does moving these functions out of this file need to import",
+    "module boundary for total and label in app.py",
+    "line ranges of these top-level names in a python file and what they depend on",
+    "which lines outside these JavaScript exports use the names I want to move",
+    "where do the moved names get used back in the hub file",
+    "imports a new module would need for these definitions"
+  ],
+  "inputs": {"type": "object", "required": ["path", "names"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.(py|js|mjs|cjs)$", "description": "the Python or JavaScript file, relative to the worktree"},
+    "names": {"type": "string", "maxLength": 500, "pattern": "^\\s*[A-Za-z_$][A-Za-z0-9_$]*(\\s*,\\s*[A-Za-z_$][A-Za-z0-9_$]*)*\\s*$", "description": "the comma-separated top-level names to move"}
+  }},
+  "files": ["$path"],
+  "creates": []
+}

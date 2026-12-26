@@ -256,6 +256,87 @@ class Place(ForemanTestCase):
             got = place.place_capture(self.p, "Add the parser cache layer", "FEATURE", (), backends=[remote, local])
         self.assertEqual((comp.call_count, got["model"]["backend"]), (1, "local-a"))
 
+    def test_claude_is_asked_only_when_no_local_answer_clears_the_bar(self):
+        # T-5770: local first; a local answer under the bar (low confidence) or a reply that fails to parse escalates
+        # to the one Claude backend; a cleared local answer never does
+        local = {"name": "local-a", "profile": {"kind": "chat"}, "local": True}
+        claude = {"name": "anthropic", "profile": {"kind": "chat", "model": "claude-haiku-4-5"}, "local": False}
+        for local_reply, asked, backend in (({"choice": "new", "probability": 0.5}, 2, "anthropic"),
+                                            ("not json", 2, "anthropic"),
+                                            ({"choice": "new", "probability": 0.95}, 1, "local-a")):
+            seen = []
+
+            def complete(prof, *a, _r=local_reply, **k):
+                seen.append(prof.get("model"))
+                if prof.get("model"):
+                    return {"text": json.dumps({"choice": "merge", "probability": 0.9})}
+                return {"text": _r if isinstance(_r, str) else json.dumps(_r)}
+            with mock.patch.object(models, "complete", side_effect=complete), \
+                    mock.patch.object(models, "live", return_value=True):
+                got = place.place_capture(self.p, "Add the parser cache layer", "FEATURE", (), backends=[local],
+                                          escalate=[claude])
+            self.assertEqual((len(seen), got["model"]["backend"]), (asked, backend), local_reply)
+
+    def test_a_sensitive_project_never_escalates_to_claude(self):
+        self.fm("sensitive", "on")
+        claude = {"name": "anthropic", "profile": {"kind": "anthropic"}, "local": False}
+        with mock.patch.object(models, "complete") as comp:
+            got = place.place_capture(self.p, "Add the parser cache layer", "FEATURE", (), backends=[], escalate=[claude])
+        self.assertEqual((comp.call_count, got["model"]), (0, None))
+
+    def test_the_default_escalation_is_the_cheapest_claude_profile_in_the_registry(self):
+        reg = [{"name": "loop", "profile": {"base_url": "http://127.0.0.1:1"}, "local": True},
+               {"name": "son", "profile": {"kind": "anthropic", "model": "claude-sonnet-5-5"}, "local": False},
+               {"name": "hai", "profile": {"kind": "anthropic", "model": "claude-haiku-4-5"}, "local": False},
+               {"name": "gpt", "profile": {"model": "gpt-5"}, "local": False}]
+        with mock.patch.object(models, "registry", return_value=reg):
+            self.assertEqual([b["name"] for b in place.claude_backends()], ["hai"])
+
+    def test_the_default_escalation_needs_claude_bench_and_a_project_that_did_not_opt_out(self):
+        # T-6823 review: T-5770 asks for Claude on a failure or low confidence: that is the default once the user's own
+        # claude_bench gate is on; meta placement_escalate false is the project's opt-out
+        hai = {"name": "hai", "profile": {"kind": "anthropic", "model": "claude-haiku-4-5"}, "local": False}
+        asked = []
+
+        def decide(*a, **k):
+            asked.append([b["name"] for b in (k.get("backends") or [])])
+            return None
+        with mock.patch.object(place, "claude_backends", return_value=[hai]), \
+                mock.patch.object(models, "own_backends", return_value=[]), \
+                mock.patch.object(models, "decide", side_effect=decide):
+            place.place_capture(self.p, "Add the parser cache layer", "FEATURE", ())
+            self.assertNotIn(["hai"], asked, "claude_bench is the user's gate: off, nothing is sent")
+            c.update_meta(self.p, placement_escalate=True)
+            place.place_capture(self.p, "Add the parser cache layer", "FEATURE", ())
+            self.assertNotIn(["hai"], asked, "placement_escalate alone sends nothing: claude_bench must be on too")
+            c.update_meta(self.p, claude_bench=True, placement_escalate=None)
+            self.assertIsNone(c.read_meta(self.p).get("placement_escalate"))
+            place.place_capture(self.p, "Add the parser cache layer", "FEATURE", ())
+        self.assertIn(["hai"], asked, "an absent key escalates when claude_bench is on")
+
+    def test_the_escalation_rule_is_one_answer_for_every_caller(self):
+        hai = {"name": "hai", "profile": {"kind": "anthropic", "model": "claude-haiku-4-5"}, "local": False}
+        with mock.patch.object(place, "claude_backends", return_value=[hai]):
+            self.assertEqual((place.escalation(None), place.escalation(self.p)), ([], []))
+            for meta, want in (({"claude_bench": True}, [hai]), ({"placement_escalate": False}, []),
+                               ({"placement_escalate": None, "sensitive": True}, [])):
+                c.update_meta(self.p, **meta)
+                self.assertEqual(place.escalation(self.p), want, meta)
+
+    def test_placement_escalate_false_keeps_the_project_on_local_models(self):
+        hai = {"name": "hai", "profile": {"kind": "anthropic", "model": "claude-haiku-4-5"}, "local": False}
+        asked = []
+
+        def decide(*a, **k):
+            asked.append([b["name"] for b in (k.get("backends") or [])])
+            return None
+        c.update_meta(self.p, claude_bench=True, placement_escalate=False)
+        with mock.patch.object(place, "claude_backends", return_value=[hai]), \
+                mock.patch.object(models, "own_backends", return_value=[]), \
+                mock.patch.object(models, "decide", side_effect=decide):
+            place.place_capture(self.p, "Add the parser cache layer", "FEATURE", ())
+        self.assertNotIn(["hai"], asked)
+
     def test_empty_text_is_new_and_a_second_call_is_the_same(self):
         self.assertEqual(self.place("")["where"], "new")
         a = self.place("Add the parser cache layer")

@@ -240,6 +240,19 @@ class MintWithUntrackedDeps(_MintRepo):  # T-2987: real projects keep their deps
         self.assertIn("red", r["minted"]["reason"])  # the write is refused, so the suite is red at HEAD and mints nothing
         self.assertEqual(read_text(helper), before)  # the source's venv is byte-for-byte what it was
 
+    def test_a_suite_that_uses_a_temp_folder_mints_and_grades_confined(self):  # T-11115: it was red at HEAD before
+        from sampo import louhi
+        self.write(os.path.join("tests", "test_calc.py"), "import tempfile\ntempfile.mkdtemp()\n" + TEST_CALC)
+        self.git("commit", "-qam", "a test with a temp folder")
+        r = self.mint()
+        self.assertGreater(r["minted"]["kept"], 0, r["minted"])
+        target = os.path.join(self.tmp, "graded-tmp")
+        os.makedirs(target)
+        with open(os.path.join(target, "t.py"), "w") as f:
+            f.write("import tempfile\ntempfile.mkdtemp()\n")
+        ok, why = louhi._run({"commands": {"exec": f"{sys.executable} t.py"}, "confined": True}, target, "t.py")
+        self.assertTrue(ok, why)
+
     def test_a_grading_run_cannot_write_into_the_linked_venv(self):  # T-2987: a minted repo is graded confined too
         from sampo import louhi
         victim = os.path.join(self.repo, ".venv", "lib", "helperlib.py")
@@ -256,9 +269,86 @@ class MintWithUntrackedDeps(_MintRepo):  # T-2987: real projects keep their deps
         self.assertTrue(louhi._run(key, target, "write.sh")[0])
         self.assertIn("# written", read_text(victim))
 
+    def test_an_old_kernels_missing_truncate_right_is_made_up_by_the_read_only_view(self):  # T-14434: ABI below 3 raised
+        from unittest import mock
+        from sampo import landlock
+        mine, dep = os.path.join(self.tmp, "mine"), os.path.join(self.tmp, "dep")
+        os.makedirs(mine)
+        with open(dep, "w") as f:
+            f.write("whole")
+        with mock.patch.object(landlock, "abi", return_value=2):
+            rs, pre = landlock.confine([mine])
+            self.addCleanup(os.close, rs)
+            for how in ("import os; os.truncate(DEP, 0)", "open(DEP, 'w')"):
+                r = subprocess.run([sys.executable, "-c", how.replace("DEP", repr(dep))], preexec_fn=pre, cwd=mine,
+                                   capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0, how)
+                self.assertEqual(read_text(dep), "whole", how)
+        for gone in (mock.patch.object(landlock, "abi", return_value=0),
+                     mock.patch.object(landlock, "_view_refused", return_value="user namespaces off")):
+            with gone, self.assertRaises(OSError):  # one bound alone is not the bound: refused, as before
+                landlock.confine([mine])
+
+    def test_a_confined_run_changes_no_mode_time_or_attribute_outside_its_folders(self):  # T-14434
+        from sampo import landlock, louhi
+        dep, target = os.path.join(self.repo, ".venv", "lib", "helperlib.py"), os.path.join(self.tmp, "graded-meta")
+        os.makedirs(target)
+        os.chmod(dep, 0o640)
+        os.utime(dep, (1_000_000_000, 1_000_000_000))
+        was = os.stat(dep)
+        for name, act in (("chmod", "os.chmod(P, 0o600)"), ("utime", "os.utime(P, (5, 5))"),
+                          ("xattr", "os.setxattr(P, 'user.sampo', b'x')"),
+                          ("chmod by descriptor", "os.fchmod(os.open(P, os.O_RDONLY), 0o600)"),
+                          ("a mount made writable again", "import ctypes; l = ctypes.CDLL(None); "
+                           "l.mount(None, b'/', None, ctypes.c_ulong(0x1020), None); os.chmod(P, 0o600)")):
+            with self.subTest(name):
+                with open(os.path.join(target, "t.py"), "w") as f:
+                    f.write(f"import os\nP = {dep!r}\n{act}\n")
+                ok, why = louhi._run({"commands": {"exec": f"{sys.executable} t.py"}, "confined": True}, target, "t.py")
+                self.assertFalse(ok, why)
+                now = os.stat(dep)
+                self.assertEqual((now.st_mode, now.st_mtime), (was.st_mode, was.st_mtime))
+                self.assertEqual(os.listxattr(dep), [])
+        with open(os.path.join(target, "t.py"), "w") as f:  # the run's own files keep every one of those calls
+            f.write("import os\nopen('own', 'w').close()\nos.chmod('own', 0o600)\nos.utime('own', (5, 5))\n")
+        ok, why = louhi._run({"commands": {"exec": f"{sys.executable} t.py"}, "confined": True}, target, "t.py")
+        self.assertTrue(ok, why)
+        self.assertEqual(landlock._view_refused(), "")
+
+    def test_the_copys_sources_stay_on_the_path_when_a_test_changes_its_folder(self):  # T-14434: PYTHONPATH was relative
+        from sampo import louhi
+        self.write(os.path.join("tests", "test_calc.py"), "import os, subprocess, sys\n"
+                   "subprocess.run([sys.executable, '-c', 'import calc'], cwd=os.path.dirname(os.path.abspath(__file__)), check=True)\n"
+                   + TEST_CALC)
+        self.git("commit", "-qam", "a test that starts a child in another folder")
+        self.assertGreater(self.mint()["minted"]["kept"], 0)
+        target = os.path.join(self.tmp, "graded-path")
+        os.makedirs(os.path.join(target, "sub"))
+        with open(os.path.join(target, "calc.py"), "w") as f:
+            f.write(CALC)
+        with open(os.path.join(target, "t.py"), "w") as f:
+            f.write("import os, subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import calc'], cwd='sub', check=True)\n")
+        ok, why = louhi._run({"commands": {"exec": f"{sys.executable} t.py"}, "env": {"PYTHONPATH": "src:."}}, target, "t.py")
+        self.assertTrue(ok, why)
+
+    def test_a_machine_that_cannot_bound_a_run_starts_no_suite_and_says_why(self):  # T-14434: it raised for the repo
+        from unittest import mock
+        from sampo import core as c, landlock, louhi, mint
+        with mock.patch.object(landlock, "confine", side_effect=OSError("no bound here")), \
+                mock.patch.object(mint, "_verdict", side_effect=AssertionError("a suite was started without its bound")):
+            meta = mint.gen(c.find_project(self.repo, create=True), self.repo, n=2, seed=3)
+            ok, why = louhi._run({"commands": {"exec": "touch ran"}, "confined": True}, self.tmp, "t.py")
+        self.assertEqual((meta["scenarios"], meta["minted"]["kept"], meta["minted"]["tried"]), ([], 0, 0))
+        self.assertIn("no bound here", meta["minted"]["reason"])
+        self.assertFalse(ok, why)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "ran")), "a grading run is refused the same way")
+        for s in self.mint()["scenarios"]:  # and where a bound is there, each key asks for it again
+            self.assertIs(json.loads(read_text(os.path.join(os.path.dirname(s["repo"]), "key.json")))["confined"], True)
+
     def test_a_runner_wrapper_is_unwrapped(self):
         from sampo import mint
         self.assertEqual(mint._unwrap("uv run pytest -q"), "pytest -q")
+        self.assertEqual(mint._unwrap("uv run --no-sync --python=3.12 python3 -B tests/run.py"), "python3 -B tests/run.py")
         self.assertEqual(mint._unwrap("poetry run python -m pytest"), "python -m pytest")
         self.assertEqual(mint._unwrap("cargo test"), "cargo test")
 
@@ -300,9 +390,28 @@ class MintWithEditableInstall(_MintRepo):  # T-2987: a venv's editable install p
         self.assertEqual(env["CARGO_TARGET_DIR"], "/run/target")
         self.assertNotIn("PYTHONPATH", env)  # no .py file, so no PYTHONPATH to shadow anything with
 
-    def test_confinement_is_refused_below_landlock_abi_3(self):  # T-2987 review: an older kernel can't refuse a truncate
-        from unittest import mock
-        from sampo import landlock
-        with mock.patch.object(landlock, "abi", return_value=2):
-            with self.assertRaises(OSError):
-                landlock.confine(["/tmp"])
+    def test_both_venvs_stay_on_path(self):  # T-14434: the second venv's bin no longer overwrites the first's
+        from sampo import mint
+        src, clean = os.path.join(self.tmp, "src-repo"), os.path.join(self.tmp, "clean")
+        for d in (".venv", "venv"):
+            os.makedirs(os.path.join(src, d, "bin"))
+        os.makedirs(clean)
+        parts = mint._deps(src, clean, "/run/target", ["x.py"])["PATH"].split(os.pathsep)
+        self.assertIn(os.path.join(src, ".venv", "bin"), parts)
+        self.assertIn(os.path.join(src, "venv", "bin"), parts)
+
+    def test_a_candidate_that_is_a_link_is_refused_and_its_target_untouched(self):  # T-14434: never written through
+        from sampo import mint
+        outside, root = os.path.join(self.tmp, "outside.py"), os.path.join(self.tmp, "copy")
+        with open(outside, "w") as f:
+            f.write("x = 1\n")
+        os.makedirs(root)
+        os.symlink(outside, os.path.join(root, "m.py"))
+        x = {"rel": "m.py", "line": 1, "start": 4, "end": 5, "old": "1", "new": "2"}
+        with self.assertRaises(ValueError):
+            mint._apply(os.path.join(root, "m.py"), x, root)
+        self.assertEqual(read_text(outside), "x = 1\n")
+        with open(os.path.join(root, "p.py"), "w") as f:
+            f.write("x = 1\n")
+        mint._apply(os.path.join(root, "p.py"), dict(x, rel="p.py"), root)  # a plain file inside the copy is rewritten
+        self.assertEqual(read_text(os.path.join(root, "p.py")), "x = 2\n")

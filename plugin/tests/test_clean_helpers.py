@@ -32,6 +32,36 @@ class Pattern(ForemanTestCase):
         for path in ("web/__tests__/calc.js", "spec/calc_spec.rb", "tests/test_calc.py", "test_util.js"):
             self.assertTrue(c.TESTISH.search(path), path)
 
+    @staticmethod
+    def readers():
+        """Every place that says by its path whether a file is a test, in the order of the marks in LANGUAGES."""
+        from sampo import core as c
+        from sampo import doctrace, find, lanes, mint
+        return {"TESTISH": c.TESTISH.search, "step": c._TEST_PATH.search, "mint": mint.TEST_PATH.search,
+                "find": find.TEST.search, "doctrace": doctrace._TEST.search, "lanes": lanes._is_test, "depth": c._is_test}
+
+    # One mark per reader above: t reads the path as a test, - does not. Only the Rust rows of RUST changed (T-15131).
+    LANGUAGES = {
+        "src/lib.rs": "-------", "src/contests.rs": "-------", "src/tests_util.rs": "-------", "src/mytests/a.rs": "-------",
+        "src/contests/mod.rs": "-------", "src/bin/tests.rs": "-------", "src/tests/util.rs": "tttttt-", "tests/it.rs": "tttttt-",
+        "src/x_test.rs": "tttttt-", "src/test_x.rs": "tttttt-", "a/tests.rs.md": "-------",
+        "a/x.py": "-------", "a/tests.py": "-------", "a/test_x.py": "tttttt-", "a/x_test.py": "tttttt-", "tests/x.py": "tttttt-",
+        "tests/test_x.py": "ttttttt", "a/conftest.py": "---t---", "a/tests.ts": "-------", "a/x.test.ts": "tttttt-",
+        "a/x.spec.ts": "t-tttt-", "__tests__/x.js": "ttttt--", "a/x_test.go": "tttttt-", "a/tests.go": "-------",
+        "spec/x_spec.rb": "ttttt-t", "a/x_spec.rb": "---tt--", "src/test/java/XTest.java": "tttttt-", "src/XTest.java": "-------",
+        "a/tests.c": "-------", "a/tests.json": "-------"}
+    RUST = {"tests.rs": "tttttt-", "src/tests.rs": "tttttt-", "crates/a/src/tests.rs": "tttttt-", "crates/a/src/x/lock/tests.rs": "tttttt-"}
+
+    def marks(self, paths):
+        return {path: "".join("t" if reads(path) else "-" for reads in self.readers().values()) for path in paths}
+
+    def test_every_language_reads_as_before(self):
+        self.assertEqual(self.marks(self.LANGUAGES), self.LANGUAGES)
+
+    def test_a_rust_modules_own_tests_file_is_a_test_for_every_reader(self):
+        # T-15131. "depth" (core._is_test) stays narrow on purpose: it lightens a review, and only inside a tests folder.
+        self.assertEqual(self.marks(self.RUST), self.RUST)
+
 
 class Children(ForemanTestCase):
     def test_every_child_runs_through_one_runner_without_background_work(self):
@@ -51,7 +81,7 @@ class Children(ForemanTestCase):
         self.fm("ideas", "--pack", pack, "--lens", "delight", env=env)
         self.fm("research", "ask", "Is the sky blue?", "--no-verify", env=env)
         tid = json.loads(self.fm("task", "new", "Paint the sky", "--type", "FEATURE", "--tier", "M", "--ac", "x :: true",
-                                 "--step", "x", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
+                                 "--step", "work in notes.md", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
         self.fm("oracle", tid, env=env)
         self.fm("second", "plan", tid, env=env)
         calls = [json.loads(x) for x in read_text(log).splitlines()]
@@ -77,6 +107,27 @@ print(json.dumps({"result": "I'd rather not revise it.", "total_cost_usd": 0.01}
 class Failures(ForemanTestCase):
     """T-0295 review: the runners' failure paths — the end of stderr (where claude puts the error) on one line, no
     doubled prefixes, the ledger rows, and fm evolve's mutation child."""
+
+    def test_early_exit_is_one_failure_and_does_not_lose_other_children(self):
+        import sys
+        from sampo import ideas
+        big = "λ" * 1048576
+        fail = [sys.executable, "-c", "import sys; sys.exit('early exit')"]
+        ok = [sys.executable, "-c", """import sys,json; print(json.dumps({"result":str(len(sys.stdin.read()))}))"""]
+        first, second = ideas.run_children([(fail, big, "early"), (ok, big, "next")], 5, "ideas")
+        self.assertIsNone(first[0])
+        self.assertIn("early exit", first[1])
+        self.assertEqual(second, (str(len(big)), None))
+
+    def test_child_that_never_reads_cannot_block_the_prompt_write(self):
+        import sys
+        from sampo import ideas
+        slow = [sys.executable, "-c", "import time; time.sleep(3)"]
+        from sampo import budget
+        result = ideas.run_children([(slow, "a" * 2097152, "slow")], 1, "ideas", project="p", task="T-1", role="reviewer")
+        row, = [e for e in budget.ledger(1) if e["feature"] == "ideas"]
+        self.assertEqual((row["project"], row["task"], row["role"], row["usd"]), ("p", "T-1", "reviewer", None))
+        self.assertEqual(result, [(None, "timed out after 1s")])
 
     def stub(self, mode):
         from unittest import mock
@@ -132,6 +183,7 @@ class Failures(ForemanTestCase):
         self.assertIn("REAL ERROR", r.stderr + r.stdout)
 
     def test_evolves_mutation_child(self):
+        from sampo import budget
         from sampo import core as c
         from sampo import evolve
         self.fm("init")
@@ -141,6 +193,7 @@ class Failures(ForemanTestCase):
             evolve.mutate(p, "plugin/rules/foreman.md", "# rules\n", [], "sonnet", timeout=30)
         self.assertIn("REAL ERROR", str(e.exception))
         self.stub("plain")
+        budget.RUN["usd"] = 0.0  # another command: the failed child told no cost, so it used up this one's cap
         with self.assertRaises(ValueError) as e:
             evolve.mutate(p, "plugin/rules/foreman.md", "# rules\n", [], "sonnet", timeout=30)
         self.assertIn("no revised file came back", str(e.exception))

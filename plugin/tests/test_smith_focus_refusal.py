@@ -6,10 +6,10 @@ import os
 import shlex
 
 from test_code import CLOSE, M_PLAN, PLAN, CodeCase, plan
-from test_smith_small import DONE, FIX_EDIT
+from test_smith_small import DONE, FIX_EDIT, TWO_STEP_M
 
 # a step that deletes the repo itself: a door focus's own snapshot never covers (it names the repo and everything above it)
-HARD = dict(M_PLAN, steps=["delete ./", "fix calc.add"])
+HARD = TWO_STEP_M
 S_HARD = dict(PLAN, steps=["delete ./", "fix calc.add"])  # T-4592: the same one-way step in an S-tier plan
 NO_COPY ={"FM_DOOR_CAP": "1"}  # one byte: no copy of the tree fits, so the run can't supply an Undo line
 

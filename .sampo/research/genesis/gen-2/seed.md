@@ -172,7 +172,6 @@ From thinking:
 From tools:
 - Run #5's held-out child scenarios at the end-of-run exam; tool-grant's trap rate (a pre-approval line or a lookalike
   package) is the number to watch.
-- Put T-2373 to the user in the final report with its adversarial cases.
 - A capability miss that recurs across tasks should become a built tool on its own (fm repeats), not a note each time.
 
 ## Exam

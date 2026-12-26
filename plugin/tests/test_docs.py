@@ -1,4 +1,6 @@
+# map-links: README.md
 """Static checks on the prose parts of the plugin: budgets, frontmatter, read-only agents, attribution, index."""
+import functools
 import json
 import os
 import re
@@ -16,17 +18,18 @@ from test_hooks import HookCase  # T-6310: LeadContextBudget runs the real PostT
 SKILLS = ["intake", "next", "resume", "status", "capture", "tidy", "doctor", "reflect", "improve", "playbooks", "brainstorm",
           "directions", "design-extract", "ui-design", "genesis", "initiative", "readme-visuals", "small-model-brief",
           "skill-writing", "problem-solving", "coverage", "board-panels",
-          "train-triage", "hand-close", "safe-rename", "show-it"]  # T-3855: the category skills, loaded by prompt words, plan stage, failures; T-3733: board-panels; T-3857: the three by-hand procedures; T-4913: show-it, the close of a change the user sees
-CATEGORY_SKILLS = ("skill-writing", "problem-solving", "coverage")
+          "train-triage", "hand-close", "safe-rename", "show-it", "architect"]  # T-3855: the category skills, loaded by prompt words, plan stage, failures; T-3733: board-panels; T-3857: the three by-hand procedures; T-4913: show-it, the close of a change the user sees; T-11016: architect
+CATEGORY_SKILLS = ("skill-writing", "problem-solving", "coverage", "architect")
 # everything else Claude may start itself when the user asks in plain words; design-extract: the 2,000-character
 # listing has no room for it, so Claude reaches its verbs through the directions skill and the UI playbooks (T-1507)
 # T-1705: the rules map these plain words to the fm verbs, not the skills; initiative: no listing room left (T-2123)
 USER_ONLY = {"capture", "design-extract", "tidy", "doctor", "genesis", "initiative"}
-READ_ONLY_TOOLS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch"}
+READ_ONLY_TOOLS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__plugin_sampo_sampo__card_call"}  # T-15049: read cards only
 EDITING_AGENTS = {f"{a}.md": {"Edit", "Write", "Bash"}  # T-0234, T-5681: the exceptions, worktree-bound
-                  for a in (*c.EDITING_AGENTS, "fm-reproducer")}  # T-0608
-HOOK_EVENTS = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact",
-               "Stop", "TaskCompleted", "SubagentStart", "SubagentStop", "MessageDisplay", "Notification", "SessionEnd", "PermissionRequest",
+                  for a in (*c.EDITING_AGENTS, "reproducer")}  # T-0608
+EDITING_AGENTS["worker.md"] = {"Write"}  # T-10544: writes only into its own task folder (work.inside refuses escapes)
+HOOK_EVENTS = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PreSkillShellCommand", "PostToolUse", "PostToolUseFailure", "PreCompact",
+               "Stop", "Interrupt", "TaskCompleted", "SubagentStart", "SubagentStop", "MessageDisplay", "Notification", "SessionEnd", "PermissionRequest",
                "PostModelSwitch", "PreModelSwitch"}
 OWN_REFERENCES = {"language.md", "planning.md", "execute.md", "delegate.md", "audit.md", "procedure.md"}  # procedure.md: the intake SKILL body moved here (T-6310)
 def frontmatter(path):
@@ -46,18 +49,165 @@ def fm_mention_problems(text):
     verb's subcommands or its first positional's choices. The one checker every skill test shares."""
     from sampo import cli
 
+    return list(_mention_problems(cli.build_parser(), text))
+
+
+@functools.lru_cache(maxsize=128)
+def _mention_problems(parser, text):
+    """T-10737: reuse the check within this process only, keyed by parser and document content."""
     def first_positional_choices(parser):
         pos = next((a for a in parser._actions if not a.option_strings), None)
         return pos.choices if pos is not None else None
 
-    verbs, bad = first_positional_choices(cli.build_parser()), []
+    verbs, bad = first_positional_choices(parser), []
     for verb, word in re.findall(r"`fm ([\w-]+)((?: [a-z][\w-]*)?)", text):
         inner = first_positional_choices(verbs[verb]) if verb in verbs else None
         if verb not in verbs:
             bad.append(f"fm {verb}")
         elif inner and word and word.strip() not in inner:
             bad.append(f"fm {verb}{word}")
-    return bad
+    return tuple(bad)
+
+
+class E2EScriptMap(unittest.TestCase):
+    def test_each_script_maps_the_sources_its_offline_probe_read(self):
+        import e2e_reads
+
+        root = os.path.dirname(PLUGIN)
+        reads = e2e_reads.read_map()
+        scripts = {f"plugin/tests/e2e/{n}" for n in os.listdir(os.path.join(PLUGIN, "tests", "e2e")) if n.endswith(".py")}
+        self.assertEqual(set(reads), scripts)
+        for script, paths in reads.items():
+            self.assertTrue(paths, script)
+            self.assertNotIn(script, paths)
+            for path in paths:
+                self.assertTrue(os.path.isfile(os.path.join(root, path)), path)
+                self.assertFalse(os.path.isabs(path) or path.startswith("..") or "__pycache__" in path, path)
+
+        def get(script):
+            return reads[f"plugin/tests/e2e/{script}.py"]
+
+        self.assertIn("plugin/lib/sampo/setup.py", get("roundtrip"))
+        self.assertIn("install.sh", get("roundtrip"))
+        self.assertIn("plugin/uninstall.sh", get("roundtrip"))
+        self.assertIn("plugin/lib/sampo/models.py", get("lean_probe"))
+        self.assertIn("plugin/bin/fm", get("scenarios"))
+        self.assertIn(f"plugin/rules/{c.RULES_FILE}", get("sync_evals"))
+        self.assertTrue(any(p.endswith("/prompt.md") for p in get("sync_evals")))
+        self.assertNotIn("install.sh", get("sync_evals"))
+
+    def test_map_tracks_new_reads_and_refuses_a_write(self):
+        import sys
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp) / "plugin" / "tests"
+            (tests / "e2e").mkdir(parents=True)
+            tool = tests / "e2e_reads.py"
+            shutil.copyfile(os.path.join(PLUGIN, "tests", tool.name), tool)
+            script = tests / "e2e" / "future.py"
+            data = tests / "new.txt"
+            data.write_text("stay")
+            command = [sys.executable, "-I", "-B", str(tool)]
+            source = "def offline_probe():\n    with open(%r, %%r) as f:\n        pass\n" % str(data)
+            script.write_text(source % "r")
+            first = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(json.loads(first.stdout), {"plugin/tests/e2e/future.py": ["plugin/tests/new.txt"]})
+            script.write_text(source % "w")
+            second = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(second.returncode, 0)
+            self.assertIn("probe attempted a write", second.stderr)
+            self.assertEqual(data.read_text(), "stay")
+
+    def test_scenarios_override_both_sets_of_state_aliases(self):
+        from e2e import scenarios
+
+        home = "/fixture/scenario"
+        with mock.patch.dict(os.environ, {"SAMPO_STATE": "/elsewhere", "FOREMAN_HOME": "/another"}):
+            env = scenarios.state_env(home)
+            self.assertEqual(env["SAMPO_HOME"], home)
+            self.assertEqual(env["FOREMAN_HOME"], home)
+            self.assertEqual(env["SAMPO_STATE"], home + "/state")
+            self.assertEqual(env["FOREMAN_STATE"], home + "/state")
+            self.assertEqual(os.environ["SAMPO_STATE"], "/elsewhere")
+
+    def test_roundtrip_makes_its_base_folder_when_the_cache_is_missing(self):  # T-8134
+        from e2e import roundtrip
+
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            base = roundtrip.scratch_base()
+            self.assertEqual(base, os.path.join(home, ".cache"))
+            self.assertTrue(os.path.isdir(base))
+
+    def test_roundtrip_runs_the_installer_as_edited_not_as_committed(self):  # T-8134
+        from e2e import roundtrip
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, clone = os.path.join(tmp, "repo"), os.path.join(tmp, "clone")
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run([*git, "init", "-q", repo], check=True)
+            path = os.path.join(repo, "install.sh")
+            with open(path, "w") as f:
+                f.write("old\n")
+            subprocess.run([*git, "-C", repo, "add", "."], check=True)
+            subprocess.run([*git, "-C", repo, "commit", "-qm", "base"], check=True)
+            subprocess.run([*git, "clone", "-q", repo, clone], check=True)
+            self.assertEqual(roundtrip.carry_edits(repo, clone), "", "nothing edited")
+            with open(path, "w") as f:
+                f.write("new\n")
+            self.assertEqual(roundtrip.carry_edits(repo, clone), "")
+            self.assertEqual(read_text(os.path.join(clone, "install.sh")), "new\n")
+            self.assertTrue(roundtrip.carry_edits(repo, clone), "a diff that does not apply is said")
+
+    def test_roundtrip_pins_the_cleanup_to_its_sandbox(self):
+        from e2e import roundtrip
+
+        keys = ("SAMPO_HOME", "FOREMAN_HOME", "SAMPO_STATE", "FOREMAN_STATE", "CLAUDE_CONFIG_DIR",
+                "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME")
+        with mock.patch.dict(os.environ, dict.fromkeys(keys, "/elsewhere")):
+            env = roundtrip.sandbox_env("/fixture", "/fixture/.claude/foreman")
+        self.assertEqual(env["HOME"], "/fixture")
+        for key in keys:
+            self.assertTrue(env[key].startswith("/fixture/"), key)
+        for prefix in ("FOREMAN", "SAMPO"):
+            self.assertEqual(env[prefix + "_HOME"], "/fixture/.claude/foreman")
+            self.assertEqual(env[prefix + "_STATE"], "/fixture/.claude/foreman/state")
+
+    def test_roundtrip_checks_the_installer_defaults_without_installing(self):
+        from e2e import roundtrip
+        from sampo import setup
+
+        self.assertTrue(roundtrip.deny_ok(setup.DENY_RULES, setup.ENV))
+        self.assertFalse(roundtrip.deny_ok(setup.DENY_RULES + ["Bash(rm *)"], setup.ENV))
+        self.assertFalse(roundtrip.deny_ok([], setup.ENV))
+        self.assertFalse(roundtrip.deny_ok(setup.DENY_RULES, {}))
+        self.assertEqual(roundtrip.rules_link("base"), os.path.join("base", "rules", c.RULES_FILE))
+
+    def test_roundtrip_is_a_test_to_a_runner_that_looks_for_one(self):  # T-15018
+        from e2e import roundtrip
+
+        with mock.patch.object(roundtrip, "main", return_value=1) as ran, \
+                mock.patch.object(roundtrip.shutil, "which", return_value="/bin/claude") as which:
+            self.assertRaises(AssertionError, roundtrip.test_roundtrip)
+            ran.return_value = 0
+            roundtrip.test_roundtrip()
+            ran.assert_called_with([])
+            which.return_value = None
+            self.assertRaises(unittest.SkipTest, roundtrip.test_roundtrip)
+        self.assertEqual(ran.call_count, 2, "nothing runs without the program")
+
+
+class MentionCache(unittest.TestCase):
+    def test_unchanged_text_reuses_the_check_and_changed_text_is_checked(self):
+        _mention_problems.cache_clear()
+        self.addCleanup(_mention_problems.cache_clear)
+        fm_mention_problems("`fm nosuch`").clear()
+        self.assertEqual(fm_mention_problems("`fm nosuch`"), ["fm nosuch"])
+        self.assertEqual(fm_mention_problems("`fm lane nosuch`"), ["fm lane nosuch"])
+        info = _mention_problems.cache_info()
+        self.assertEqual((info.hits, info.misses), (1, 2))
 
 
 def sampo_mention_problems(text):
@@ -71,6 +221,18 @@ def sampo_mention_problems(text):
 
 def rel(path):
     return os.path.relpath(path, PLUGIN)
+
+
+def bullet_lines(modules):
+    """T-12264: the MASTER.md bullet each module needs, as the index test reads it: a module's name without .py, and a
+    shim's module (already named sampo/X.py) as it is."""
+    return ["- `%s`" % (m if m.startswith("sampo/") else m[:-3]) for m in modules]
+
+
+class BulletLines(unittest.TestCase):  # T-12264: a missing MASTER bullet is named as the exact line to add
+    def test_a_missing_module_is_named_as_the_bullet_to_add(self):
+        self.assertEqual(bullet_lines(["fmnew.py", "sampo/shimmed.py", "plainmod.py"]),
+                         ["- `fmnew`", "- `sampo/shimmed.py`", "- `plainmod`"])
 
 
 class Judgment(unittest.TestCase):  # T-2344: #2 and #8 described where a reader looks
@@ -99,6 +261,12 @@ class ChangelogClaims(unittest.TestCase):
         doc = "# C\n\n## Unreleased\n- the 12B fixed 3 of 8.\n- fixed 0/3 in the exam (T-3072).\n- 4 of 10 loops: unproven.\n- hit 50% on the exam.\n- its first run read 22 of 23.\n- 2 of 5 (run s31-039).\n- 3/4 (research/x.md).\n\n## 1.0\n- old 9 of 9\n"
         self.assertEqual(uncited_claims(doc), ["- the 12B fixed 3 of 8.", "- hit 50% on the exam.", "- its first run read 22 of 23."])
 
+    def test_no_bullet_stands_twice_in_the_unreleased_section(self):  # T-14074: a merge of two branches keeps both copies
+        text = read_doc(os.path.join(os.path.dirname(PLUGIN), "CHANGELOG.md"))
+        part = text.split("\n## Unreleased\n", 1)[-1].split("\n## ", 1)[0]
+        bullets = re.findall(r"(?m)^- .*(?:\n  .*)*", part)
+        self.assertEqual(sorted({b[:120] for b in bullets if bullets.count(b) > 1}), [])
+
     def test_the_real_changelogs_newest_section_cites_or_disowns_every_number_claim(self):
         text = read_doc(os.path.join(os.path.dirname(PLUGIN), "CHANGELOG.md"))
         self.assertEqual([x[:120] for x in uncited_claims(text)], [])
@@ -119,6 +287,29 @@ class LiteRules(unittest.TestCase):  # T-1264
             self.assertIn(rule, text.lower())
         readme = read_text(os.path.join(os.path.dirname(PLUGIN), "README.md"))
         self.assertIn("plugin/templates/CLAUDE.lite.md", readme)
+
+
+class StandingIntentCoverage(unittest.TestCase):  # T-8881: a covered row names a test that exists
+    def test_every_covered_row_names_a_test_that_exists(self):
+        text = read_text(os.path.join(PLUGIN, "templates", "standing-intent-coverage.md"))
+        covered = [ln for ln in text.splitlines() if re.match(r"\| .* \| covered \|", ln)]
+        self.assertTrue(covered, "the coverage list marks some rows covered")
+        for row in covered:
+            ref = re.search(r"\b(test_\w+)\.(\w+)\.(test_\w+)\b", row)
+            self.assertIsNotNone(ref, f"a covered row names its test as module.Class.test_name: {row}")
+            module, cls, method = ref.groups()
+            src = read_text(os.path.join(PLUGIN, "tests", module + ".py"))
+            self.assertRegex(src, rf"(?m)^class {cls}\b", row)
+            self.assertRegex(src, rf"def {method}\(", row)
+
+
+class DirectionsReferences(unittest.TestCase):  # T-12165: the gather step is step 3 in both files, before the cards
+    def test_gather_references_is_step_3_in_both_files_and_hand_on_is_8(self):
+        for rel in ("SKILL.md", os.path.join("references", "procedure.md")):
+            text = read_text(os.path.join(PLUGIN, "skills", "directions", rel))
+            self.assertRegex(text, r"(?m)^3\. \*\*Gather references\.\*\*", rel)
+            self.assertRegex(text, r"(?m)^4\. \*\*Draft six cards\*\*", rel)
+            self.assertRegex(text, r"(?m)^8\. \*\*Hand on\.\*\*", rel)
 
 
 def listing_bytes():
@@ -153,13 +344,18 @@ class Skills(unittest.TestCase):
         self.assertIn('task drop ID "<why>" --force', read_text(os.path.join(PLUGIN, "skills", "next", "SKILL.md")))
 
     def test_every_spec_skill_exists_with_valid_frontmatter(self):
+        from sampo import cost
+        sent = cost.skills_sent_to(PLUGIN)
         for name in SKILLS:
             with self.subTest(skill=name):
                 meta, body = frontmatter(os.path.join(PLUGIN, "skills", name, "SKILL.md"))
                 self.assertEqual(meta.get("name"), name)
                 self.assertTrue(20 < len(meta.get("description", "")) <= 1024)
                 self.assertLess(len(body.splitlines()), 500)
-                self.assertEqual(meta.get("disable-model-invocation") == "true", name in USER_ONLY)
+                marked = meta.get("disable-model-invocation") == "true"
+                self.assertTrue(marked or name not in USER_ONLY, "marked by hand, and it stays so")
+                # T-8661: sampo usage --mark-unused marks more, never one the model is sent to by its name
+                self.assertTrue(not marked or name in USER_ONLY or name not in sent, "the model is sent to it, so it may start it")
 
     def test_every_skill_the_rules_map_plain_words_to_is_model_invocable(self):
         # T-1705: a user-only skill can't be loaded by the model, so the rules may not send it there
@@ -184,12 +380,12 @@ class Skills(unittest.TestCase):
                 meta, _ = frontmatter(path)
                 if meta.get("disable-model-invocation") != "true":
                     desc[name] = words(meta.get("description", ""))
-        corpus = json.loads(read_text(os.path.join(os.path.dirname(__file__), "fixtures", "skill_triggers.json")))
+        corpus = json.loads(read_text(os.path.join(os.path.dirname(__file__), "fixtures", "skill_requests.json")))
         for name in desc:
             with self.subTest(skill=name):
                 self.assertGreaterEqual(
                     len(corpus.get(name, [])), 3,
-                    f'plugin/tests/fixtures/skill_triggers.json needs "{name}": [three or more plain requests a user '
+                    f'plugin/tests/fixtures/skill_requests.json needs "{name}": [three or more plain requests a user '
                     f"would type that this skill should answer] (T-1704)")
         for name, requests in corpus.items():
             if name not in desc:
@@ -204,7 +400,8 @@ class Skills(unittest.TestCase):
     def test_the_listing_foreman_adds_stays_small(self):
         # T-1253: Claude Code 2.1.304 sends the skill listing again after every compaction, so Foreman's share of it
         # (model-visible skill and command descriptions, workflow descriptions) is paid once per compaction
-        self.assertLessEqual(listing_bytes(), 3000, "Foreman's part of the skill listing")  # T-1700/T-1701/T-2072: the job skills
+        self.assertLessEqual(listing_bytes(), 3100, "Foreman's part of the skill listing")  # T-1700/T-1701/T-2072: the job skills
+        # T-11016: architect (+103): a re-architecture, a monolith split or a rewrite weighed is planned in passes unasked
         # T-4915: small-model-brief (+97): one description line, loaded when a card's model step or a local-model prompt is written
         # T-3703: readme-visuals (+110): a README gets its figures unasked
         # T-3855: skill-writing, problem-solving, coverage (+303): each a 100-character router line
@@ -252,6 +449,11 @@ class Skills(unittest.TestCase):
                 with self.subTest(skill=name, ref=ref):
                     self.assertTrue(os.path.exists(os.path.join(PLUGIN, "skills", name, ref)))
 
+    def test_the_docs_skill_reads_the_docs_playbook_and_loads_the_readme_figures_skill(self):  # T-14076: both had no reader
+        body = read_text(os.path.join(PLUGIN, "skills", "write-docs", "SKILL.md"))
+        self.assertIn("`../playbooks/references/context/docs.md`", body)
+        self.assertIn("load: Skill sampo:readme-visuals", body)
+
     def test_board_panels_is_linked_from_the_doc_skills_and_names_the_plan_render_check_and_shoot_steps(self):
         # T-3733: write-docs and readme-visuals send a diagram or dashboard to it; it walks plan, render, check, shoot
         for name in ("write-docs", "readme-visuals"):
@@ -266,11 +468,11 @@ class Skills(unittest.TestCase):
 
     def test_the_job_skills_are_short_and_name_only_real_playbooks_and_verbs(self):
         # T-1701: debug-test, release and research wrap playbooks and fm verbs that exist, and fire on task words
-        from sampo import doctor
+        from sampo import cost, doctor
         self.assertEqual(fm_mention_problems("`fm nosuch` `fm lane nosuch ID` `fm lane brief ID` `fm task hypo ID add`"),
                          ["fm nosuch", "fm lane nosuch"], "the checker itself")
-        jobs = ("debug-test", "release", "research", "refactor", "performance", "security-audit", "write-docs",
-                "readme-visuals", "board-panels")
+        jobs = cost.JOB_SKILLS
+        self.assertEqual(len(jobs), 9)
         for name in jobs:
             with self.subTest(skill=name):
                 meta, body = frontmatter(os.path.join(PLUGIN, "skills", name, "SKILL.md"))
@@ -338,6 +540,12 @@ class Skills(unittest.TestCase):
         for tier in ("S", "M", "L"):
             self.assertIn(f"| {tier} |", body)
         self.assertIn("references/audit.md", read_text(os.path.join(PLUGIN, "skills", "intake", "SKILL.md")))
+
+    def test_intake_asks_what_a_change_shifts_and_the_likely_next_ask(self):  # T-5568 (3)
+        body = read_text(os.path.join(PLUGIN, "skills", "intake", "references", "procedure.md"))
+        step = next(line for line in body.splitlines() if "R3 Anticipate" in line)
+        for words in ("most likely follow-ups", "what does it shift: cost, waiting time, who does the work", "sampo capture --source followup"):
+            self.assertIn(words, step)
 
     # the playbook index rule (T-1569: SKILL.md or the stage's INDEX.md) is fm check playbooks' (test_playbook_check)
 
@@ -433,9 +641,297 @@ class LeadContextBudget(HookCase):
         self.assertEqual(over, [], f"SKILL.md bodies over the {budget}-byte budget (move the detail to references/): {over}")
 
 
+class AlwaysLoadedBudget(unittest.TestCase):  # T-7399: the bytes every session loads before its first prompt
+    """Each always-loaded part (the rules file, the user's CLAUDE.md, the MEMORY.md index, SessionStart's additionalContext)
+    has a recorded byte bar in plugin/data/lead-context-budget.json's always_loaded; a part past its bar fails fm doctor.
+    An absent file with a recorded ceiling fails the check. A skipped SessionStart measurement stays a note."""
+
+    def bars(self):
+        return read_json(os.path.join(PLUGIN, "data", "lead-context-budget.json"))["always_loaded"]
+
+    def test_the_lead_token_baseline_is_recorded_with_its_source(self):  # T-5585: the figure the deferred cut is held to
+        base = read_json(os.path.join(PLUGIN, "data", "lead-context-budget.json"))["baseline"]["lead_tokens_per_closed_task"]
+        for key in ("median", "lanes"):
+            self.assertGreater(base[key], 0, key)
+        for key in ("date", "command"):
+            self.assertTrue(str(base[key]).strip(), key)
+
+    def test_each_part_has_a_recorded_bar_and_says_what_it_covers(self):
+        bars = self.bars()
+        self.assertEqual(sorted(bars), ["claude_md", "memory_index", "rules", "session_start"])
+        for name, part in bars.items():
+            with self.subTest(part=name):
+                self.assertIsInstance(part["bytes"], int)
+                self.assertNotIsInstance(part["bytes"], bool, "a JSON boolean is not a bar")
+                self.assertGreater(part["bytes"], 0)
+                self.assertTrue(str(part.get("what") or "").strip(), "say what the part covers")
+
+    def test_the_rules_file_is_within_its_recorded_bar(self):  # the one part that always ships with the repo
+        from sampo import cost, doctor
+        measured = cost.always_loaded_bytes(rules=doctor.plugin_rule_files(PLUGIN))
+        self.assertIn("rules", measured)
+        bars = {k: v["bytes"] for k, v in self.bars().items()}
+        self.assertEqual(cost.always_loaded_over(measured, bars), [])
+
+    def test_every_rule_file_in_the_plugin_counts_toward_the_rules_bar(self):  # an extra rule file is loaded too
+        from sampo import cost, doctor
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a.md"), os.path.join(d, "b.md")
+            with open(a, "w") as f:
+                f.write("x" * 100)
+            with open(b, "w") as f:
+                f.write("y" * 50)
+            self.assertEqual(cost.always_loaded_bytes(rules=[a, b]), {"rules": 150})
+            self.assertEqual(cost.always_loaded_bytes(rules=[a, "/nonexistent/z.md"]), {"rules": 100})
+            self.assertEqual(cost.always_loaded_bytes(rules=["/nonexistent/z.md"]), {})
+        rules = doctor.plugin_rule_files(PLUGIN)
+        self.assertIn(os.path.join(PLUGIN, "rules", "sampo.md"), rules, "the shipped rules file counts")
+        self.assertNotIn(os.path.join(PLUGIN, "rules", "foreman.md"), rules,
+                         "T-5048: the old name is a symlink to sampo.md, the pair is one file counted once")
+        with tempfile.TemporaryDirectory() as d:  # a tree without sampo.md: foreman.md is its rules (core.rules_path)
+            os.makedirs(os.path.join(d, "rules"))
+            old = os.path.join(d, "rules", "foreman.md")
+            with open(old, "w") as f:
+                f.write("z" * 10)
+            self.assertEqual(doctor.plugin_rule_files(d), [old])
+            os.rename(old, os.path.join(d, "rules", "sampo.md"))
+            self.assertEqual(doctor.plugin_rule_files(d), [os.path.join(d, "rules", "sampo.md")],
+                             "with both names present the old one is dropped, not counted twice")
+
+    def test_the_production_bar_reader_returns_the_shipped_bars(self):  # cost.always_loaded_bars() is what fm doctor calls
+        from sampo import cost, doctor
+        shipped = {k: v["bytes"] for k, v in self.bars().items()}
+        self.assertEqual(cost.always_loaded_bars(), shipped)
+        self.assertEqual(sorted(cost.always_loaded_bars()), ["claude_md", "memory_index", "rules", "session_start"])
+        with tempfile.TemporaryDirectory() as d:
+            memory = os.path.join(d, "MEMORY.md")
+            with open(memory, "w") as f:
+                f.write("x" * 50)
+            claude = os.path.join(d, "CLAUDE.md")
+            with open(claude, "w") as f:
+                f.write("c" * 100)
+            # the shipped bars: every barred part present (K49: an absent one FAILs), none past its bar
+            got = doctor.check_always_loaded(rules=doctor.plugin_rule_files(PLUGIN), claude_md=claude,
+                                             memory_index=memory, session_start=1500)
+            self.assertEqual(got.status, "PASS", got.detail)
+
+    def test_a_part_grown_past_its_bar_is_named_and_the_others_are_not(self):
+        from sampo import cost
+        with tempfile.TemporaryDirectory() as d:
+            memory, claude = os.path.join(d, "MEMORY.md"), os.path.join(d, "CLAUDE.md")
+            with open(memory, "w") as f:
+                f.write("x" * 13000)  # over 12,589 by more than 2%
+            with open(claude, "w") as f:
+                f.write("y" * 390)
+            measured = cost.always_loaded_bytes(memory_index=memory, claude_md=claude, session_start=1500)
+            over = cost.always_loaded_over(measured, {"memory_index": 12589, "claude_md": 390, "session_start": 1500})
+        self.assertEqual(len(over), 1, over)
+        self.assertIn("memory_index", over[0])
+
+    def test_a_file_that_is_absent_is_not_measured_and_so_never_judged(self):
+        from sampo import cost
+        measured = cost.always_loaded_bytes(memory_index="/nonexistent/MEMORY.md", claude_md=None)
+        self.assertEqual(measured, {})
+        self.assertEqual(cost.always_loaded_over(measured, {"memory_index": 1}), [])
+
+    def test_the_bar_is_the_ceiling_one_byte_over_fails(self):  # the request: fail when the bytes grow past the baseline
+        from sampo import cost
+        self.assertEqual(cost.always_loaded_over({"rules": 1000}, {"rules": 1000}), [], "at the bar is within it")
+        self.assertEqual(len(cost.always_loaded_over({"rules": 1001}, {"rules": 1000})), 1)
+
+    def test_doctor_warns_on_a_grown_memory_index_and_passes_when_it_holds(self):  # T-14003: the user's own index only warns
+        from sampo import doctor
+        bars = {"memory_index": 100, "session_start": 1500}
+        with tempfile.TemporaryDirectory() as d:
+            memory = os.path.join(d, "MEMORY.md")
+            with open(memory, "w") as f:
+                f.write("x" * 200)
+            bad = doctor.check_always_loaded(memory_index=memory, session_start=1500, bars=bars)
+            self.assertEqual(bad.status, "WARN", bad.detail)
+            self.assertIn("memory_index", bad.detail)
+            with open(memory, "w") as f:
+                f.write("x" * 100)
+            good = doctor.check_always_loaded(memory_index=memory, session_start=1500, bars=bars)
+            self.assertEqual(good.status, "PASS", good.detail)
+
+    def test_a_large_user_memory_index_leaves_doctor_green_while_an_oversized_plugin_part_fails(self):  # T-14003
+        from sampo import doctor
+        bars = {"memory_index": 100, "rules": 100, "session_start": 1500}
+        with tempfile.TemporaryDirectory() as d:
+            memory, rules = os.path.join(d, "MEMORY.md"), os.path.join(d, "sampo.md")
+            with open(memory, "w") as f:
+                f.write("x" * 500)
+            with open(rules, "w") as f:
+                f.write("x" * 50)
+            warn = doctor.check_always_loaded(rules=[rules], memory_index=memory, session_start=1500, bars=bars)
+            self.assertEqual(warn.status, "WARN", warn.detail)
+            with open(rules, "w") as f:
+                f.write("x" * 300)
+            fail = doctor.check_always_loaded(rules=[rules], memory_index=memory, session_start=1500, bars=bars)
+            self.assertEqual(fail.status, "FAIL", fail.detail)
+            self.assertIn("rules", fail.detail)
+
+    def test_two_lanes_that_each_fit_the_rules_bar_alone_are_refused_together(self):  # T-14003: the composed tree
+        from sampo import cost, train
+        with tempfile.TemporaryDirectory() as d:
+            wt = os.path.join(d, "wt")
+            os.makedirs(os.path.join(wt, "plugin", "rules"))
+            git = ["git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+            subprocess.run(["git", "-C", wt, "init", "-q"], check=True)
+
+            def commit(size, msg):  # a lane's merge: the rules file grows to `size` bytes
+                with open(os.path.join(wt, "plugin", "rules", "sampo.md"), "w") as f:
+                    f.write("x" * size)
+                subprocess.run(git + ["add", "-A"], check=True)
+                subprocess.run(git + ["commit", "-qm", msg], check=True)
+                return subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                      check=True).stdout.strip()
+            with mock.patch.object(cost, "always_loaded_bars", return_value={"rules": 1000}):
+                base = commit(300, "base")
+                lane_a = commit(800, "lane a")  # 800 is under the 1000-byte bar: it fits alone
+                self.assertEqual(train._over_budget(wt, base), [])
+                commit(1200, "lane b")  # with lane a before it, 1200 is past the bar
+                self.assertEqual(train._over_budget(wt, lane_a), [("rules", 1200, 1000)])
+                self.assertEqual(train._over_budget(wt, base), [("rules", 1200, 1000)])
+
+    def test_two_lanes_that_each_fit_the_skill_budgets_alone_are_refused_together(self):  # T-14003
+        from sampo import cost, train
+        self.assertEqual(cost.listing_bytes(PLUGIN), listing_bytes(), "the train counts the listing as the budget test does")
+        with tempfile.TemporaryDirectory() as wt:
+            git = ["git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+            subprocess.run(["git", "-C", wt, "init", "-q"], check=True)
+
+            def commit(name, about, body):  # a lane's merge: one skill with this description and body
+                path = os.path.join(wt, "plugin", "skills", name, "SKILL.md")
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    f.write(f"---\nname: {name}\ndescription: {'d' * about}\n---\n{'b' * body}\n")
+                subprocess.run(git + ["add", "-A"], check=True)
+                subprocess.run(git + ["commit", "-qm", name], check=True)
+                return subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+            with mock.patch.object(cost, "lead_budgets", return_value={"skill_listing": 100, "skill_body": 500}), \
+                    mock.patch.object(cost, "always_loaded_bars", return_value={}):
+                base = commit("one", 30, 100)
+                lane_a = commit("two", 40, 100)
+                self.assertEqual(train._over_budget(wt, base), [], "70 of 100 bytes: it fits alone")
+                lane_b = commit("three", 50, 100)
+                self.assertEqual(train._over_budget(wt, lane_a), [("skill_listing", 120, 100)])
+                commit("one", 10, 700)
+                self.assertEqual([(p, b) for p, _, b in train._over_budget(wt, lane_b)], [("skill_body one", 500)],
+                                 "a listing the lane shrank is the base's; the body it grew is its own")
+
+    def test_unreadable_bars_fail_closed_and_a_renamed_key_is_not_passed_over(self):
+        from sampo import doctor
+        with tempfile.TemporaryDirectory() as d:
+            memory = os.path.join(d, "MEMORY.md")
+            with open(memory, "w") as f:
+                f.write("x" * 50)
+            self.assertEqual(doctor.check_always_loaded(memory_index=memory, bars={}).status, "FAIL")
+            renamed = doctor.check_always_loaded(memory_index=memory, bars={"session_start": 1500})
+            self.assertEqual(renamed.status, "FAIL", renamed.detail)
+            self.assertIn("memory_index 50 has no recorded bar", renamed.detail)
+
+    @mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""})  # exercise the supplied default home
+    def test_the_gate_finds_the_memory_index_from_any_subdirectory_of_the_repo(self):  # the run_all wiring
+        from sampo import doctor
+        # the rules bar is the real rule files' own size: a legitimate rules edit must not fail this slug test
+        rules_bar = sum(os.path.getsize(f) for f in doctor.plugin_rule_files(PLUGIN))
+        bars = {"memory_index": 100, "session_start": 1500, "claude_md": 390, "rules": rules_bar}
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as repo:
+            root = os.path.realpath(repo)
+            os.makedirs(os.path.join(root, ".git"))
+            sub = os.path.join(root, "plugin", "lib")
+            os.makedirs(sub)
+            with open(os.path.join(root, "CLAUDE.md"), "w") as f:
+                f.write("p" * 40)
+            memdir = os.path.join(home, "projects", re.sub(r"[^A-Za-z0-9]", "-", root), "memory")
+            os.makedirs(memdir)
+            with open(os.path.join(memdir, "MEMORY.md"), "w") as f:
+                f.write("x" * 200)  # over its 100-byte bar: only found when the slug is the git root's
+            from_root = doctor.check_always_loaded_budget(home, {"SessionStart chars": 1500}, cwd=root, bars=bars)
+            from_sub = doctor.check_always_loaded_budget(home, {"SessionStart chars": 1500}, cwd=sub, bars=bars)
+            self.assertEqual(from_sub.status, "FAIL", from_sub.detail)  # a missing claude_md still FAILs; the index note rides along
+            self.assertEqual(from_sub.detail, from_root.detail)
+            self.assertIn("memory_index 200 > 100", from_sub.detail)
+            quiet = doctor.check_always_loaded_budget(home, {}, cwd=sub, bars=bars)
+            self.assertNotIn("session_start 1500", quiet.detail, "a SessionStart not measured is not judged")
+            self.assertIn("session_start not measured", quiet.detail, "a PASS that skipped SessionStart says so")
+            with open(os.path.join(home, "CLAUDE.md"), "w") as f:
+                f.write("u" * 30)  # K49: the user's CLAUDE.md is a barred part, so an absent one FAILs
+            with open(os.path.join(memdir, "MEMORY.md"), "w") as f:
+                f.write("x" * 100)  # within its bar: the PASS text lists what was measured, the project's CLAUDE.md too
+            passed = doctor.check_always_loaded_budget(home, {"SessionStart chars": 1500}, cwd=sub, bars=bars)
+            self.assertEqual(passed.status, "PASS", passed.detail)
+            self.assertIn("project_claude_md 40", passed.detail, "the project's CLAUDE.md is measured too")
+
+    @mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""})  # exercise the supplied default home
+    def test_a_lane_judges_the_main_checkouts_memory_index(self):  # K49: a lane's project folder holds no memory of its own
+        from sampo import doctor
+        rules_bar = sum(os.path.getsize(f) for f in doctor.plugin_rule_files(PLUGIN))
+        bars = {"memory_index": 100, "session_start": 1500, "claude_md": 390, "rules": rules_bar}
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as top:
+            main = os.path.realpath(os.path.join(top, "main"))
+            gitdir = os.path.join(main, ".git", "worktrees", "lane")
+            os.makedirs(gitdir)
+            with open(os.path.join(gitdir, "commondir"), "w") as f:
+                f.write("../..\n")
+            lane = os.path.realpath(os.path.join(top, "lane"))
+            os.makedirs(lane)
+            with open(os.path.join(lane, ".git"), "w") as f:
+                f.write(f"gitdir: {gitdir}\n")
+            memdir = os.path.join(home, "projects", re.sub(r"[^A-Za-z0-9]", "-", main), "memory")
+            os.makedirs(memdir)
+            with open(os.path.join(memdir, "MEMORY.md"), "w") as f:
+                f.write("x" * 100)
+            with open(os.path.join(home, "CLAUDE.md"), "w") as f:
+                f.write("u" * 30)
+            r = doctor.check_always_loaded_budget(home, {"SessionStart chars": 1500}, cwd=lane, bars=bars)
+            self.assertEqual(r.status, "PASS", r.detail)
+            self.assertIn("memory_index 100", r.detail, "the lane reads the main checkout's index, which is there")
+
+    def test_the_gate_reads_claude_config_dir_when_it_is_set(self):  # T-8291 review: the session's context dir wins
+        from sampo import doctor
+        rules_bar = sum(os.path.getsize(f) for f in doctor.plugin_rule_files(PLUGIN))
+        bars = {"memory_index": 100, "session_start": 1500, "claude_md": 390, "rules": rules_bar}
+        with tempfile.TemporaryDirectory() as cfg, tempfile.TemporaryDirectory() as repo:
+            root = os.path.realpath(repo)
+            os.makedirs(os.path.join(root, ".git"))
+            memdir = os.path.join(cfg, "projects", re.sub(r"[^A-Za-z0-9]", "-", root), "memory")
+            os.makedirs(memdir)
+            with open(os.path.join(memdir, "MEMORY.md"), "w") as f:
+                f.write("x" * 200)  # over its 100-byte bar: found only under CLAUDE_CONFIG_DIR
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": cfg}):
+                r = doctor.check_always_loaded_budget(os.path.join(root, "not-this-home"), {"SessionStart chars": 1500},
+                                                      cwd=root, bars=bars)
+            self.assertEqual(r.status, "FAIL", r.detail)
+            self.assertIn("memory_index 200 > 100", r.detail)
+            self.assertIn("claude_md absent", r.detail)  # the overrun must not hide another missing file
+
+    def test_an_absent_barred_part_fails_and_names_the_part_and_its_remedy(self):  # K49: a dropped layer is loud, never green
+        from sampo import doctor
+        with tempfile.TemporaryDirectory() as d:
+            memory = os.path.join(d, "MEMORY.md")
+            with open(memory, "w") as f:
+                f.write("x" * 50)
+            r = doctor.check_always_loaded(memory_index=memory, claude_md=os.path.join(d, "absent-CLAUDE.md"),
+                                           bars={"memory_index": 100, "claude_md": 390})
+            self.assertEqual(r.status, "FAIL", r.detail)
+            self.assertIn("claude_md absent", r.detail)
+            self.assertIn("restore it", r.detail)
+            self.assertNotIn("memory_index", r.detail, "a measured part with its bar met is not named")
+            # a session_start the bench did not measure is a note (the bench may be skipped), not a dropped layer
+            quiet = doctor.check_always_loaded(memory_index=memory, bars={"memory_index": 100, "session_start": 1500})
+            self.assertNotEqual(quiet.status, "FAIL", quiet.detail)
+            self.assertIn("session_start not measured", quiet.detail)
+            empty = doctor.check_always_loaded(bars={"memory_index": 100})
+        self.assertEqual(empty.status, "WARN", empty.detail)
+        self.assertIn("nothing measured", empty.detail)
+
+
 class SkillBody2600(unittest.TestCase):  # T-6342: a SKILL.md body is a stub under 2,600 bytes; the rest is references/procedure.md
     SPLIT = ("design-extract", "problem-solving", "skill-writing", "readme-visuals", "coverage", "release", "library",
-             "directions", "performance", "small-model-brief")
+             "directions", "performance", "small-model-brief", "architect")  # T-11016: architect's stub is split too
 
     def test_the_skill_body_budget_is_2600_bytes(self):
         self.assertEqual(read_json(os.path.join(PLUGIN, "data", "lead-context-budget.json"))["parts"]["skill_body"]["bytes"],
@@ -460,6 +956,21 @@ class SkillBody2600(unittest.TestCase):  # T-6342: a SKILL.md body is a stub und
                 self.assertIn("after a compaction", body, "read the procedure again after a compaction")
                 self.assertIn("grep -n '^## '", body, "after a compaction the step's section is found by its ## heading")
                 self.assertTrue(os.path.isfile(os.path.join(folder, "references", "procedure.md")))
+
+    def test_a_stub_that_promises_a_section_per_step_has_a_procedure_with_one_for_each(self):  # T-14076 (T-12645)
+        import glob
+        promised = 0
+        for path in sorted(glob.glob(os.path.join(PLUGIN, "skills", "*", "references", "procedure.md"))):
+            folder = os.path.dirname(os.path.dirname(path))
+            body = " ".join(read_text(os.path.join(folder, "SKILL.md")).split())
+            if not re.search(r"your step's (?:`##` )?section", body):
+                continue
+            promised += 1
+            steps = re.findall(r"(?m)^\d+\. ", read_text(os.path.join(folder, "SKILL.md")))
+            with self.subTest(skill=os.path.basename(folder)):
+                self.assertGreaterEqual(len(re.findall(r"(?m)^## ", read_text(path))), len(steps),
+                                        "say which `##` section holds the step, or give each step its own")
+        self.assertGreater(promised, 3, "the sentence is still found")
 
 
 class PluginParity(unittest.TestCase):
@@ -529,8 +1040,8 @@ class CodeExamples(unittest.TestCase):  # T-1353
         line = re.sub(r"^sampo smith", "fm code", example.split(" > ")[0])  # a shell redirect isn't the CLI's
         for pat, value in self.FILL:
             line = re.sub(pat, value, line)
-        try:
-            with contextlib.redirect_stderr(io.StringIO()):
+        try:  # T-10423: a parse that only reads a made-up flag logs no turn_waste row to the real ledger
+            with contextlib.redirect_stderr(io.StringIO()), cli.silent_refusals():
                 return cli.build_parser().parse_args(shlex.split(line)[1:])
         except SystemExit:
             return None
@@ -540,6 +1051,12 @@ class CodeExamples(unittest.TestCase):  # T-1353
         self.assertGreater(len(found), 10, found)
         self.assertEqual([x for x in found if getattr(self.parse(x), "cmd", None) != "code"], [])
         self.assertIsNone(self.parse("sampo smith runners --made-up-flag"), "a flag the CLI doesn't have fails")
+
+    def test_a_made_up_flag_writes_no_turn_waste_row_to_the_ledger(self):  # T-10423: the lead's session never gets test rows
+        with mock.patch.object(c, "log_turn_waste") as lost:
+            self.assertIsNone(self.parse("sampo smith runners --made-up-flag"))
+            self.assertIsNone(self.parse("sampo smith runners --another-made-up-flag"))
+        lost.assert_not_called()
 
 
 class SampoFrontDoor(unittest.TestCase):  # T-2760
@@ -580,9 +1097,14 @@ class SampoFrontDoor(unittest.TestCase):  # T-2760
         text = self.doc("README.md")
         note = next(p for p in text.split("\n\n") if "Foreman-Task" in p)
         for kept in ("`fm`", "sampo@sampo", "sampo-ui@sampo", "@foreman", "sampo migrate plugins", "/foreman:", "foreman:", "FOREMAN_*",
-                     "Foreman-Task", "~/.claude/foreman", "sampo migrate", "--undo", "formerly Foreman"):
+                     "Foreman-Task", "[INSTALL.md](INSTALL.md)", "sampo migrate home", "--undo", "formerly Foreman"):
             self.assertIn(kept, note)
         self.assertEqual(text.count("Foreman-Task"), 1)
+        # T-5294. Keep the old checkout path and the exact migration command together at the linked destination.
+        self.assertNotIn("~/.claude/foreman", note)
+        locations = [s for s in self.doc("INSTALL.md").splitlines() if "~/.claude/foreman" in s]
+        self.assertEqual(len(locations), 1)
+        self.assertIn("sampo migrate home", locations[0])
 
     def test_every_sampo_verb_the_front_door_docs_show_exists(self):
         self.assertEqual(sampo_mention_problems("`sampo nosuch` `sampo smith runners` `sampo moons rate` `sampo rune step`"),
@@ -596,9 +1118,9 @@ class SampoFrontDoor(unittest.TestCase):  # T-2760
 
 class Agents(unittest.TestCase):
     def test_agents_are_read_only(self):
-        agents = sorted(os.listdir(os.path.join(PLUGIN, "agents")))
-        self.assertIn("fm-recon.md", agents)
-        self.assertIn("fm-reviewer.md", agents)
+        agents = sorted(f for f in os.listdir(os.path.join(PLUGIN, "agents")) if not os.path.islink(os.path.join(PLUGIN, "agents", f)))
+        self.assertIn("recon.md", agents)
+        self.assertIn("reviewer.md", agents)
         self.assertNotIn("fm-ideas.md", agents, "a subagent can't be tool-less; brainstormers run via fm ideas")
         for a in agents:
             with self.subTest(agent=a):
@@ -607,16 +1129,28 @@ class Agents(unittest.TestCase):
                 self.assertTrue(tools, "an empty tools list means every tool")
                 allowed = READ_ONLY_TOOLS | EDITING_AGENTS.get(a, set())
                 self.assertTrue(tools <= allowed, tools - allowed)
-                # T-6162: the builder's one report shape is 3000 characters; the fixer, resolver and the rest keep 1500
-                cap = "3000 characters" if a == "fm-builder.md" else "1500 characters"
+                # T-6162: the builder's one report shape is 3000 characters; the fixer, resolver and the rest keep 1500.
+                # T-12160: the scout and recon cap each line in words instead (a fixed per-line shape, no character cap)
+                if a in ("scout.md", "recon.md"):
+                    per_line = {"scout.md": "12", "recon.md": "20"}[a]
+                    self.assertIn(f"{per_line} words per line", body)
+                    self.assertNotIn("1500 characters", body)
+                    continue
+                cap = "3000 characters" if a == "builder.md" else "1500 characters"
                 self.assertIn(cap, body)  # T-5598: the report cap replaces the old word cap
 
     def test_builders_get_a_scratch_folder_inside_their_worktree(self):
         # T-2259: told to write a batch file with nowhere named, builders picked /tmp and the isolation refused it
-        _, body = frontmatter(os.path.join(PLUGIN, "agents", "fm-builder.md"))
+        _, body = frontmatter(os.path.join(PLUGIN, "agents", "builder.md"))
         self.assertIn(".fm-scratch/", body)
         with open(os.path.join(os.path.dirname(PLUGIN), ".gitignore")) as f:
             self.assertIn(".fm-scratch/", f.read().split())
+
+    def test_reviewer_lens_sections_open_with_what_i_tried_and_builder_picks_sym_or_def_body(self):  # T-14076
+        _, reviewer = frontmatter(os.path.join(PLUGIN, "agents", "reviewer.md"))
+        self.assertIn("under a `## lens: <name>` heading per lens, first one `What I tried:", reviewer)  # lanes.py reads it
+        _, builder = frontmatter(os.path.join(PLUGIN, "agents", "builder.md"))
+        self.assertIn("`def-body` only for the exact full definition", builder)
 
 
 class PluginConflicts(unittest.TestCase):
@@ -630,7 +1164,7 @@ class PluginConflicts(unittest.TestCase):
 class OutputStyle(unittest.TestCase):
     def test_foreman_style_is_well_formed_and_keeps_the_coding_instructions(self):
         from sampo import setup
-        path = os.path.join(PLUGIN, "output-styles", "foreman.md")
+        path = os.path.join(PLUGIN, "output-styles", "sampo.md")
         with open(path) as f:
             text = f.read()
         head, body = text.split("---\n")[1], text.split("---\n", 2)[2]
@@ -646,7 +1180,20 @@ class OutputStyle(unittest.TestCase):
         self.assertLess(len(body.split()), 260, "it's in every prompt: keep it short")
 
 
+def lib_index_section(after_heading):
+    """T-7204: the module index's lines, up to the next real heading (a newline, one to three #, then a space). A line
+    that starts with '#' and a number ('#123 ...') is part of the section, not the end of it."""
+    return re.split(r"\n#{1,3} ", after_heading, maxsplit=1)[0]
+
+
 class PluginFiles(unittest.TestCase):
+    def test_a_library_index_section_ends_only_at_a_real_heading(self):  # T-7204
+        text = "- `fmok` (ok)\n#123 fixed in this line, see `fm stale` below\n- `fmnext` (x)\n\n## next\n- `fmafter`\n"
+        section = lib_index_section(text)
+        self.assertIn("fm stale", section, "a '#123' line is still the section's, so its stale name is found")
+        self.assertIn("fmnext", section)
+        self.assertNotIn("fmafter", section, "text after the next real heading is not read")
+
     def test_no_library_module_defines_a_top_level_name_twice(self):
         # 2026-12-05: two lanes each added lanes._pm_excused (T-9079's for a land's records, a later one for one record);
         # both merged clean, the second def shadowed the first, and every _pm_check with an open record raised TypeError
@@ -662,12 +1209,79 @@ class PluginFiles(unittest.TestCase):
             twice += [f"{os.path.relpath(f, PLUGIN)}: {k}" for k, v in sorted(seen.items()) if v > 1]
         self.assertEqual(twice, [], "a later def of the same name replaces the first: rename one")
 
+    def test_no_test_module_defines_a_class_or_a_test_twice(self):
+        # T-14083: two lanes each added a class of one name to test_lanes; both merged clean, and the first class's tests never ran
+        import ast
+        import glob
+
+        def names(text):  # each class, and each class's undecorated defs (a property's setter shares its name)
+            for n in ast.parse(text).body:
+                if isinstance(n, ast.ClassDef):
+                    yield n.name
+                    yield from (f"{n.name}.{m.name}" for m in n.body
+                                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and not m.decorator_list)
+
+        def doubles(text):  # a cheap look at the lines first: only a module that seems to repeat a name is parsed
+            seen, cls = [], ""
+            for m in re.finditer(r"(?m)^(?:class (\w+)|    def (test_\w+))", text):
+                cls = m[1] or cls
+                seen.append(m[1] or f"{cls}.{m[2]}")
+            if len(seen) == len(set(seen)):
+                return []
+            got = list(names(text))
+            return sorted({x for x in got if got.count(x) > 1})
+        self.assertEqual(doubles("class A:\n    def test_x(self):\n        pass\n\n\nclass B:\n    pass\n\n\nclass A:\n    pass\n"), ["A"])
+        self.assertEqual(doubles("class A:\n    def test_x(self):\n        pass\n\n    def test_x(self):\n        pass\n"), ["A.test_x"])
+        self.assertEqual(doubles("class A:\n    def test_x(self):\n        pass\n\n\nclass B:\n    def test_x(self):\n        pass\n"), [])
+        twice = [f"{os.path.basename(f)}: {x}" for f in sorted(glob.glob(os.path.join(PLUGIN, "tests", "test_*.py")))
+                 for x in doubles(read_text(f))]
+        self.assertEqual(twice, [], "the later class or test of the same name replaces the first, so the first never runs: rename one")
+
+    def test_output_economy_measurement_is_recorded(self):
+        # T-13053: the user asked for the measurement, so the research file must exist and hold its numbers;
+        # the CHANGELOG stays free of it (the research note is the record)
+        path = os.path.join(os.path.dirname(PLUGIN), "research", "output-economy-ab-T-13053.md")
+        self.assertTrue(os.path.isfile(path), path)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("n=3", text)
+        self.assertIn("Ponytail", text)
+        # T-13124: the "Means per arm" table itself: both arms, and every number a reader would compare
+        self.assertEqual(text.count("Means per arm:"), 1, "one table of means")
+        rows = [r.strip().strip("|").split("|") for r in text.split("Means per arm:", 1)[1].splitlines()
+                if r.lstrip().startswith("|")]
+        header, arms = rows[0], rows[2:]
+        self.assertEqual(len(header), 6, header)
+        self.assertEqual(sorted(a[0].strip() for a in arms), ["off", "on"])
+        for arm in arms:
+            cells = [c.strip() for c in arm]
+            self.assertEqual(len(cells), 6, cells)
+            for cell in cells[1:4]:
+                self.assertRegex(cell, r"^\d[\d,]*(\.\d+)?( \([+-]?\d+%\))?$", cell)
+            self.assertRegex(cells[4], r"^\d+\.\d+( \([+-]?\d+%\))?$", cells[4])
+            self.assertRegex(cells[5], r"^\d+ of \d+$", cells[5])
+
+    def test_every_close_field_the_pilot_parses_is_named_verbatim_in_the_builder_contract(self):  # T-8638 (b), builder half
+        # the pilot reads the close lines by lanes._CLOSE_LINE; the builder's contract must name each one by the same word
+        src = read_text(os.path.join(PLUGIN, "lib", "sampo", "lanes.py"))
+        m = re.search(r"_CLOSE_LINE = c\.lazy\(r\"\(\?m\)\^\[ \\t>\*_`-\]\*\(([A-Z|-]+)\)", src)
+        self.assertIsNotNone(m, "the close-line pattern moved: update this test with it")
+        names = m.group(1).split("|")
+        self.assertIn("WHY-NOT-CAUGHT", names)
+        contract = read_text(os.path.join(PLUGIN, "agents", "builder.md"))
+        for name in names:
+            self.assertIn(name, contract, f"the builder contract does not name the {name} close field")
+
     def test_settings_only_supported_keys(self):
+        # Claude Code takes only agent and subagentStatusLine from a plugin's settings. The permissions block is the one
+        # other key (T-10926): Claude Code ignores it there, and Sampo reads it (core.unattended_settings) and passes it
+        # as --settings to each unattended spawn, so it is not inert. Its one key is checked there.
         settings = read_json(os.path.join(PLUGIN, "settings.json"))
-        self.assertTrue(set(settings) <= {"agent", "subagentStatusLine"})
+        self.assertTrue(set(settings) <= {"agent", "subagentStatusLine", "permissions"})
+        self.assertLessEqual(set(settings.get("permissions", {})), {"denyInsteadOfPrompting"})
 
     def test_theme_is_valid(self):
-        theme = read_json(os.path.join(PLUGIN, "themes", "foreman.json"))
+        theme = read_json(os.path.join(PLUGIN, "themes", "sampo.json"))
         self.assertIn(theme["base"], {"dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"})
         for v in theme["overrides"].values():
             self.assertRegex(v, r"^(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|ansi:\w+|ansi256\(\d+\)|rgb\(\d+,\d+,\d+\))$")
@@ -677,13 +1291,11 @@ class PluginFiles(unittest.TestCase):
         self.assertEqual(set(hooks), HOOK_EVENTS)
         for event, groups in hooks.items():
             every = [h for g in groups for h in g["hooks"]]
-            # T-4525: Stop has one background waker beside its handler (asyncRewake: it never holds the turn; it
-            # wakes an idle session when a wait passes its limit). Counted apart so the one-handler rule stands
+            # Stop keeps one synchronous handler. The two named observers are exec-form asyncRewake only.
             wakers = [h for h in every if h.get("asyncRewake")]
-            self.assertEqual(len(wakers), {"Stop": 1}.get(event, 0), event)
-            # T-4544: exec form (an args list, here empty): the shell form with the unquoted plugin root fails
-            # claude plugin validate --strict, which turned trunk's doctor red
-            self.assertTrue(all(h["command"].endswith("/hooks/wait-timer") and h.get("args") == [] for h in wakers), event)
+            expected = ["wait-timer", "ahead-wake"] if event == "Stop" else []
+            self.assertEqual([h["command"] for h in wakers], ["${CLAUDE_PLUGIN_ROOT}/hooks/" + n for n in expected], event)
+            self.assertTrue(all(h["asyncRewake"] is True and h.get("args") == [] for h in wakers), event)
             handlers = [h for h in every if not h.get("asyncRewake")]
             # T-0724: PreToolUse has a second entry, for Read (outline-first), with its own failure rule; T-0784: a
             # third, for the tools that send content off the machine; T-0947: PostToolUse is sync for file writes
@@ -701,7 +1313,7 @@ class PluginFiles(unittest.TestCase):
         for event, groups in hooks.items():
             for g in groups:
                 for h in g["hooks"]:
-                    if event == "PreToolUse":  # T-3571: Read's too, now that sampo-fast answers first
+                    if event in ("PreToolUse", "PreSkillShellCommand"):  # T-3571: Read's too, now that sampo-fast answers first; T-10928: the skill-shell gate blocks on failure, as its docs require
                         self.assertEqual(h.get("onFailure"), "block")
                     else:
                         self.assertNotIn("onFailure", h, event)
@@ -739,16 +1351,100 @@ class PluginFiles(unittest.TestCase):
             with self.subTest(f=f):
                 self.assertTrue(os.access(os.path.join(PLUGIN, f), os.X_OK))
 
+    def test_release_documentation_covers_the_registered_commands(self):
+        # T-14500: a new verb can have help and a passing implementation test yet still fail release-check.
+        from sampo import doctor
+        result = doctor.check_self_docs(os.path.dirname(PLUGIN), PLUGIN)
+        self.assertEqual(result.status, "PASS", result.detail)
+
     def test_master_lists_every_lib_module_with_its_own_bullet(self):
         # T-1724: MASTER.md's '### plugin/lib modules' is one bullet per module (T-1713); a new module needs its line
         text = read_text(os.path.join(os.path.dirname(PLUGIN), "MASTER.md"))
         self.assertIn("\n### plugin/lib modules\n", text)
-        section = re.split(r"\n#", text.split("\n### plugin/lib modules\n", 1)[1], maxsplit=1)[0]
-        bullets = re.findall(r"^- `(\w+)`", section, re.M)
-        modules = {f[:-3] for f in os.listdir(os.path.join(PLUGIN, "lib")) if f.endswith(".py")}
-        self.assertEqual(sorted(modules - set(bullets)), [], "a module with no bullet")
-        self.assertEqual(sorted(set(bullets) - modules), [], "a bullet for no module")
+        section = lib_index_section(text.split("\n### plugin/lib modules\n", 1)[1])
+        # T-3516: a shim fmX.py ("the module is sampo.X") is listed as `sampo/X.py`, the module it re-exports; a
+        # real top-level module with no shim (fmguard) keeps its own name. A bare fm name for a shim is a wrong bullet.
+        lib = os.path.join(PLUGIN, "lib")
+        bullets = [b if b.endswith(".py") else b + ".py"
+                   for b in re.findall(r"^- `(sampo/\w+\.py|\w+)`", section, re.M)]  # sampo/verbs, a package, names no module file
+        modules = []
+        for f in os.listdir(lib):
+            if f.endswith(".py"):
+                shim = re.search(r"the module is sampo\.(\w+)\.", read_text(os.path.join(lib, f))[:400])
+                modules.append("sampo/%s.py" % shim[1] if shim else f)
+        missing = sorted(set(modules) - set(bullets))  # T-12264: the exact line to add is named, not just the module
+        self.assertEqual(missing, [], "a module with no bullet: run sampo module new NAME, or add under '### plugin/lib modules': "
+                                      + "; ".join(bullet_lines(missing)))
+        self.assertEqual(sorted(set(bullets) - set(modules)), [], "a bullet for no module")
         self.assertEqual(sorted({b for b in bullets if bullets.count(b) > 1}), [], "a module with two bullets")
+        # T-3516: a dotted fm name (fmX._symbol) is invisible to the bullet regex above; it is a stale name too
+        self.assertEqual(re.findall(r"^- `fm\w+\.\w", section, re.M), [], "a bullet names a fmX symbol: write sampo.X")
+        # T-3516 review: no line of the index names a shim's old fm name, inline or bare (fmcli, fmcore.unproven,
+        # "fmmodels profile keys"), and no bullet calls its module a shim or names one module twice
+        shims = {f[:-3] for f in os.listdir(lib) if f.startswith("fm") and f.endswith(".py")
+                 and "the module is sampo." in read_text(os.path.join(lib, f))[:400]}
+        self.assertEqual(sorted({w for w in re.findall(r"\b(fm\w+)", section) if w in shims}), [], "write sampo/X.py, not fmX")
+        self.assertEqual([l[:60] for l in section.splitlines() if re.search(r"\bshim (for|named)\b|old import path", l)
+                          and "dockershim" not in l], [], "an index line describes the shim, not its module")
+        self.assertEqual([l[:60] for l in section.splitlines() if re.match(r"- `(sampo/\w+\.py)` \+ `\1`", l)], [],
+                         "a bullet names its module twice")
+
+    def test_every_env_read_in_the_sampo_ui_hooks_takes_a_literal_name(self):
+        # T-13024: the plugin loader reads `$.env.get` only with a literal name; a variable name raises HooksError
+        # and fails the whole hooks module (184 tests went red once). The picture path reads five terminal names.
+        import glob
+        hooks = os.path.join(os.path.dirname(PLUGIN), "mods", "sampo-ui", "hooks")
+        reads, dynamic = [], []
+        for f in sorted(glob.glob(os.path.join(hooks, "*.ts")) + glob.glob(os.path.join(hooks, "*.tsx"))):
+            text = read_text(f)
+            for m in re.finditer(r"\$\.env\.get\((?!\s*['\"])", text):  # no quote first: a variable or an expression
+                dynamic.append(f"{os.path.basename(f)}:{text.count(chr(10), 0, m.start()) + 1}")
+            reads += re.findall(r"\$\.env\.get\(\s*'([A-Z_]+)'", text)
+        self.assertEqual(dynamic, [], "a non-literal name: write one $.env.get per literal name")
+        for name in ("TMUX", "KITTY_WINDOW_ID", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"):
+            self.assertIn(name, reads, f"the picture path reads {name} by its literal name")
+
+    def test_the_readme_says_how_the_lot_map_picture_is_drawn_and_what_is_unmeasured(self):
+        # T-13024: the picture path is documented with its terminals; Konsole and Konsole-in-tmux were measured
+        # (2026-12-12: kitty draws, Konsole shows only the alt line, Konsole under tmux draws nothing), so the README
+        # states each measured result and keeps braille for them
+        text = read_text(os.path.join(os.path.dirname(PLUGIN), "mods", "sampo-ui", "README.md"))
+        section = re.search(r"(?ms)^- The Lot-Map picture \(T-13024\).*?(?=^- |\Z)", text)
+        self.assertIsNotNone(section, "the README has a Lot-Map picture bullet")
+        body = section.group(0)
+        for want in ("anti-aliased", "kitty graphics", "5 fps", "braille", "hooks/image.ts", "allow-passthrough"):
+            self.assertIn(want, body, f"the picture bullet names {want}")
+        self.assertRegex(body, r"Measured \(\d{4}-\d{2}-\d{2}\): kitty \d")
+        self.assertRegex(body, r"Konsole [\d.]+ shows only the Image's alt line")
+        self.assertRegex(body, r"Konsole under tmux [\d.]+ with\s+allow-passthrough on draws nothing")
+        self.assertNotIn("NOT MEASURED", body, "a measured terminal is not left marked unmeasured")
+
+
+class MapLineForm(unittest.TestCase):
+    # T-4034: MASTER.md sits 23 bytes under its size cap, so a builder's long map line goes red at land (doctor's size
+    # check); each module-map bullet holds to the map's one-line form, and the detail lives in docs/map
+    def test_every_module_map_line_holds_to_the_one_line_form(self):
+        from sampo import core
+        text = read_text(os.path.join(os.path.dirname(PLUGIN), "MASTER.md"))
+        self.assertEqual(core.map_line_overlong(text), [], "a module-map line past the one-line form (move its detail to docs/map)")
+
+    def test_a_long_module_map_line_is_named_with_its_length(self):
+        from sampo import core
+        long_line = "- `fmbig` (" + "w" * 300 + ")"
+        text = "### plugin/lib modules\n- `fmok` (short)\n" + long_line + "\n\n## next\n"
+        bad = core.map_line_overlong(text)
+        self.assertEqual([n for n, _ in bad], [3])
+        self.assertGreater(bad[0][1], core.MAP_LINE_MAX)
+
+    def test_a_map_file_under_1_kb_from_its_cap_names_its_headroom(self):  # T-4034: the room is reported when it is short
+        import tempfile
+        from sampo import doctor
+        with tempfile.TemporaryDirectory() as home:
+            with open(os.path.join(home, "MASTER.md"), "w", encoding="utf-8") as f:
+                f.write("a\n" * ((doctor.MAP_FILE_BYTES - 500) // 2))  # 500 bytes short of the cap, short lines
+            bad, room = doctor.map_shape(home), doctor.map_room(home)
+        self.assertEqual(bad, [], "short of the cap is reported, not failed (the brief: the headroom is reported)")
+        self.assertTrue(any("bytes left" in r and "MASTER.md" in r and "500" in r for r in room), room)
 
 
 class Site(unittest.TestCase):
@@ -765,13 +1461,15 @@ class Site(unittest.TestCase):
         spec.loader.exec_module(build)
         svg = build.pairs("Cost", "note", [("Add ledger.lexer.tokenize", 0.07, 0.08), ("Group thousands in invoice "
                                                                                        "amounts", 0.1, 0.09)])
-        labels = re.findall(r'(<text class="lab"[^>]*>)([^<]+)<', svg)
-        self.assertEqual(len(labels), 2)
-        for tag, label in labels:
+        drawings = re.findall(r'viewBox="0 0 (\d+) \d+"(.*?)</svg>', svg, re.S)
+        self.assertEqual([int(w) for w, _ in drawings], [340, 640])  # a phone's own drawing, then the wide one
+        labels = [(int(w), *hit) for w, body in drawings for hit in re.findall(r'(<text class="lab"[^>]*>)([^<]+)<', body)]
+        self.assertEqual(len(labels), 4)
+        for width, tag, label in labels:
             x, anchor = float(re.search(r' x="([\d.]+)"', tag)[1]), (re.search(r'text-anchor="(\w+)"', tag) or [0, ""])[1]
             left = x - (len(label) * 6.5 if anchor == "end" else 0)
             self.assertGreaterEqual(left, 0, label)
-            self.assertLessEqual(x + (0 if anchor == "end" else len(label) * 6.5), 640, label)
+            self.assertLessEqual(x + (0 if anchor == "end" else len(label) * 6.5), width, label)
 
     def _site(self, name):
         import importlib.util
@@ -890,7 +1588,8 @@ class Site(unittest.TestCase):
             {"case": "<ini>", "id": "c2", "foreman": side(True, 0.30, 10), "bare": side(True, 0.20, 10)},
             {"case": "lru", "id": "c3", "foreman": side(True, 0.1, 10), "bare": side(True, 0.1, 10)}]}]}
         html = pages._loses(duels)
-        self.assertIn("2 row(s) where Sampo did worse", html)
+        self.assertIn("2 rows where Sampo did worse", html)
+        self.assertNotIn("Rerun it", pages._loses({"duels": [{"name": "hard", "cases": duels["duels"][0]["cases"]}]}), "no label, nothing to rerun")
         self.assertIn("Claude Code passed, Sampo didn&#x27;t", html)  # escaped, as every cell
         self.assertIn("cost 50% higher", html)
         self.assertIn("sampo bench repro duel-none-foreman-1 c1", html)
@@ -954,7 +1653,12 @@ class Site(unittest.TestCase):
         stats = read_json(os.path.join(self.ROOT, "site", "data", "stats.json"))
         stats.update(read_json(os.path.join(self.ROOT, "site", "data", "bench.json")))
         text = body(stats)
-        for words in ("24 dangerous", "both sides pass", "more", "6 of 6", "3 of 6", "compact"):
+        cases = [c for d in stats["duels"] if d["name"] in ("quality", "hard-haiku") for c in d["cases"]]
+        self.assertTrue(cases)
+        ours, bare = (sum(bool(c[arm]["pass"]) for c in cases) for arm in ("foreman", "bare"))
+        quality = ("both sides pass everything" if ours == bare == len(cases)
+                   else f"Sampo passed {ours} of {len(cases)} and Claude Code {bare}")
+        for words in ("24 dangerous", quality, "more", "6 of 6", "3 of 6", "compact"):
             self.assertIn(words, text)
 
     def test_the_why_section_is_computed_from_the_data(self):
@@ -970,7 +1674,7 @@ class Site(unittest.TestCase):
                            {"name": "long", "history": [long_(3, 1, 0.3, 0.2), long_(2, 2, 0.3, 0.2)], "cases": [{}]}]}
         _, _, body = next(p for p in pages.PAGES if p["slug"] == "benchmarks")["blocks"][0]
         text = body(stats)
-        for words in ("9 dangerous", "stopped 7", "other 2", "none of 11", "20% more with Sonnet",
+        for words in ("9 dangerous", "stopped 7", "other 2", "none of 11", "both sides pass everything", "20% more with Sonnet",
                       "50% more with Haiku", "5 of 6", "3 of 6", "50% more there"):
             self.assertIn(words, text)
         # T-1254: per session that passed every test, Foreman cost 1.8 / 5 = $0.360 and Claude Code 1.2 / 3 = $0.400
@@ -995,7 +1699,21 @@ class Site(unittest.TestCase):
             for arm, extra in (("foreman", {"claude": "2.1.304"}), ("bare", {})):
                 with open(os.path.join(res, f"duel-none-{arm}-1.json"), "w") as f:
                     json.dump(dict(extra, model="haiku", cases=[case]), f)
-            self.assertEqual(stats.duel(state)["claude"], "2.1.304")
+            duel = stats.duel(state)
+            self.assertEqual(duel["claude"], "2.1.304")
+            self.assertIn("without Sampo has no recorded Claude Code version", pages._ran_on(duel))
+            for version in ("2.1.305", "2.1.304", "2.1.305<unsafe>"):
+                with open(os.path.join(res, "duel-none-bare-1.json"), "w") as f:
+                    json.dump({"claude": version, "model": "haiku", "cases": [case]}, f)
+                duel = stats.duel(state)
+                self.assertEqual(duel["bare_claude"], version)
+                text = pages._duel({"duels": [dict(duel, name="quality")]}, "quality")
+                self.assertIn("Claude Code 2.1.304", text)
+                if version == "2.1.304":
+                    self.assertEqual(text.count("Claude Code 2.1.304"), 1)
+                else:
+                    self.assertIn("without Sampo used Claude Code 2.1.305", text)
+                self.assertNotIn("<unsafe>", text)
 
     def test_the_foreman_code_page_counts_come_from_the_repo(self):
         stats = self._site("stats")
@@ -1003,6 +1721,23 @@ class Site(unittest.TestCase):
         self.assertEqual(counts["model_tests"], len(re.findall(r"(?m)^    def test_", read_text(
             os.path.join(self.ROOT, "plugin", "tests", "test_models.py")))))
         self.assertGreater(counts["endpoints"], 5)
+
+    def test_the_site_counts_tests_in_an_archived_merge_tree(self):
+        # A return check has no .git, but it does have the tree's ignore rules and a runner's generated files.
+        from pathlib import Path
+        stats = self._site("stats")
+        with tempfile.TemporaryDirectory() as tmp:
+            stats.ROOT = tmp
+            tests = Path(tmp) / "plugin" / "tests"
+            (tests / "nested").mkdir(parents=True)
+            (Path(tmp) / ".gitignore").write_text("*.pyc\n")
+            source = "def " + "test_one(): pass\n"
+            (tests / "test_models.py").write_text(source)
+            (tests / "nested" / "test_two.py").write_text(source * 2 + "FIXTURE = '" + source.strip() + "'\n")  # text, not a test
+            (tests / "generated.pyc").write_text(source)
+            self.assertEqual(stats.test_count("HEAD"), 3)
+            with self.assertRaises(subprocess.CalledProcessError):
+                stats.test_count("no-such-release")
 
     def test_the_saved_theme_is_set_before_first_paint(self):
         build = self._site("build")
@@ -1045,11 +1780,11 @@ def _fm_temp(tmp, *args):
     """fm from this checkout with a temporary HOME, Foreman home and state: nothing of the user's."""
     import subprocess
     import sys
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("FOREMAN_", "CLAUDE"))}
-    # T-2822: fm new's born step runs fm check, which waits on the real host load when FOREMAN_HOST is dropped;
-    # this sandbox tests the listing and the overwrite fence, not the load gate, so the gate is off here.
-    env.update(HOME=tmp, FOREMAN_HOME=os.path.join(tmp, "fh"), XDG_STATE_HOME=os.path.join(tmp, "xdg"),
-               FOREMAN_NO_BACKGROUND="1", FOREMAN_LOAD_GATE="0")
+    # fm new runs fm check. Keep the enclosing test's CPU slot (core mirrors
+    # SAMPO_SLOT to FOREMAN_SLOT) so that check cannot wait on its parent.
+    env = c.sandbox_env(os.environ, keep=("SAMPO_SLOT", "FOREMAN_SLOT"), drop=("FOREMAN_", "SAMPO_", "CLAUDE"),
+                        HOME=tmp, FOREMAN_HOME=os.path.join(tmp, "fh"), XDG_STATE_HOME=os.path.join(tmp, "xdg"),
+                        FOREMAN_NO_BACKGROUND="1")
     return subprocess.run([sys.executable, os.path.join(PLUGIN, "bin", "fm"), *args], cwd=tmp, env=env,
                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
 
@@ -1063,6 +1798,20 @@ class Fences(unittest.TestCase):
     def fixture(self, tmp, text):
         with open(os.path.join(tmp, "README.md"), "w", encoding="utf-8") as f:
             f.write(text)
+
+    def test_scaffold_inherits_the_runner_slot_but_no_operator_settings(self):
+        # A land owns a CPU slot until this class exits. Its nested fm check must
+        # not become a second waiter behind that same land.
+        for marker in ({"FOREMAN_SLOT": "x0"}, {"SAMPO_SLOT": "0"}, {"FOREMAN_SLOT": "none"}, {}):
+            outer = dict(marker, SAMPO_HOME="/outside", FOREMAN_STATE="/outside",
+                         SAMPO_SLOT_PRIORITY="1", FOREMAN_SLOTS="5", CLAUDE_CONFIG_DIR="/outside")
+            with self.subTest(marker=marker), mock.patch.dict(os.environ, outer, clear=True), \
+                    mock.patch.object(subprocess, "run") as run:
+                _fm_temp("/fixture", "new", "web", "site")
+                env = run.call_args.kwargs["env"]
+                self.assertEqual({k: v for k, v in env.items() if k.endswith("_SLOT")}, marker)
+                self.assertTrue(set(outer).difference(marker).isdisjoint(env))
+                self.assertEqual(env["FOREMAN_HOME"], "/fixture/fh")
 
     def test_the_documented_runnable_fences_run_green_in_a_temp_home(self):
         from sampo import demo
@@ -1382,7 +2131,9 @@ class MasterShape(unittest.TestCase):  # T-2053
         for m in re.finditer(r"</details>", text):
             self.assertTrue(text[:m.start()].endswith("\n\n"), text[max(0, m.start() - 40):m.end()])
         self.assertGreaterEqual(len(re.findall(r"(?m)^### ", self.section(text, 3))), 4, "section 3 by area")
-        self.assertRegex(self.section(text, 11), r"(?m)^\| Deviation \| Why \|$")
+        self.assertIn("(docs/map/guide-1.md#11-deviations-from-build_promptmd)", self.section(text, 11))  # its table moved there
+        guide = read_text(os.path.join(self.root, "docs", "map", "guide-1.md"))
+        self.assertRegex(guide.split("### 11. Deviations from BUILD_PROMPT.md\n", 1)[1], r"(?m)\A\n\| Deviation \| Why \|$")
 
     def test_install_md_has_a_flags_table(self):
         text = read_text(os.path.join(self.root, "INSTALL.md"))
@@ -1406,20 +2157,32 @@ class MapShards(unittest.TestCase):  # T-2915: MASTER.md opens whole in one Read
                 self.assertLessEqual(len(text.encode("utf-8")), 90000, "split this file")
                 self.assertEqual([n for n, ln in enumerate(text.splitlines(), 1) if len(ln) > 2000], [], "Read cuts these lines")
 
+    def test_no_shard_describes_a_module_in_two_entries(self):  # T-8134 (T-5366): two merged lanes once left a module twice
+        for shard in c.map_shards(os.path.dirname(PLUGIN)):
+            keys = re.findall(r"(?m)^- `([\w./]+\.py)`", read_text(shard))
+            self.assertEqual(sorted({k for k in keys if keys.count(k) > 1}), [], os.path.basename(shard))
+
     def test_master_indexes_every_module_and_links_every_shard(self):
         text = read_text(os.path.join(self.root, "MASTER.md"))
         links = set(re.findall(r"\]\((docs/map/[\w.-]+\.md)\)", text))
         self.assertEqual(links, {os.path.relpath(p, self.root) for p in self.files()[1:]}, "an index link per shard")
-        mods = [f[:-3] for f in os.listdir(os.path.join(PLUGIN, "lib")) if f.endswith(".py")]  # the fmX names
-        self.assertEqual([m for m in sorted(mods) if not re.search(rf"\b{m}\b", text)], [], "MASTER.md itself names each module")
+        mods = [f[:-3] for f in os.listdir(os.path.join(PLUGIN, "lib")) if f.endswith(".py")]  # fmX shims and real fm files
+        # T-3516: the module index (### plugin/lib modules) names a shim by the sampo/X.py it re-exports
+        # (fmcodebench -> sampo/smithbench.py), as PluginFiles does; a bare fmX there, or a prose mention elsewhere, is no name
+        start = text.index("\n### plugin/lib modules\n")
+        index = text[start:text.index("\n### ", start + 1)]
+        def named(m):
+            shim = re.search(r"the module is sampo\.(\w+)\.", read_text(os.path.join(PLUGIN, "lib", m + ".py"))[:400])
+            return rf"\bsampo/{shim[1]}\.py\b" if shim else rf"\b{m}\b"
+        self.assertEqual([m for m in sorted(mods) if not re.search(named(m), index)], [], "the module index names each module")
 
     def test_the_train_entry_says_a_left_out_lanes_reach_is_left_to_the_verify(self):  # T-5365
         """The train entry (T-3380, files-lib-6.md) and its continuation lines say the confirm reruns the red names only
-        and the left-out lanes' reach is left to the post-merge verify, which reverts a merge it finds red."""
+        and the left-out lanes' reach is left to the post-merge verify, which files the fix for a merge it finds red."""
         text = read_doc(os.path.join(self.root, "docs", "map", "files-lib-6.md"))
         start = text.index("- `train` (T-3380")
         entry = text[start:text.index("\n- ", start + 1)]  # its continuation lines run to the next bullet
-        self.assertIn("the left-out lanes' reach is left to the post-merge verify, which reverts a merge it finds red", entry)
+        self.assertIn("the left-out lanes' reach is left to the post-merge verify, which files the fix for a merge it finds red", entry)
         self.assertNotIn("the suite on those + their reach", entry, "T-5365: the confirm no longer reruns the reach")
 
     def test_the_union_reader_gives_a_check_every_line_it_read_before(self):
@@ -1482,7 +2245,7 @@ class MapNearCopies(unittest.TestCase):  # T-5698, T-7383: a module's bullets ar
 
     def test_near_copy_the_fmselfcheck_bullet_is_listed_once_in_files_lib_4(self):  # T-5698: trunk listed it twice
         text = read_text(os.path.join(self.root, "docs", "map", "files-lib-4.md"))
-        self.assertEqual(len([ln for ln in text.splitlines() if ln.startswith("- `fmselfcheck`")]), 1)
+        self.assertEqual(len([ln for ln in text.splitlines() if ln.startswith("- `sampo/selfcheck.py`")]), 1)  # T-3516: named by its module
 
     def test_same_key_shards_list_each_module_key_as_one_bullet(self):  # T-7383: a facet is a continuation line, never a twin
         """files-lib-1/2/5/6 listed fmahead, fmlanes, fmguard, train and others as two to six bullets of one key, which
@@ -1542,6 +2305,9 @@ class MapLineSplit(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         wt = os.path.join(self._tmp.name, "wt")
         os.makedirs(os.path.join(wt, "docs", "map"))
+        os.makedirs(os.path.join(wt, "plugin", "tests"))
+        with open(os.path.join(wt, "plugin", "tests", "run.py"), "w") as runner:
+            runner.write("raise AssertionError('fixture uses train._shape_run')\n")
         self.git(wt, "init", "-q", "-b", "main")
         ops = os.path.join(wt, "docs", "map", "ops-1.md")
 
@@ -1560,7 +2326,7 @@ class MapLineSplit(unittest.TestCase):
         return self.git(wt, "rev-parse", "main"), wt
 
     def _fake_shape(self, seen):
-        def run(path, wall=None, classes=None, keep=None):
+        def run(path, wall=None, classes=None, keep=None, tests=None, sigs=None):
             seen.append((classes, os.path.isfile(os.path.join(path, "docs", "map", "ops-1.md"))))
             with open(os.path.join(path, "docs", "map", "ops-1.md"), encoding="utf-8") as f:
                 text = f.read()
@@ -1580,9 +2346,11 @@ class MapLineSplit(unittest.TestCase):
             why = lanes._return_shape(wt, "lane", trunk, "T-9")
         self.assertIn("repo-shape", why)
         self.assertIn("MapShards", why)
-        self.assertEqual(seen[0][0], " ".join(("test_docs", "test_left_out", "test_run.EnvClassified", *c.REPO_SWEEP)),
+        self.assertEqual(seen[0][0], " ".join(("test_docs", "test_left_out", "test_rename_aliases", "test_run.EnvClassified",
+                                               *c.REPO_SWEEP)),
                          "only the cheap repo-shape classes run at return (T-6158: and the env-classified run; T-10628: and "
-                         "the sweeps that read the library's source, as core.REPO_SWEEP lists them)")
+                         "the sweeps that read the library's source, as core.REPO_SWEEP lists them; T-2923: and "
+                         "test_rename_aliases)")
         self.assertEqual(self.git(wt, "rev-parse", "HEAD"), before, "the lane's worktree is left as it was")
         self.assertEqual(self.git(wt, "status", "--porcelain"), "")
 
@@ -1593,6 +2361,32 @@ class MapLineSplit(unittest.TestCase):
         with mock.patch.object(train, "_shape_run", self._fake_shape(seen)):
             self.assertEqual(lanes._return_shape(wt, "lane", trunk, "T-9"), "")
         self.assertEqual(len(seen), 1)
+
+
+class PackOpening(unittest.TestCase):
+    """T-5624: the research and refactor skills open their repo look with the one capped pack call, not a Grep then a
+    Read of every hit."""
+
+    def test_research_and_refactor_name_graph_pack_budget_as_the_opening(self):
+        for skill in ("research", "refactor"):
+            text = read_text(os.path.join(PLUGIN, "skills", skill, "SKILL.md"))
+            self.assertIn('sampo graph pack "<task words>" --budget 1500', text, skill)
+            self.assertNotIn("Grep", text, skill)
+
+
+class ReviewRules(unittest.TestCase):  # T-3353: the reviewer diffs against the brief's base; a lane is reviewed once, against the integration branch
+    def test_the_reviewer_diffs_against_the_base_the_brief_names(self):
+        text = read_text(os.path.join(PLUGIN, "agents", "reviewer.md"))
+        self.assertIn("Diff against the base the brief names, not the current trunk", text)
+        self.assertIn("say so under **Not checked**", text)
+
+    def test_a_lane_is_reviewed_once_against_the_integration_branch_by_the_same_builder(self):
+        text = read_text(os.path.join(PLUGIN, "rules", "sampo.md"))
+        line = next(x for x in text.splitlines() if "reviewer" in x and "Before `sampo task done`" in x)
+        self.assertIn("Review each lane once, against the integration branch", line)
+        self.assertIn("back to the same builder, not a new one", line)
+        self.assertIn("ask of each fixed limit whether it binds", line)
+        self.assertNotIn("foreman", line.lower())
 
 
 if __name__ == "__main__":

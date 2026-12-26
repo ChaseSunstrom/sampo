@@ -234,7 +234,10 @@ class Verb(ForemanTestCase):
 
 class Smoke(unittest.TestCase):
     def test_head_is_built_by_the_real_builders_in_copies_of_the_tree(self):
-        root = c.git_root(os.path.dirname(os.path.abspath(__file__)))
+        # a clone: the reference tree is a worktree of the repo it builds, and the real repo's git folder is not a test's to
+        # write (an agent's shell holds it read-only)
+        root = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "sampo")
+        subprocess.run(["git", "clone", "-q", "--shared", c.git_root(os.path.dirname(os.path.abspath(__file__))), root], check=True)
         seen = []
         real = r._run_builder
 

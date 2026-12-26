@@ -10,12 +10,10 @@ source: discovered
 created: 2026-11-27T08:47:23Z
 updated: 2026-11-27T08:47:23Z
 asked: derived
-inferred_deps: [T-6357]
-inferred_why: T-6357: named in its request
+inferred_deps: []
 ---
 # Move the sampo-excludes ledger out of the fix session's reach (symlink write-through…
 ## Raw request
-> Move the sampo-excludes ledger out of the fix session's reach (symlink write-through could forge claims; audit T-6357 MEDIUM)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

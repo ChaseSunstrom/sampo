@@ -28,6 +28,40 @@ def events(r):
     return [json.loads(ln) for ln in r.stdout.splitlines() if ln.startswith("{")]
 
 
+def _pytest_fixture(home, source):
+    """The launcher can see a user installation that disappeared when the fixture moved HOME.
+    Copy just the test packages into the private account. Never import user startup files or plugins."""
+    import shutil
+    import sysconfig
+    from pathlib import Path
+    if not source:
+        return
+    dest = Path(sysconfig.get_path("purelib", scheme="posix_user", vars={"userbase": os.path.join(home, ".local")}))
+    src = Path(source)
+    if src == dest or not src.is_dir():
+        return
+    for package in ("pytest", "_pytest", "pluggy", "iniconfig", "packaging", "pygments", "tomli", "exceptiongroup"):
+        if (src / package / "__init__.py").is_file():
+            shutil.copytree(src / package, dest / package, ignore=shutil.ignore_patterns("__pycache__"))
+    if (src / "py.py").is_file():
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src / "py.py", dest / "py.py")
+
+
+class PytestFixture(unittest.TestCase):
+    def test_isolated_home_receives_packages_without_startup_files_or_unrelated_modules(self):
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            src, home = Path(d) / "site", Path(d) / "private"
+            (src / "pytest").mkdir(parents=True)
+            (src / "pytest" / "__init__.py").write_text("# example")
+            for name in ("sitecustomize.py", "other.py", "hook.pth"):
+                (src / name).write_text("raise RuntimeError")
+            _pytest_fixture(str(home), str(src))
+            self.assertEqual([p.name for p in home.rglob("*") if p.is_file()], ["__init__.py"])
+
+
 class Begun(CodeCase):
     """A Run on a project, begun through its own _keep_begin (no test of its own: the classes below hold them)."""
     repo_seed = ("seed a red suite", (("calc.py", CALC), ("test_calc.py", TESTS)))
@@ -35,6 +69,11 @@ class Begun(CodeCase):
 
     def setUp(self):
         super().setUp()
+        if self.suite.startswith("python3 -m pytest "):
+            import site
+            if site.ENABLE_USER_SITE:
+                _pytest_fixture(os.environ["HOME"], site.getusersitepackages())
+            os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
         self.run_ = run = smith.Run(types.SimpleNamespace(), self.repo, os.path.join(self.tmp, "journal"))
         os.makedirs(run.jdir)
         run.tid, run.survey_tests = "T-0001", self.suite
@@ -137,6 +176,26 @@ class NoTestsFound(Begun):
         self.assertIn("no tests found", run.keep_why)
         self.assertNotIn("red before the work", run.keep_why)
 
+    def test_printing_a_zero_count_does_not_drop_the_passing_tests_of_a_red_suite(self):
+        from unittest import mock
+        passed = "test_mul (test_calc.T.test_mul) ... ok\n"
+        footer = "Ran 0 tests in 0.000s\n\nNO TESTS RAN"
+        for first in ("Ran 0 tests\nreal failure", "Ran 1 test in 0.1s\n" + footer, passed + footer):
+            with self.subTest(first=first):
+                run = smith.Run(types.SimpleNamespace(), self.repo, self.run_.jdir)
+                run.tid, run.survey_tests = "T-0001", UNITTEST
+
+                def check(cmd, *args, on_line, **kw):
+                    out = passed + "test_add_two (test_calc.T.test_add_two) ... FAIL" if "-v" in cmd else first
+                    for line in out.splitlines():
+                        on_line(line)
+                    return 5, out
+
+                with mock.patch.object(smith, "_suite", return_value=None), mock.patch.object(smith, "run_bounded", check):
+                    smith._keep_begin(run, None)
+                self.assertEqual(run.keep_held, {"test_mul (test_calc.T)"}, run.keep_why)
+                self.assertIn("red before the work", run.keep_why)
+
 
 class PlannedChangeNotKept(Begun):
     """A plan that names test_mul as expected to change (its plan's own field, read by the keep check at each run, the
@@ -149,6 +208,29 @@ class PlannedChangeNotKept(Begun):
     def test_a_planned_change_is_not_held_so_breaking_that_test_stays_green(self):
         self.edit(MUL_BAD)
         self.assertEqual(self.run_.keep_run("step")[0], "green")
+
+    def test_fresh_and_cached_green_name_actual_exemptions_and_record_the_count(self):
+        run = self.run_
+        self.edit(MUL_BAD)
+        run.journal = os.path.join(run.jdir, "proof.jsonl")
+        run.held = []
+        for kind in ("step", "end"):
+            self.assertEqual(run.keep_run(kind)[0], "green")
+            note = run.kept[-1]
+            self.assertIn("test_mul", note["text"])
+            self.assertIn("exempt as planned", note["text"])
+            self.assertNotIn("still pass", note["text"])
+            self.assertEqual(note["exempt_count"], 1)
+            record = next(json.loads(line) for line in reversed(run.held) if json.loads(line)["kind"] == "keep")
+            self.assertEqual(record["exempt"], note["exempt"])
+        run.plan = {}
+        self.assertEqual(run.keep_run("step")[0], "red")
+        self.assertNotIn("exempt", run.kept[-1])
+
+    def test_planned_but_still_passing_is_not_an_exemption_used(self):
+        self.edit(CALC + "\n")
+        self.assertEqual(self.run_.keep_run("step")[0], "green")
+        self.assertNotIn("exempt", self.run_.kept[-1])
 
     def test_the_same_break_is_red_when_the_plan_names_no_change(self):
         self.run_.plan = {"tier": "S"}
@@ -343,5 +425,5 @@ class Spoof(Begun):
         self.assertEqual(seen["test_mul (test_calc.T)"], "FAILED")
 
     def test_pytest_summary_failed_beats_an_earlier_passed(self):
-        seen = self.feed("PASSED t.py::test_a\nFAILED t.py::test_a - assert 0\nPASSED t.py::test_a\n")
+        seen = self.feed("= short test summary info =\nPASSED t.py::test_a\nFAILED t.py::test_a - assert 0\nPASSED t.py::test_a\n")
         self.assertEqual(seen["t.py::test_a"], "FAILED")

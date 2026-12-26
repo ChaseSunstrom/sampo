@@ -6,13 +6,10 @@ from design/sampo/logo, and no page names Foreman outside the forms kept as alia
 import json
 import os
 import re
-import shutil
-import subprocess
-import sys
 import tempfile
 import unittest
 
-from helpers import PLUGIN, read_text
+from helpers import PLUGIN, built_site, read_text
 from test_rename_scan import KEPT, leftover
 from test_site_build import site
 
@@ -74,6 +71,24 @@ class Tokens(unittest.TestCase):
                 self.assertIn(f"--ease-{name}: cubic-bezier({', '.join(str(x) for x in e['$value'])});", self.block)
         self.assertIn("--autoplay-limit: 5000ms;", self.block)
 
+    def test_the_glass_is_the_factorys_own_tokens_in_both_themes(self):  # T-7530: one token set for the platform and the site
+        with open(os.path.join(ROOT, "plugin", "web", "factory", "design", "tokens.json"), encoding="utf-8") as f:
+            glass = json.load(f)
+        light, dark = self.block.split("@media (prefers-color-scheme: dark)", 1)
+        for theme, part in (("light", light), ("dark", dark)):
+            for name in self.build.GLASS_THEME:
+                self.assertIn(f"--fx-{name}: {glass['theme'][theme][name]['$value']};", part, theme)
+        for group, names in self.build.GLASS_SHARED:
+            for name in names:
+                self.assertIn(f"--fx-{group}-{name}: {glass['shared'][group][name]['$value']};", light)
+
+    def test_the_panes_are_solid_without_a_blur_and_for_a_reader_who_asks(self):
+        css = read_text(CSS)
+        self.assertIn("--pane: var(--fx-solid-1);", css.split("@supports", 1)[0])
+        asked = css[css.index("@media (prefers-reduced-transparency: reduce), (prefers-contrast: more)"):]
+        self.assertIn("--pane: var(--fx-solid-1);", asked)
+        self.assertGreater(css.index(asked), css.index("--pane: var(--fx-glass-1);"), "after the glass, so it wins")
+
     def test_a_stale_block_stops_the_build_and_the_writer_mends_it(self):
         css = read_text(CSS)
         stale = css.replace(f"--surface: {roles('light')['surface']};", "--surface: #FFFFFF;", 1)
@@ -119,15 +134,12 @@ class Tokens(unittest.TestCase):
 class Built(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp()
-        cls.out = os.path.join(cls.tmp, "o")
-        p = subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), cls.out], capture_output=True,
-                           text=True, timeout=300)
-        assert p.returncode == 0, p.stderr
+        cls.out = built_site()  # T-14897: the one shared build, read only
 
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+    def test_one_build_serves_every_site_test(self):  # T-14897: the same folder for every caller, and it is the site
+        self.assertEqual(built_site(), self.out)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "index.html")))
+        self.assertTrue(os.path.isdir(os.path.join(self.out, "features")))
 
     def test_the_logo_files_are_the_anvil_stone_ones(self):
         for rel, src in (("sampo.svg", "icon-16.svg"), ("favicon.ico", "favicon.ico"), ("share.png", "share.png"),

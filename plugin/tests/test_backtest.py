@@ -2,6 +2,7 @@
 import json
 import os
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -10,7 +11,9 @@ class Backtest(ForemanTestCase):
     def setUp(self):
         super().setUp()
         self.uhome = os.path.join(self.tmp, "uhome")
-        self.log = os.path.join(self.uhome, ".claude", "projects", "-work-app", "s1.jsonl")
+        config = os.path.join(self.uhome, ".claude")
+        self.backtest_env = {"HOME": self.uhome, "CLAUDE_CONFIG_DIR": config}
+        self.log = os.path.join(config, "projects", "-work-app", "s1.jsonl")
         os.makedirs(os.path.dirname(self.log))
         self.cards_dir = os.path.join(self.tmp, "cards")  # SAMPO_CALLCARDS: calling cards (T-5612)
 
@@ -25,7 +28,7 @@ class Backtest(ForemanTestCase):
                      "content": err or "ok"}]}}) + "\n")
 
     def bt(self, *args, check=True):
-        return self.fm("backtest", *args, env={"HOME": self.uhome}, check=check)
+        return self.fm("backtest", *args, env=self.backtest_env, check=check)
 
     def test_rule_counts_fires_and_errors(self):
         self.write([("npm install left-pad", "npm ERR! 404"), ("npm install lodash", None), ("ls", None)])
@@ -58,9 +61,9 @@ class Backtest(ForemanTestCase):
                 f.write(json.dumps({"type": "user", "message": {"content": [
                     {"type": "tool_result", "tool_use_id": f"t{i}", "is_error": err, "content": result}]}}) + "\n")
 
-    def calling_card(self, name="grep-runs", **spec):  # not a shipped name: plugin/cards/py-callers shadows it
+    def calling_card(self, name="grep-runs", folder=None, **spec):  # not a shipped name: plugin/cards/py-callers shadows it
         """A calling card folder in SAMPO_CALLCARDS, shaped as test_callcards.py writes one; spec adds its fields."""
-        d = os.path.join(self.cards_dir, name)
+        d = os.path.join(self.cards_dir, folder or name)
         os.makedirs(d, exist_ok=True)
         spec = {"name": name, "purpose": f"{name}: find the callers of a function", "examples": ["who calls f"],
                 "kind": "py", "inputs": {"type": "object", "properties": {}}, "files": [], "deterministic": False,
@@ -73,7 +76,41 @@ class Backtest(ForemanTestCase):
         return name
 
     def cards_bt(self, *args, check=True):
-        return self.fm("backtest", *args, env={"HOME": self.uhome, "SAMPO_CALLCARDS": self.cards_dir}, check=check)
+        return self.fm("backtest", *args, env=dict(self.backtest_env, SAMPO_CALLCARDS=self.cards_dir), check=check)
+
+    def test_calling_card_counts_a_repeated_tool_id_once_with_the_last_result(self):
+        self.calling_card(hand_patterns=["grep"])
+        self.write_calls([("Bash", {"command": "grep pattern"}, "first", False)])
+        with open(self.log) as f:
+            call = f.readline()
+        with open(self.log, "a") as f:
+            f.write(call)
+            f.write(json.dumps({"message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t0", "is_error": True, "content": "é!"}]}}) + "\n")
+        row = json.loads(self.cards_bt("--card", "grep-runs", "--json").stdout)
+        self.assertEqual((row["calls"], row["fires"], row["errored"], row["result_bytes"]), (1, 1, 1, 3))
+
+    def test_card_backtest_does_not_retain_session_outputs(self):
+        import tracemalloc
+        from types import SimpleNamespace
+        from sampo import backtest, callcards, cli, lib, replay
+        self.write_calls(("Bash", {"command": "grep pattern"}, "x" * 32768, False) for _ in range(256))
+        args = SimpleNamespace(card="sample", fix=None, rule=None, days=14)
+        cards = {"sample": {"hand_patterns": ["grep"]}}
+        with mock.patch.object(lib, "cards", return_value=[]), mock.patch.object(callcards, "_root", return_value=self.repo), \
+                mock.patch.object(callcards, "cards", return_value=(cards, {})), \
+                mock.patch.object(replay, "_logs", return_value=[self.log]), mock.patch.object(cli, "out") as show:
+            if tracemalloc.is_tracing():
+                self.skipTest("preserve an existing allocation trace")
+            tracemalloc.start()
+            try:
+                backtest.cmd_backtest(args)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        d = show.call_args.args[1]
+        self.assertEqual((d["fires"], d["result_bytes"]), (256, 8388608))
+        self.assertLess(peak, 2 * 1024 * 1024, "keep only compact counts per tool ID")
 
     def test_calling_card_counts_the_hand_runs_it_replaces(self):
         self.calling_card(hand_patterns=[r"grep -rn \w+ \."])
@@ -89,6 +126,18 @@ class Backtest(ForemanTestCase):
         self.assertIn("reading 200 bytes (about 50 tokens, gross)", text)
         self.assertIn("errored or not", text)
         self.assertIn("no once-per-session limit", text)
+
+    def test_md_section_counts_heading_searches_only_in_the_fixture_config(self):
+        self.write_calls([("Bash", {"command": "grep '^#' README.md"}, "# Intro\n", False),
+                          ("Bash", {"command": "sed -n '1,4p' notes.md"}, "gone", True),
+                          ("Bash", {"command": "sed -i 's/a/b/' notes.md"}, "", False),
+                          ("Read", {"file_path": "grep '^#' README.md"}, "notes", False)])
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "other-config")}):
+            d = json.loads(self.bt("--card", "md-section", "--json").stdout)
+            from_card = json.loads(self.cards_bt("--card", "md-section", "--json").stdout)
+        self.assertEqual(from_card, d)
+        self.assertEqual((d["fires"], d["sessions"], d["errored"], d["calls"]), (2, 1, 1, 4))
+        self.assertEqual(d["result_bytes"], 12)
 
     def test_calling_card_with_a_hand_receipt_still_backtests_its_hand_patterns(self):
         """T-8893: a card's \"hand\" is T-5616's {calls, tokens} receipt; its regexes live under \"hand_patterns\"."""
@@ -140,6 +189,20 @@ class Backtest(ForemanTestCase):
         r = self.cards_bt("--card", "grep-runs", check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("is not a regex", r.stdout + r.stderr)
+
+    def test_refused_card_with_a_different_folder_reports_the_manifest_failure(self):
+        self.calling_card("grep-runs", folder="personal-tools", hand_patterns=["grep ("])
+        r = self.cards_bt("--card", "grep-runs", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not a regex", r.stdout + r.stderr)
+        self.assertNotIn("no card named", r.stdout + r.stderr)
+
+    def test_refused_chain_with_a_different_folder_names_its_missing_step(self):
+        self.calling_card("team-report", folder="workbench", kind="chain",
+                          steps=[{"card": "absent-step", "inputs": {}}], hand_patterns=["report"])
+        r = self.cards_bt("--card", "team-report", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no card named 'absent-step'", r.stdout + r.stderr)
 
     def test_stack_card_wins_over_a_calling_card_of_the_same_name(self):
         self.calling_card("react-hook-form", hand_patterns=[r"cat react"])

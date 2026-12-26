@@ -5,7 +5,7 @@ description: Use whenever you fix build errors, do TDD, plan, write an ADR or ru
 
 # Sampo playbooks
 
-On-demand procedures, ported with attribution from ECC (MIT; see `plugin/THIRD_PARTY_LICENSES.md`). The routing rules, the ECC mapping and the core procedures are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps the steps and the stage index.
+On-demand procedures, ported with attribution from ECC (MIT; see `plugin/THIRD_PARTY_LICENSES.md`). Read `references/procedure.md` before starting. To resume after a compaction, re-read only the `##` section that holds your step (`grep -n '^## '`).
 
 1. **Load one**: `sampo playbooks show PATH` adds this project's facts and its overlay. Load only the one you need; playbooks supplement the Sampo loop and never override it.
 2. **Find it by stage**: each stage's `INDEX.md` gives one line per playbook, saying when to load it.
@@ -26,12 +26,12 @@ On-demand procedures, ported with attribution from ECC (MIT; see `plugin/THIRD_P
 `references/security/INDEX.md`
 
 ## BASELINE / FIX
-`references/build/INDEX.md`
+`references/build/INDEX.md`; a bash script's build error: `references/build/shell-build.md` (T-13974).
 
 ## FIX / FEATURE / VERIFY
 `references/verify/INDEX.md` and `references/fix/INDEX.md`
 
-## REVIEW (also read by sampo:fm-reviewer)
+## REVIEW (also read by sampo:reviewer)
 `references/review/INDEX.md`
 
 ## Language references

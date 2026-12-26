@@ -1,0 +1,50 @@
+{"preview": {"arms": ["short", "named"], "calls": 23, "cases": ["citations", "ownership", "deadline", "proof", "receipt", "overlap", "registration", "launch", "runner", "rotation", "trial"], "digest": "aa6b5b097cc31a7735707edc5616e2b1fa40fab0fc27b0fc38c5d18cc85702dd", "model": "qwen3.5:4b", "output_limit": 128, "port": 11434, "primary": "all source paths in up to two guesses plus the exact existing test", "token_stop": 110000, "weights": "d8b0f5e9760c"}}
+{"both": true, "case": "control", "exact": true, "exists": true, "listed": true, "output": 37, "prompt": 103, "seconds": 2.1445, "source": true, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "citations", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 292, "seconds": 0.3494, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "citations", "exact": false, "exists": true, "listed": true, "output": 49, "prompt": 301, "seconds": 0.3617, "source": false, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "ownership", "exact": false, "exists": true, "listed": false, "output": 47, "prompt": 291, "seconds": 0.3476, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "ownership", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 298, "seconds": 0.3428, "source": false, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "deadline", "exact": false, "exists": true, "listed": true, "output": 41, "prompt": 308, "seconds": 0.3135, "source": true, "test": false, "visible": false}
+{"arm": "named", "both": true, "case": "deadline", "exact": false, "exists": true, "listed": true, "output": 48, "prompt": 315, "seconds": 0.3456, "source": true, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "proof", "exact": false, "exists": true, "listed": false, "output": 68, "prompt": 301, "seconds": 0.4663, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "proof", "exact": false, "exists": true, "listed": true, "output": 51, "prompt": 311, "seconds": 0.362, "source": false, "test": true, "visible": true}
+{"arm": "named", "both": false, "case": "receipt", "exact": false, "exists": true, "listed": true, "output": 48, "prompt": 307, "seconds": 0.3473, "source": false, "test": true, "visible": false}
+{"arm": "short", "both": false, "case": "receipt", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 299, "seconds": 0.3374, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": true, "case": "overlap", "exact": false, "exists": true, "listed": true, "output": 49, "prompt": 304, "seconds": 0.351, "source": true, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "overlap", "exact": false, "exists": true, "listed": true, "output": 49, "prompt": 296, "seconds": 0.3538, "source": true, "test": false, "visible": false}
+{"arm": "short", "both": false, "case": "registration", "exact": false, "exists": true, "listed": false, "output": 65, "prompt": 300, "seconds": 0.4401, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": true, "case": "registration", "exact": false, "exists": true, "listed": true, "output": 48, "prompt": 306, "seconds": 0.3407, "source": true, "test": true, "visible": true}
+{"arm": "named", "both": true, "case": "launch", "exact": false, "exists": true, "listed": true, "output": 48, "prompt": 301, "seconds": 0.3512, "source": true, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "launch", "exact": false, "exists": true, "listed": true, "output": 49, "prompt": 295, "seconds": 0.3491, "source": true, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "runner", "exact": false, "exists": true, "listed": false, "output": 48, "prompt": 309, "seconds": 0.3481, "source": false, "test": false, "visible": true}
+{"arm": "short", "both": false, "case": "runner", "exact": false, "exists": true, "listed": false, "output": 40, "prompt": 301, "seconds": 0.2946, "source": false, "test": false, "visible": false}
+{"arm": "short", "both": false, "case": "rotation", "exact": false, "exists": true, "listed": true, "output": 45, "prompt": 306, "seconds": 0.3297, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "rotation", "exact": false, "exists": true, "listed": true, "output": 46, "prompt": 312, "seconds": 0.335, "source": false, "test": true, "visible": false}
+{"arm": "named", "both": false, "case": "trial", "exact": false, "exists": true, "listed": true, "output": 46, "prompt": 313, "seconds": 0.3379, "source": false, "test": false, "visible": false}
+{"arm": "short", "both": false, "case": "trial", "exact": false, "exists": true, "listed": true, "output": 46, "prompt": 306, "seconds": 0.3355, "source": false, "test": false, "visible": false}
+{"complete": true, "tokens": 7884}
+{"preview": {"arms": ["short", "named"], "calls": 23, "cases": ["citations", "ownership", "deadline", "proof", "receipt", "overlap", "registration", "launch", "runner", "rotation", "trial"], "digest": "0d5b242ce31c378b1ccfadbe0c0ad6d7153ddadb582200cf7e5f44db69dae6f7", "model": "qwen3.5:9b", "output_limit": 128, "port": 11434, "primary": "all source paths in up to two guesses plus the exact existing test", "token_stop": 110000, "weights": "56671c2ab938"}}
+{"both": true, "case": "control", "exact": true, "exists": true, "listed": true, "output": 37, "prompt": 103, "seconds": 3.0882, "source": true, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "citations", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 292, "seconds": 0.5078, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "citations", "exact": false, "exists": true, "listed": true, "output": 49, "prompt": 301, "seconds": 0.5006, "source": false, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "ownership", "exact": false, "exists": true, "listed": false, "output": 62, "prompt": 291, "seconds": 0.6281, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "ownership", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 298, "seconds": 0.4834, "source": false, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "deadline", "exact": false, "exists": true, "listed": true, "output": 40, "prompt": 308, "seconds": 0.4425, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "deadline", "exact": false, "exists": true, "listed": true, "output": 39, "prompt": 315, "seconds": 0.4287, "source": false, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "proof", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 301, "seconds": 0.4993, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "proof", "exact": false, "exists": true, "listed": true, "output": 50, "prompt": 311, "seconds": 0.5263, "source": false, "test": true, "visible": true}
+{"arm": "named", "both": false, "case": "receipt", "exact": false, "exists": true, "listed": true, "output": 48, "prompt": 307, "seconds": 0.5134, "source": false, "test": true, "visible": false}
+{"arm": "short", "both": false, "case": "receipt", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 299, "seconds": 0.4926, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": true, "case": "overlap", "exact": false, "exists": true, "listed": true, "output": 50, "prompt": 304, "seconds": 0.5226, "source": true, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "overlap", "exact": false, "exists": true, "listed": true, "output": 49, "prompt": 296, "seconds": 0.5113, "source": true, "test": false, "visible": false}
+{"arm": "short", "both": false, "case": "registration", "exact": false, "exists": true, "listed": true, "output": 41, "prompt": 300, "seconds": 0.4547, "source": true, "test": false, "visible": false}
+{"arm": "named", "both": true, "case": "registration", "exact": false, "exists": true, "listed": true, "output": 40, "prompt": 306, "seconds": 0.4348, "source": true, "test": true, "visible": true}
+{"arm": "named", "both": true, "case": "launch", "exact": false, "exists": true, "listed": true, "output": 46, "prompt": 301, "seconds": 0.4901, "source": true, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "launch", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 295, "seconds": 0.4943, "source": true, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "runner", "exact": false, "exists": true, "listed": true, "output": 48, "prompt": 309, "seconds": 0.5108, "source": false, "test": true, "visible": true}
+{"arm": "short", "both": false, "case": "runner", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 301, "seconds": 0.4938, "source": false, "test": false, "visible": false}
+{"arm": "short", "both": false, "case": "rotation", "exact": false, "exists": true, "listed": true, "output": 45, "prompt": 306, "seconds": 0.4717, "source": false, "test": false, "visible": false}
+{"arm": "named", "both": false, "case": "rotation", "exact": false, "exists": true, "listed": true, "output": 46, "prompt": 312, "seconds": 0.4858, "source": false, "test": true, "visible": false}
+{"arm": "named", "both": false, "case": "trial", "exact": false, "exists": true, "listed": true, "output": 49, "prompt": 313, "seconds": 0.5087, "source": false, "test": true, "visible": false}
+{"arm": "short", "both": false, "case": "trial", "exact": false, "exists": true, "listed": true, "output": 47, "prompt": 306, "seconds": 0.4861, "source": false, "test": false, "visible": false}
+{"complete": true, "tokens": 7843}

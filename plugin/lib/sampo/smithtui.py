@@ -26,7 +26,7 @@ import threading
 import time
 import unicodedata
 
-from sampo import killsafe
+from sampo import killsafe, panelfeed
 from sampo.smithterm import PASTE_CAP, Term, colour_depth, parse_keys, session, split_tail  # noqa: E402 (T-1300)
 
 SCHEMA = 1  # the fm code event stream this reader knows (fmcode.SCHEMA)
@@ -46,7 +46,7 @@ PALETTES = {
     "paper": {"bg": "#EEF0F6", "bar": "#D6DBEA", "head": "#E2E6F1", "ink": "#12163A", "dim": "#555B80",
               "said": "#555B80", "accent": "#7A5A26", "ok": "#1F7A45", "bad": "#B0186E", "warn": "#5F6A0A",
               "edge": "#7C819F", "track": "#C9CEDD", "shade": "#B9BFD2", "barink": "#12163A", "paint": True,
-              "accent2": "#2448B8", "ok2": "#4E9F1D", "bad2": "#C2571A", "glow": "#FFFFFF", "panel": "#FFFFFF",
+              "accent2": "#2448B8", "ok2": "#3B7D18", "bad2": "#C2571A", "glow": "#FFFFFF", "panel": "#FFFFFF",
               "hot": "#E0461A", "steel": "#555B80", "todo": "#7C819F"},
     # the look before the forge (T-2876): kept as the classic preset, and under signal and riso as they were
     "classic": {"bg": "#0D1420", "bar": "#1B2638", "head": "#131C2B", "ink": "#E7ECF4", "dim": "#8A98AE",
@@ -56,7 +56,7 @@ PALETTES = {
     "classic_paper": {"bg": "#F6F7F9", "bar": "#E1E6EE", "head": "#E9EDF3", "ink": "#1B2330", "dim": "#5E6B7E",
               "said": "#4F5B6C", "accent": "#2F54C9", "ok": "#12805C", "bad": "#C42B2B", "warn": "#9A6200",
               "edge": "#C3CCD9", "track": "#CDD5E1", "shade": "#C9D1DD", "barink": "#2B3442", "paint": True,
-              "accent2": "#8B3FD1", "ok2": "#4E9F1D", "bad2": "#C2571A", "glow": "#FFFFFF", "panel": "#FFFFFF"},
+              "accent2": "#8B3FD1", "ok2": "#3B7D18", "bad2": "#C2571A", "glow": "#FFFFFF", "panel": "#FFFFFF"},
 }
 # palette = "cb" (the foreman-ui mod's word too, T-1496): pass blue and fail orange over a theme's own colours, told
 # apart with red-green colour blindness; signal is night with them (T-1300)
@@ -147,6 +147,8 @@ PRESETS = {"night": lambda: _theme(PALETTES["night"]), "paper": lambda: _theme(P
 THEME = PRESETS["board"]()
 BORDERS = {"rounded": "╭╮╰╯─│", "square": "┌┐└┘─│", "heavy": "┏┓┗┛━┃", "double": "╔╗╚╝═║", "ascii": "++++-|"}
 LIVE_THEMES = ("modern", "forge")
+BOARD_PANELS = list(panelfeed.PARTS)
+
 DEFAULTS = {
     "preset": "board",
     "motion": "full",
@@ -157,9 +159,7 @@ DEFAULTS = {
     "layout": {"top": ["track"], "columns": [["log"], ["checks", "files", "time", "tokens"]], "widths": [58, 42],
                "heights": [[1], ["auto", "auto", "auto", 1]], "narrow": ["checks", "log"],
                "narrow_heights": ["auto", 1], "narrow_below": 80,
-               # T-3699: the web Board's nine pictures (smithboard), the most relevant first, else in this order: 3
-               # columns on a wide terminal, 2 middling, 1 narrow; [] draws the top and columns above (v does too)
-               "grid": ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests"]},
+               "grid": list(BOARD_PANELS)},
     "keys": {"q": "quit", "n": "new", "s": "stop", "r": "resume", "?": "help", "d": "diff", "h": "history",
              "m": "model", "t": "thoughts", "\t": "focus", "KEY_UP": "up", "KEY_DOWN": "down", "k": "up", "j": "down",
              "\n": "expand", "KEY_ENTER": "expand", "KEY_PPAGE": "page_up", "KEY_NPAGE": "page_down", "G": "follow",
@@ -790,21 +790,6 @@ FONT = {k: tuple(v.split()) for k, v in {
     "-": "... ... ### ... ..."}.items()}  # T-3699: a figure not read yet
 
 
-def vbar(cv, x, bottom, eighths, style, w=1):
-    """A column `eighths`/8 cells tall standing on row `bottom`, its top on the eighth."""
-    full, part = divmod(max(0, int(eighths)), 8)
-    for k in range(full):
-        cv.put(bottom - k, x, "█" * w, style)
-    if part:
-        cv.put(bottom - full, x, BLOCKS[part - 1] * w, style)
-
-
-def hbar(n, eighths):
-    """A bar `eighths`/8 cells long, its end on the eighth, as text at most n cells."""
-    full, part = divmod(max(0, min(int(eighths), n * 8)), 8)
-    return "█" * full + (LEFTS[part - 1] if part else "")
-
-
 # ---------------------------------------------------------------- colour and motion (T-1300)
 
 def rgb(fg=None, bg=None, bold=False, italic=False):
@@ -1231,6 +1216,40 @@ def _time(st, w, h, app):
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def _row_faces():
+    path = os.path.join(os.path.dirname(os.path.dirname(FM)), "web", "live", "row-faces.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _action_segments(e, *, plain=False):
+    data, action = _row_faces(), str(e.get("action") or "")
+    status = e.get("result") or "ok"
+    try:
+        face = data["tools"][data["actions"][action]]
+        icon, role = face["icon"], face["role"]
+        verb = face["verb"] if status == "running" else face["done"]
+    except (AttributeError, KeyError, TypeError, IndexError):
+        icon, role, verb = "", "dim", action
+    try:
+        mark = data["marks"].get(status, data["marks"]["ok"])[0]
+    except (AttributeError, KeyError, TypeError, IndexError):
+        mark = str(status)
+    bad = "bad" if status == "refused" else "warn" if status == "error" else None
+    # Plain streams expose the recorded action name in a fixed column. Keep
+    # the shared outcome and guard mark when the display verb changes.
+    label = f"{action:<7}" if plain or not icon else f"{icon} {verb:<8}"
+    parts = [(f"  {mark} ", bad or (role if status == "running" else "steel")),
+             (label, role), (str(e.get("target") or ""), bad or "text")]
+    if status == "refused":
+        parts.extend([("  ", "text"), (" GUARD ", "chip_bad")])
+    return parts
+
+
 def entry_segments(e, w, thoughts=True):
     """An Activity line; None for one the panel leaves out (the model's own words unless thoughts are on)."""
     k = e.get("kind")
@@ -1245,12 +1264,7 @@ def entry_segments(e, w, thoughts=True):
     if k == "say":
         return [("  ┊ ", "border"), (e["text"], "said")] if thoughts else None
     if k == "action":
-        if e.get("result") == "refused":
-            return [("  ⊘ ", "bad"), (f"{e.get('action') or '':<7}", "dim"), (str(e.get("target") or ""), "bad"),
-                    ("  ", "text"), (" GUARD ", "chip_bad")]
-        bad = e.get("result") == "error"
-        return [(f"  {'!' if bad else '✓'} ", "warn" if bad else "steel"), (f"{e.get('action') or '':<7}", "dim"),
-                (str(e.get("target") or ""), "warn" if bad else "text")]
+        return _action_segments(e)
     if k == "revert":
         return [("  ↺ ", "warn"), (f"{'revert':<7}", "dim"), (str(e.get("file")), "warn"), ("  ", "text"),
                 (" PUT BACK ", "chip_warn")]
@@ -1297,7 +1311,8 @@ def _printable_line(v, n=300):
 
 def entry_text(e):
     """An Activity line as plain text (--plain): a refusal says why, and no control character reaches the terminal."""
-    text = "".join(t for t, _ in entry_segments(e, 0) or []).strip(" ─")
+    parts = _action_segments(e, plain=True) if e.get("kind") == "action" else entry_segments(e, 0)
+    text = "".join(t for t, _ in parts or []).strip(" ─")
     if e.get("kind") == "action" and e.get("result") == "refused" and e.get("detail"):
         text += f" — {e['detail']}"
     return "".join(c if c.isprintable() else " " for c in text)
@@ -2149,10 +2164,6 @@ def _settings_note(app):
                       + ([f"/{app.set_query}"] if app.set_query else []))
 
 
-BOARD_PANELS = ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests",
-                "asks", "sessions", "ship", "usage", "guard"]  # board.PANEL_KEYS
-
-
 def _board_layout(root=None):
     """T-3739: the Board's layout (sampo board layout: project over global over built-in) as (shown order, hidden): the
     web Board's panels, which Sampo Code lists in its layout editor. A layout it can't read is the built-in order."""
@@ -2165,9 +2176,19 @@ def _board_layout(root=None):
         return list(BOARD_PANELS), []
 
 
-def board_panels(root=None):
+def board_panels(root=None, *, layout=None):
     """T-3739: the Board's panels as its layout shows them, in order, without the hidden ones."""
-    return _board_layout(root)[0]
+    if layout is None:
+        return _board_layout(root)[0]
+    # The Feed already collected this project layout. Reading it from disk on each redraw stalls input.
+    order = layout.get("order")
+    keys = [k for k in order if k in BOARD_PANELS] if isinstance(order, list) else []
+    hidden = layout.get("hidden")
+    skip = [k for k in hidden if k in BOARD_PANELS] if isinstance(hidden, list) else []
+    entries = layout.get("panels")
+    if isinstance(entries, dict):
+        skip.extend(k for k, opt in entries.items() if isinstance(opt, dict) and opt.get("hidden"))
+    return [k for k in dict.fromkeys(keys + BOARD_PANELS) if k not in skip]
 
 
 def _layout_view(cv, st, app, cfg):
@@ -2720,8 +2741,11 @@ class App:
         """T-1346: the project's tracked files, read once (git ls-files, 20,000 at most) for @ completion."""
         if self.files is None:
             try:
-                out = subprocess.run(["git", "-C", self.root, "ls-files"], capture_output=True, text=True, timeout=2)
-                self.files = out.stdout.splitlines()[:20000] if out.returncode == 0 else []
+                from sampo import core
+                out = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", self.root, "ls-files", "-z"], capture_output=True, text=True, timeout=2)
+                names = core.git_paths(out.stdout) if out.returncode == 0 else None
+                # display only: the @ completion list is empty when the listing can't be read
+                self.files = [] if names is None else names[:20000]
             except (OSError, subprocess.SubprocessError):
                 self.files = []
         return self.files
@@ -2990,7 +3014,8 @@ class App:
             self.message = f"u again within {CONFIRM_S:g} s to undo {tid} (git revert {sha})"
             return None
         self.confirm_key = None
-        git = lambda *a: subprocess.run(["git", "-C", self.root or os.getcwd(), *a], capture_output=True, text=True,  # noqa: E731
+        from sampo import core
+        git = lambda *a: subprocess.run(core.git_argv(self.root or os.getcwd(), *a), capture_output=True, text=True,  # noqa: E731
                                         timeout=60, stdin=subprocess.DEVNULL)
         r = git("revert", "--no-edit", sha)
         if r.returncode:
@@ -2998,7 +3023,7 @@ class App:
             return None
         new, self.undone = git("rev-parse", "--short", "HEAD").stdout.strip(), sha
         try:  # T-5981: a landed merge this revert takes off trunk reopens its done task (the sweep reads the new revert)
-            from sampo import core, lanes
+            from sampo import lanes
             root = self.root or os.getcwd()
             proj = core.find_project(root)
             if proj is not None and os.path.isdir(lanes._pm_dir(proj)):
@@ -3101,16 +3126,17 @@ class App:
 
     def stop_report(self, wait=3.0):
         """T-1756: after a stop, a line per runner it had: 'stopping NAME (pid N)… stopped'; one still there after
-        `wait` s has its group killed when this process started it, and says so otherwise. T-6095: a runner the child
-        started is no child of this process, so killsafe.killpg refuses it and the line says it is still running."""
+        `wait` s has its group killed: by this process when it started it, else by the registry record that names it (T-13899:
+        killsafe.killpg refuses a runner the child started). One with no record that fits is said to be still running."""
         lines, end = [], time.monotonic() + wait
         for name, pid in self.stopping:
             while time.monotonic() < end and _alive(pid):
                 time.sleep(0.05)
             how = "stopped"
             if _alive(pid):
-                try:
-                    how = "stopped (killed)" if killsafe.killpg(pid, signal.SIGKILL) else f"still running: kill {pid}"
+                try:  # T-13899: a runner another process started is killed by its registry record, as stop_survivors does
+                    how = ("stopped (killed)" if killsafe.killpg(pid, signal.SIGKILL) or _kill_registered(pid)
+                           else f"still running: kill {pid}")
                 except OSError:
                     how = f"still running: kill {pid}"
             lines.append(f"stopping {name} (pid {pid})… {how}")
@@ -3822,23 +3848,16 @@ class App:
         self.runner_test.start()
 
     def replay(self, path):
-        events = []
         try:
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        e = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(e, dict):
-                        events.append(e)
+            events, skipped = _journal_events(path)
         except OSError as e:
             self.message = f"can't read {path}: {e}"
             return
         self.motion, self.scrub = Motion(), [events, 0]
         self._scrub_to(len(events))
         self.message = (f"viewing {self.state.task or 'a past run'}"
-                        + (f" · ←/→ step through its {len(events)} events" if len(events) > 1 else ""))
+                        + (f" · ←/→ step through its {len(events)} events" if len(events) > 1 else "")
+                        + (f" · {skipped} unreadable" if skipped else ""))
 
     def setup_checks(self):
         return setup_checks(self.root)
@@ -4166,9 +4185,40 @@ class App:
 def _json_line(raw):
     try:
         e = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return e if isinstance(e, dict) else None
+
+
+def _event_line(raw):
+    """Require a Smith event only for run journals. Settings changes use the same JSON reader."""
+    e = _json_line(raw)
+    return e if e is not None and isinstance(e.get("event"), str) else None
+
+
+def _journal_events(path):
+    """Share the same line validation between replay, recording and snapshot."""
+    events, skipped = [], 0
+    with open(path, "rb") as f:
+        for line in f:
+            event = _event_line(line)
+            if event is None:
+                skipped += 1
+            else:
+                events.append(event)
+    return events, skipped
+
+
+def _kill_registered(pid):
+    """T-13899: a runner this process did not start (killpg refuses it) has its group killed when its registry record
+    still names it by start time, as smith.stop_survivors does. A reused pid's record names another start: refused."""
+    from sampo import ideas, smith
+    try:
+        with open(smith._registry(pid)) as f:
+            start = f.read().split()[0]
+        return ideas._starttime(str(pid)) == start and killsafe.killpg_other(int(pid), signal.SIGKILL)
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def _alive(pid):
@@ -4186,7 +4236,7 @@ def _alive(pid):
 
 def history(folder):
     """Past runs, newest first: [{path, task, request, status, ts}] from code/<task>.events.jsonl, each read at its
-    first line and its last 16 KB, not whole."""
+    first line and its last 16 KB. A damaged start gets up to 64 KB of recovery reads."""
     out = []
     try:
         names = [n for n in os.listdir(folder or "") if n.endswith(".events.jsonl")]
@@ -4196,17 +4246,27 @@ def history(folder):
         path = os.path.join(folder, n)
         try:
             with open(path, "rb") as f:
-                first = _json_line(f.readline())
-                f.seek(max(0, os.fstat(f.fileno()).st_size - 16384))
-                tail = f.read().decode("utf-8", "replace").splitlines()
+                stat = os.fstat(f.fileno())
+                first = _event_line(f.readline(65536))
+                if first is None:  # T-4567: a torn or malformed start must not hide the rest of the run
+                    f.seek(0)
+                    first = next(filter(None, map(_event_line, f.read(65536).splitlines())), None)
+                f.seek(max(0, stat.st_size - 16385))
+                if stat.st_size > 16385:
+                    f.readline(16385)  # discard a partial leading record
+                tail = f.read(16385).splitlines()
         except OSError:
             continue
-        last = next((e for e in map(_json_line, reversed(tail)) if e and e.get("event") in ("closed", "blocked", "error",
+        last = next((e for e in map(_event_line, reversed(tail)) if e and e.get("event") in ("closed", "blocked", "error",
                                                                                             "undone")),
                     None)
+        first = first or last
         if first:
+            ts = first.get("ts")
+            if type(ts) not in (float, int) or not 0 < ts < 253402300800:
+                ts = stat.st_mtime
             out.append({"path": path, "task": n.split(".")[0], "request": str(first.get("request") or ""),
-                        "status": (last or {}).get("event", "stopped"), "ts": first.get("ts") or os.path.getmtime(path)})
+                        "status": (last or {}).get("event", "stopped"), "ts": ts})
     return sorted(out, key=lambda x: -(x["ts"] or 0))
 
 
@@ -4328,7 +4388,11 @@ def _timebox(seconds):
         yield
         return
 
-    def late(*_):
+    from sampo import core
+
+    def late(_, frame):
+        if core.compiling(frame):
+            return signal.setitimer(signal.ITIMER_REAL, 0.001)
         raise _Late()
     old = signal.signal(signal.SIGALRM, late)
     signal.setitimer(signal.ITIMER_REAL, seconds)
@@ -4877,8 +4941,11 @@ def _loop(io, app):
 def run_screen(app, wrapper=None):
     """The screen until q. Whatever ends it (q, Ctrl-C, a crash, a closed terminal) stops the run first: fm code
     runs in its own session and would carry on into a closed pipe. wrapper owns the terminal (fmcodeterm.session)."""
-    def hangup(*_):
-        raise SystemExit(129)
+    from sampo import core
+
+    def hangup(signum, frame):
+        if not core.after_compile(signum, frame):
+            raise SystemExit(129)
     old = {}
     for name in ("SIGHUP", "SIGTERM"):  # a closed terminal or a kill: the run stops and the terminal comes back
         try:
@@ -5203,8 +5270,18 @@ def main(args, words, home=False):
             print("sampo smith tui --snapshot/--record needs --events FILE (sampo smith … --json > FILE records one)",
                   file=sys.stderr)
             return 2
-        with open(src, encoding="utf-8") as f:
-            events = [json.loads(line) for line in f if line.strip()]
+        try:
+            events, skipped = _journal_events(src)
+        except OSError as e:
+            print(f"sampo smith tui: can't read {src}: {e}", file=sys.stderr)
+            return 2
+        # A new, empty journal can still preview the configured screen.
+        # A corrupt journal or a recording without frames cannot.
+        if not events and (skipped or not getattr(args, "snapshot", None)):
+            print("sampo smith tui: no readable events", file=sys.stderr)
+            return 2
+        if skipped:
+            print(f"sampo smith tui: skipped {skipped} unreadable lines", file=sys.stderr)
         w, _, h = (getattr(args, "size", None) or "120x34").partition("x")
         if getattr(args, "snapshot", None):
             try:

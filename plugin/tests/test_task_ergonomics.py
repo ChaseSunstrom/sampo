@@ -4,7 +4,7 @@ needed evidence of their own on a small task whose criteria already prove it."""
 import json
 import os
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, future_revisit
 
 from sampo import core as c
 
@@ -24,6 +24,55 @@ class _TaskRepo(ForemanTestCase):
 
     def brief(self, tid):
         return c.find_brief(c.find_project(self.repo), tid)
+
+
+class TaskSetNoChange(_TaskRepo):
+    def test_repeating_normalized_fields_keeps_the_brief_and_ledger_and_json(self):
+        tid = self.task()
+        self.fm("task", "set", tid, "scope=a.py", "priority=urgent")
+        p = c.find_project(self.repo)
+        before = self.brief(tid).render()
+        rows = c.ledger_events(p, ["task_set"])
+        result = self.fm("task", "set", tid, "scope+=a.py", "tier=s", "priority=urgent", "--json")
+        self.assertEqual(json.loads(result.stdout)["id"], tid)
+        self.assertIn("no change", result.stderr)
+        self.assertNotIn("a.py", result.stderr)
+        self.assertEqual(self.brief(tid).render(), before)
+        self.assertEqual(c.ledger_events(p, ["task_set"]), rows)
+
+    def test_no_write_mirror_or_view_refresh_for_three_identical_updates(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from sampo import cli
+        tid = self.task()
+        p = c.find_project(self.repo)
+        args = cli.build_parser().parse_args(["task", "set", tid, "tier=S"])
+        with mock.patch.object(c, "save_brief") as save, mock.patch.object(c, "regen_views") as views, \
+                mock.patch.object(c, "export_mirror") as mirror, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            for _ in range(3):
+                cli.task_set(p, args)
+            self.assertEqual((save.call_count, views.call_count, mirror.call_count), (0, 0, 0))
+            self.assertEqual(err.getvalue().count("no change"), 3)
+
+    def test_a_complete_capture_still_moves_to_planned(self):
+        tid = self.fm_json("task", "new", "Ready", "--type", "FIX", "--tier", "S",
+                           "--ac", "works :: true", "--step", "change it", "--json")["id"]
+        self.fm("task", "set", tid, "status=captured")
+        self.assertEqual(self.brief(tid).status, "captured")
+        self.fm("task", "set", tid, "tier=s")
+        self.assertEqual(self.brief(tid).status, "planned")
+
+    def test_a_note_section_or_real_field_change_still_applies(self):
+        tid = self.task()
+        self.fm("task", "set", tid, "tier=S", "--log", "new information")
+        self.assertIn("new information", self.brief(tid).section("Log"))
+        self.fm("task", "set", tid, "tier=S", "--section", "Regression test", "--text", "checked twice")
+        self.assertIn("checked twice", self.brief(tid).section("Regression test"))
+        result = self.fm("task", "set", tid, "tier=S", "priority=urgent")
+        self.assertIn("updated", result.stdout)
+        self.assertEqual(self.brief(tid).meta["priority"], "urgent")
 
 
 class TaskErgonomics(_TaskRepo):
@@ -69,6 +118,23 @@ class TaskErgonomics(_TaskRepo):
         self.fm("task", "ac", tid, "rm", "2")
         self.assertEqual(len(self.brief(tid).acceptance()), 1)
 
+    def test_a_dropped_task_with_every_criterion_ticked_is_named_until_its_log_says_why(self):  # T-8165
+        from sampo import doctor
+        tid = self.task()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.set_section("Acceptance criteria", "- [x] it works — verify with `true`\n- [x] it is fast — verify with `true`\n")
+        c.save_brief(p, b)
+        out = self.fm("task", "drop", tid, "cleaning up", "--force").stdout
+        self.assertIn("All 2 of its criteria are ticked", out)
+        got = doctor.check_dropped(p)
+        self.assertEqual((got.status, tid in got.detail), ("WARN", True), got.detail)
+        self.fm("task", "log", tid, "dropped: rebuilt as T-9000")
+        self.assertEqual(doctor.check_dropped(p).status, "PASS")
+        other = self.task()
+        self.assertNotIn("criteria are ticked", self.fm("task", "drop", other, "cleaning up", "--force").stdout, "not finished: no word")
+        self.assertEqual(doctor.check_dropped(p).status, "PASS")
+
     def test_drop_block_and_defer_take_reason_as_an_option_too(self):
         tid = self.task()
         self.fm("task", "drop", tid, "--reason", "not needed", "--force")
@@ -78,7 +144,8 @@ class TaskErgonomics(_TaskRepo):
     def test_a_check_that_couldnt_import_its_test_module_can_be_corrected(self):
         os.makedirs(os.path.join(self.repo, "tests"))
         with open(os.path.join(self.repo, "tests", "test_x.py"), "w") as f:
-            f.write("import helpers_that_only_exist_on_tests_path\n")
+            f.write("import unittest\nimport helpers_that_only_exist_on_tests_path\n\n\nclass X(unittest.TestCase):\n"
+                    "    def test_x(self):\n        pass\n")
         with open(os.path.join(self.repo, "tests", "helpers_that_only_exist_on_tests_path.py"), "w") as f:
             f.write("")  # it exists in the repo; run from the root, it isn't on the path
         tid = self.task(ac="works :: python3 -m unittest tests.test_x")
@@ -121,7 +188,7 @@ class TaskErgonomics(_TaskRepo):
         other = json.loads(self.fm("task", "new", "Other", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step",
                                    "s", "--json").stdout)["id"]
         tid = self.task()
-        self.fm("task", "defer", "--until", "2099-01-01", other)
+        self.fm("task", "defer", "--until", future_revisit(), other)
         self.assertEqual(self.brief(tid).status, "active")
         self.fm("task", "drop", other.lower(), "dup")
         self.assertEqual(self.brief(other).status, "dropped")
@@ -138,7 +205,8 @@ class TaskErgonomics(_TaskRepo):
         with open(os.path.join(self.repo, "app.py"), "w") as f:
             f.write("def renamed():\n    return 1\n")
         with open(os.path.join(self.repo, "tests", "test_y.py"), "w") as f:
-            f.write("from app import parse_duration\n")
+            f.write("import unittest\nfrom app import parse_duration\n\n\nclass Y(unittest.TestCase):\n"
+                    "    def test_y(self):\n        self.assertEqual(parse_duration('1'), 1)\n")
         tid = self.task(ac="works :: python3 -m unittest tests.test_y")
         self.fm("task", "evidence", tid, "--ac", "1", "--run", "python3 -m unittest tests.test_y", check=False)
         r = self.fm("task", "ac", tid, "edit", "1", "--verify", "true", check=False)
@@ -147,7 +215,8 @@ class TaskErgonomics(_TaskRepo):
     def test_an_import_gap_doesnt_mask_another_modules_real_failure(self):
         os.makedirs(os.path.join(self.repo, "tests"))
         with open(os.path.join(self.repo, "tests", "test_x.py"), "w") as f:
-            f.write("import helpers_that_only_exist_on_tests_path\n")
+            f.write("import unittest\nimport helpers_that_only_exist_on_tests_path\n\n\nclass X(unittest.TestCase):\n"
+                    "    def test_x(self):\n        pass\n")
         with open(os.path.join(self.repo, "tests", "helpers_that_only_exist_on_tests_path.py"), "w") as f:
             f.write("")
         with open(os.path.join(self.repo, "tests", "test_z.py"), "w") as f:
@@ -226,6 +295,42 @@ class ExpectFail(ForemanTestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(self.brief(tid).has_evidence(ac=1))
 
+    def test_setup_error_cannot_be_recorded_as_the_expected_failure(self):
+        tid = self.task()
+        with open(os.path.join(self.repo, "test_before.py"), "w") as f:
+            f.write("import unittest\nclass Before(unittest.TestCase):\n"
+                    "    def setUp(self): self.absent()\n    def test_app(self): pass\n")
+        r = self.fm("task", "evidence", tid, "--step", "1", "--run", "python3 -m unittest test_before",
+                    "--expect-fail", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertFalse(self.brief(tid).has_evidence(step=1))
+
+    def test_a_later_pass_does_not_turn_a_crashed_fixture_into_a_regression(self):
+        tid = self.task()
+        command = "python3 -m unittest test_before"
+        path = os.path.join(self.repo, "test_before.py")
+        for broken in (True, False):
+            with open(path, "w") as f:
+                f.write("import unittest\nclass Before(unittest.TestCase):\n"
+                        f"    def setUp(self): {'self.absent()' if broken else 'pass'}\n"
+                        "    def test_app(self): self.assertTrue(True)\n")
+            r = self.fm("task", "evidence", tid, "--step", "1", "--run", command, check=False)
+            self.assertEqual(bool(r.returncode), broken, r.stdout + r.stderr)
+        b = self.brief(tid)
+        self.assertIn("✗ exit 1", "\n".join(b.evidence()))
+        self.assertIsNone(b.red_green_cmd())
+
+    def test_pytest_diagnostics_survive_a_long_footer(self):
+        command = "python3 -m pytest test_before.py"
+        for problem in ("ERROR collecting test_before.py", "ERROR at setup of Before.test_app",
+                        "ERROR at teardown of Before.test_app"):
+            text = "________ " + problem + " ________\n" + "other output\n" * 200 + "1 error in 2s\n"
+            self.assertTrue(c.incomplete_check(command, 1, text))
+            self.assertIn("(test fixture error)", c.run_result(1, text, command))
+        real = "AssertionError: 'ERROR at setup of Before.test_app'\n1 failed in 2s\n"
+        self.assertFalse(c.incomplete_check(command, 1, real))
+        self.assertNotIn("(test fixture error)", c.run_result(1, real, command))
+
 
 class ScopeWords(ForemanTestCase):
     """T-1564: --scope 'a b c' was stored as one path, so every file it named read as outside the task's scope."""
@@ -241,6 +346,13 @@ class ScopeWords(ForemanTestCase):
         cid = self.fm("capture", "fix e and f", "--scope", "e.py f.py").stdout.split()[2]
         self.assertEqual(c.find_brief(c.find_project(self.repo), cid).meta["scope"], ["e.py", "f.py"])
 
+    def test_a_scope_path_the_repo_lacks_is_named_when_the_task_is_filed(self):  # T-7764
+        open(os.path.join(self.repo, "real.py"), "w").close()
+        r = self.fm("task", "new", "Two files", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                    "--step", "do", "--scope", "real.py ghost.py")
+        self.assertIn("scope ghost.py isn't in the repo", r.stderr)
+        self.assertNotIn("scope real.py", r.stderr)
+
 
 class SplitVerify(_TaskRepo):
     """T-2789: one core.split_verify; every entry point takes 'TEXT :: CMD' and 'TEXT — verify with `CMD`', last ' :: '."""
@@ -250,6 +362,30 @@ class SplitVerify(_TaskRepo):
         self.assertEqual(c.split_verify("a — verify with `true`"), ("a", "true"))
         self.assertEqual(c.split_verify("plain"), ("plain", None))
         self.assertEqual(c.split_verify("a ::  "), ("a", None))
+
+    def test_the_runner_note_stays_with_the_criterion_in_new_and_stored_briefs(self):
+        # T-10504, T-10732 and T-7570. The writer could append a second closing tick after the prose.
+        for cmd, note in (("python3 plugin/tests/run.py test_a test_b", "(new file tests/test_a.py, like test_b's)"),
+                          ("python3 plugin/tests/run.py test_x test_y.Union", "(covers `_union_proof`)"),
+                          ("python3 plugin/tests/run.py test_x -k no_finding", "(no pytest here; its runner is run.py)")):
+            for last in ("", "`"):
+                raw = f"works — verify with `{cmd}` {note}{last}"
+                with self.subTest(raw=raw):
+                    self.assertEqual(c.split_verify(raw), ("works " + note, cmd))
+                    self.assertEqual(c.verify_of(raw), cmd)
+                    self.assertEqual(c.strip_verify(raw), "works " + note)
+                    b = c.Brief({"id": "T-0001"}, [], "", [])
+                    b._append_line("Acceptance criteria", "- [ ] " + raw)
+                    self.assertEqual(b.verify_cmds(), [(1, cmd)])
+                    self.assertIn(note, c.brief_detail(b)["criteria"][0]["text"])
+
+    def test_the_runner_note_rule_never_discards_a_command_or_steals_shell_quotes(self):
+        for cmd in ("python3 plugin/tests/run.py test_x && python3 check.py", "test $(grep -c '`[a-z]' src) -ge 8",
+                    "echo `date` (ignored)", "python3 plugin/tests/run.py test_x` (note) && false",
+                    "python3 plugin/tests/run.py test_x` (note && false)"):
+            raw = f"works — verify with `{cmd}`"
+            self.assertEqual(c.verify_of(raw), cmd)
+            self.assertEqual(c.split_verify(raw), ("works", cmd))
 
     def test_a_criterion_quoting_the_dash_form_runs_its_trailing_command(self):
         # T-2839: T-2789's own criterion quoted "— verify with `CMD`" and ran 'CMD`... python3' (exit 127)

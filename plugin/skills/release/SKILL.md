@@ -7,7 +7,7 @@ description: Use whenever you release or ship: gate the commit, bump the version
 
 The procedure is `../playbooks/references/release/release-and-changelog.md`; this is how Sampo runs it. A release is a task like any other (`/sampo:intake` if none is active), and publishing is outward and hard to undo.
 
-The full steps, with each command and rule, are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
+Read `references/procedure.md` before starting. To resume after a compaction, re-read only the `##` section that holds your step (`grep -n '^## '`).
 
 ## Any project
 

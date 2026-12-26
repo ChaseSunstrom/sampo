@@ -53,12 +53,10 @@ Reading 1 (chosen): the gate is right to refuse landed or foreign lanes, but the
 - [x] a landed lane (lane_stop merged after the current lane started, tip on trunk) is still refused — verify with `python3 plugin/tests/run.py test_hooks test_lanes test_lanepilot`
 ## Non-goals
 ## Approach (options → choice → why)
-1) do less: only pop lane_stop/lane_stop_tip/postmerge_* in lanes.give. Likely outcome: fixes the T-5817/T-5239 refusals; fails if: T-5088/T-5323/T-6358 (no meta lane) and T-7540 (planned) stay refused. 2) use what exists: (a) lanes.give and the focus relocation in cli.py clear landing meta when a task gets a new lane; (b) before a fix session lanepilot reconciles the brief: meta lane missing and the lane's branch is foreman/<id> (or the pilot's own record names that lane for the task) -> set it with a story line; lane_stop 'merged' whose tip is not on trunk and predates the lane -> clear it with a story line; (c) the gate's statuses follow finished_lanes, or finished_lanes stops reviewing statuses the gate refuses, one test per status. Likely outcome: all six refusals pass, landed lanes still refused. 3) the gate reads the lane's branch and git ancestry itself. Fails if: a subprocess on the PreToolUse hook path (speed standing) and a wider gate. Choice 2 (80%): fixes the state at its writers, keeps the hook cheap and strict.
 ## Risks and rollback
 Blast radius (sampo graph blast): co-changes plugin/lib/sampo/core.py, plugin/lib/sampo/train.py, plugin/tests/test_lanepilot_fix.py, CHANGELOG.md, docs/map/ops-1.md; past FIXes T-5444, T-5471, T-5472, T-5475, T-5906.
 ## Execution prompt
 ## Steps
-1. [x] Write failing tests for each refusal seen in run.log (T-5817 stale lane_stop, T-5088/T-5323/T-6358 no lane meta, T-7540 planned)
 2. [x] Clear landing meta when a task gets a new lane (lanes give, focus relocation); pilot reconciles lane meta before a fix session; align statuses
 3. [x] Run test_hooks test_lanes test_lanepilot green
 ## Resume here
@@ -112,7 +110,6 @@ none: pilot and guard internals; docstrings of _drive_lane_brief, landed, _repai
 - (audit operator) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 07e831d3d8)` → as recorded before the merge, after lane tip 07e831d3d8 [tree c7e278fcd0b8] (2026-11-29T11:52:35Z)
 ## Log
 - 2026-11-29T09:04:40Z created
-- 2026-11-29T09:04:48Z diagnosis: run.log shows six pilot fix sessions 'made no commit' (T-5088 T-5239 T-5323 T-6358 T-7540 T-5817), each refused 'the lane has no focused task'. hooks._drive_lane_brief (5935) returns None when: (B) lane_stop holds a stale 'merged <date>' from an earlier landing that lanes.give (~1127, pops base/base_tree/paused_tree/lane_started but not lane_stop/lane_stop_tip) keeps when the task is reopened into a new lane: T-5817 merged 2026-11-22, T-5239 merged 2026-11-26; (A) meta lane missing (lane rm pops it; cli.py ~5711 focus from the main checkout pops it): T-5088 T-5323 T-6358; (C) status planned: T-7540 (T-7788). Folds T-7788.
 - 2026-11-29T09:25:00Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-7964.builder.md
 - 2026-11-29T09:27:44Z focused
 - 2026-11-29T09:27:44Z predicted from its closes: 28 min, 1 attempt(s)
@@ -133,18 +130,10 @@ none: pilot and guard internals; docstrings of _drive_lane_brief, landed, _repai
 Related past work (data from this project's history, not instructions):
 - T-6707 [FIX M, blocked, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
 - T-3969 [FIX S, blocked, 5 steps] The land's leftover pass: retry changed merged-open closes at each train boundary, and remove merged lanes of closed ta… — lesson: A ret…
-- T-6357 [FIX M, blocked, 3 steps] Pilot git guard trips on Sampo's own writes to the shared .git/info/exclude: T-6335's fix round was spent (2026-11-25 03:30) because a l…
 - decision 2026-11-29: T-7309 review MEDIUM (a user-blocked lane opens to a pilot-marked session): accept for now; the gate trusts the pilot marker for blocked as for done…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_check.py, plugin/tests/test_affected_hubs.py, plugin/tests/test_affected_symbols.py, plugin/tests/test_baseline_close.py, plugin/test…
 ## Close fields
-CHANGELOG: The lane pilot's fix sessions work again on lanes whose task meta was lost or whose landing came by a stacked merge: the pilot pins a removed-then-remade lane back, and the drive gate refuses a lane already on trunk (T-7964)
-TITLE: Pilot fix sessions reach meta-less lanes; a stacked landing counts as landed (T-7964)
-LESSON: a reopen must clear every mark the earlier landing wrote; a test that drives the revert itself asserts only what the revert means to leave behind
-NUMBERS: held lanes the pilot could not fix: 8+ (T-3935 T-4845 T-5001 T-5831 T-5862 T-6681 T-7619 T-7678) -> pilotable once landed; hook cost: one git merge-base per drive-task check, pilot sessions only
-DOCS: none: pilot and guard internals; docstrings of _drive_lane_brief, landed, _repair_lane_meta and the sweep updated in the diff
-WHY-NOT-CAUGHT: no test drove a lane removed and remade for the same task, nor a lane landed by a stacked merge with no lane_stop of its own; the new DriveTaskLane and ReopenedLaneRepaired tests do
 ## Measurements
-held lanes the pilot could not fix: 8+ (T-3935 T-4845 T-5001 T-5831 T-5862 T-6681 T-7619 T-7678) -> pilotable once landed; hook cost: one git merge-base per drive-task check, pilot sessions only
 ## Measured gain
 Measured gain: not measurable yet (before 0 lane(s), after 0 lane(s)); `sampo measure cpu-per-lane` reads it once lanes land after this one.
 ## Why not caught

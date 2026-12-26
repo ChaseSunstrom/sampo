@@ -6,52 +6,39 @@ README names has a page, or a reason here, so a new feature can't ship with no p
 # map-links: site/build.py site/pages.py site/style.css
 import os
 import re
-import subprocess
 import sys
-import tempfile
 import unittest
 
-from helpers import PLUGIN, read_text
+from helpers import PLUGIN, built_site, read_text
 
 SITE = os.path.join(os.path.dirname(PLUGIN), "site")
 ROOT = os.path.dirname(PLUGIN)
 sys.path.insert(0, SITE)
 
-# README headings (## and ###) and feature summaries (<summary><b>…</b>) -> the features page that covers them
+# README headings (## and ###), the rows of its feature table and what leads in bold there -> the features page that covers them
 COVERED = {"Kalevala: it improves itself": "kalevala", "By the numbers": "benchmarks", "Talking to it": "planning",
            "The Ward": "guard", "Where you see it": "panel", "Every harness: headless, other agents and Smith": "drive",
            "Headless on a server": "drive", "Smith: any model, Sampo's loop": "code",
            "Model layer: models advise, proof decides": "model-layer", "Plans": "planning", "Knows your stack": "cards",
-           "Verifies": "proof", "Shows you what happened": "tools", "Runs unattended": "drive",
-           "Learns a fix once": "learning", "Changes many spots in one call": "tools", "Improves itself": "learning",
-           "Improves itself, per aspect (Rune and Kalevala)": "kalevala", "Stays light": "speed", "Runs on every machine": "machines"}
+           "Verifies": "proof", "Shows what happened": "tools", "Runs unattended": "drive",
+           "Learns a fix once": "learning", "Changes many spots": "tools", "Improves itself": "learning",
+           "Proves migrations, data and releases": "proof", "Runs incidents": "self-running", "Checks infra files": "proof",
+           "Finds problems unasked": "initiative", "Improves itself, per aspect": "kalevala", "Stays light": "speed",
+           "Runs on every machine": "machines", "It bets on its plans": "judgment"}
 # README headings that are not a feature -> why no features page covers them
 NOT_A_FEATURE = {"What it does": "the overview; the landing's hero says it", "How it works": "the landing's own section",
                  "Quick start": "the landing's install block", "Features": "the heading over the feature summaries",
                  "When not to use Sampo": "the landing's closing note", "Documentation": "links to docs/",
-                 "Updating and removing": "install upkeep, in docs/", "Development": "for contributors, in docs/"}
-
-
-def built():
-    out = tempfile.TemporaryDirectory(prefix="site-shell-")
-    p = subprocess.run([sys.executable, os.path.join(SITE, "build.py"), out.name], capture_output=True, text=True,
-                       timeout=300)
-    if p.returncode:
-        raise AssertionError(p.stderr)
-    return out
+                 "Updating and removing": "install upkeep, in docs/", "Development": "for contributors, in docs/",
+                 "License": "the licence line and LICENSE file, not a feature"}
 
 
 class OneShell(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = built()
-        cls.out = cls.tmp.name
+        cls.out = built_site()  # T-14897: the one shared build, read only
         cls.pages = sorted(os.path.relpath(os.path.join(d, f), cls.out) for d, _, fs in os.walk(cls.out) for f in fs
                            if f.endswith(".html") and not os.path.relpath(d, cls.out).startswith(("gallery", "demo")))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
 
     @staticmethod
     def plain(head):
@@ -87,9 +74,9 @@ class OneShell(unittest.TestCase):
             with self.subTest(page=rel):
                 self.assertRegex(read_text(os.path.join(self.out, rel)), r'<link rel="stylesheet" href="(\.\./)*style\.css')
 
-    def test_the_panel_page_shows_the_board_and_kalevala_has_a_page(self):
+    def test_the_panel_page_shows_the_factory_and_the_pane_and_kalevala_has_a_page(self):
         panel = read_text(os.path.join(self.out, "features", "panel.html"))
-        for picture in ("board-light.png", "board-dark.png", "claude-code.png"):  # the pane as it is now, not a 2025 mock
+        for picture in ("factory-lanes-light.png", "factory-lanes-dark.png", "claude-code.png"):  # T-12236: the board's own page is retired
             self.assertIn(f"assets/docs/{picture}", panel)
             self.assertTrue(os.path.isfile(os.path.join(self.out, "assets", "docs", picture)), picture)
         self.assertIn("kalevala-dark.svg", read_text(os.path.join(self.out, "features", "kalevala.html")))
@@ -116,7 +103,8 @@ class Features(unittest.TestCase):
         readme = read_text(os.path.join(ROOT, "README.md"))
         features = readme.split("\n## Features\n", 1)[1].split("\n## ", 1)[0]  # the feature list; other summaries are details
         named = re.findall(r"(?m)^#{2,3} (.+)$", readme) + re.findall(r"<summary><b>(.+?)</b></summary>", features) + \
-            re.findall(r"(?m)^\*\*(.+?)\.\*\* ", features)  # T-3956: a feature left open (its chart shows) leads in bold
+            re.findall(r"(?m)^\*\*(.+?)\.\*\* ", features) + \
+            re.findall(r"(?m)^\| \*\*(.+?)\*\* \|", features)  # T-3956: a feature left open leads in bold; T-7531: the rest are a table's rows
         slugs = {p["slug"] for p in P.PAGES}
         for name in named:
             with self.subTest(heading=name):

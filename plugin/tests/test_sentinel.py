@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -17,9 +18,12 @@ LIB = os.path.join(os.path.dirname(HERE), "lib")  # the lane's own sampo, whatev
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
+import helpers  # noqa: E402
 from sampo import sentinel as S  # noqa: E402
 
 ROUTINE = [
+    "fm run: planning pass scoped 2 of 3 queued task(s)",  # T-7161: some scoped, nothing to say
+    "fm run: planning pass scoped 0 of 0 queued task(s)",  # T-7161: nothing queued
     "held: check red (T-7101 waits for a green check)",
     "model routes: haiku for T-7102 (scope 2 files)",
     "Land: 2 lane(s) landed in 1 train(s) (and 40 merged earlier): 2 closed, 0 left for a hand close, 0 parked.",
@@ -34,6 +38,7 @@ BREAK = {
     "no progress": "lane T-7015 ended with no progress (builder returned nothing)",
     "trunk red": "land: the full suite is red on main (3 failing)",
     "merges wait": "Stopped: merges wait for a green trunk",
+    "planning scope empty": "fm run: planning pass scoped 0 of 3 queued task(s)",  # T-7161
 }
 
 GIB = 1024 ** 3
@@ -55,6 +60,7 @@ class Fake:
         self.wake_ok = True      # what wake() reports: False while the lead's pane is not ready
         self.queue_reads = 0     # open_queue() reads
         self.fail_send = False   # True: the bus raises (a mail that cannot go out)
+        self.accepts = []        # the live lane accepts: (task id, seconds)
 
     def journal(self, unit):
         self.calls += 1
@@ -81,7 +87,8 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="sentinel-")
         self.land = os.path.join(self.tmp, "land.log")
         self.hooks = os.path.join(self.tmp, "hooks.log")
-        for f in (self.land, self.hooks):
+        self.events = os.path.join(self.tmp, "ledger.jsonl")
+        for f in (self.land, self.hooks, self.events):
             open(f, "w").close()
         self.fake = Fake()
 
@@ -94,7 +101,10 @@ class Base(unittest.TestCase):
                           journal=f.journal, unit_state=lambda u: f.unit, disk_free=lambda: f.disk,
                           paused=lambda: f.paused, land_alive=lambda: f.land_alive, lead=lambda: lead,
                           send=f.send, wake=f.wake, clock=lambda: f.now, remedies=remedies or {},
-                          open_queue=f.open_queue)
+                          open_queue=f.open_queue, events=self.events, accepts=lambda: f.accepts)
+
+    def event(self, kind, task="T-7101", **data):
+        self.append(self.events, json.dumps({"ts": "2026-12-22T10:00:00Z", "task": task, "event": kind, "data": data}))
 
     def append(self, path, text):
         with open(path, "a") as f:
@@ -229,6 +239,211 @@ class Detect(Base):
         self.assertEqual([k for k, _, _ in s.poll()["found"]], ["traceback"])
 
 
+class LaneAlarms(Base):  # T-7161
+    def kinds(self, s):
+        return {(kind, line.split()[0]) for kind, _, line in s.poll()["found"]}
+
+    def test_a_stalled_lane_nobody_takes_back_is_acted_on_and_then_told(self):
+        acted = []
+        s = self.sentinel(remedies={"lane stalled": lambda kind, line: acted.append(line) or "done"})
+        s.poll()
+        self.event("run_stalled", minutes=20)
+        self.event("run_stalled", task="T-7102", minutes=20)
+        self.assertEqual(self.kinds(s), set(), "the runner has its time")
+        self.event("run_resume", task="T-7102")
+        self.fake.now += S.TAKE_BACK_S + 1
+        self.assertEqual(self.kinds(s), {("lane stalled", "T-7101")})
+        self.assertEqual((len(acted), self.fake.sent, self.fake.woke), (1, [], []), "acted on before anyone is woken")
+        self.assertTrue(s._healthy, "a lane alarm does not keep the fast poll")
+        self.fake.now += S.WAKE_GAP_S + 1
+        s.poll()
+        self.assertEqual((len(acted), len(self.fake.sent), len(self.fake.woke)), (1, 1, 1))
+        self.assertIn("T-7101", self.fake.sent[0][1])
+        self.event("run_resume")
+        self.assertEqual(self.kinds(s), set())
+
+    def test_a_taken_or_deferred_lane_ends_the_stall_and_its_priority_goes_back(self):  # S-B2 review
+        given = []
+
+        def taken(tid, keep):
+            given.append((tid, keep))
+            if len(given) == 1:
+                raise RuntimeError("the project lock is busy")
+        s = self.sentinel(remedies={"lane stalled": lambda kind, line: "done"})
+        s.taken = taken
+        s.poll()
+        lanes = {"T-1": ("run_resume", {}), "T-2": ("task_defer", {}), "T-3": ("task_set", {"changes": {"status": "deferred"}}),
+                 "T-4": ("lane_rm", {}), "T-5": ("task_set", {"changes": {"scope": ["a"]}}), "T-6": ("task_set", {"changes": {"priority": "low"}})}
+        for tid in lanes:
+            self.event("run_stalled", task=tid)
+        self.event("run_resume", task="T-7")  # never stalled: nothing to give back
+        s.poll()
+        self.fake.now += S.TAKE_BACK_S + 1
+        self.assertEqual(self.kinds(s), {("lane stalled", t) for t in lanes})
+        for tid, (kind, data) in lanes.items():
+            self.event(kind, task=tid, **data)
+        self.fake.paused = True
+        s.poll()
+        self.assertEqual(given, [], "the user's pause: nothing is changed")
+        self.fake.paused = False
+        self.assertEqual(self.kinds(s) - {("lane stalled", "T-5"), ("lane stalled", "T-6")}, set())
+        s.poll()
+        self.assertEqual(given, [("T-1", False), ("T-2", False), ("T-3", False), ("T-4", False), ("T-6", True), ("T-1", False)],
+                         "a busy lock is tried again; a priority somebody set since is theirs")
+
+    def test_a_raised_priority_is_given_back_when_the_watcher_forgot_the_lane(self):  # S-B2 review 2
+        given, raised = [], ["T-1", "T-2"]
+        s = self.sentinel(remedies={"lane stalled": lambda kind, line: "done"})
+        s.taken, s.raised = lambda tid, keep: given.append((tid, keep)), lambda: list(raised)
+        s.poll()
+        self.assertEqual(given, [("T-1", False), ("T-2", False)], "a watcher that knows of no stall")
+        self.event("run_stalled", task="T-3")
+        raised[:] = ["T-3"]
+        s.poll()
+        s = self.sentinel(remedies=s.remedies)  # restarted: the stall is remembered
+        s.taken, s.raised = lambda tid, keep: given.append((tid, keep)), lambda: list(raised)
+        s.poll()
+        self.assertEqual(len(given), 2, "still stalled: it keeps its place")
+        os.remove(s.state_path)
+        self.fake.paused = True
+        s.poll()
+        self.assertEqual(len(given), 2, "the user's pause: nothing is changed")
+        self.fake.paused = False
+        s.poll()
+        self.assertEqual(given[2:], [("T-3", False)], "the state file was lost while it ran")
+        self.event("run_stalled", task="T-4")
+        s.poll()
+        raised[:] = ["T-4"]
+        with mock.patch.object(S, "LANES_MAX", 1):
+            self.event("run_stalled", task="T-5")
+            s.poll()
+            self.assertEqual(len(given), 3, "the briefs are not read on every pass")
+            self.fake.now += S.RAISED_LOOK_S + 1
+            s.poll()
+        self.assertEqual(given[3:], [("T-4", False)], "pushed out of the lanes remembered")
+
+    def test_a_brief_list_that_cannot_be_read_does_not_stop_the_watch(self):  # S-B2 review 2
+        s, reads = self.sentinel(), []
+
+        def broken():
+            reads.append(1)
+            raise OSError("tasks folder")
+        s.raised = broken
+        s.poll()
+        s.poll()
+        self.assertEqual((len(reads), s._load()["polls"]), (2, 2), "tried again on the next pass")
+
+    def test_the_third_review_round_counts_tips_not_events_and_ends_with_the_lane(self):
+        s = self.sentinel()
+        s.poll()
+        for tip in ("a" * 12, "b" * 12):
+            self.event("pilot_changes", tip=tip)
+            self.event("review_round", tip=tip + "c" * 28)  # the same round, by its full sha
+        self.assertEqual(self.kinds(s), set())
+        self.event("run_resume")  # the next builder takes it: its rounds still count
+        self.event("pilot_changes", tip="d" * 12)
+        self.assertEqual(self.kinds(s), {("review rounds", "T-7101")})
+        self.event("lane_landed", task=None, tasks=["T-7101"])
+        self.assertEqual(self.kinds(s), set())
+
+    def test_a_lane_past_its_token_budget_and_an_accept_over_five_minutes_are_told(self):
+        s = self.sentinel()
+        s.poll()
+        self.event("lane_token_limit", used=1200, limit=1000)
+        self.fake.accepts = [("T-7103", S.ACCEPT_S + 1), ("T-7104", S.ACCEPT_S - 1)]
+        self.fake.now += S.ACCEPT_LOOK_S + 1
+        self.assertEqual(self.kinds(s), {("spend past budget", "T-7101"), ("slow accept", "T-7103")})
+        self.assertEqual(len(self.fake.sent), 2)
+
+    def test_a_rolled_ledger_and_a_damaged_line_are_no_news(self):
+        s = self.sentinel()
+        self.event("task_done", task="T-1", pad="x" * 500)
+        s.poll()
+        self.event("task_done", task="T-1", pad="x" * 500)
+        s.poll()
+        with open(self.events, "w") as f:  # tidy rolled it: what it holds now is old
+            f.write(json.dumps({"task": "T-7101", "event": "lane_token_limit", "data": {"used": 9, "limit": 1}}) + "\n")
+        self.assertEqual(self.kinds(s), set())
+        self.append(self.events, '{"event": "run_stalled", "task": ')
+        self.event("lane_token_limit", task="not a task", used=9, limit=1)
+        self.event("note", text='it said "event": "lane_token_limit"', used=9, limit=1)
+        self.assertEqual(self.kinds(s), set())
+
+    def test_the_live_accepts_are_this_projects_and_read_from_the_processes_own_words(self):
+        proc, hz = os.path.join(self.tmp, "proc"), os.sysconf("SC_CLK_TCK")
+        rows = {"11": ["python3", "sampo", "lane", "accept", "T-9", "--unattended", ""],
+                "12": ["bash", "-c", "sampo lane accept T-8", ""], "13": ["grep", "accept", "T-7", ""],
+                "14": ["sampo", "lane", "accept", "T-6", ""], "15": ["sampo", "lane", "accept", "T-5", "-p", "app-1", ""],
+                "16": ["sampo", "lane", "accept", "T-4", "-p", "other-2", ""]}
+        home, other = os.path.join(self.tmp, "app"), os.path.join(self.tmp, "app-two")
+        for d in (os.path.join(home, "src"), other):
+            os.makedirs(d)
+        for pid, argv in rows.items():
+            os.makedirs(os.path.join(proc, pid))
+            os.symlink(other if pid in ("14", "15") else os.path.join(home, "src"), os.path.join(proc, pid, "cwd"))
+            with open(os.path.join(proc, pid, "cmdline"), "w") as f:
+                f.write("\0".join(argv))
+            with open(os.path.join(proc, pid, "stat"), "w") as f:
+                f.write(f"{pid} (a b) S " + " ".join(["0"] * 18) + f" {600 * hz} 0 0")
+        with open(os.path.join(proc, "uptime"), "w") as f:
+            f.write("1000.0 1.0")
+        p = types.SimpleNamespace(root=home, slug="app-1")
+        self.assertEqual(sorted(S._live_accepts(p, proc)), [("T-5", 400.0), ("T-9", 400.0)], "another project's accept is not ours")
+        self.assertEqual(S._live_accepts(p, os.path.join(self.tmp, "none")), [])
+
+
+class LaneRemedies(helpers.ForemanTestCase):  # T-7161: the action itself, on a real brief
+    def test_a_stalled_task_goes_first_and_a_circling_one_gets_its_note(self):
+        from sampo import core as c
+        self.fm("init")
+        tid = self.fm_json("task", "new", "a lane", "--type", "FIX", "--tier", "S")["id"]
+        p = c.find_project(self.repo)
+        acts = S.default_sentinel(p).remedies
+        self.assertIn("runner unit inactive", acts)
+        self.assertEqual(acts["review rounds"]("review rounds", f"{tid} is on review round 3"), "done")
+        self.assertEqual(c.find_brief(p, tid).priority, "normal")
+        self.assertIn("review round 3: fix the whole class", c.find_brief(p, tid).section("Log"))
+        self.assertEqual(acts["lane stalled"]("lane stalled", "T-9999 stalled"), "done")
+
+    def test_only_a_running_task_of_normal_priority_is_raised_and_it_gets_its_priority_back(self):  # S-B2 review
+        from sampo import core as c
+        self.fm("init")
+        tid = self.fm_json("task", "new", "a lane", "--type", "FIX", "--tier", "S")["id"]
+        p = c.find_project(self.repo)
+        s = S.default_sentinel(p)
+
+        def after(status, priority, keep=None, mine=None):
+            b = c.find_brief(p, tid)
+            b.meta.update(status=status, priority=priority)
+            b.meta.pop("raised_from", None)
+            c.save_brief(p, b)
+            before = b.section("Log")
+            self.assertEqual(s.remedies["lane stalled"]("lane stalled", f"{tid} stalled"), "done")
+            raised = c.find_brief(p, tid)
+            was = raised.priority
+            if was == priority:
+                self.assertEqual(raised.section("Log"), before, "left alone")
+            if mine:
+                raised.meta["priority"] = mine
+                c.save_brief(p, raised)
+            if keep is not None:
+                s.taken(tid, keep)
+            b = c.find_brief(p, tid)
+            return was, b.priority, b.meta.get("raised_from")
+        for status in sorted(c.RUNNABLE):
+            self.assertEqual(after(status, "normal", False), ("urgent", "normal", None), status)
+        for status, priority in (("planned", "low"), ("deferred", "normal"), ("blocked", "normal"), ("captured", "normal"), ("active", "urgent")):
+            self.assertEqual(after(status, priority, False), (priority, priority, None), (status, priority))
+        self.assertEqual(after("active", "normal", True), ("urgent", "urgent", None), "set by somebody since: theirs")
+        self.assertEqual(after("active", "normal", False, mine="low"), ("urgent", "low", None))
+        self.assertEqual(s.raised(), [])
+        after("active", "normal")
+        self.assertEqual(s.raised(), [tid], "read from the briefs, not from the watcher's own file")
+        s._give_back(s._load(), 0)
+        self.assertEqual((s.raised(), c.find_brief(p, tid).priority), ([], "normal"), "a watcher that knows of no stall gives it back")
+        s.taken("T-9999", False)  # gone since: nothing to do
+
+
 class Dedupe(Base):
     def test_ids_numbers_and_hashes_fold_to_one_key(self):
         a = S.fold("12:01:02 T-7012 in a row ended unfinished 3 times at 9f8e7d6c")
@@ -295,6 +510,19 @@ class Dedupe(Base):
 
 
 class Wake(Base):
+    def test_sentinel_selected_lead_uses_mail_and_watcher_without_typing(self):
+        from sampo import bus
+        p = types.SimpleNamespace(slug="t", dir=self.tmp)
+        with mock.patch.object(bus, "send") as mail, \
+                mock.patch.object(bus, "watched", side_effect=[False, True]) as watched, \
+                mock.patch.object(bus, "wake", side_effect=AssertionError("typed fallback")):
+            s = S.default_sentinel(p, lead=lambda: "my-lead")
+            s.send(s.lead(), "fixture")
+            mail.assert_called_once_with("my-lead", "fixture", kind="note", sender="sentinel")
+            self.assertFalse(s.wake(s.lead()))
+            self.assertTrue(s.wake(s.lead()))
+            self.assertEqual(watched.call_args_list, [mock.call("my-lead")] * 2)
+
     def test_a_breakage_sends_one_short_mail_naming_it_and_wakes_the_lead(self):
         s = self.sentinel()
         self.fake.lines = [BREAK["trunk red"]]
@@ -717,6 +945,91 @@ class RunnerRemedy(Base):  # T-7061: a stopped runner unit is restarted by the s
         s.poll()
         self.assertEqual(self.restarts, [UNIT_NAME])
 
+    def test_disk_and_memory_holds_defer_without_spending_a_restart(self):
+        s = self.runner()
+        self.fake.disk = GIB
+        self.assertEqual(s.poll()["reported"], ["disk low"])
+        self.fake.disk = 50 * GIB
+        self.fake.now += 5
+        s.restart_held = mock.Mock(side_effect=[True, False, False])
+        self.assertIn("runner unit inactive", [k for k, _, _ in s.poll()["found"]])
+        self.assertEqual(self.restarts, [])
+        self.assertEqual(self.ledger(), [])
+        self.fake.now += 5
+        self.assertEqual(s.poll()["remedied"], ["runner unit inactive"])
+        self.assertEqual(self.restarts, [UNIT_NAME])
+        self.assertEqual(len(self.ledger()), 1)
+        s.poll()
+        self.assertEqual(s.restart_held.call_count, 3, "healthy polls skip admission checks")
+
+    def test_new_pressure_during_runnable_scan_postpones_without_consuming_the_remedy(self):
+        pressure = False
+
+        def scan():
+            nonlocal pressure
+            pressure = True
+            return True
+
+        s = self.runner(runnable=scan)
+        self.exit = 0
+        s.restart_held = lambda: pressure
+        s.poll()
+        self.assertEqual(self.restarts, [])
+        self.assertEqual(self.ledger(), [])
+        self.assertEqual(self.fake.sent, [])
+        pressure = False
+        s.runnable = lambda: True
+        self.fake.now += 5
+        s.poll()
+        self.assertEqual(self.restarts, [UNIT_NAME])
+
+    def test_recovery_during_pause_invalidates_a_held_restart(self):
+        s = self.runner()
+        self.fake.paused = True
+        s.poll()
+        self.fake.unit = "active"
+        self.fake.paused = False
+        s.poll()
+        self.assertEqual(self.restarts, [])
+        self.assertEqual(self.ledger(), [])
+        self.assertEqual(self.fake.sent, [])
+
+    def test_service_start_cannot_replace_a_runner_that_recovered_after_the_poll(self):
+        from sampo import serve
+        with mock.patch.object(serve, "_systemctl", return_value=types.SimpleNamespace(stdout="active")) as ctl:
+            self.assertTrue(S._restart_unit(UNIT_NAME)[0])
+            self.assertEqual(ctl.call_args_list, [
+                mock.call("start", UNIT_NAME, check=False), mock.call("is-active", UNIT_NAME, check=False)])
+
+    def test_default_watcher_obeys_launch_holds_and_an_independent_runner(self):
+        from sampo import core as c, lanes
+        p = types.SimpleNamespace(slug="test", dir=self.tmp, root=self.tmp)
+        watcher = S.default_sentinel(p)
+        with mock.patch.object(lanes, "_idle_launch_held", return_value=True) as held, \
+                mock.patch.object(lanes, "queue_pressure", return_value="memory short") as pressure, \
+                mock.patch.object(c, "lock_held", return_value=True) as active:
+            self.assertTrue(watcher.restart_held())
+            pressure.assert_not_called()
+            held.return_value = False
+            self.assertTrue(watcher.restart_held())
+            active.assert_not_called()
+            pressure.return_value = ""
+            self.assertTrue(watcher.restart_held())
+            active.assert_called_once_with(os.path.join(p.dir, "run.lock"))
+            active.return_value = False
+            self.assertFalse(watcher.restart_held())
+
+    def test_sentinel_lock_probe_leaves_an_absent_runner_lock_absent(self):
+        from sampo import core as c, lanes
+        p = types.SimpleNamespace(slug="test", dir=self.tmp, root=self.tmp)
+        path = os.path.join(p.dir, "run.lock")
+        with mock.patch.object(lanes, "automatic_start_hold", return_value=""):
+            self.assertFalse(S._restart_held(p))
+            self.assertFalse(os.path.exists(path))
+            with c.lock_hold(path):
+                self.assertTrue(S._restart_held(p))
+            self.assertFalse(S._restart_held(p))
+
     def test_a_clean_finish_stays_down_when_no_work_is_runnable(self):  # T-6475: open briefs that all wait on the user are not work
         s = self.runner(runnable=lambda: False)
         self.exit = 0
@@ -816,6 +1129,34 @@ class RunnerRemedy(Base):  # T-7061: a stopped runner unit is restarted by the s
         s.poll()
         self.assertEqual(self.restarts, [], "a stop by hand is a stop on purpose, whatever work waits")
 
+    def test_a_ledger_that_cannot_be_written_still_gates_the_restart_and_does_not_raise(self):
+        os.makedirs(os.path.join(self.tmp, "sentinel.json.restarts.jsonl"))  # a directory: every append fails
+        s = self.runner()
+        r = s.poll()  # the restart happens, the row cannot be written: the poll must not raise
+        self.assertEqual(self.restarts, [UNIT_NAME])
+        self.assertEqual(r["remedied"], ["runner unit inactive"])
+        self.fake.now += 5
+        self.fake.unit = "active"
+        s.poll()  # the restart held
+        self.fake.now += 60
+        self.fake.unit = "inactive"
+        r = s.poll()  # stopped again inside the gap: the process's own attempt still counts
+        self.assertEqual(self.restarts, [UNIT_NAME], "an unwritable ledger does not lift the ten-minute gap")
+        self.assertEqual(r["reported"], ["runner unit inactive"])
+
+    def test_a_replaced_watcher_still_observes_the_gap_if_the_ledger_is_missing(self):
+        s = self.runner()
+        s.poll()
+        self.fake.now += 5
+        s.poll()
+        os.remove(s.ledger)
+        self.fake.now += 60
+        fresh = self.runner()
+        self.fake.unit = "inactive"
+        r = fresh.poll()
+        self.assertEqual(self.restarts, [])
+        self.assertEqual(r["reported"], ["runner unit inactive"])
+
     def test_a_runner_whose_exit_status_cannot_be_read_is_not_restarted(self):
         s = self.runner()
         self.exit = None
@@ -880,7 +1221,8 @@ class SentinelService(Base):  # T-7061: sampo pipewatch --service on|off|status:
     def test_on_writes_an_enabled_unit_that_restarts_always_and_runs_the_watcher_for_the_project(self):
         S.service_on(self.p)
         self.assertTrue(os.path.exists(self.unit_path()))
-        text = open(self.unit_path()).read()
+        with open(self.unit_path()) as unit:
+            text = unit.read()
         exec_line = next(ln for ln in text.splitlines() if ln.startswith("ExecStart="))
         self.assertRegex(exec_line, r"^ExecStart=\S*env sampo pipewatch run -p proj --unit foreman-run-proj\.service$")
         self.assertIn("Restart=always", text)
@@ -899,9 +1241,117 @@ class SentinelService(Base):  # T-7061: sampo pipewatch --service on|off|status:
             S.service_on(self.p)
         self.assertIn("foreman-sentinel-proj.service", str(cm.exception))
 
+    def test_a_state_systemd_did_not_give_starts_nothing(self):  # T-9443
+        import subprocess
+        from unittest import mock
+        from sampo import core as c, serve as sv
+        with mock.patch.object(sv, "_systemctl", return_value=subprocess.CompletedProcess([], 124, "", "timed out")), \
+                self.assertRaisesRegex(c.PolicyError, "did not say whether"):
+            S.service_on(self.p)
+        self.assertFalse(os.path.exists(self.unit_path()))
+
     def test_off_with_no_unit_is_a_no_op(self):
         self.assertEqual(S.service_off(self.p), [])
         self.assertNotIn("disable --now foreman-sentinel-proj.service", self.calls)
+
+    def test_a_unit_systemd_cannot_enable_is_removed_and_the_error_raised(self):
+        from unittest import mock
+        from sampo import core as c, serve as sv
+        real = self._systemctl
+
+        def refuse_enable(*args, check=True):
+            if args[0] == "enable":
+                raise c.PolicyError("Failed to enable unit")
+            return real(*args, check=check)
+        with mock.patch.object(sv, "_systemctl", side_effect=refuse_enable):
+            with self.assertRaises(c.PolicyError):
+                S.service_on(self.p)
+        self.assertFalse(os.path.exists(self.unit_path()), "a unit systemd can't load is not left behind")
+        self.assertIn("daemon-reload", self.calls)
+        self.assertIn("disable --now foreman-sentinel-proj.service", self.calls, "T-8411: its enable link goes too")
+
+    def test_a_newline_in_the_sampo_home_is_refused_before_the_unit_is_written(self):  # T-8411
+        from unittest import mock
+        from sampo import core as c
+        with mock.patch.object(c, "foreman_home", return_value="/tmp/home\nExecStart=/bin/evil"):
+            with self.assertRaisesRegex(c.PolicyError, "control characters"):
+                S.service_on(self.p)
+        self.assertFalse(os.path.exists(self.unit_path()))
+
+    def test_the_unit_path_leaves_out_the_projects_own_folders_and_sampo_must_be_found_without_them(self):  # T-9443
+        from unittest import mock
+        from sampo import core as c
+        inner = os.path.join(self.p.root, "bin")
+        os.makedirs(inner)
+        with open(os.path.join(inner, "sampo"), "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(os.path.join(inner, "sampo"), 0o755)
+        with mock.patch.dict(os.environ, {"PATH": inner + os.pathsep + os.environ["PATH"]}):
+            line = next(x for x in S._service_text(self.p).splitlines() if x.startswith('Environment="PATH='))
+        self.assertNotIn(inner, line)
+        with mock.patch.dict(os.environ, {"PATH": inner}):  # a sampo only the repo holds: the unit would not find it
+            with self.assertRaisesRegex(c.PolicyError, "PATH"):
+                S._service_text(self.p)
+
+    def test_on_with_linger_off_and_not_turnable_on_warns_that_the_unit_stops_at_logout(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from sampo import serve as sv
+        with mock.patch.object(sv, "_linger", return_value=False):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                S._cmd_service("on", self.p)
+        self.assertIn("Warning: linger is off", out.getvalue())
+        self.assertIn("enable-linger", out.getvalue())
+
+    def test_uninstall_stops_and_removes_the_watcher_unit_of_this_install(self):
+        S.service_on(self.p)
+        lines = S.stop_all()
+        self.assertEqual(lines, ["stopped and removed foreman-sentinel-proj.service"])
+        self.assertIn("disable --now foreman-sentinel-proj.service", self.calls)
+        self.assertFalse(os.path.exists(self.unit_path()))
+        self.assertEqual(S.stop_all(), [], "a second uninstall finds nothing to stop")
+
+    def test_uninstall_leaves_another_installs_watcher_unit_alone(self):
+        os.makedirs(os.path.dirname(self.unit_path()))
+        with open(self.unit_path(), "w") as f:
+            f.write(S.SVC_MARK + "\n# foreman-home: /elsewhere\n")
+        self.assertEqual(S.stop_all(), [])
+        self.assertTrue(os.path.exists(self.unit_path()))
+
+    def test_uninstall_skips_symlinked_watcher_units(self):
+        S.service_on(self.p)
+        target = os.path.join(self.tmp, "user-owned")
+        os.rename(self.unit_path(), target)
+        os.symlink(target, self.unit_path())
+        self.assertEqual(S.stop_all(), [])
+        self.assertTrue(os.path.islink(self.unit_path()))
+        self.assertNotIn("disable --now foreman-sentinel-proj.service", self.calls)
+
+    def test_an_unsuccessful_disable_leaves_its_unit_for_retry(self):
+        from unittest import mock
+        from sampo import core as c, serve as sv
+        S.service_on(self.p)
+        refused = subprocess.CompletedProcess([], 1, "", "permission denied")
+        with mock.patch.object(sv, "_systemctl", return_value=refused), self.assertRaises(c.PolicyError):
+            S.stop_all()
+        self.assertTrue(os.path.exists(self.unit_path()))
+        self.assertEqual(len(S.stop_all()), 1)
+
+    def test_uninstall_preserves_a_watcher_replaced_during_disable(self):
+        from unittest import mock
+        from sampo import core as c, serve as sv
+        S.service_on(self.p)
+
+        def swap(*args, check=True):
+            if args[0] == "disable":
+                c.write_atomic(self.unit_path(), "replacement")
+            return self._systemctl(*args, check=check)
+
+        with mock.patch.object(sv, "_systemctl", side_effect=swap), self.assertRaises(c.PolicyError):
+            S.stop_all()
+        self.assertEqual(sv._read(self.unit_path()), "replacement")
 
 
 class LaneSentinel(unittest.TestCase):  # T-9933: cli._sentinel after a close: lanes start none, a stale pid is rechecked, runs are bounded
@@ -924,6 +1374,7 @@ class LaneSentinel(unittest.TestCase):  # T-9933: cli._sentinel after a close: l
         env.pop("FOREMAN_SENTINEL", None)
         env.pop("FOREMAN_NO_BACKGROUND", None)
         for patch in (mock.patch.dict(os.environ, env, clear=True),
+                      mock.patch.dict(c._DETACH_CACHE, {"scope": None}),  # as helpers has it: no run in a scope of this machine's systemd
                       mock.patch.object(c, "host_strain", lambda: False),
                       mock.patch.object(cli, "_full_pass", lambda p: False),
                       mock.patch.object(cli, "_pm_covers", lambda p: False),
@@ -977,6 +1428,27 @@ class LaneClose(LaneSentinel):
 
 
 class StalePid(LaneSentinel):
+    def test_a_group_or_overflow_pid_cannot_suppress_the_check_after_close(self):
+        p = self.project(os.path.join(self.tmp, "repo"))
+        for pid in (0, -1, -42, 2**31):
+            with self.subTest(pid=pid), mock.patch.object(self.c, "proc_ticks", return_value=0) as ticks, \
+                    mock.patch.object(os, "kill") as probe, mock.patch.object(self.c, "host_strain", return_value=True) as strain:
+                self.sentinel_pid(pid, start=1)
+                self.cli._sentinel(p)
+                ticks.assert_not_called()
+                probe.assert_not_called()
+                strain.assert_called_once_with()  # proceed to the normal load check, which still vetoes a start
+                self.assertFalse(self.started)
+
+    def test_a_young_pid_without_permission_is_still_a_possible_holder(self):
+        self.sentinel_pid(42)
+        with mock.patch.object(os, "kill", side_effect=PermissionError) as probe, \
+                mock.patch.object(self.c, "host_strain", return_value=True) as strain:
+            self.cli._sentinel(self.project(os.path.join(self.tmp, "repo")))
+            probe.assert_called_once_with(42, 0)
+            strain.assert_not_called()
+            self.assertFalse(self.started)
+
     def test_a_pid_file_of_a_dead_process_starts_a_new_sentinel(self):
         dead = subprocess.Popen(["true"])
         dead.wait()
@@ -1009,6 +1481,53 @@ class StalePid(LaneSentinel):
 
 
 class BoundedRun(LaneSentinel):
+    def test_background_timeout_keeps_a_distinct_ledger_record_and_releases_the_slot(self):
+        p = self.project(os.path.join(self.tmp, "repo"))
+        check = os.path.join(self.tmp, "fixture check")
+        real_which = shutil.which
+        for fallback in (False, True):
+            def which(name, *args, **kw):
+                return None if fallback and name == "timeout" else real_which(name, *args, **kw)
+            with mock.patch.object(self.cli, "SENTINEL_TIMEOUT_S", 1), mock.patch("shutil.which", which):
+                self.cli._sentinel(p)
+            argv = list(self.started[-1])
+            pos = argv.index("sentinel")
+            argv[pos] = "fixture"
+            argv[pos + 2] = check
+            for body, code in (("exit 0", 0), ("exit 1", 1), ("exec sleep 12", 124)):
+                with open(check, "w") as f:
+                    f.write("#!/bin/sh\n" + body + "\n")
+                os.chmod(check, 0o700)
+                run = subprocess.run(argv, cwd=p.root, start_new_session=True, timeout=6, capture_output=True)
+                self.assertEqual(run.returncode, code, run.stderr)
+                self.assertFalse(os.path.exists(argv[pos + 1]))
+                self.assertFalse(os.path.exists(argv[pos + 3]))
+            rows = self.c.ledger_tail(p)
+            self.assertEqual([e["event"] for e in rows], ["sentinel_timeout"] * (int(fallback) + 1))
+            self.assertEqual(rows[-1]["data"]["limit_s"], 1)
+
+    def test_late_watchdog_signal_cannot_turn_a_finished_check_into_a_timeout(self):
+        p = self.project(os.path.join(self.tmp, "repo"))
+        real_which = shutil.which
+        with mock.patch("shutil.which", lambda name: None if name == "timeout" else real_which(name)), \
+                mock.patch.object(self.c, "proc_ticks", return_value=1):
+            self.cli._sentinel(p)
+        argv = list(self.started[-1])
+        pos = argv.index("sentinel")
+        argv[pos] = "fixture"
+        # No timer or group signal. Deliver TERM to the isolated shell itself at watchdog cleanup.
+        timer = f"(sleep {self.cli.SENTINEL_TIMEOUT_S}; kill -TERM -$$) & w=$!;"
+        self.assertIn(timer, argv[pos - 1])
+        self.assertIn("kill $w", argv[pos - 1])
+        argv[pos - 1] = argv[pos - 1].replace(timer, "w=fixture;").replace("kill $w", "kill -TERM $$")
+        for command, expected in (("true", 0), ("false", 1)):
+            argv[pos + 2] = command
+            run = subprocess.run(argv, cwd=p.root, start_new_session=True, timeout=6, capture_output=True)
+            self.assertEqual(run.returncode, expected, run.stderr)
+            self.assertFalse(self.c.ledger_tail(p))
+            self.assertFalse(os.path.exists(argv[pos + 1]))
+            self.assertFalse(os.path.exists(argv[pos + 3]))
+
     def test_the_background_sentinel_runs_niced_and_under_a_timeout(self):
         self.assertEqual(self.cli._sentinel(self.project(os.path.join(self.tmp, "repo"))), "green")
         import re
@@ -1028,3 +1547,126 @@ class BoundedRun(LaneSentinel):
         self.assertTrue(m and int(m.group(1)) == self.cli.SENTINEL_TIMEOUT_S, "no timeout binary: the bound is a watchdog: " + script)
         self.assertIn('kill $w', script)  # the watchdog ends with the run, not 3 h later
 
+
+class BoundReachesTheGates(helpers.ForemanTestCase):  # T-9980: each gate has a session of its own, which the bound's TERM never reached
+    def test_a_wedged_gate_ends_with_the_sentinel_check_that_its_bound_stops(self):
+        note = os.path.join(self.tmp, "gate.pid")
+        with open(os.path.join(self.repo, "wedge.sh"), "w") as f:
+            f.write(f"sleep 90 &\necho $! > {note}.new && mv {note}.new {note}\nwait\n")
+        self.fm("check", "add", "sh wedge.sh")
+        # past the write fence's python shim: its own process namespace would end the gate for us and hide the fault
+        plain = os.pathsep.join(d for d in os.environ.get("PATH", os.defpath).split(os.pathsep)
+                                if not os.path.isfile(os.path.join(d, "fence.py")))
+        run = subprocess.Popen([helpers.FM, "check"], cwd=self.repo, env=dict(os.environ, PATH=plain, FOREMAN_SENTINEL_RUN="1"),
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            end = time.monotonic() + 60 * helpers.busy_factor()
+            while not os.path.exists(note) and run.poll() is None and time.monotonic() < end:
+                time.sleep(0.1)
+            with open(note) as f:
+                gate = int(f.read())
+            run.terminate()  # what `timeout` sends, and the watchdog where there is no timeout
+            self.assertNotEqual(run.wait(30), 0)
+            end = time.monotonic() + 10 * helpers.busy_factor()
+            while os.path.exists(f"/proc/{gate}") and time.monotonic() < end:
+                time.sleep(0.1)
+            self.assertFalse(os.path.exists(f"/proc/{gate}"), "the gate's own child outlived the bound")
+        finally:
+            run.kill()
+            run.wait()
+
+
+
+class PipewatchPollCost(Base):  # T-7457: a healthy pipeline is polled at HEALTHY_POLL_S and the bus is read once per LEAD_S
+    def counting_lead(self, sid="lead-sid-0001"):
+        self.lead_reads = 0
+
+        def lead():
+            self.lead_reads += 1
+            return sid
+        return lead
+
+    def test_a_healthy_pipeline_sleeps_the_healthy_interval_between_polls(self):
+        s = self.sentinel()
+        sleeps = []
+        stop = lambda: len(sleeps) >= 6  # noqa: E731
+        s.run(stop=stop, sleep=lambda t: (sleeps.append(t), self.fake.__setattr__("now", self.fake.now + t)))
+        self.assertEqual(sleeps, [S.HEALTHY_POLL_S] * 6)
+        self.assertGreater(S.HEALTHY_POLL_S, S.POLL_S)
+
+    def test_a_breakage_found_after_healthy_polls_is_reported_on_the_next_poll_and_polls_fast_again(self):
+        s = self.sentinel()
+        sleeps = []
+
+        def sleep(t):
+            sleeps.append(t)
+            self.fake.now += t
+            if len(sleeps) == 2:  # the traceback lands while the watch sleeps on the healthy interval
+                self.fake.lines = [BREAK["traceback"], BREAK["error line"]]
+        s.run(stop=lambda: len(sleeps) >= 3, sleep=sleep)
+        self.assertEqual(sleeps[:2], [S.HEALTHY_POLL_S, S.HEALTHY_POLL_S])
+        self.assertEqual(sleeps[2], S.POLL_S)  # the breakage was found: the watch is back on the fast interval
+        self.assertTrue(any("Traceback" in t or "KeyError" in t for _to, t in self.fake.sent))
+
+    def test_a_stopped_runner_is_seen_on_the_first_poll_even_after_healthy_polls(self):
+        s = self.sentinel()
+        for _ in range(5):
+            s.poll()
+        self.assertTrue(s._healthy)
+        self.fake.unit = "inactive"
+        self.fake.now += S.QUEUE_S
+        out = s.poll()
+        self.assertFalse(s._healthy)
+        self.assertIn("runner unit inactive", [kind for kind, _k, _l in out["found"]])
+
+    def test_the_bus_is_read_once_per_lead_interval_not_on_every_poll(self):
+        s = self.sentinel()
+        s.lead = self.counting_lead()
+        for _ in range(20):  # 20 polls at HEALTHY_POLL_S span 5 min: the lead is read every LEAD_S, never every poll
+            s.poll()
+            self.fake.now += S.HEALTHY_POLL_S
+        self.assertLessEqual(self.lead_reads, 20 * S.HEALTHY_POLL_S // S.LEAD_S + 1)
+        self.assertLess(self.lead_reads, 20)
+
+    def test_a_changed_lead_is_seen_within_one_lead_interval(self):
+        s = self.sentinel()
+        sids = iter(["lead-old", "lead-new"])
+        cur = {"sid": next(sids)}
+        s.lead = lambda: cur["sid"]
+        s.poll()
+        cur["sid"] = "lead-new"
+        self.fake.now += S.LEAD_S
+        self.assertEqual(s.poll()["lead"], "lead-new")
+
+    def test_the_lead_cache_is_not_held_past_a_stepped_back_clock(self):
+        s = self.sentinel()
+        s.lead = self.counting_lead()
+        s.poll()
+        self.fake.now -= 3600  # the clock stepped back: the cached read is stale, so the lead is read again
+        s.poll()
+        self.assertEqual(self.lead_reads, 2)
+
+    def test_a_pass_that_raises_after_healthy_polls_sleeps_the_fast_interval(self):
+        s = self.sentinel()
+        for _ in range(3):
+            s.poll()
+            self.fake.now += S.HEALTHY_POLL_S
+        self.assertTrue(s._healthy)
+        def gone():
+            raise OSError("disk gone")
+        s.disk_free = gone  # the next pass raises: run() says so and goes on
+        sleeps = []
+        s.run(stop=lambda: len(sleeps) >= 1, sleep=sleeps.append)
+        self.assertEqual(sleeps, [S.POLL_S])  # a raising pass proves nothing about the pipeline: back to the fast poll
+
+
+class LandPidWithItsStart(unittest.TestCase):  # T-9903: --land-pid takes the land's start time with its pid; a number reused
+    # before the sentinel is built is not the land (the start was read at build time before)
+    def test_a_land_pid_with_another_start_time_is_not_the_land(self):
+        p = types.SimpleNamespace(slug="t", dir=tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, p.dir, True)
+        from sampo import core as c
+        ticks = c.proc_ticks(os.getpid())
+        self.assertTrue(ticks)
+        self.assertIs(S.default_sentinel(p, land_pid=os.getpid(), land_ticks=ticks + 1).land_alive(), False)
+        self.assertIs(S.default_sentinel(p, land_pid=os.getpid(), land_ticks=ticks).land_alive(), True)

@@ -5,7 +5,7 @@ import os
 import re
 import unittest
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, future_revisit
 
 from sampo import core as c
 
@@ -70,7 +70,7 @@ class Robustness(ForemanTestCase):
     def test_the_brief_caches_do_not_depend_on_when_a_load_runs(self):
         """T-2324: a closed brief written moments ago is indexed the same as one written long ago."""
         self.fm("task", "drop", "T-0001", "--reason", "no", "--force")  # closed, written this second
-        keys = [os.path.join(self.p.dir, n) for n in ("briefs-closed.json", "briefs-index.json")]
+        keys = [os.path.join(self.p.dir, n) for n in (c.BRIEF_CLOSED, c.BRIEF_INDEX)]
         for k in keys:
             if os.path.exists(k):
                 os.remove(k)
@@ -105,10 +105,11 @@ class Robustness(ForemanTestCase):
             self.assertNotIn("Last tidy: never", f.read())  # the view is written after the run is recorded
         self.fm("task", "defer", "T-0001", "--reason", "a new why")  # something new is still recorded
         self.assertIn("deferred: a new why", c.find_brief(self.p, "T-0001").section("Log"))
+        revisit = future_revisit()
         for _ in range(2):
-            self.fm("task", "block", "T-0001", "--reason", "waits", "--until", "2099-01-01")
+            self.fm("task", "block", "T-0001", "--reason", "waits", "--until", revisit)
         log = c.find_brief(self.p, "T-0001").section("Log")
-        self.assertEqual(log.count("blocked: waits (revisit 2099-01-01)"), 1, "a repeat with --until: one line")
+        self.assertEqual(log.count(f"blocked: waits (revisit {revisit})"), 1, "a repeat with --until: one line")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ description: Use whenever a fix failed twice or you ask why: rank causes, probe 
 
 Loaded when a step's second run failed, or a "why" needs a real answer. Two failures mean the model of the problem is wrong, so another edit is the wrong next move. Think first, cheaply, in this order.
 
-The full procedure, with every stop rule and habit, is in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the core.
+Read `references/procedure.md` before starting. To resume after a compaction, re-read only the `##` section that holds your step (`grep -n '^## '`).
 
 ## The core
 

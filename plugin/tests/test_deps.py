@@ -25,6 +25,47 @@ class Deps(HookCase):
     def found(self, cmd, env=NONET):
         return json.loads(self.fm("deps", "check", cmd, "--json", env=env).stdout)["findings"]
 
+    def test_docs_prints_the_signature_and_first_doc_line_offline(self):
+        # T-5629: the installed version's signature and its first doc paragraph, read locally, no network
+        out = self.fm("deps", "--docs", "json.dumps", env=NONET).stdout
+        self.assertIn("dumps(", out)
+        for param in ("obj", "skipkeys"):
+            self.assertIn(param, out)
+        self.assertIn("Serialize", out, "the first doc line")
+        self.assertNotIn("If ``skipkeys``", out, "not the second paragraph")
+
+    def test_docs_reads_the_source_and_never_runs_the_package(self):
+        # T-5629 review: the package's __init__ runs on import; --docs reads it with ast and must leave no trace
+        pkg = os.path.join(self.tmp, "docpkg")
+        os.makedirs(pkg)
+        marker = os.path.join(self.tmp, "ran.txt")
+        with open(os.path.join(pkg, "__init__.py"), "w") as f:
+            f.write(f"open({marker!r}, 'w').write('ran')\n"
+                    "def shout(text, loud=True):\n    \"\"\"Shout the text.\n\n    Second paragraph.\n    \"\"\"\n")
+        out = self.fm("deps", "--docs", "docpkg.shout", env=dict(NONET, PYTHONPATH=self.tmp)).stdout
+        self.assertIn("docpkg.shout(text, loud=True)", out)
+        self.assertIn("Shout the text.", out)
+        self.assertFalse(os.path.exists(marker), "the package's module body must not run")
+
+    def test_docs_an_assigned_name_is_not_read_and_does_not_crash(self):
+        # T-6816 review: a package-level assignment (a __version__) has no docstring: say so, never raise
+        pkg = os.path.join(self.tmp, "assignpkg")
+        os.makedirs(pkg)
+        with open(os.path.join(pkg, "__init__.py"), "w") as f:
+            f.write("__version__ = '1.2'\n")
+        r = self.fm("deps", "--docs", "assignpkg.__version__", env=dict(NONET, PYTHONPATH=self.tmp))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_docs_invalid_names_do_not_read_paths_or_fall_through_to_updates(self):
+        for spec in ("", "json..dumps", "/tmp/example", "../docpkg"):
+            result = self.fm("deps", "--docs", spec, env=NONET)
+            self.assertIn("needs NAME", result.stdout)
+
+    def test_docs_says_when_the_package_is_not_installed(self):
+        out = self.fm("deps", "--docs", "nosuchpkg.x", env=NONET).stdout
+        self.assertIn("nosuchpkg is not installed", out)
+
     def test_a_typosquat_is_named_and_the_real_name_is_silent(self):
         f = self.found("npm i lodahs")
         self.assertTrue(any(x["kind"] == "typosquat" and "lodash" in x["why"] for x in f), f)

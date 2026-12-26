@@ -29,19 +29,22 @@ def layout(cols):
     return per, (width - (per - 1)) // per
 
 
-def grid(spec, cols, t=0.0, *, theme=None, depth=24):
+def grid(spec, cols, t=0.0, *, theme=None, depth=24, body_only=False):
     """Each panel of spec as a tuple of rows of runs, `pane` cells wide (see layout) at phase t of its loop (0 <= t < 1).
+    t None is the static drawing: the svg's own attributes, no animation (what the terminal shows, T-7211).
     theme defaults to the spec's style, dark; depth is the terminal's colour depth (0: no colour, 8, 24 or 256).
+    body_only leaves the title, number and caption to the surface mounting the kit (T-5268).
     ValueError names a phase outside the loop or a spec the kit can't draw."""
     from sampo import panels
-    t = float(t)
-    if not math.isfinite(t) or not 0 <= t < 1:
+    t = None if t is None else float(t)
+    if t is not None and (not math.isfinite(t) or not 0 <= t < 1):
         raise ValueError(f"the phase t={t!r}: a point in the loop, 0 <= t < 1")
     k = panels.kit()
     if theme is None:
         theme = k.theme(spec.get("style") or "board", "dark")
     cols, depth = panelterm._clamp(cols), int(depth)
-    key = (_digest(json.dumps(spec, sort_keys=True, default=str)), _digest(repr(sorted(vars(theme).items()))), cols, t, depth)
+    key = (_digest(json.dumps(spec, sort_keys=True, default=str)), _digest(repr(sorted(vars(theme).items()))),
+           cols, t, depth, body_only)
     with _lock:
         hit = _cache.get(key)
         if hit is not None:
@@ -49,7 +52,7 @@ def grid(spec, cols, t=0.0, *, theme=None, depth=24):
             _stats["hits"] += 1
             return hit
         _stats["misses"] += 1
-    out = _build(spec, theme, cols, t, depth, k)
+    out = _build(spec, theme, cols, t, depth, k, body_only)
     with _lock:
         _cache[key] = out
         while len(_cache) > CACHE_MAX:
@@ -57,11 +60,11 @@ def grid(spec, cols, t=0.0, *, theme=None, depth=24):
     return out
 
 
-def frames(spec, cols, n, *, theme=None, depth=24):
+def frames(spec, cols, n, *, theme=None, depth=24, body_only=False):
     """One loop of n frames: frames[i] is grid(spec, cols, i / n), so frames[0] is grid(spec, cols, 0)."""
     if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= MAX_FRAMES:
         raise ValueError(f"n={n!r} frames: a whole number from 1 to {MAX_FRAMES}")
-    return tuple(grid(spec, cols, i / n, theme=theme, depth=depth) for i in range(n))
+    return tuple(grid(spec, cols, i / n, theme=theme, depth=depth, body_only=body_only) for i in range(n))
 
 
 def cache_stats():
@@ -74,11 +77,15 @@ def _digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _build(spec, theme, cols, t, depth, k):
+def _build(spec, theme, cols, t, depth, k, body_only):
     _per, pane = layout(cols)
     panels_out = []
     for i, p in enumerate(spec["panels"], 1):
-        svg = k.panel_svg(p, theme, i, f"t{i}-")
-        rows = panelterm.raster_cells(panelterm.still(svg, t), pane, depth, theme.panel)
+        svg = k.panel_svg(p, theme, i, f"t{i}-", body_only=body_only)
+        if t is None:  # T-7211: the static attributes only; panelmotion never runs (the terminal holds one frame)
+            panelterm._no_doctype(svg)
+            rows = panelterm.raster_cells(svg, pane, depth, theme.panel)
+        else:
+            rows = panelterm.raster_cells(panelterm.still(svg, t), pane, depth, theme.panel)
         panels_out.append(tuple(panelterm.runs_of(r) for r in rows))
     return tuple(panels_out)

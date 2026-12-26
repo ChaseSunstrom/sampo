@@ -31,9 +31,9 @@ class Load(ForemanTestCase):
         self.lib = os.path.join(self.tmp, "playbooks")
         put(self.lib, "references/fix/alpha.md", SHIPPED)
         put(self.lib, "references/ui/beta.md", "# Beta\n\nUse when beta.\n\n1. Go.\n")
-        put(self.repo, "pyproject.toml", "[tool.pytest.ini_options]\n")
+        put(self.repo, "tests/run.py", "")  # the repo's own runner is its test fact: pytest is one only where it imports (T-8613)
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
-        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "pytest"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "a runner"], check=True)
         self.fm("init")
 
     def show(self, *words, cwd=None):
@@ -49,7 +49,7 @@ class Load(ForemanTestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         shipped, heading, mine = r.stdout.partition("## This project")
         self.assertTrue(heading, r.stdout)
-        self.assertIn("1. Run python3 -m pytest -q first.", shipped)
+        self.assertIn("1. Run python3 tests/run.py first.", shipped)
         self.assertIn("Then {{nosuch?}}; CI: {{ci?}}.", shipped)  # unknown, and known but empty here: both visible
         self.assertIn("Leave {{ .GoFiles }}, {{.Name}}, ${{matrix}} and {{{raw}}} alone.", shipped)  # not a fact
         self.assertIn(".claude/playbooks/fix/alpha.md", mine.splitlines()[0])  # where to edit it
@@ -99,12 +99,12 @@ class Load(ForemanTestCase):
     def test_no_overlay_no_heading(self):
         r = self.show("alpha")
         self.assertNotIn("This project", r.stdout)
-        self.assertIn("python3 -m pytest -q", r.stdout)
+        self.assertIn("python3 tests/run.py", r.stdout)
 
     def test_json_names_the_playbook(self):
         got = json.loads(self.show("alpha", "--json").stdout)
         self.assertEqual(got["playbook"], "references/fix/alpha.md")
-        self.assertIn("Run python3 -m pytest -q first.", got["text"])
+        self.assertIn("Run python3 tests/run.py first.", got["text"])
 
     def test_names_resolve_by_path_stage_or_one_bare_name(self):
         for name in ("references/fix/alpha.md", "fix/alpha", "fix/alpha.md", "alpha"):
@@ -248,6 +248,7 @@ class Verbs(ForemanTestCase):
     task whose commit last changed it; preview NAME lists the checks loading it adds."""
     def setUp(self):
         super().setUp()
+        os.environ.pop("FOREMAN_NO_BOOK_CARDS", None)  # T-5094: the tests' default has the playbook notes off; these read them
         self.lib = os.path.join(self.tmp, "lib")
         self.git = ["git", "-C", self.lib, "-c", "user.name=t", "-c", "user.email=t@t"]
 
@@ -261,6 +262,7 @@ class Verbs(ForemanTestCase):
         clean = json.loads(self.run_fm("route", "CLEAN", "--json", lib=False).stdout)["playbooks"]
         # "sampo:playbooks (clean)": the stage's books, which since T-6310 is its INDEX.md (it names repo-sweep.md)
         self.assertEqual(clean, ["references/clean/INDEX.md"])
+        self.assertIn("references/clean/repo-sweep.md", open(os.path.join(c.PLUGIN_ROOT, "skills", "playbooks", clean[0])).read())
         self.assertEqual(json.loads(self.run_fm("route", "ui", "--json", lib=False).stdout)["playbooks"],
                          ["references/ui/INDEX.md"])
         for stage in c.SKILL_FOR:  # every stage routes somewhere real, or says it has no playbook

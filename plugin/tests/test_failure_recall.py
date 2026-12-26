@@ -30,6 +30,12 @@ class GenericShape(ForemanTestCase):
         self.assertEqual(recall.failing_file(JSON_STDIN), "")
         self.assertEqual(recall.failing_file(JSON_FILE), "test_guard.py")
 
+    def test_failing_file_reads_only_the_capped_end_of_a_long_text(self):  # T-8157: a long run of word characters is cut
+        long_run = "x" * 200000  # the unbounded regex was quadratic here; the end is read, and no file is named
+        self.assertEqual(recall.failing_file(long_run), "")
+        self.assertEqual(recall.failing_file("a/" * 100000 + 'File "/home/u/proj/app.py", line 3'), "app.py")
+        self.assertEqual(recall.failing_file('File "/home/u/proj/app.py", line 3\n' + "y" * 5000), "")
+
 
 class GenericShapeFixes(ForemanTestCase):
     """A known fix for a generic shape is offered only where the failing file is the one it was learned on."""

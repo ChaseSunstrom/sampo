@@ -54,9 +54,10 @@ class Receipts(ForemanTestCase):
     def test_the_review_brief_lists_past_nits_on_the_same_files(self):
         old = json.loads(self.fm("task", "new", "An earlier style pass", "--type", "FIX", "--tier", "S", "--ac",
                                  "x :: true", "--step", "x", "--json").stdout)["id"]
-        self.fm("task", "finding", old, "design", "confirmed", "app.css: the hover colour fails 3:1 on the card")
+        self.fm("task", "finding", old, "design", "confirmed", "app.css: the hover colour fails 3:1 on the card",
+                "--run", "false")  # T-12185: a confirmation names the command that reproduces it
         self.fm("task", "finding", old, "design", "rejected", "app.css: a nit that didn't hold up at all")
-        self.fm("task", "finding", old, "edge", "confirmed", "other.py: unrelated to these files entirely")
+        self.fm("task", "finding", old, "edge", "confirmed", "other.py: unrelated to these files entirely", "--run", "false")
         self.fm("audit", "prep", self.tid, check=False)
         brief = read_text(os.path.join(self.fm_project_dir(), "audits", f"{self.tid}.review.md"))
         self.assertIn("Past nits on these files", brief)

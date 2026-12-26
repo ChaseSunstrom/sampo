@@ -22,9 +22,6 @@ Each idea below comes from a question I asked of the whole project after reading
   Why: the dropped `typed:` task exited 127 under `sampo task finish`, and a throwaway task was opened just to pass a hook. The question missed was "what can a task hold that its finisher can't execute?"
   Done when: `sampo task add` refuses a criterion whose verify prefix isn't runnable and names the accepted prefixes.
 
-- **Measure the guard's false-deny rate and give each denial an appeal path** — FEATURE — value 5 — effort M — risk med — category: guard
-  Why: T-5379 hard-denies ordinary commands in unattended sessions because of HOME, TMPDIR and any argv word containing "sampo". The question missed was "what fraction of denials were wrong?"
-  Done when: each denial is logged with the command and a later outcome, the Board shows the false-deny rate, and a one-time scoped unlock works unattended without weakening the rule.
 
 - **Make "run X by hand" a lint error in any message Sampo prints** — FIX — value 3 — effort S — risk low — category: autonomy
   Why: a stale accepted lane waited on a hand-run `sampo ...`, and the product promise is "without you checking". The question missed was "where does the product ask a human to type a command?"

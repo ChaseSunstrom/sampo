@@ -27,5 +27,4 @@ asked: derived
 ## Verification evidence
 ## Log
 - 2026-12-02T11:48:11Z created
-- 2026-12-03T17:46:38Z dropped: duplicate of T-10008: same HeldStartWaits red (a start held by a pilot round never starts once the hold clears), T-10008 is active with a lane
 ## Follow-ups captured

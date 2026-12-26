@@ -1,6 +1,6 @@
 ---
 name: tidy
-description: Use whenever the user asks to clean up Sampo or memory, or tidying is overdue: archives, flags stale items, lints; dry-run first.
+description: Use whenever the user asks to clean up Sampo or memory, or tidying is overdue: archives, stale flags, lints; dry-run first.
 disable-model-invocation: true
 ---
 

@@ -426,6 +426,16 @@ class KalevalaStep(ForemanTestCase):
         self.assertIn("no exam run", r.stderr + r.stdout)
         self.assertTrue(os.path.isdir(run))
 
+    def test_runs_order_by_run_then_seed_whatever_the_listing_order(self):
+        # T-8798: a run-number tie kept os.listdir order, so runs[-1] could differ from one listing to the next
+        from sampo import louhi
+        p = self.project()
+        for x in ("s1-002", "s2-002", "s10-001"):
+            os.makedirs(os.path.join(louhi.root(p), x), exist_ok=True)
+        for order in (["s2-002", "s10-001", "s1-002"], ["s1-002", "s2-002", "s10-001"]):
+            with mock.patch.object(louhi.os, "listdir", return_value=order):
+                self.assertEqual(louhi.runs(p), ["s10-001", "s1-002", "s2-002"], order)
+
     def test_a_failed_step_keeps_its_reason_and_status_shows_it(self):
         # T-3841: the manifest kept 26 failures as 'rc 1' and nothing else, so nobody learned the spec step's refusal
         from sampo import kalevala
@@ -462,6 +472,46 @@ class KalevalaStep(ForemanTestCase):
             stages[env["FOREMAN_SPEND_TOWER"]] = self.MISSION
             return result
         return run, calls
+
+    def contract_round(self, usd, **stages):
+        """One round of these towers under a contract of `usd`: {tower: (the session's own cap, what a $6 child it starts is told
+        or why not)}, asked while all of the round's jobs hold their place."""
+        from sampo import budget, kalevala
+        budget.set_caps(day=100.0, run=100.0)
+        self.fm("contract", "--usd", usd)
+        got, turn, all_in = {}, threading.Lock(), threading.Barrier(len(stages))
+
+        def run(argv, cwd, env):
+            all_in.wait(30)
+            with turn, mock.patch.dict(os.environ, {budget.OPERATION_ENV: env[budget.OPERATION_ENV]}):
+                try:
+                    with budget.admit("ideas", self.project(), 0.05, command=False, cap=6.0) as child:
+                        said = child.cap
+                except budget.ContractHeld as e:
+                    said = str(e)
+            got[env["FOREMAN_SPEND_TOWER"]] = budget.argv_cap(argv), said
+            stages[env["FOREMAN_SPEND_TOWER"]] = self.MISSION
+            return 0
+        rest = {"stage": "done", "gen": 1, "action": "nothing", "kind": "fatal", "command": ""}
+        with mock.patch.object(kalevala, "_stage", lambda p, n: stages.get(n, rest)):
+            kalevala.step(self.project(), k=len(stages), runner=run)
+        return got
+
+    def test_the_ideas_a_mission_session_starts_fit_beside_the_session(self):
+        cap, child = self.contract_round("5", memory=self.MISSION)["memory"]
+        self.assertEqual((cap, child), (4.0, 1.0), "$4 for the session and $5 for its ideas were $9 of $5")
+
+    def test_a_mission_session_that_holds_all_the_contract_has_is_told_when_its_ideas_can_start(self):
+        cap, child = self.contract_round("3", memory=self.MISSION)["memory"]
+        self.assertEqual(cap, 3.0)
+        self.assertIn("$3.00 of it by the session this belongs to: what it leaves comes free when it ends", child)
+
+    def test_a_towers_job_is_not_told_the_money_of_another_towers_session(self):
+        from sampo import kalevala
+        got = self.contract_round("5", memory=self.MISSION, efficiency=self.SEED1)
+        self.assertEqual(got["memory"][0], 4.0)
+        self.assertEqual(got["efficiency"], (None, 1.0), "a genesis job spends nothing itself: its child is told all the session leaves")
+        self.assertAlmostEqual(got["memory"][1], 1.0 - kalevala.EST_JOB, places=4)
 
     def test_a_session_step_runs_as_one_headless_session_per_tower(self):
         # T-3843: every tower waited on gen-1's seed, a step only a session takes, and nothing started one
@@ -578,14 +628,89 @@ class KalevalaStep(ForemanTestCase):
         with mock.patch.object(kalevala.models, "open_here", lambda: False):
             self.assertIsNone(kalevala.session_argv("memory", self.MISSION))
 
+    def test_a_session_may_run_only_sampo_genesis_and_read(self):
+        # T-4949: dontAsk with an explicit tool list; Bash is allowed for sampo genesis only, never bare
+        from sampo import kalevala
+        argv = kalevala.session_argv("memory", self.SEED_BY_HAND)
+        self.assertEqual((argv[argv.index("--permission-mode") + 1], argv[argv.index("--tools") + 1]),
+                         ("dontAsk", "Bash,Read,Grep,Glob"))
+        self.assertEqual(argv[argv.index("--setting-sources") + 1], "user", "no allow rule from the project widens Bash")
+        allowed = argv[argv.index("--allowedTools") + 1:]
+        self.assertEqual(allowed, ["Bash(sampo genesis:*)", "Read", "Grep", "Glob"])
+        self.assertNotIn("Bash", allowed)
+
+    def test_every_command_a_session_step_names_is_allowed_to_it(self):
+        # T-4949: intake's one command was refused under dontAsk, so its step never advanced; read from rune.step's own text
+        import ast
+        from sampo import kalevala, rune
+        steps = {}
+        for call in ast.walk(ast.parse(read_text(rune.__file__))):
+            if (isinstance(call, ast.Call) and getattr(call.func, "id", "") == "act" and call.args
+                    and isinstance(call.args[0], ast.Constant) and call.args[0].value in kalevala.SESSION_MODELS):
+                text = [" ".join(rune.IDEAS if isinstance(x, ast.Name) and x.id == "IDEAS" else
+                                 str(x.value) if isinstance(x, ast.Constant) else "" for x in ast.walk(a)) for a in call.args[2:4]]
+                steps.setdefault(call.args[0].value, []).append(text)
+        steps["intake"].append(["", "fm intake --source genesis"])
+        self.assertEqual(set(steps), set(kalevala.SESSION_MODELS))
+        for stage, texts in steps.items():
+            for action, command in texts:
+                st = dict(self.MISSION, stage=stage, action=" ".join(action.split()), command=" ".join(command.split()))
+                with mock.patch.object(kalevala, "job_argv", return_value=None):
+                    argv = kalevala.session_argv("memory", st)
+                rules = [r[5:-3] for r in argv[argv.index("--allowedTools") + 1:] if r.startswith("Bash(")]
+                self.assertNotRegex(argv[2], r"\bfm (genesis|mission|ideas|intake|decide)\b", "a rule names sampo, never fm")
+                named = {m for m in kalevala.re.findall(r"\bsampo (?:genesis|mission|ideas|decide|intake --source genesis)\b", argv[2])}
+                self.assertLessEqual(named, set(rules), f"{stage}: {argv[2]}")
+                self.assertNotIn("sampo evolve", rules)
+        allowed = kalevala.session_argv("memory", dict(self.MISSION, stage="intake", command="fm intake --source genesis"))
+        self.assertIn("Bash(sampo intake --source genesis:*)", allowed)
+        self.assertNotIn("Bash(sampo intake:*)", allowed, "a tower's briefs are never filed as the user's asks")
+
+    def test_a_tower_session_files_no_ask_as_the_users(self):
+        # T-4949: the allow rule is a prefix, so a second --source after it matched and argparse kept the last one
+        tower, p = {"FOREMAN_SPEND_TOWER": "memory"}, self.project()
+        before = {b.id for b in c.load_briefs(p)}
+        for more in (["--source", "user"], ["--source=user"]):
+            r = self.fm("intake", "--source", "genesis", *more, "FEATURE: add a cache", check=False, env=tower)
+            self.assertNotEqual(r.returncode, 0, more)
+            self.assertIn("--source genesis", r.stderr)
+        self.assertNotEqual(self.fm("intake", "FEATURE: add a cache", check=False, env=tower).returncode, 0, "user is the default")
+        self.assertEqual({b.id for b in c.load_briefs(p)}, before, "a refused intake files nothing")
+        self.fm("intake", "--source", "genesis", "--source", "genesis", "FEATURE: add a cache", env=tower)
+        (made,) = [b for b in c.load_briefs(p) if b.id not in before]
+        self.assertEqual(made.meta["source"], "genesis")
+        self.fm("intake", "FEATURE: add an index to the parser", check=True)  # outside a tower nothing changes
+
+    def test_a_tower_session_only_records_a_decision(self):  # T-4949: decide also exports files and undoes decisions
+        tower, adr = {"FOREMAN_SPEND_TOWER": "memory"}, os.path.join(self.tmp, "adr")
+        items = os.path.join(self.tmp, "items.json")
+        with open(items, "w") as f:
+            json.dump([{"decision": "from a file", "why": "x"}], f)
+        self.fm("decide", "keep the index small", "--why", "speed")
+        rows = lambda: [r["text"] for r in self.fm_json("decide", "--list")["rows"]]  # noqa: E731
+        before = rows()
+        for argv in (["--export-adr", adr], ["--export-adr", ""], ["--file", items], ["--list"], [],
+                     ["drop it", "--reverses", "keep the index small"], ["drop it", "--kind", "costly"], ["drop it", "--task", "T-0001"],
+                     ["drop it", "--revisit", "after 2027-01-01"], ["drop it", "--answer", "0"], ["--ask", "", "drop it"],
+                     ["drop it", "-p", "other"]):
+            r = self.fm("decide", *argv, check=False, env=tower)
+            self.assertNotEqual(r.returncode, 0, argv)
+            self.assertIn("tower session", r.stderr, argv)
+        self.assertFalse(os.path.exists(adr))
+        self.assertEqual(rows(), before)
+        self.fm("decide", "read the replay before the seed", "--why", "stalls", "--rejected", "guessing", "--cites", "gen-1",
+                "--check", "sampo genesis check", env=tower)
+        self.assertEqual(len(rows()), len(before) + 1)
+
     def test_a_session_prompt_does_one_step_and_its_cost_is_kalevalas(self):
         from sampo import budget, kalevala
         budget.set_caps(day=100.0, run=100.0)
         prompt = kalevala.session_prompt("memory", dict(self.MISSION, gen=2, action="Mission 3: fm mission",
                                                         command="fm genesis put gen-2/mission-3.md --file -"))
-        for want in ("Kalevala tower `memory`", "Mission 3: fm mission", "sampo genesis --tower memory put",
-                     "never edit code", "$TMPDIR", "one line"):
+        for want in ("Kalevala tower `memory`", "Mission 3: sampo mission", "sampo genesis --tower memory put",
+                     "never edit code", "--file - <<'EOF'", "one line"):
             self.assertIn(want, prompt)
+        self.assertNotIn("$TMPDIR", prompt)
         argv = kalevala.session_argv("memory", self.MISSION)
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--max-budget-usd") + 1]), ("sonnet", "4"))
         self.assertIsNone(kalevala.session_argv("memory", dict(self.SEED_BY_HAND, kind="fatal")))
@@ -600,19 +725,19 @@ class KalevalaStep(ForemanTestCase):
         self.assertTrue(any(" session seed" in str(e.get("detail")) for e in budget.ledger()))
 
     def test_a_sessions_result_its_cost_and_a_timeout(self):
-        # T-3843 review: the cost and the failure come from the JSON result; no result, or a timeout, books the cap
+        # T-3843 review: the cost and the failure come from the JSON result; with no result, or after a timeout, it is unknown
         import subprocess
         from sampo import kalevala
         argv = kalevala.session_argv("memory", self.MISSION)
         cases = [((0, '{"total_cost_usd": 0.5, "result": "filed"}', ""), (0, "", 0.5)),
                  ((0, '{"total_cost_usd": 0.7, "is_error": true, "result": "no"}', ""), (1, "no", 0.7)),
-                 ((1, "crash", "boom"), (1, "crash | boom", 4.0))]
+                 ((1, "crash", "boom"), (1, "crash | boom", kalevala.UNKNOWN))]
         for done, want in cases:
             with mock.patch.object(kalevala, "_spawn", return_value=done):
                 self.assertEqual(kalevala._run(argv, self.repo, {}), want)
         with mock.patch.object(kalevala, "_spawn", side_effect=subprocess.TimeoutExpired(argv, 3600)) as spawn:
             rc, why, usd = kalevala._run(argv, self.repo, {}, timeout=120)
-        self.assertEqual((rc, usd), (-1, 4.0))
+        self.assertEqual((rc, usd), (-1, kalevala.UNKNOWN))
         self.assertIn("timed out", why)
         self.assertEqual(spawn.call_args[0][3], 120)  # T-3265: the night's deadline cuts a session too
 
@@ -690,6 +815,28 @@ class KalevalaStep(ForemanTestCase):
             kalevala.step(p, runner=run)
         self.assertEqual(calls, [])
 
+    def test_a_round_reserves_its_share_without_creating_charges_or_refunds(self):
+        from sampo import budget, kalevala
+        p = self.project()
+        budget.set_caps(day=1.0, run=5.0)
+        seen = []
+
+        def fail(argv, cwd, env):
+            seen.append(budget.spent()[0])
+            return 1
+
+        # Another project has already reserved half of the shared tower allowance.
+        with budget.reserve_group(kalevala.FEATURE, "another", 0.25):
+            with self.assertRaises(budget.BudgetError):
+                kalevala.step(p, runner=fail)
+        self.assertEqual(seen, [])
+        kalevala.step(p, runner=fail)
+        self.assertEqual(seen, [0, 0])
+        self.assertEqual(budget.ledger(strict=True), [])
+        self.assertEqual(budget.RUN["usd"], 0)
+        with budget.reserve_group("ideas", p.slug, 1.0):
+            pass  # No leaked reservations after the failed jobs.
+
     def test_a_tower_jobs_spend_is_charged_to_kalevala_once(self):
         from sampo import budget, kalevala
         p = self.project()
@@ -707,8 +854,7 @@ class KalevalaStep(ForemanTestCase):
         self.assertEqual(kalevala.spent_today(), round(0.2 * len(ran), 4))
 
     def test_a_round_charges_each_tower_its_own_spend(self):
-        """A real round: each tower's estimate is charged, settled, and its child's spend is tagged with its name, so
-        the tower's spend is exactly its child's spend and the estimate and settlement net to zero per tower."""
+        """Only the tagged child spend enters the ledger. The tower estimate is a temporary reservation."""
         from sampo import budget, kalevala
         p = self.project()
         budget.set_caps(day=5.0)
@@ -724,6 +870,8 @@ class KalevalaStep(ForemanTestCase):
         for n in rows:
             self.assertEqual(rows[n], 0.2 if n in ran else 0.0, (n, rows))
         self.assertEqual(kalevala.spent_today(), round(0.2 * len(ran), 4))
+        self.assertEqual([e["usd"] for e in budget.ledger(strict=True)], [0.2] * len(ran))
+        self.assertAlmostEqual(budget.estimate(kalevala.FEATURE, 1, kalevala.EST_JOB), 0.2)
 
     def test_the_day_cap_bounds_the_towers_a_round_starts(self):
         from sampo import budget, kalevala
@@ -753,18 +901,20 @@ class KalevalaStep(ForemanTestCase):
     def test_a_tower_is_locked_when_its_charge_is_taken(self):
         from sampo import budget, kalevala
         p = self.project()
-        held = {}
-        real = budget.record
+        names = [r["name"] for r in kalevala.watch(p)["towers"]]
+        held = []
+        real = budget.reserve_group
 
-        def spy(feature, **kw):
-            if feature == kalevala.FEATURE and kw.get("usd", 0) > 0:
-                held[kw["detail"].split(" ")[0]] = kalevala._held(p, kw["detail"].split(" ")[0])
-            return real(feature, **kw)
-        with mock.patch.object(budget, "record", side_effect=spy):
+        def spy(feature, project, amount, **kw):
+            if feature == kalevala.FEATURE:
+                held.append(({n for n in names if kalevala._held(p, n)}, amount))
+            return real(feature, project, amount, **kw)
+        with mock.patch.object(budget, "reserve_group", side_effect=spy):
             res = kalevala.step(p, runner=self.fake()[0])
-        ran = [r["tower"] for r in res["results"] if r["status"] == "ran"]
+        ran = {r["tower"] for r in res["results"] if r["status"] == "ran"}
         self.assertTrue(ran)
-        self.assertTrue(all(held.get(n) for n in ran), held)
+        self.assertEqual(held, [(ran, kalevala.EST_JOB)] * len(ran), "every tower is locked before the first charge")
+        self.assertFalse(any(kalevala._held(p, n) for n in ran))
 
     def test_the_stages_are_read_under_the_kalevala_lock(self):
         from sampo import core as c, kalevala
@@ -1064,31 +1214,33 @@ class KalevalaGen(ForemanTestCase):
     def test_the_towers_combined_results_keep_a_gen_that_closes_more_and_revert_one_that_does_not(self):
         from sampo import kalevala
         p = self.project()
+        kalevala.gen(p)
         self.grade("memory", "r1", ["a"])
         self.grade("efficiency", "r1", ["a", "b"])
-        kalevala.gen(p)
         g1 = kalevala.select(p, 1)
         self.assertEqual((g1["verdict"], g1["base"]), ("baseline", "gen-1"))
+        kalevala.gen(p)
         self.grade("memory", "r2", ["a", "b", "c"])
         self.grade("efficiency", "r2", ["a", "b"])
-        kalevala.gen(p)
         g2 = kalevala.select(p, 2)
         self.assertEqual(g2["scores"]["memory"], 3)
         self.assertEqual((g2["verdict"], g2["base"]), ("kept", "gen-2"))  # 5 closed against gen 1's 3 on both towers
+        kalevala.gen(p)
         self.grade("memory", "r3", ["a"])
         self.grade("efficiency", "r3", ["a"])
-        kalevala.gen(p)
         g3 = kalevala.select(p, 3)
         self.assertEqual((g3["verdict"], g3["base"]), ("reverted", "gen-2"))  # 2 closed against 5: reverted onto gen 2
 
     def test_a_tower_that_never_graded_is_left_out_of_the_comparison(self):
         from sampo import kalevala
         p = self.project()
+        for name in ("problem-solving", "efficiency"):
+            kalevala.pause(p, "no exam for this tower", name)
+        kalevala.gen(p)
         self.grade("memory", "r1", ["a"])
-        kalevala.gen(p)
         kalevala.select(p, 1)
-        self.grade("memory", "r2", ["a", "b"])  # efficiency and problem-solving never graded
         kalevala.gen(p)
+        self.grade("memory", "r2", ["a", "b"])  # efficiency and problem-solving never graded
         g2 = kalevala.select(p, 2)
         self.assertIsNone(g2["scores"]["efficiency"])
         self.assertEqual(g2["verdict"], "kept")  # only memory is on both gens: 2 against 1
@@ -1096,8 +1248,9 @@ class KalevalaGen(ForemanTestCase):
     def test_lineage_holds_one_section_per_gen_and_select_is_idempotent(self):
         from sampo import kalevala
         p = self.project()
-        self.grade("memory", "r1", ["a"])
         kalevala.gen(p)
+        self.grade("memory", "r1", ["a"])
+        self.grade("efficiency", "r1", [])
         kalevala.select(p, 1)
         again = kalevala.select(p, 1)
         self.assertEqual(again["verdict"], "baseline")
@@ -1109,8 +1262,9 @@ class KalevalaGen(ForemanTestCase):
         self.assertIn("Verdict: baseline", select_md)
 
     def test_the_cli_runs_gen_and_select_and_status_lists_the_verdict(self):
-        self.grade("memory", "r1", ["a"])
         self.assertEqual(self.fm_json("kalevala", "gen")["gen"], 1)
+        self.grade("memory", "r1", ["a"])
+        self.grade("efficiency", "r1", [])
         r = self.fm_json("kalevala", "select", "1")
         self.assertEqual(r["verdict"], "baseline")
 
@@ -1162,7 +1316,10 @@ class KalevalaScorecard(ForemanTestCase):
         """kalevala.gen with rune's two readers answering as given."""
         from sampo import kalevala
         with self.readers(rows, long_state):
-            return kalevala.gen(self.project())
+            out = kalevala.gen(self.project())
+        for name in ("efficiency", "problem-solving"):
+            self.grade(name, f"run-{out['gen']}", ["a"])
+        return out
 
     def test_gen_snapshots_the_scorecard_and_long_row_into_the_manifest_and_setup(self):
         from sampo import kalevala
@@ -1439,8 +1596,9 @@ class KalevalaCapabilities(ForemanTestCase):
         from sampo import kalevala
         p = self.project()
         self.closed("T-0001", ["ideas"], "rank ideas")
-        self.grade("memory", "r1", ["a"])
         r = kalevala.gen(p)
+        self.grade("memory", "r1", ["a"])
+        self.grade("efficiency", "r1", [])
         for name in r["set"]:
             self.assertIn("T-0001 (rank ideas): ideas", read_text(self.caps_file(name)))
         m1 = kalevala.load(p)["gens"]["1"]
@@ -1468,14 +1626,14 @@ class KalevalaCapabilities(ForemanTestCase):
         from sampo import kalevala
         p = self.project()
         self.closed("T-0001", ["ideas"], "rank ideas")
+        kalevala.gen(p)
         self.grade("memory", "r1", ["a"])
         self.grade("efficiency", "r1", ["a", "b"])
-        kalevala.gen(p)
         self.assertEqual(kalevala.select(p, 1)["helped"], {})  # gen 1 has no parent: nothing to test yet
         self.closed("T-0002", ["review"], "review the diff")
+        kalevala.gen(p)  # gen 2 writes T-0002 for the next seeds; select 2 tests what gen 1 wrote (T-0001)
         self.grade("memory", "r2", ["a", "b", "c"])  # memory 1 -> 3
         self.grade("efficiency", "r2", ["a"])  # efficiency 2 -> 1
-        kalevala.gen(p)  # gen 2 writes T-0002 for the next seeds; select 2 tests what gen 1 wrote (T-0001)
         g2 = kalevala.select(p, 2)
         self.assertEqual(g2["helped"]["memory"], {"new": ["T-0001"], "rose": True})
         self.assertEqual(g2["helped"]["efficiency"], {"new": ["T-0001"], "rose": False})
@@ -1743,6 +1901,48 @@ class KalevalaWatch(ForemanTestCase):
         self.assertTrue(words[2].startswith(newest + ".aside-"), words)
         self.assertEqual(words[3:], ["&&", "cp", "-r", os.path.join(act["snapshot"], "gen-1"), newest])
         self.assertTrue(os.path.isfile(os.path.join(newest, "seed.md")))  # and the undo is not run here
+
+    def test_inner_root_mandate_preserves_the_watchers_exam_scope(self):
+        from sampo import louhi, mandate, rune
+        p = self.project()
+        digest = rune.seal(p)[:12]
+        with rune.tower_scope("memory"):
+            self.assertNotEqual(rune.seal(p)[:12], digest)
+            with self.subTest("mandate"):
+                self.assertEqual(mandate.parts(p)["seal"], digest)
+            self.assertEqual(rune.current_tower(), "memory")
+            louhi._lean_grew(p, "r", "agent", "s1", {key: 1 for key in louhi.LEAN_METRICS})
+        self.assertIsNone(rune.current_tower())
+        with open(os.path.join(louhi.root(p), "lean-start.json")) as f:
+            self.assertEqual(list(json.load(f)), ["memory/0"])
+
+    def test_a_parallel_exam_read_cannot_change_the_tower_between_seal_and_gen_zero(self):
+        import concurrent.futures
+        import time
+        from sampo import kalevala, rune
+        p = self.project()
+        self.grade("memory", "r1", ["a"])
+        self.make_gen("memory", 1, when=time.time() - 30 * 3600)
+        ready, resume = threading.Event(), threading.Event()
+        seal = rune.seal
+
+        def between_reads(project):
+            digest = seal(project)
+            if os.path.basename(rune.home(project)) == "memory":
+                ready.set()
+                self.assertTrue(resume.wait(10))
+            return digest
+
+        with mock.patch.object(rune, "seal", between_reads), concurrent.futures.ThreadPoolExecutor(1) as worker:
+            watching = worker.submit(kalevala.watch, p)
+            try:
+                self.assertTrue(ready.wait(10))
+                self.assertEqual(kalevala._tower_runs(p, "efficiency"), [])
+            finally:
+                resume.set()
+            rows = watching.result(timeout=10)["towers"]
+        row = next(r for r in rows if r["name"] == "memory")
+        self.assertEqual((row["sealed"], row["state"], row["closed"]), (True, "stalled", 1))
 
     def test_two_concurrent_steps_snapshot_a_stalled_tower_and_log_its_restart_once(self):
         import shutil

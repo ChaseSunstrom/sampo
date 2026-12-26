@@ -140,7 +140,7 @@ def cmd_timeline(args):
     if not args.out:
         return print(text)
     path = os.path.realpath(args.out)  # through a symlink, not over it
-    c.write_atomic(path, text + "\n")
+    c.write_atomic(path, c.redact_local(c.redact(text)) + "\n")  # T-6772: --out is a path the user gave
     print(f"{path}: {tid}, {len(spans)} spans and {len(marks)} events; "
           + ("POST it to a collector's /v1/traces" if args.otlp else "open it at https://ui.perfetto.dev"))
 

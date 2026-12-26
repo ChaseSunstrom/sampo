@@ -90,7 +90,7 @@ def sample(rows, n=None, seed=0):
     return sorted(picked)
 
 
-def look(root, evidence):
+def look(root, evidence, *, review=None):
     """What the evidence cites: {"file": bool, "line": bool, "path": str, "n": int|None}. A path that leaves the repo
     is reported as missing and never opened."""
     out = {"file": False, "line": False, "path": "", "n": None}
@@ -117,10 +117,16 @@ def look(root, evidence):
         first = int(digits[0])
         last = int(digits[-1])
         out["n"] = first
-        if os.path.getsize(full) > MAX_EVIDENCE_FILE:
+        rev = c.brief_revision(full)
+        if not rev or rev[2] > MAX_EVIDENCE_FILE:
             return out
-        with open(full, "rb") as f:
-            data = f.read()
+        with c.open_regular(full) as f:
+            data = f.read(MAX_EVIDENCE_FILE + 1)
+        if len(data) > MAX_EVIDENCE_FILE or c.brief_revision(full) != rev:
+            return out
+        if review is not None:
+            import hashlib
+            review.update(path=os.path.join(base, rel), revision=rev, digest=hashlib.sha256(data).hexdigest())
         lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
         out["line"] = 1 <= first <= last <= lines
     except (OSError, ValueError):
@@ -128,9 +134,42 @@ def look(root, evidence):
     return out
 
 
+def review_key(p, item, evidence, expected=None):
+    """Bind a second reading to this request, citation and file. Keep the file revision for the drop lock."""
+    import hashlib
+    seen = {}
+    if not look(p.root, evidence, review=seen)["line"]:
+        return None
+    if expected is not None:
+        expected[seen["path"]] = seen["revision"]
+    data = json.dumps([item.render(), evidence, seen["digest"]], ensure_ascii=True)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def current_reviews(p, rows, known=None):
+    """Reopen stale approvals for the reader, preserving closed history and the stored ledger."""
+    from sampo import foldpage
+    result = rows
+    for tid, row in rows.items():
+        if not _is_built(row) or row.get("checked") != "ok":
+            continue
+        if known is None:
+            known = {b.id: b for b in c.load_briefs(p)}
+        item = known.get(tid)
+        if item is None or item.status not in foldpage.OPEN:
+            continue
+        key = row.get("review_key")
+        if key and key == review_key(p, item, row.get("evidence")):
+            continue
+        if result is rows:
+            result = rows.copy()
+        result[tid] = dict(row, checked=None)
+        result[tid].pop("review_key", None)
+    return result
+
+
 def build(p, n=None, seed=0):
-    data = load(p)
-    rows = data["rows"]
+    rows = current_reviews(p, load(p)["rows"])
     built = [k for k, r in rows.items() if _is_built(r)]
     picks = []
     for tid in sample(rows, n, seed):
@@ -167,7 +206,7 @@ def render(res):
 
 def mark(p, tid, verdict, why=None):
     """Record the second reader's verdict on one built row. ok keeps the row; refuted sends it back to stays with the
-    reason. Only a built row is marked: a refuted one is already back at stays."""
+    reason. A current brief also needs a readable citation. A legacy mark without a brief cannot authorize a drop."""
     tid = str(tid).strip().upper()  # as fold set normalises its ids
     shown = _clean(tid, ID_CHARS)
     if verdict not in MARKS:
@@ -181,6 +220,14 @@ def mark(p, tid, verdict, why=None):
             raise _usage(f"{shown} is {_clean(row.get('verdict'), 20) if isinstance(row, dict) else 'not a row'}, not built: "
                          "only a built verdict is checked")
         row["checked"] = verdict
+        row.pop("review_key", None)
+        if verdict == "ok" and re.fullmatch(r"T-[0-9]+", tid):
+            item = c.find_brief(p, tid)
+            if item:
+                key = review_key(p, item, row.get("evidence"))
+                if not key:
+                    raise _usage(f"{shown}: review needs an existing evidence line inside this project")
+                row["review_key"] = key
         if verdict == "refuted":
             ev = _clean(row.get("evidence"), 120)
             row["verdict"] = "stays"
@@ -200,12 +247,14 @@ def cmd_check(args):
     """sampo fold check [--n N] [--seed S] [--json] [--mark ID ok|refuted [--why TEXT]]"""
     from sampo import cli
     p = cli.resolve(args, create=False)
+    pair = getattr(args, "mark", None)
+    if pair and len(pair) != 2:
+        raise cli.UsageError("sampo fold check --mark ID ok|refuted")
+    if pair:  # T-4414: before the words check, which would name the swallowed option's own value instead
+        cli._check_option_values(cli._command_parser("fold"), "--mark", [("ID", pair[0]), ("verdict", str(pair[1]))])
     if getattr(args, "words", None):
         raise cli.UsageError(f"sampo fold check takes no words: {_clean(' '.join(map(str, args.words)), 60)}")
-    pair = getattr(args, "mark", None)
     if pair:
-        if len(pair) != 2:
-            raise cli.UsageError("sampo fold check --mark ID ok|refuted")
         res = mark(p, pair[0], str(pair[1]).strip().lower(), getattr(args, "why", None))
         cli.out(args, res, f"{res['id']}: checked {res['checked']}"
                 + (f", back to stays ({res['why']})" if res["checked"] == "refuted" else ""))

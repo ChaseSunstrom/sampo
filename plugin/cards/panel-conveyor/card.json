@@ -93,6 +93,16 @@
          "type": "number",
          "minimum": 0,
          "maximum": 100
+        },
+        "reading": {
+         "type": "string",
+         "minLength": 0,
+         "maxLength": 45
+        },
+        "detail": {
+         "type": "string",
+         "minLength": 0,
+         "maxLength": 80
         }
        },
        "required": [

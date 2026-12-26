@@ -1,6 +1,6 @@
 # FOREMAN — Build Prompt for Claude Code
 
-> **How to use this file:** it lives at the root of the user's `foreman` git repo, cloned to `~/.claude/foreman` by `install.sh` (which also runs `setup-plugins.sh` and installs the bootstrap plugin). Start the build with `/sampo:build` in Claude Code, or `install.sh --build`.
+> **How to use this file:** this file lives at the root of the Sampo checkout. Use the actual checkout path throughout this document. A fresh install uses `~/.claude/sampo` via `install.sh` (which also runs `setup-plugins.sh` and installs the bootstrap plugin). Start the build with `/sampo:build` in Claude Code, or `install.sh --build`.
 > Everything above Appendix A is addressed to you, the Claude Code agent. Appendix A records the plugin decisions for this machine; the executable version is `setup-plugins.sh`.
 
 ---
@@ -9,7 +9,7 @@
 
 ```yaml
 SYSTEM_NAME: foreman              # plugin name, slash-command namespace (/foreman:*); CLI is `fm`
-FOREMAN_HOME: ~/.claude/foreman   # the user's git repo AND the one central location for code, docs, and state
+FOREMAN_HOME: ~/.claude/sampo   # the user's git repo AND the one central location for code, docs, and state
 AUTONOMY: standard                # guarded | standard | autopilot  (see §6.6)
 BUILD_GATE: on                    # on = stop once after the Phase 1 plan for approval; off = proceed
 GIT: commit-only                  # commit to branch foreman/build; never push (see §2.11)
@@ -76,7 +76,7 @@ Self-critique the plan against §6.5 and revise (at most twice). If `BUILD_GATE:
 
 **Phase 3: Hooks.** One dispatcher per event, fixture-payload tests, latency measurements. The Foreman plugin is installed from this repo as a local-directory marketplace, which loads in place: edits under `plugin/` take effect on `/reload-plugins` or the next session. Use `claude --plugin-dir <path>` for isolated tests (e.g. scratch repos with `claude -p`), and `claude plugin validate --strict` after every manifest change.
 
-**Phase 4: Skills, commands, rules, agents, visibility.** `rules/foreman.md`, the skills in §4.5, the read-only agents in §8, and the visibility layer in §4.8.
+**Phase 4: Skills, commands, rules, agents, visibility.** `rules/sampo.md`, the skills in §4.5, the read-only agents in §8, and the visibility layer in §4.8.
 
 **Phase 5: Integration.** Apply the approved §4.6 decisions: wire plugins into the lifecycle, disable conflicts (never uninstall without asking), port the procedures listed in §4.6 with attribution, apply the CLAUDE.md changes from §10, finish the permission safety net in §4.7. Foreman is already installed as `sampo@sampo` (the bootstrap); extend `plugin/`, keeping `commands/build.md` working.
 
@@ -105,8 +105,8 @@ FOREMAN_HOME/                      # the user's git repo (pushed to GitHub)
 │   ├── hooks/*                    # dispatcher scripts
 │   ├── bin/fm                     # the only writer of state
 │   ├── skills/                    # see §4.5
-│   ├── agents/                    # fm-recon (+ optional fm-reviewer), read-only
-│   ├── rules/foreman.md           # always-on rules; install.sh symlinks into ~/.claude/rules/
+│   ├── agents/                    # recon (+ optional reviewer), read-only
+│   ├── rules/sampo.md           # always-on rules; install.sh symlinks into ~/.claude/rules/
 │   ├── templates/                 # brief, STATE, CLAUDE.md
 │   ├── tests/                     # fixtures, doctor checks, e2e scenarios
 │   └── uninstall.sh
@@ -130,7 +130,7 @@ FOREMAN_HOME/                      # the user's git repo (pushed to GitHub)
 
 | Information | Lives in | Loaded into context |
 |---|---|---|
-| Foreman operating rules | `~/.claude/rules/foreman.md` (symlink) | every session |
+| Foreman operating rules | `~/.claude/rules/sampo.md` (symlink) | every session |
 | User's stable personal preferences | `~/.claude/CLAUDE.md` | every session |
 | Project conventions and commands | project `CLAUDE.md` | every session in that project |
 | Path/topic-specific rules | `.claude/rules/*.md` with `paths:` | when matching files are read |
@@ -183,7 +183,7 @@ Requirements: one implementation language chosen after recon (Python 3 stdlib-on
 ### 4.5 Skills and commands (namespaced, e.g. `/sampo:intake`)
 
 `intake` (parse §5, expand to briefs per §6, order the queue, apply AUTONOMY, start) · `next` / `resume` · `status` (≤ 25 lines) · `capture` · `tidy` · `doctor` · `reflect` (retro on last task/phase; writes learnings and decisions) · `improve` (§4.9).
-Give skills specific, slightly "pushy" descriptions so they trigger reliably; keep each SKILL.md under ~500 lines with detail in `references/`. `rules/foreman.md` (always loaded, ≤ ~80 lines) contains only: the loop, the intake cheat sheet, the canonical order, the focus-lock table in compressed form, the subagent rule, the evidence rule, "state goes through fm," and pointers to the skills and `MASTER.md`.
+Give skills specific, slightly "pushy" descriptions so they trigger reliably; keep each SKILL.md under ~500 lines with detail in `references/`. `rules/sampo.md` (always loaded, ≤ ~80 lines) contains only: the loop, the intake cheat sheet, the canonical order, the focus-lock table in compressed form, the subagent rule, the evidence rule, "state goes through fm," and pointers to the skills and `MASTER.md`.
 
 ### 4.6 Installed plugins on this machine: default decisions
 
@@ -403,7 +403,7 @@ Contract:
 - Run in parallel only with disjoint scopes, at most 3 at once.
 - Installed plugins whose agents implement code are not used for implementation; their review agents may be used for (d).
 
-Define `fm-recon` (and optionally `fm-reviewer`) as plugin agents with restricted tool lists.
+Define `recon` (and optionally `reviewer`) as plugin agents with restricted tool lists.
 
 ---
 
@@ -442,7 +442,7 @@ Dry-run by default; `--apply` to act; archive before deleting; log every change.
 - <OS, shell, package managers, where repos live>
 <!-- foreman:begin -->
 # Foreman
-Foreman is installed. Operating rules: ~/.claude/rules/foreman.md. System map: ~/.claude/foreman/MASTER.md.
+Sampo is installed. Operating rules: ~/.claude/rules/sampo.md. System map: ~/.claude/sampo/MASTER.md.
 <!-- foreman:end -->
 ```
 
@@ -471,7 +471,7 @@ Foreman is installed. Operating rules: ~/.claude/rules/foreman.md. System map: ~
 
 <!-- foreman:begin -->
 ## Foreman
-- Project slug: <slug> · State: ~/.claude/foreman/state/projects/<slug>/
+- Project slug: <slug> · State: ~/.claude/sampo/state/projects/<slug>/
 - Canonical verification: `<command>`
 <!-- foreman:end -->
 ```
@@ -482,14 +482,14 @@ When Foreman registers a project that has no CLAUDE.md, draft one from recon and
 
 ## 11. MASTER.md
 
-Create `FOREMAN_HOME/MASTER.md`: the single document that explains the whole system to the user and to you. It is not loaded every session (`rules/foreman.md` points to it); read it whenever you are unsure where something lives or how parts interact. Required sections:
+Create `FOREMAN_HOME/MASTER.md`: the single document that explains the whole system to the user and to you. It is not loaded every session (`rules/sampo.md` points to it); read it whenever you are unsure where something lives or how parts interact. Required sections:
 
 1. **What Foreman is** (one paragraph) and the loop.
 2. **How to prompt it:** examples from a one-liner to a multi-item block; override words (`NOW:`, `PAUSE`, `RESUME`, `STATUS`, "that's for the current task"); slash commands. Make it clear that a plain one-line request gets the full treatment.
-3. **File map:** every file and directory Foreman created or depends on, with path, purpose, owner (user / Claude / fm / Claude Code), when it is loaded, and size budget. Includes `BUILD_PROMPT.md`, `PLAN.md`, `recon.md`, `rules/foreman.md`, the CLAUDE.md files, skills, agents, hooks, state files, auto memory, and backups.
+3. **File map:** every file and directory Foreman created or depends on, with path, purpose, owner (user / Claude / fm / Claude Code), when it is loaded, and size budget. Includes `BUILD_PROMPT.md`, `PLAN.md`, `recon.md`, `rules/sampo.md`, the CLAUDE.md files, skills, agents, hooks, state files, auto memory, and backups.
 4. **Interaction diagram** (Mermaid): prompt → UserPromptSubmit → rules/skills → fm → state → SessionStart/PreCompact → resume, plus the Stop and TaskCompleted gates.
 5. **Lifecycle walkthrough:** one example from a `FIX:` line to an archived task, naming every file touched.
-6. **Source-of-truth table** (§4.2) and **precedence:** the user's current message > project CLAUDE.md and rules > `rules/foreman.md` > skill defaults. Safety guards are never overridden.
+6. **Source-of-truth table** (§4.2) and **precedence:** the user's current message > project CLAUDE.md and rules > `rules/sampo.md` > skill defaults. Safety guards are never overridden.
 7. **Integrations:** each installed plugin/MCP → lifecycle stage → how it is invoked; disabled or conflicting ones and why.
 8. **Relationship to BUILD_PROMPT.md and the repo:** BUILD_PROMPT.md is the origin spec; the repo is how Foreman travels between machines (`install.sh` one-liner). Changes to Foreman itself go through intake as tasks against `FOREMAN_HOME/plugin`, and MASTER.md is updated in the same commit (doctor fails if the file map drifts from disk).
 9. **Operations:** the dev loop (edit `plugin/` → `/reload-plugins`), disable (`claude plugin disable sampo@sampo`), uninstall, restore a backup, logs, running doctor and tidy, and updating another machine (`git pull` or rerun `install.sh`).

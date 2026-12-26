@@ -4,6 +4,7 @@ Every change is recorded with its original value in state/install-manifest.json;
 Sampo added and still owns (a value the user changed afterwards is left alone). Writes are atomic, and
 ~/.claude/settings.json is backed up to FOREMAN_HOME/backups before each change.
 """
+import contextlib
 import copy
 import json
 import os
@@ -11,6 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 
 from sampo import core as c
@@ -24,21 +26,35 @@ DENY_RULES = [
     "Edit(~/.ssh/**)", "Edit(~/.gnupg/**)", "Edit(~/.aws/credentials)", "Edit(~/.claude/.credentials.json)",
 ]
 STOP_CAP = "60"  # drive mode: allow long queues past Claude Code's default 8 consecutive Stop-hook continuations
-COMPACT_PCT = "70"  # compact earlier than the default: PreCompact checkpoints and SessionStart re-injects the task
-COMPACT_WINDOW = "200k"  # T-1796: a 1M window let every reply re-read ~380k tokens; 70% of 200k compacts near 140k
+COMPACT_PCT = "75"  # T-12650: Claude Code compacts at this percent of the window (docs: env-vars); 1M x 75 = the lead's 750K
+COMPACT_WINDOW = "1M"  # T-12650: the window; the env var beats autoCompactWindow (docs: model-config), so both are 1M
 ENV = {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": STOP_CAP, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": COMPACT_PCT,
        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": COMPACT_WINDOW}
-OUTPUT_STYLE = "sampo:Sampo"  # plugin/output-styles/foreman.md; plugin styles are selected as <plugin>:<name>
+OUTPUT_STYLE = "sampo:Sampo"  # plugin/output-styles/sampo.md; plugin styles are selected as <plugin>:<name>
 OUTPUT_STYLES = (OUTPUT_STYLE, "foreman:Sampo", "foreman:Foreman")  # T-2946, T-2879: ids installs stored before still count
 WHY = {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "drive mode: long queues aren't cut at 8 continuations",
        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "compact before long contexts degrade; Sampo state survives compaction",
-       "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "every reply re-reads the whole context: a 200k window keeps it small"}
+       "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "the window; x the percent below is the lead's 750k compact point"}
 WINDOW_KEY = "autoCompactWindow"  # T-6125: the lead's compaction window, a settings key (plugin agents set it too)
-LEAD_WINDOW = 120000  # T-6125: a task boundary past this checkpoints (PreCompact) and the compact resumes from sampo next
+LEAD_WINDOW = 750000  # T-10931: the lead's chosen 750K compaction point (the user's call, 2026-12-02); a task boundary past it checkpoints (PreCompact) and the compact resumes from sampo next
+LEAD_WINDOW_SET = 1000000  # T-12650: the window Sampo writes; x COMPACT_PCT (75) = LEAD_WINDOW, the point Claude Code compacts at
+# the values earlier Sampo installs wrote: Sampo's own, so an update raises them (T-6125/T-10931 windows and T-1796 env window;
+# T-12650's 750k window at the old 70% compacted at 525k, so its 70 is Sampo's own too)
+LEGACY_WINDOWS = {WINDOW_KEY: (120000, 750000), "CLAUDE_CODE_AUTO_COMPACT_WINDOW": ("200k", "750k"),
+                  "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": ("70",)}
 BEGIN, END = "<!-- foreman:begin -->", "<!-- foreman:end -->"
-HOME_NAME = os.path.basename(c._default_home())  # T-5543: sampo once the home has moved, foreman before (core's rule)
-BLOCK = (f"{BEGIN}\n# Sampo\nSampo is installed. Operating rules: ~/.claude/rules/{c.RULES_OLD}. "
-         f"System map: ~/.claude/{HOME_NAME}/MASTER.md.\n{END}\n")
+
+
+def _block():
+    """T-5297: install-user may run with a selected checkout, including one outside ~/.claude."""
+    home, user = c.foreman_home(), os.path.expanduser("~")
+    if home.startswith(user + os.sep):
+        home = "~" + home[len(user):]
+    return (f"{BEGIN}\n# Sampo\nSampo is installed. Operating rules: ~/.claude/rules/{c.RULES_FILE}. "
+            f"System map: {home}/MASTER.md.\n{END}\n")
+
+
+BLOCK = _block()  # compatibility for readers of the default text; plan_install resolves its home at call time
 STATUSLINE_KEEP = ("padding", "refreshInterval", "hideVimModeIndicator")
 
 
@@ -50,7 +66,8 @@ def paths():
     claude = os.path.join(os.path.expanduser("~"), ".claude")
     fh = c.foreman_home()
     return {"settings": os.path.join(claude, "settings.json"), "claude_md": os.path.join(claude, "CLAUDE.md"),
-            "rules_link": os.path.join(claude, "rules", c.RULES_OLD),  # T-5048: the user's link keeps its name
+            "rules_link": os.path.join(claude, "rules", c.RULES_FILE),
+            "rules_old": os.path.join(claude, "rules", c.RULES_OLD),
             "rules_target": c.rules_path(os.path.join(fh, "plugin")),
             "fm_link": os.path.join(os.path.expanduser("~"), ".local", "bin", "fm"),  # T-0853: fm in any shell
             "fm_target": os.path.join(fh, "plugin", "bin", "fm"),
@@ -71,33 +88,68 @@ _CACHE = re.compile(r"(^|/)plugins/cache/(foreman|sampo)/(foreman|sampo)/[^/]+/b
 _OURS = re.compile(_CHECKOUT.pattern + "|" + _CACHE.pattern)
 
 
-def _link_one(link, target):
-    """The link when it was made or repaired, else None (see ensure_fm_links for what stays)."""
+def _replace_link(link, before, target):
+    """Keep the original until a replacement is ready. A destination changed during preparation stays put."""
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(link), prefix=".sampo-link-") as tmp:
+        ready = os.path.join(tmp, "link")
+        os.symlink(target, ready)
+        if os.readlink(link) != before:
+            raise OSError("link changed during repair")
+        os.replace(ready, link)
+
+
+def _moved_bin(link, target):
+    """Only a live command through the standard old alias to this very checkout can be shortened."""
+    base = os.path.join(os.path.expanduser("~"), ".claude")
+    old, new = os.path.join(base, "foreman"), os.path.join(base, "sampo")
+    tail = os.path.join("plugin", "bin", os.path.basename(link))
+    return (target == os.path.join(new, tail) and os.path.islink(old)
+            and os.path.abspath(os.path.join(os.path.dirname(link), os.readlink(link))) == os.path.join(old, tail)
+            and os.path.realpath(old) == os.path.realpath(new) and os.path.isfile(target)
+            and os.path.realpath(link) == os.path.realpath(target))
+
+
+def _link_one(link, target, home_target=None):
+    """Repair a missing command or a moved alias. Keep foreign links and other working checkouts."""
     try:
         if os.path.islink(link):
-            if os.path.exists(link) or not _OURS.search(os.readlink(link)):
+            before = os.readlink(link)
+            if os.path.exists(link):
+                if not _moved_bin(link, home_target or target):
+                    return None
+                target = home_target or target
+            elif not _OURS.search(before):
                 return None
-            os.remove(link)
+            _replace_link(link, before, target)
         elif os.path.lexists(link):
             return None
-        os.makedirs(os.path.dirname(link), exist_ok=True)
-        os.symlink(target, link)
+        else:
+            os.makedirs(os.path.dirname(link), exist_ok=True)
+            os.symlink(target, link)
     except OSError:  # a race, or a home this user can't write: the doctor says what's missing
         return None
     return link
 
 
 def ensure_fm_links(link=None, target=None):
-    """T-1333, T-4841: ~/.local/bin/fm and ~/.local/bin/sampo → this Sampo's bin/fm and bin/sampo, each when nothing is
-    there, or when the link there is Sampo's (_OURS: its target a foreman or sampo folder's plugin/bin/fm or sampo)
-    and that target is gone: a plugin update removed the version it named. Anything else stays: a file, another
-    program's link (another tool may be called sampo), a working link to another Sampo checkout. The sampo link sits
-    beside fm's and follows the same target folder; no sampo file there, no link. The links made or repaired."""
-    link = link or paths()["fm_link"]
+    """T-1333, T-4841, T-5297: return only changed command links, for the manifest and PATH notice.
+    SessionStart also moves an already installed rules link. A bare plugin install stays unwired."""
+    P = paths() if link is None or target is None else None
+    session = link is None and target is None
+    link = link or P["fm_link"]
     target = target or os.path.join(c.PLUGIN_ROOT, "bin", "fm")
     sampo = os.path.join(os.path.dirname(target), "sampo")
-    pairs = [(link, target)] + ([(os.path.join(os.path.dirname(link), "sampo"), sampo)] if os.path.isfile(sampo) else [])
-    return [made for made in (_link_one(*pair) for pair in pairs) if made]
+    pairs = [("fm", link, target)]
+    if os.path.isfile(sampo):
+        pairs.append(("sampo", os.path.join(os.path.dirname(link), "sampo"), sampo))
+    changed = [made for name, path, dest in pairs
+               if (made := _link_one(path, dest, P[name + "_target"] if session else None))]
+    if session and os.path.isfile(P["rules_target"]):
+        try:
+            _sync_rules(P, install=False)
+        except OSError:  # a racing session or a read-only folder must not lose the changed command links
+            pass
+    return changed
 
 
 def ensure_fm_link(link=None, target=None):
@@ -111,6 +163,18 @@ def _load(path, default):
             return json.load(f)
     except FileNotFoundError:
         return default
+
+
+@contextlib.contextmanager
+def _manifest_lock(P):
+    """T-14171: one exclusive lock beside the install manifest, held across each read-modify-write of it: SessionStart's
+    record, --record-disabled and install, which used to load, merge and write it with nothing between them."""
+    os.makedirs(os.path.dirname(P["manifest"]), exist_ok=True)
+    held = c.lock_hold(P["manifest"] + ".lock")
+    if held is None:
+        raise OSError("the install manifest is locked and can't be written now")
+    with held:
+        yield
 
 
 def _read(path):
@@ -127,8 +191,8 @@ def _backup(P):
         shutil.copy2(P["settings"], os.path.join(P["backups"], f"settings.json.{time.strftime('%Y%m%d-%H%M%S')}"))
 
 
-def _link_state(P):
-    link = P["rules_link"]
+def _link_state(P, key="rules_link"):
+    link = P[key]
     if os.path.islink(link):
         real = os.path.realpath(link)
         if real == os.path.realpath(P["rules_target"]):
@@ -140,6 +204,39 @@ def _link_state(P):
             return "stale"
         return "foreign"
     return "foreign" if os.path.exists(link) else "absent"
+
+
+def _our_rules(P):
+    return [P[k] for k in ("rules_link", "rules_old") if _link_state(P, k) in ("ours", "stale")]
+
+
+def _rules_change(P, install):
+    """New links use sampo.md. Never take a name occupied by an unrelated file or link."""
+    here, old = _link_state(P), _link_state(P, "rules_old")
+    if "foreign" in (here, old):
+        if install:
+            path = P["rules_link" if here == "foreign" else "rules_old"]
+            raise SetupError(f"{path} exists and isn't Sampo's symlink; move it aside and re-run")
+        return False
+    if here == "absent" and old == "absent":
+        return install
+    return old != "absent" or here != "ours" or os.readlink(P["rules_link"]) != P["rules_target"]
+
+
+def _sync_rules(P, install):
+    if not _rules_change(P, install):
+        return
+    link, target = P["rules_link"], P["rules_target"]
+    if not os.path.lexists(link):
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        os.symlink(target, link)
+    else:
+        before = os.readlink(link)
+        if before != target and _link_state(P) in ("ours", "stale"):
+            _replace_link(link, before, target)
+    # Publish before retiring the legacy alias. If interrupted, a second run finishes the move.
+    if _link_state(P) == "ours" and _link_state(P, "rules_old") in ("ours", "stale"):
+        os.unlink(P["rules_old"])
 
 
 # ---------------------------------------------------------------- install
@@ -196,11 +293,14 @@ def cc_knows(key, binary=None):
 
 
 def lead_window(settings, knows):
-    """T-6125: {WINDOW_KEY: LEAD_WINDOW} when the installed Claude Code knows the key and the settings have none; the
-    user's own value is never replaced, and an unknown key is never written."""
-    if not knows or WINDOW_KEY in settings:
-        return {}
-    return {WINDOW_KEY: LEAD_WINDOW}
+    """T-6125: {WINDOW_KEY: LEAD_WINDOW_SET} when the installed Claude Code knows the key and the settings have none; an
+    earlier install's 120k (Sampo's own value, written by T-6125) is raised whether or not this Claude Code knows the
+    key. Any other value the user set is never replaced. An exact 120k is indistinguishable from the earlier install's,
+    so a user who set it by hand is raised too (accepted, residual: uninstall drops the key, it does not restore 120k).
+    A key this Claude Code does not know is never added fresh."""
+    if WINDOW_KEY in settings:
+        return {WINDOW_KEY: LEAD_WINDOW_SET} if settings[WINDOW_KEY] in LEGACY_WINDOWS[WINDOW_KEY] else {}
+    return {WINDOW_KEY: LEAD_WINDOW_SET} if knows else {}
 
 
 def plan_install(P):
@@ -242,7 +342,7 @@ def plan_install(P):
     env = new_s.setdefault("env", {})
     new_m.setdefault("env_created", not env_existed)
     for k, v in ENV.items():
-        if k not in env:
+        if k not in env or (k in LEGACY_WINDOWS and env[k] in LEGACY_WINDOWS[k]):  # an earlier install's 200k is raised
             env[k] = v
             new_m.setdefault("env_added", {})[k] = v
             actions.append(f"env.{k}={v} ({WHY[k]})")
@@ -252,7 +352,8 @@ def plan_install(P):
     if win:
         new_s.update(win)
         new_m.setdefault("window_added", {}).update(win)
-        actions.append(f"{WINDOW_KEY}={LEAD_WINDOW} (the lead's window: a task boundary past it checkpoints and resumes)")
+        actions.append(f"{WINDOW_KEY}={LEAD_WINDOW_SET} (the lead compacts at {LEAD_WINDOW_SET * int(COMPACT_PCT) // 100}: "
+                       "a task boundary past it checkpoints and resumes)")
     wt = new_s.get("worktree") if isinstance(new_s.get("worktree"), dict) else None
     if not (wt or {}).get("baseRef"):  # T-0803: builder lanes start from the branch being worked, not origin's default
         new_m.setdefault("worktree_created", wt is None)
@@ -271,24 +372,21 @@ def plan_install(P):
     if md is not None and BEGIN in md and END in md.split(BEGIN, 1)[1]:
         # T-3506: our own block, in any older wording ('# Foreman' included), is rewritten to the current text; only the
         # span from the begin marker to the end marker changes, every other byte of the file stays
-        new_md = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END), lambda _: BLOCK.rstrip("\n"), md, count=1, flags=re.S)
+        new_md = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END), lambda _: _block().rstrip("\n"), md, count=1, flags=re.S)
         if new_md != md:
             actions.append("~/.claude/CLAUDE.md: Sampo block rewritten to the current text (nothing outside it touched)")
     elif md is None or BEGIN not in md:
         sep = "" if not md or md.endswith("\n") else "\n"
-        new_md = (md or "") + sep + BLOCK
+        new_md = (md or "") + sep + _block()
         new_m["claude_md_block"] = True
         new_m["claude_md_sep"] = sep
         new_m.setdefault("claude_md_created", md is None)
         actions.append("~/.claude/CLAUDE.md += Sampo block (between foreman:begin/end markers)")
 
-    link = _link_state(P)
-    if link == "foreign":
-        raise SetupError(f"{P['rules_link']} exists and isn't Sampo's symlink; move it aside and re-run")
-    if link in ("absent", "stale"):
+    link = _rules_change(P, install=True)
+    if link:
         new_m["rules_symlink"] = P["rules_link"]
-        actions.append(f"{P['rules_link']} → {P['rules_target']} (symlink"
-                       + ("; repointed, it read the text stub foreman.md)" if link == "stale" else ")"))
+        actions.append(f"{P['rules_link']} → {P['rules_target']} (symlink)")
     for what, (lk, tg) in _new_links(P):
         on_path = os.path.dirname(lk) in os.environ.get("PATH", "").split(os.pathsep)
         actions.append(f"{lk} → {tg} ({what} in any shell"
@@ -302,7 +400,8 @@ def _new_links(P):
     out = [("fm", (P["fm_link"], P["fm_target"]))]
     if os.path.isfile(P["sampo_target"]):
         out.append(("sampo", (P["sampo_link"], P["sampo_target"])))
-    return [(what, pair) for what, pair in out if not os.path.lexists(pair[0])]
+    return [(what, pair) for what, pair in out if not os.path.lexists(pair[0])
+            or (os.path.islink(pair[0]) and _moved_bin(*pair))]
 
 
 def wired(m):
@@ -319,9 +418,26 @@ def record_links(made):
     if not links:
         return
     P = paths()
-    m = _load(P["manifest"], {})
-    m["fm_links"] = {**(m.get("fm_links") or {}), **links}
-    c.write_atomic(P["manifest"], json.dumps(m, indent=2, sort_keys=True) + "\n")
+    with _manifest_lock(P):
+        m = _load(P["manifest"], {})
+        m["fm_links"] = {**(m.get("fm_links") or {}), **links}
+        c.write_atomic(P["manifest"], json.dumps(m, indent=2, sort_keys=True) + "\n")
+
+
+def backfill_links():
+    """T-14171: once the links this Sampo owns (_our_links) that the manifest doesn't record yet, with their current targets:
+    an install from before record_links existed left them out, and uninstall takes away only what is recorded or ours by
+    shape. A missing manifest is nothing to backfill; a manifest already holding them is left as it is."""
+    P = paths()
+    if not os.path.exists(P["manifest"]):
+        return
+    with _manifest_lock(P):
+        m = _load(P["manifest"], {})
+        recorded = m.get("fm_links") if isinstance(m.get("fm_links"), dict) else {}
+        missing = {lk: os.readlink(lk) for lk in _our_links(P, m) if recorded.get(lk) != os.readlink(lk)}
+        if missing:
+            m["fm_links"] = {**recorded, **missing}
+            c.write_atomic(P["manifest"], json.dumps(m, indent=2, sort_keys=True) + "\n")
 
 
 def _our_links(P, m=None):
@@ -343,9 +459,10 @@ def _our_links(P, m=None):
 def cmd_install(args):
     P = paths()
     if getattr(args, "record_disabled", None):
-        m = _load(P["manifest"], {})
-        m["plugins_disabled"] = list(dict.fromkeys(m.get("plugins_disabled", []) + args.record_disabled))
-        c.write_atomic(P["manifest"], json.dumps(m, indent=2, sort_keys=True) + "\n")
+        with _manifest_lock(P):
+            m = _load(P["manifest"], {})
+            m["plugins_disabled"] = list(dict.fromkeys(m.get("plugins_disabled", []) + args.record_disabled))
+            c.write_atomic(P["manifest"], json.dumps(m, indent=2, sort_keys=True) + "\n")
         print("Recorded disabled plugins: " + ", ".join(m["plugins_disabled"]))
         return
     try:
@@ -367,21 +484,21 @@ def cmd_install(args):
         c.write_atomic(P["settings"], json.dumps(new_s, indent=2) + "\n")
     if new_md != md:
         c.write_atomic(P["claude_md"], new_md)
-    if link in ("absent", "stale"):
-        if link == "stale":
-            os.unlink(P["rules_link"])
-        os.makedirs(os.path.dirname(P["rules_link"]), exist_ok=True)
-        os.symlink(P["rules_target"], P["rules_link"])
-    made = _new_links(P)
-    for _what, (lk, tg) in made:
-        os.makedirs(os.path.dirname(lk), exist_ok=True)
-        os.symlink(tg, lk)
+    if link:
+        _sync_rules(P, install=True)
+    made = [(name, pair) for name, pair in _new_links(P) if _link_one(*pair)]
     # T-4964: the links install made go in the manifest with their targets, as record_links does for SessionStart's,
     # so uninstall and _our_links can take them away later (a plain install left them unrecorded).
     if made:
         new_m["fm_links"] = {**(new_m.get("fm_links") or {}), **dict(pair for _what, pair in made)}
     new_m.setdefault("installed", c.now())
-    c.write_atomic(P["manifest"], json.dumps(new_m, indent=2, sort_keys=True) + "\n")
+    with _manifest_lock(P):  # T-14171: merge what another writer recorded since plan_install read the manifest
+        cur = _load(P["manifest"], {})
+        if cur.get("fm_links"):
+            new_m["fm_links"] = {**cur["fm_links"], **(new_m.get("fm_links") or {})}
+        if cur.get("plugins_disabled"):
+            new_m["plugins_disabled"] = list(dict.fromkeys(cur["plugins_disabled"] + new_m.get("plugins_disabled", [])))
+        c.write_atomic(P["manifest"], json.dumps(new_m, indent=2, sort_keys=True) + "\n")
     print("Wired Sampo into ~/.claude:\n  - " + "\n  - ".join(actions) +
           f"\nBackup of settings.json in {P['backups']}. Undo with: fm uninstall-user")
 
@@ -392,23 +509,34 @@ def _compact_cmd():
     return os.path.join(c.PLUGIN_ROOT, "hooks", "compact")  # the running plugin's copy, wherever it lives
 
 
+COMPACT_TOOLS = "Bash|Grep|mcp__.*"  # T-6945: the results the hook shortens
+
+
 def _compact_mode(h):
     """"on", "shadow" (T-0963) or None for one hook entry of settings.json."""
     cmd = h.get("command") if isinstance(h, dict) else None
-    return "on" if cmd == _compact_cmd() else "shadow" if cmd == shlex.quote(_compact_cmd()) + " --shadow" else None
+    # T-14961: on is written quoted like shadow; an unquoted on entry (written before) still counts as on
+    return "on" if cmd in (shlex.quote(_compact_cmd()), _compact_cmd()) else \
+        "shadow" if cmd == shlex.quote(_compact_cmd()) + " --shadow" else None
 
 
 def _shadow_total():
     """T-0963: what shadow mode's records add up to, by command family."""
-    fams = {}
-    for r in c.tail_jsonl(os.path.join(c.state_dir(), "outputs", "shadow.jsonl"), 100000):
+    fams, potential = {}, {}
+    env = os.environ.get("SAMPO_STATE") or os.environ.get("FOREMAN_STATE")  # T-14961: the hook's own state rule
+    state = os.path.abspath(os.path.expanduser(env)) if env else c.state_dir()
+    for r in c.tail_jsonl(os.path.join(state, "outputs", "shadow.jsonl"), 100000):
         if not isinstance(r, dict):
             continue
+        cls, saved = r.get("shrinker"), r.get("candidate_chars")
+        if cls in ("log", "json") and type(saved) is int and 0 < saved <= 2_000_000:
+            potential[cls] = potential.get(cls, 0) + saved
         n = r.get("saved_chars") if isinstance(r.get("saved_chars"), int) else 0
         fams[str(r.get("cmd_family"))] = fams.get(str(r.get("cmd_family")), 0) + n
     top = sorted(fams.items(), key=lambda kv: -kv[1])[:3]
     return (f"would have cut {sum(fams.values()):,} characters so far" +
-            (" — " + ", ".join(f"{k} {v:,}" for k, v in top) if top else ""))
+            (" — " + ", ".join(f"{k} {v:,}" for k, v in top) if top else "")
+            + "".join(f"\n{k} could save {v:,} characters" for k, v in sorted(potential.items())))
 
 
 def _without_compact(settings):
@@ -428,27 +556,33 @@ def _without_compact(settings):
 
 
 def cmd_compact_output(args):
-    """fm compact-output [on|off] (T-0783): a PostToolUse Bash hook in ~/.claude/settings.json that hands big outputs
+    """fm compact-output [on|off] (T-0783): a PostToolUse hook in ~/.claude/settings.json that hands big Bash, Grep and MCP outputs
     to the model as head, failure lines and tail with the full text in a file. Off is no hook at all (no cost)."""
     P = paths()
     s = _load(P["settings"], {})
-    mode = next((m for g in ((s.get("hooks") or {}).get("PostToolUse") or []) for h in (g.get("hooks") or [])
-                 for m in [_compact_mode(h)] if m), None) or "off"
+    mode, tools = next(((m, g.get("matcher")) for g in ((s.get("hooks") or {}).get("PostToolUse") or [])
+                        for h in (g.get("hooks") or []) for m in [_compact_mode(h)] if m), ("off", None))
+    old = mode == "on" and tools != COMPACT_TOOLS  # T-6945: turned on when it was a hook for Bash only
     if args.state in (None, "status"):
         print(f"compact output: {mode}" + {
-            "on": " (new sessions shorten Bash outputs over 6,000 characters)",
+            "on": " (new sessions shorten Bash outputs over 6,000 characters"
+                  + (": sampo compact-output on adds Grep and MCP)" if old else ", Grep and MCP results over 12,000)"),
             "shadow": " (outputs pass untouched; " + _shadow_total() + ")",
             "off": " (fm compact-output on to shorten big outputs, shadow to measure first)"}[mode])
+        if mode == "on" and c.session_id():
+            from sampo import outfetch
+            for line in outfetch.status():
+                print(line)
         return 0
-    if args.state == mode:
+    if args.state == mode and not old:
         print(f"compact output: already {args.state}")
         return 0
     _backup(P)
     _without_compact(s)  # one mode at a time
     if args.state != "off":
-        cmd = _compact_cmd() if args.state == "on" else shlex.quote(_compact_cmd()) + " --shadow"
+        cmd = shlex.quote(_compact_cmd()) if args.state == "on" else shlex.quote(_compact_cmd()) + " --shadow"
         s.setdefault("hooks", {}).setdefault("PostToolUse", []).append(
-            {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
+            {"matcher": COMPACT_TOOLS if args.state == "on" else "Bash", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
     c.write_atomic(P["settings"], json.dumps(s, indent=2) + "\n")
     print(f"compact output: {args.state} in {P['settings']} (backup in {P['backups']}); new sessions pick it up")
     return 0
@@ -457,7 +591,7 @@ def cmd_compact_output(args):
 def _undo_links(P, m, dry_run):
     """T-4867: with no install-user there are no settings to undo, but the links are ours: fm's and sampo's into the
     plugin cache, or the target SessionStart recorded. The manifest that names them goes too."""
-    links = _our_links(P, m)
+    links = _our_links(P, m) + _our_rules(P)
     gone = [f"{lk} removed" for lk in links] + (["manifest removed"] if m is not None else [])
     if not gone:
         print("No Sampo install manifest; nothing to undo.")
@@ -473,21 +607,35 @@ def _undo_links(P, m, dry_run):
 
 
 def cmd_uninstall(args):
-    from sampo import serve
+    from sampo import sentinel, serve
     if args.dry_run:
+        watchers = sentinel.service_units()
+        if watchers:
+            print("Would stop and remove sentinel watcher units: " + ", ".join(map(sentinel.service_name, watchers)))
         units = list(serve.units(ask_systemd=True))
         if units:
             print("Would stop and remove fm serve units (their Remote Control sessions end): " + ", ".join(units))
         runs = list(serve.run_units(ask_systemd=True))
         if runs:
-            print("Would stop and remove fm run --service units: " + ", ".join(serve.run_unit_name(s) for s in runs))
-    else:
-        for line in serve.stop_all(ask_systemd=True):  # fm serve units live outside the manifest: found by their marker
+            print("Would stop and remove fm run --service units (their queues stop): " + ", ".join(serve.run_unit_name(s) for s in runs))
+        from sampo.factory import serve as fserve
+        funits = list(fserve.factory_units(ask_systemd=True))
+        if funits:
+            print("Would stop and remove the Factory hub and agent units (the agent stops reporting): " + ", ".join(funits))
+    else:  # fm serve and fm run units live outside the manifest: found by their marker
+        for line in sentinel.stop_all():  # watchers otherwise outlive uninstall and may restart the runner
             print(line)
         runs = serve.run_units(ask_systemd=True)  # run units (fm run --service) too: enabled, so they outlive this
-        serve._remove_run_units(runs)
-        for slug in runs:
-            print(f"stopped and removed {serve.run_unit_name(slug)}")
+        for line in serve._remove_run_units(runs):  # first: a failure in stop_all below must not leave them enabled
+            print(line)
+        from sampo.factory import serve as fserve  # T-12236: `sampo factory install`'s hub and agent units, found by their mark
+        funits = fserve.factory_units(ask_systemd=True)
+        for line in fserve.remove_factory_units(funits):
+            print(line)
+        for note in fserve.restore_live_page():  # the live page that factory install retired comes back (T-12236 review)
+            print(note)
+        for line in serve.stop_all(ask_systemd=True):
+            print(line)
     P = paths()
     m = _load(P["manifest"], None)
     if not wired(m):  # T-4867: no install-user ran (none, or only the links SessionStart recorded)
@@ -575,7 +723,7 @@ def cmd_uninstall(args):
                         count=1, flags=re.S)
         actions.append("CLAUDE.md block removed")
     if args.dry_run:
-        print("Would change:\n  - " + "\n  - ".join(actions + ["rules symlink removed"]
+        print("Would change:\n  - " + "\n  - ".join(actions + [f"{lk} removed" for lk in _our_rules(P)]
                                                     + [f"{lk} removed" for lk in _our_links(P, m)] + ["manifest removed"]))
         return
     _backup(P)
@@ -589,9 +737,9 @@ def cmd_uninstall(args):
             os.remove(P["claude_md"])
         else:
             c.write_atomic(P["claude_md"], new_md)
-    if _link_state(P) in ("ours", "stale"):
-        os.unlink(P["rules_link"])
-        actions.append("rules symlink removed")
+    for rule in _our_rules(P):
+        os.unlink(rule)
+        actions.append(f"rules symlink removed: {rule}")
         try:
             os.rmdir(os.path.dirname(P["rules_link"]))  # T-0851: only when empty
         except OSError:
@@ -599,12 +747,13 @@ def cmd_uninstall(args):
     for lk in _our_links(P, m):  # T-0853, T-4841, T-4867: ours only
         os.unlink(lk)
         actions.append(f"{lk} removed")
-    if kept:
-        c.write_atomic(P["manifest"], json.dumps(kept, indent=2) + "\n")
-        actions.append("manifest kept for what couldn't be removed: fm uninstall-user retries it, "
-                       "fm plugins forget ID leaves one in place")
-    else:
-        os.remove(P["manifest"])
+    with _manifest_lock(P):  # T-14171: the final write takes the same lock as install's read-modify-write
+        if kept:
+            c.write_atomic(P["manifest"], json.dumps(kept, indent=2) + "\n")
+            actions.append("manifest kept for what couldn't be removed: fm uninstall-user retries it, "
+                           "fm plugins forget ID leaves one in place")
+        else:
+            os.remove(P["manifest"])
     print("Removed Sampo's wiring from ~/.claude:\n  - " + "\n  - ".join(actions))
 
 

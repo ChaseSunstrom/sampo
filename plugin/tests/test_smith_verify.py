@@ -42,9 +42,18 @@ class Verbs(CodeCase):
         return r, [json.loads(ln) for ln in r.stdout.splitlines() if ln.startswith("{")]
 
     def worktrees(self):
+        """The main checkout and every worktree of it but the lane the run itself works in (test_code.lane_repo)."""
         out = subprocess.run(["git", "-C", self.repo, "worktree", "list", "--porcelain"], capture_output=True,
                              text=True).stdout
-        return [ln for ln in out.splitlines() if ln.startswith("worktree ")]
+        rows = [ln[len("worktree "):] for ln in out.splitlines() if ln.startswith("worktree ")]
+        return rows[:1] + [x for x in rows[1:] if os.path.realpath(x) != os.path.realpath(self.repo)]
+
+
+    def third_failure(self, reason):
+        """a031bc76ea: the recorder's third identical failure ends the run, and its words name the check and its output."""
+        self.assertIn("three identical failures on unchanged inputs", reason)
+        self.assertIn("calc.add(1, 1) == 3", reason)
+        self.assertIn("AssertionError", reason)
 
 
 class OwnFailure(Verbs):
@@ -158,15 +167,25 @@ class RepairProven(Verbs):
         r, ev = self.go(f)
         self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
         self.assertEqual(self.task()["criteria"][0]["verify"], RIGHT)  # the brief holds the repaired check
+        p = smith.core.find_project(self.repo)
+        b = smith.core.find_brief(p, "T-0001")
+        self.assertEqual(int(b.meta.get("plan_edits") or 0), 1)
+        edits = [e["data"] for e in smith.core.ledger_events(p, kinds=["plan_edit"]) if e.get("task") == b.id]
+        self.assertEqual(len(edits), 1)
+        self.assertTrue(edits[0]["repaired"])
+        self.assertEqual((edits[0]["kind"], edits[0]["ac"], edits[0]["action"]), ("ac", 1, "edit"))
+        self.assertIn(WRONG["criteria"][0]["verify"], edits[0]["old"])
+        self.assertIn(RIGHT, edits[0]["new"])
+        self.assertIn("fails at base", edits[0]["why"])
         self.assertEqual(len(f.asked[SAME]), 1)  # one ask for the criterion, in a run of fix rounds
-        shown = self.fm("task", "show", "T-0001").stdout
+        shown = self.fm("task", "show", "T-0001", "--full").stdout  # in a lane the plain view is the short one (T-5687)
         self.assertIn("Smith's own run", shown)  # the red is labelled as the harness's, at the base commit
         self.assertIn("not one made by `sampo task evidence`", shown)
         ask = json.dumps(f.asked[SAME][0])
         self.assertIn("calc.add(1, 1) == 3", ask)  # the verify
         self.assertIn("AssertionError", ask)  # its output
         self.assertIn("calc.py", ask)  # the diff's file names
-        log = self.fm("task", "show", "T-0001").stdout
+        log = self.fm("task", "show", "T-0001", "--full").stdout
         self.assertIn("repaired", log)  # logged on the task: from, to, and the proof
         self.assertIn("== 3", log)
         self.assertTrue(any("repaired" in e.get("text", "") for e in ev if e.get("event") == "note"), ev)  # in the run
@@ -224,6 +243,9 @@ class RepairRefused(Verbs):
         self.assertIn(why, reason)  # and why the repair was not taken
         self.assertEqual(self.task()["criteria"][0]["verify"], WRONG["criteria"][0]["verify"])
         self.assertEqual(len(self.worktrees()), 1)
+        p = smith.core.find_project(self.repo)
+        self.assertFalse(smith.core.find_brief(p, "T-0001").meta.get("plan_edits"))
+        self.assertFalse(smith.core.ledger_events(p, kinds=["plan_edit"]))
         return reason
 
     def test_repair_refused_one_that_passes_at_the_base_commit_proves_nothing(self):
@@ -254,7 +276,7 @@ class RepairRefused(Verbs):
         self.assertEqual(self.task()["status"], "blocked", r.stdout + r.stderr)
         reason = next(e["reason"] for e in ev if e.get("event") == "blocked")
         self.assertNotIn("suspected wrong", reason)  # the planner said the work is what is wrong
-        self.assertIn("still fails after", reason)
+        self.third_failure(reason)
         self.assertEqual(len(f.asked[SAME]), 1)
 
     def test_repair_refused_a_reply_that_is_no_command_is_no_repair(self):
@@ -285,7 +307,7 @@ class RepairGated(Verbs):
         self.assertEqual(len(f.asked[OWN]), 2)  # the plan's judgment and the fix round's, once each
         self.assertEqual(self.task()["criteria"][0]["verify"], WRONG["criteria"][0]["verify"])  # unchanged
         reason = next(e["reason"] for e in ev if e.get("event") == "blocked")
-        self.assertIn("still fails after", reason)  # the fix rounds went on, and the check is not blamed
+        self.third_failure(reason)  # the work is what failed, and the check is not blamed
         self.assertNotIn("suspected wrong", reason)
 
     def test_repair_gated_a_failure_judged_the_works_asks_the_planner_nothing(self):
@@ -308,6 +330,123 @@ class RepairGated(Verbs):
         for f in (big, small):  # the worker's locality is not where the judge's call goes: nobody is asked
             self.assertEqual(f.asked[OWN], [])
             self.assertEqual(f.asked[SAME], [])
+
+
+class JournalSelection(unittest.TestCase):
+    def load(self, root):
+        args = types.SimpleNamespace(escalate=None, max_steps=None, max_usd=None, planner=None)
+        run = smith.Run(args, root, root)
+        smith._load(run, None)
+        return run
+
+    def test_a_recheck_on_resume_is_not_another_attempt_and_changed_output_resets(self):
+        with tempfile.TemporaryDirectory() as root:
+            start = dict(kind="start", task="T-0001", request="fix add", plan=WRONG)
+            path = os.path.join(root, "T-0001.jsonl")
+            with open(path, "w") as f:
+                print(json.dumps(start), file=f)
+            run = self.load(root)
+            first = [(1, "check", "missing after 0.25 seconds")]
+            again = [(1, "check", "missing after 1.50 seconds")]
+            self.assertEqual(smith._verify_streak(run, first, 0, 0), 1)
+            self.assertEqual(smith._verify_streak(run, again, 1, 0), 2)
+            run = self.load(root)
+            self.assertEqual(smith._verify_streak(run, first, 1, 0), 2)
+            self.assertEqual(smith._verify_streak(run, again, 2, 0), 3)
+            self.assertEqual(smith._verify_streak(run, again, 4, 0), 1, "new escalation tier")
+            self.assertEqual(smith._verify_streak(run, [(1, "check", "different")], 5, 0), 1)
+
+    def test_resume_never_reads_display_logs_as_journals(self):
+        with tempfile.TemporaryDirectory() as root:
+            start = dict(kind="start", task="T-0001", request="fix add", plan=WRONG)
+            path = os.path.join(root, "T-0001.jsonl")
+            with open(path, "w") as f:
+                print(json.dumps(start), file=f)
+            os.utime(path, (1, 1))
+            events = os.path.join(root, "T-0002.events.jsonl")
+            with open(events, "w") as f:
+                print(json.dumps(dict(start, task="T-0002")), file=f)
+            linked = os.path.join(root, "T-0003.jsonl")
+            os.symlink(events, linked)
+            with mock.patch.object(smith, "open", wraps=open, create=True) as reader:
+                run = self.load(root)
+            self.assertEqual(run.tid, "T-0001")
+            self.assertNotIn(events, [call.args[0] for call in reader.call_args_list])
+            self.assertNotIn(linked, [call.args[0] for call in reader.call_args_list])
+
+    def test_bad_records_do_not_hide_a_later_asked_once_marker(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "T-0001.jsonl"), "wb") as f:
+                start = dict(kind="start", task="T-0001", request="fix add", plan=WRONG)
+                f.write(json.dumps(start).encode() + b'\nnull\n[]\n\xff\n' + b'[' * 1500 + b']' * 1500 + b'\n')
+                f.write(b'{"kind":"repair","state":"asked","n":1}\n')
+            self.assertEqual(self.load(root).repairs["asked"], {1})
+
+
+class RepairConsistency(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old = WRONG["criteria"][0]["verify"]
+        self.tid = "T-0001"
+
+    def resume(self, saved):
+        rows = [dict(kind="start", task=self.tid, request="fix add", plan=WRONG, options={"own_plan": False}),
+                dict(kind="repair", n=1, state="asked"), dict(kind="repaired", n=1, verify=RIGHT)]
+        with open(os.path.join(self.tmp.name, self.tid + ".jsonl"), "w") as f:
+            for r in rows:
+                print(json.dumps(r), file=f)
+        args = types.SimpleNamespace(escalate=None, max_steps=None, max_usd=None, planner=None)
+        run = smith.Run(args, self.tmp.name, self.tmp.name)
+        brief = mock.Mock()
+        brief.verify_cmds.return_value = [(1, saved)]
+        with mock.patch.object(smith.core, "find_project", return_value=object()), \
+                mock.patch.object(smith.core, "find_brief", return_value=brief):
+            smith._load(run, self.tid)
+        self.assertEqual(run.repairs["asked"], {1})
+        return run.plan["criteria"][0]["verify"]
+
+    def test_crash_after_intent_before_brief_save_keeps_old_check_without_reasking(self):
+        self.assertEqual(self.resume(self.old), self.old)
+        self.assertEqual(self.resume(RIGHT), RIGHT)
+
+    def test_unrelated_live_edit_refuses_an_obsolete_repair_journal(self):
+        with self.assertRaisesRegex(smith.CodeError, "criterion 1"):
+            self.resume("python3 test_calc.py")
+
+    def test_a_late_plan_change_cannot_be_overwritten_after_a_slow_proof(self):
+        for changed in ("base", "verify", "status", "criterion"):
+            with self.subTest(changed=changed):
+                run = mock.Mock(plan=json.loads(json.dumps(WRONG)), tid=self.tid, own_plan=False, root=self.tmp.name)
+                run.guard.return_value = ""
+                run.redact.side_effect = run.fence.side_effect = lambda x: x
+                prior = mock.Mock(meta={"base": "a" * 40}, status="active")
+                current = mock.Mock(meta=dict(prior.meta), status="active")
+                prior.acceptance.return_value = [types.SimpleNamespace(n=1, text="add")]
+                current.acceptance.return_value = [types.SimpleNamespace(n=1, text="subtract" if changed == "criterion" else "add")]
+                current.verify_cmds.return_value = [(1, self.old)]
+                current.edit_ac.side_effect = lambda *args, **kw: setattr(current.verify_cmds, "return_value", [(1, RIGHT)])
+                if changed == "base":
+                    current.meta["base"] = "b" * 40
+                if changed == "verify":
+                    current.verify_cmds.return_value = [(1, "python3 test_calc.py")]
+                if changed == "status":
+                    current.status = "done"
+                def save(p, tid, edit, *args, **kwargs):
+                    return current, edit(current)
+                with mock.patch.object(smith, "_dirty", return_value=[]), \
+                        mock.patch.object(smith, "_ask", return_value={"text": json.dumps({"verify": RIGHT})}), \
+                        mock.patch.object(smith.core, "find_project", return_value=object()), \
+                        mock.patch.object(smith.core, "find_brief", return_value=prior), \
+                        mock.patch.object(smith, "_git", return_value=mock.Mock(stdout=b"commit")), \
+                        mock.patch.object(smith, "_at_base", return_value=(1, "")), \
+                        mock.patch.object(smith, "run_bounded", return_value=(0, "")), \
+                        mock.patch("sampo.cli.mutate", side_effect=save), mock.patch("sampo.cli._plan_edit") as event:
+                    taken, why, _ = smith._repair(run, LOCAL, 1, self.old, "failed")
+                self.assertFalse(taken)
+                self.assertIn("changed", why)
+                current.edit_ac.assert_not_called()
+                event.assert_not_called()
 
 
 class Resume(Verbs):
@@ -408,6 +547,20 @@ class NoPycWrites(Verbs):
         pycs = [os.path.join(d, n) for d, dirs, names in os.walk(self.repo) if ".git" not in d.split(os.sep)
                 for n in dirs + names if n == "__pycache__" or n.endswith(".pyc")]
         self.assertEqual(pycs, [])
+
+    def test_the_runs_own_hook_calls_may_keep_sampos_compiled_modules_unless_the_caller_said_no(self):
+        # each turn starts the hook twice; with the checks' no-write flag it compiled the guard and the hooks again in
+        # every call where no compiled copy lay ready (measured: 92 s for 103 turns, 32 s with one)
+        run = types.SimpleNamespace(root=self.repo, env=lambda: dict(os.environ, PYTHONDONTWRITEBYTECODE="1", KEPT="1"))
+        for caller, want in (({}, None), ({"PYTHONDONTWRITEBYTECODE": ""}, None), ({"PYTHONDONTWRITEBYTECODE": "1"}, "1")):
+            with self.subTest(caller=caller), mock.patch.dict(os.environ), \
+                    mock.patch.object(smith, "_code_session", return_value="s"), \
+                    mock.patch.object(smith.subprocess, "run") as start:
+                os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+                os.environ.update(caller)
+                smith.Run.hook(run, "PreToolUse", "Write", {"file_path": "a.py"})
+                env = start.call_args.kwargs["env"]
+                self.assertEqual((env.get("PYTHONDONTWRITEBYTECODE"), env["KEPT"]), (want, "1"))
 
 
 if __name__ == "__main__":

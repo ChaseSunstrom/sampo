@@ -52,7 +52,6 @@ parked_tip: f5b30a2079d5fa9f1c1a82655b302b2671a0b6ba
 parked_for: T-9486
 dead_ask_said: ca866ac298a237123b4234c0c5fadf945433c446
 builder: 2026-12-03T13:50:37Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_d25c2ce3-6ea-134
 lane_started: 2026-12-03T13:51:16Z
 ---
@@ -70,7 +69,6 @@ Reading 1: a PreToolUse hook never blocks a command because the machine is busy.
 ## Approach (options → choice → why)
 1) use what exists: T-5533's higher timeout in hooks.json and the hook bench (test_bench_hooks). Outcome: fewer timeouts. Fails at load above 40, as seen at 01:30. 2) do less: measure only. Outcome: numbers. Fails because the blocking stays. 3) an internal deadline inside the hook (default 70% of the hooks.json timeout). The guard's deny check runs first (pure, quick). Notes, ledger writes and advisories run after it and are skipped once the deadline is near, with a 'skipped: load' ledger line. The bench gains a loaded mode (16 busy loops niced to 0) that records p50 and p99 and fails above the budget. Outcome: no blocked command, and the guard is still enforced. Fails if the guard itself is slow under load; the loaded bench catches it. Choice 3 (80%): enforced guard, best-effort notes, and a measured loaded budget.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/lib/fmguard.py; past FIXes T-6441, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [x] Write red tests for the deadline ordering and the loaded bench

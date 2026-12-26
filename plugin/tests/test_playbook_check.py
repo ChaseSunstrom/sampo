@@ -6,6 +6,7 @@ import json
 import os
 import time
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -95,9 +96,10 @@ class Index(Fixture):
 
     def test_skill_md_over_its_budget(self):
         from sampo import doctor
+        cap = doctor.skill_max()
         with open(os.path.join(self.root, "SKILL.md"), "a", encoding="utf-8") as f:
-            f.write("x" * doctor.SKILL_MAX)
-        self.assertFlags(f"over its {doctor.SKILL_MAX:,}-character budget")
+            f.write("x" * cap)
+        self.assertFlags(f"over its {cap:,}-character budget")
 
 
 class UiContract(Fixture):  # T-1623
@@ -245,6 +247,11 @@ class Snippets(Fixture):
                      "    assert resource.getrlimit(r)[0] != resource.RLIM_INFINITY, r")
         self.assertEqual(self.problems(), [])
 
+    def test_a_block_inherits_the_cover_record_so_its_reads_are_recorded(self):  # T-3646: else the class is whole-tree
+        self.snippet("import os, sys\nsys.exit(0 if os.environ.get('RUNPY_COVER') == '/cover/x' else 1)")
+        with mock.patch.dict(os.environ, {"RUNPY_COVER": "/cover/x"}):
+            self.assertEqual(self.problems(), [])
+
     def test_a_failing_block_names_path_and_line(self):
         self.snippet("raise SystemExit(3)")
         self.assertFlags("references/fix/alpha.md:11: python block exited 3")
@@ -343,6 +350,66 @@ class Repo(ForemanTestCase):
         r = self.fm("check", "playbooks", check=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("unread in", r.stdout)
+
+
+class SqlBlocks(Fixture):
+    def test_lint_reports_the_fence_location_even_after_a_quoted_semicolon(self):
+        self.write("references/fix/alpha.md", book("Alpha", extra="```sql\nSELECT ';';\nSELEC 2;\n```"))
+        got = self.problems()
+        self.assertEqual(len(got), 1)
+        self.assertRegex(got[0], r"references/fix/alpha.md:\d+: SQL syntax error .*block line 2")
+
+    def test_invalid_sql_is_a_problem_even_without_a_final_semicolon(self):
+        for text in ("SELECT FROM", "SELECT 'unfinished", "SELECT 1; SELECT (", "SELECT \0"):
+            with self.subTest(text=text):
+                self.assertTrue(pb._sql_check(["sql"], text)[0])
+
+    def test_the_examples_are_prepared_not_executed(self):
+        self.write("references/fix/alpha.md", book("Alpha", extra="```sqlite\nCREATE TABLE t(id INTEGER); SELECT * FROM t;\n```"))
+        incomplete = []
+        self.assertEqual(self.problems(incomplete=incomplete), [])
+        self.assertIn("schema", incomplete[0], "no table should have been created")
+        self.assertTrue(pb._sql_check(["sql"], "PRAGMA database_list;")[1])
+
+    def test_no_run_and_index_only_reads_do_not_even_open_memory(self):
+        for info, run in (("sql no-run", True), ("sql", False)):
+            self.write("references/fix/alpha.md", book("Alpha", extra=f"```{info}\nSELECT 1;\n```"))
+            with mock.patch("sqlite3.connect", side_effect=AssertionError):
+                self.assertEqual(self.problems(run=run), [])
+
+
+class SqlSkip(Fixture):
+    def test_postgres_is_named_and_never_sent_to_sqlite_or_a_client(self):
+        for info, sql in (("postgres", "SELECT 1"), ("sql postgresql", "SELECT 1"), ("sql", "SELECT x::uuid;")):
+            self.write("references/fix/alpha.md", book("Alpha", extra=f"```{info}\n{sql}\n```"))
+            for tool in (None, "/bin/stub"):
+                notes = []
+                with mock.patch("shutil.which", return_value=tool), mock.patch("sqlite3.connect", side_effect=AssertionError), \
+                        mock.patch("subprocess.Popen", side_effect=AssertionError):
+                    self.assertEqual(self.problems(incomplete=notes), [])
+                self.assertIn("PostgreSQL skipped", notes[0])
+                self.assertIn("offline" if tool else "psql is missing", notes[0])
+
+    def test_cli_exposes_the_incomplete_check_in_json_and_text(self):
+        self.write("references/fix/alpha.md", book("Alpha", extra="```postgres\nSELECT 1;\n```"))
+        for mode in ([], ["--json"]):
+            result = self.fm("check", "playbooks", *mode, env={"FOREMAN_PLAYBOOKS": self.root})
+            if mode:
+                self.assertIn("PostgreSQL skipped", json.loads(result.stdout)["incomplete"][0])
+            else:
+                self.assertIn("SQL verification incomplete", result.stdout)
+
+
+class SqlShipped(unittest.TestCase):
+    def test_shipped_keyset_query_prepares_and_rls_example_is_postgres(self):
+        def check(path):
+            blocks, _ = pb._blocks(pb._read(os.path.join(pb.ROOT, "references", path)))
+            checks = [pb._sql_check(info, body) for _, info, body in blocks if info and info[0] == "sql"]
+            self.assertTrue(checks, path)
+            return checks
+        self.assertEqual(check("fix/sql.md"), [("", "")])
+        with mock.patch("sqlite3.connect", side_effect=AssertionError), mock.patch("shutil.which", return_value=None):
+            self.assertIn("PostgreSQL skipped", check("security/security-review.md")[0][1])
 
 
 if __name__ == "__main__":

@@ -33,7 +33,9 @@ _NUM =r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _NUMS = re.compile(_NUM)
 _TOK = re.compile(rf"[A-Za-z]|{_NUM}")
 _TIME = re.compile(r"\s*([-+]?(?:\d+\.?\d*|\.\d+))(ms|s)?\s*$")
-_FN = re.compile(r"\s*,?\s*([A-Za-z]+)\s*\(([^()]*)\)\s*,?")
+_FN = re.compile(r"([A-Za-z]+)\s*\(([^()]*)\)")
+_TAIL = re.compile(r"\s*,?")  # the comma after a function; always matches, so no retry
+_SEP = re.compile(r"\s*,?\s*")  # the separator before one; always matches, so no retry
 
 
 def frame(svg_text, t, loop_s=1.0):
@@ -94,7 +96,9 @@ def _play(el, time, depth=0):
 def _apply(el, specs, time):
     fns, motion, animated, replaced = [], [], False, False
     for s in specs:
-        p = round((time - s["begin"]) / s["dur"], 9) % 1.0  # the phase of this animation, a whole cycle wraps to 0
+        if time < s["begin"]:  # T-13892: a positive begin holds the element's base value until it, as SVG does
+            continue
+        p = round(round((time - s["begin"]) / s["dur"], 9) % 1.0, 9)  # the phase of this animation, a whole cycle wraps to 0
         if s["kind"] == "attr":
             el.set(s["name"], _fmt(_key(s, p)[0]))
         elif s["kind"] == "transform":
@@ -372,10 +376,18 @@ def _base(v):
     """The element's own transform as [(name, numbers)]: translate, rotate, scale, matrix; anything else refused."""
     if v is None or not v.strip():
         return []
-    if re.sub(_FN, "", v).strip():
-        raise ValueError(f"the transform {v!r} is outside the subset: translate, rotate, scale, matrix")
     out = []
-    for m in _FN.finditer(v):
+    pos = 0
+    while True:
+        pos = _SEP.match(v, pos).end()
+        if pos >= len(v):
+            if not out:  # only commas and blanks: nothing parsed, so refuse rather than drop the transform
+                raise ValueError(f"the transform {v!r} is outside the subset: translate, rotate, scale, matrix")
+            return out
+        m = _FN.match(v, pos)
+        if m is None:
+            raise ValueError(f"the transform {v!r} is outside the subset: translate, rotate, scale, matrix")
+        pos = _TAIL.match(v, m.end()).end()
         name = m.group(1)
         if name not in ("translate", "rotate", "scale", "matrix"):
             raise ValueError(f"the transform {name}() is outside the subset: translate, rotate, scale, matrix")
@@ -388,7 +400,6 @@ def _base(v):
         if not ok:
             raise ValueError(f"{name}() takes {_arity(name)} numbers, got {len(nums)}")
         out.append((name, nums))
-    return out
 
 
 def _arity(name):

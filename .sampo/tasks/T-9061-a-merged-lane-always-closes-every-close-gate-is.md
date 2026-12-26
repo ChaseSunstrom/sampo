@@ -51,7 +51,6 @@ Reading 1: lane accept is a gate-only check. It runs every close gate (missing c
 ## Approach (options → choice → why)
 1. use what exists: call the existing close-gate functions as a dry check from lane accept, before the merge step, so accept and land share one set of rules; fails if: a gate reads state that only exists after the merge (for example, an audit tip that the merge writes), so the dry check passes falsely. 2. do less: check only missing close fields and the open andon at accept, and leave the audit and CHANGELOG checks to land; likely outcome: the merged-open count stays above 0 because stale-audit and missing-CHANGELOG refusals still reach merged lanes. 3. new validator: write a separate accept-time validator that duplicates the close checks; fails if: the two copies drift apart, so accept passes a lane that land then refuses. Choice 1 (70%): reuse the existing gate functions from accept so the two steps cannot disagree; the main risk is the post-merge state dependency in option 1, which the red tests should expose before any green change. Note: the criteria use test_lane_land and test_land_merged, which are not in the listed verify runners; if the repository does not have them, the gate fails regardless of this change.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/lib/sampo/train.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/core.py, plugin/tests/test_recover.py; past FIXes T-5906, T-5907, T-6332, T-6548, T-6745.
 ## Execution prompt
 ## Steps
 1. [x] Red tests

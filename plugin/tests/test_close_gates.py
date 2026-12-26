@@ -1,23 +1,36 @@
 """T-1117: Foreman keeps the suite green itself. A close runs the tests linked to what it changed and refuses a new
 failure; a red full-gate run becomes one urgent baseline task; full runs start in the background after closes.
 reruns: python3 plugin/tests/run.py test_close_gates test_accept_check test_ptier_audits (MergedTrunkLaneGates needs test_close_gates named in the AC)"""
+import contextlib
 import inspect
+import io
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
+import threading
+import signal
+import sys
 import time
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import test_accept_check as tac  # T-6658 review: AcceptStampsLandProof drives the real accept
-from helpers import ForemanTestCase, valid_m_plan
+from helpers import ForemanTestCase, headless_chrome, shape_modules, valid_m_plan
 from test_lane_train import TrainCase
 
+from sampo import budget
 from sampo import cli
+from sampo import concerns
 from sampo import core as c
+from sampo import critic
 from sampo import doctor
+from sampo import ideas
 from sampo import train
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +42,7 @@ OTHER = "import unittest\n\n\nclass Other(unittest.TestCase):\n    def test_othe
 
 class CloseSetup(ForemanTestCase):
     """The repo and helpers the close tests share; it holds no test, so a class built on it re-runs none of CloseGates's."""
+    RUNS_TEST_RUNNER = True
 
     def setUp(self):
         super().setUp()
@@ -61,6 +75,77 @@ class CloseSetup(ForemanTestCase):
 
     def events(self, kind):
         return [e for e in c.ledger_events(self.p, (kind,))]
+
+
+class FinishDirectoryLink(CloseSetup):
+    """T-7185: replace an old directory with a compatibility link without losing the deletion."""
+
+    def migrate(self, prior_edit=False):
+        old = os.path.join(self.repo, "old-ui")
+        os.makedirs(old)
+        self.write("old-ui/notes.md", "original\n")
+        self.write("new.md", "untouched\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "before move"], check=True)
+        if prior_edit:
+            self.write("old-ui/notes.md", "edited before focus\n")
+            os.utime(os.path.join(old, "notes.md"), (1, 1))  # earlier than the one-minute focus grace
+        self.write("new.md", "unrelated local change\n")
+        tid = self.fm_json("task", "new", "Move the UI", "--type", "FEATURE", "--tier", "S", "--ac",
+                           "works :: true", "--step", "s", "--scope", "old-ui,ui")["id"]
+        self.fm("focus", tid)
+        if prior_edit:
+            self.assertIn("old-ui/notes.md", cli._dirty_at_focus(self.p, c.find_brief(self.p, tid)))
+        os.rename(old, os.path.join(self.repo, "ui"))
+        os.symlink("ui", old)
+        return tid
+
+    def test_a_directory_replaced_by_a_link_commits_the_link_and_removes_the_old_files(self):
+        tid = self.migrate()
+        result = self.finish(tid, "--commit", "move UI")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(c.find_brief(self.p, tid).status, "done")
+        self.assertEqual(c._git(self.repo, "show", "HEAD:old-ui"), "ui")
+        self.assertEqual(c._git(self.repo, "show", "HEAD:ui/notes.md"), "original\n")
+        self.assertEqual(c._git(self.repo, "show", "HEAD:new.md"), "untouched\n")
+        self.assertEqual(c._git(self.repo, "status", "--porcelain", "--", "old-ui", "ui"), "")
+
+    def test_a_staged_move_with_an_unrelated_edit_keeps_only_the_move(self):
+        tid = self.migrate()
+        subprocess.run(["git", "-C", self.repo, "add", "-A", "--", "old-ui", "ui"], check=True)
+        result = self.finish(tid, "--commit", "staged move")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(c._git(self.repo, "show", "HEAD:old-ui"), "ui")
+        self.assertEqual(c._git(self.repo, "show", "HEAD:new.md"), "untouched\n")
+        self.assertEqual(c._git(self.repo, "status", "--porcelain", "--", "old-ui", "ui"), "")
+
+    def test_a_partial_move_cannot_select_the_parent_or_an_unowned_deletion(self):
+        self.migrate()
+        with self.assertRaisesRegex(cli.UsageError, "unselected link"):
+            cli._commit_link_paths(self.repo, ["old-ui/notes.md"], ["old-ui"])
+        with mock.patch.object(c, "_git", return_value=None):
+            with self.assertRaisesRegex(cli.UsageError, "cannot confirm"):
+                cli._commit_link_paths(self.repo, ["old-ui", "old-ui/notes.md"], [])
+
+    def test_a_dry_finish_reports_the_excluded_descendant_without_staging_or_closing(self):
+        tid = self.migrate(prior_edit=True)
+        before = c._git(self.repo, "write-tree")
+        result = self.finish(tid, "--dry", "--json", "--commit", "move UI")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(any("old-ui/notes.md" in row["text"] for row in json.loads(result.stdout)), result.stdout)
+        self.assertNotEqual(c.find_brief(self.p, tid).status, "done")
+        self.assertEqual(c._git(self.repo, "write-tree"), before)
+        self.assertEqual(os.readlink(os.path.join(self.repo, "old-ui")), "ui")
+
+    def test_an_excluded_descendant_keeps_the_task_open_and_the_index_unchanged(self):
+        tid = self.migrate(prior_edit=True)
+        before = c._git(self.repo, "write-tree")
+        result = self.finish(tid, "--commit", "move UI")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("old-ui/notes.md", result.stderr + result.stdout)
+        self.assertNotEqual(c.find_brief(self.p, tid).status, "done")
+        self.assertEqual(c._git(self.repo, "write-tree"), before)
+        self.assertEqual(os.readlink(os.path.join(self.repo, "old-ui")), "ui")
 
 
 class CloseGates(CloseSetup):
@@ -198,6 +283,31 @@ class CloseGates(CloseSetup):
                 mock.patch.object(cli.subprocess, "Popen", fake):
             self.assertEqual(cli._sentinel(self.p), "started")
         self.assertEqual(started[0][:3], ["nice", "-n", "10"])
+
+    def test_only_the_async_sentinel_yields_test_slots(self):
+        # Follow the real shell -> fm check -> configured gate. nice alone still got gate slots.
+        seen = os.path.join(self.tmp, "sentinel-slots")
+        self.write("tests/run.py", "import json, os\n"
+                   "def read(k):\n    return os.getenv('SAMPO_' + k) or os.getenv('FOREMAN_' + k)\n"
+                   f"with open({seen!r}, 'a') as f:\n"
+                   "    print(json.dumps([read(k) for k in ('SLOT_PRIORITY', 'SLOT_LOW', 'RUN_ORIGIN')]), file=f)\n")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("FOREMAN_SENTINEL", "FOREMAN_NO_BACKGROUND")
+               and not k.endswith(("_SLOT_PRIORITY", "_SLOT_LOW", "_RUN_ORIGIN"))}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(c, "host_strain", return_value=False), \
+                mock.patch.object(cli, "_full_pass", return_value=False), mock.patch.object(cli, "_pm_covers", return_value=False):
+            with mock.patch.dict(os.environ, {"FOREMAN_SENTINEL": "sync"}):
+                self.assertEqual(cli._sentinel(self.p), "ran")
+            self.write("calc.py", SRC + "# new tree after the inline check\n")
+            inherited = {"SAMPO_SLOT_PRIORITY": "ship", c.SLOT_PRIORITY: "1", "SAMPO_SLOT_LOW": "0",
+                         c.SLOT_LOW: "0", c.ORIGIN_ENV: "land", "FOREMAN_RUN_ORIGIN": "ship"}
+            with mock.patch.dict(os.environ, inherited), mock.patch.object(cli, "SENTINEL_CLOSES", 0):
+                self.assertEqual(cli._sentinel(self.p), "green")
+                self.assertEqual({k: os.environ.get(k) for k in inherited}, inherited)
+            self.fm("check", "--fresh")
+        with open(seen) as f:
+            self.assertEqual([json.loads(line) for line in f],
+                             [["1", None, None], ["0", "1", None], ["1", None, None]])
 
     def test_quick_gates_are_waited_for_and_slow_ones_left_running(self):
         # T-4015: on a two-file repo the gates take seconds, yet the close said "still running" and the session
@@ -355,6 +465,8 @@ class PostMergeProof(ForemanTestCase):
     suite (lanes.pm_records) on this very code tree, recorded as [ran] evidence citing the merge, and runs no test; any
     other record (red, pending, reverted, another tree) or command (-k, flags, a name that is no test) runs as before.
     The tests' own file writes `ran.marker` when it runs."""
+    RUNS_TEST_RUNNER = True
+
     CMD = "python3 plugin/tests/run.py test_marked"
 
     def setUp(self):
@@ -391,7 +503,7 @@ class PostMergeProof(ForemanTestCase):
         for sha, state, kv in records:
             self.pm(sha, state, **kv)
         tid = self.fm_json("task", "new", "Change add", "--type", "FEATURE", "--tier", "S", "--ac", f"works :: {cmd}",
-                           "--step", "s", "--scope", "calc.py")["id"]
+                           "--step", f"have the test of `{cmd}` mark its run", "--scope", "calc.py")["id"]
         self.fm("focus", tid)
         # SAMPO_NO_SUITE_SLOT: a bare `run.py` criterion (exact-names test) is a full suite over this one-test fixture; it
         # must not queue on the machine's suite slot behind a ship's full suite (it waited 20+ min and timed out the finish)
@@ -439,6 +551,8 @@ class PostMergeProof(ForemanTestCase):
         self.assertTrue(ran, "a record past CACHE_DAYS proves nothing")
 
     def test_post_merge_proof_is_for_the_exact_names_command_only(self):
+        os.makedirs(os.path.join(self.repo, "other"), exist_ok=True)  # the other runner exists: a verify may name it
+        open(os.path.join(self.repo, "other", "run.py"), "w").close()
         sha = self.head()
         for cmd in ("python3 plugin/tests/run.py test_marked -k marked", "python3 plugin/tests/run.py -k marked",
                     "python3 plugin/tests/run.py", "python3 plugin/tests/run.py test_marked && true",
@@ -454,6 +568,24 @@ class PostMergeProof(ForemanTestCase):
         self.assertNotEqual(r.returncode, 0, "a name that is no test file is not covered by a suite that never ran it")
         self.assertNotIn("post-merge full suite", ev)
 
+    def test_a_green_suite_cannot_close_a_criterion_whose_class_disappeared_after_intake(self):
+        # T-13390: a valid name can disappear even though the write-time check passed.
+        cmd = self.CMD + ".Marked"
+        tid = self.fm_json("task", "new", "Keep the named check", "--type", "FEATURE", "--tier", "S",
+                           "--ac", f"works :: {cmd}", "--step", "s", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        self.write("plugin/tests/test_marked.py", MARKED.replace("class Marked(", "class Renamed("))
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "rename test class"], check=True)
+        self.pm(self.head(), "green")
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False,
+                    env={"FOREMAN_SENTINEL": "off", "SAMPO_NO_SUITE_SLOT": "1"})
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no test matches test_marked.Marked", r.stdout + r.stderr)
+        brief = c.find_brief(self.p, tid)
+        self.assertNotEqual(brief.status, "done")
+        self.assertNotIn("post-merge full suite", "\n".join(brief.evidence()))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "ran.marker")))
+
     def test_a_dotted_name_or_a_module_with_no_test_is_run_not_proven(self):
         # T-5368 review: Module.Class (or a name matching nothing) fails "no test matches" when run: a green suite
         # that never ran that name proves nothing for it
@@ -461,7 +593,9 @@ class PostMergeProof(ForemanTestCase):
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "empty"], check=True)
         sha = self.head()  # committed: a record proves only the tree the close runs on
-        for cmd in ("python3 plugin/tests/run.py test_marked.Marked", "python3 plugin/tests/run.py test_marked.Nothing",
+        # a class that exists nowhere (test_marked.Nothing) no longer reaches a close: T-13314's lint refuses it when the
+        # criterion is written (test_verify_command covers that refusal)
+        for cmd in ("python3 plugin/tests/run.py test_marked.Marked",
                     "python3 plugin/tests/run.py test_empty", "python3 plugin/tests/run.py test_marked test_empty"):
             with self.subTest(cmd):
                 r, ev, ran = self.close(cmd, (sha, "green", {}))
@@ -519,6 +653,67 @@ class PostMergeProof(ForemanTestCase):
         b.append_mark(c.CLOSE_PENDING)
         self.assertTrue(train._commit_pending(b), "fm's own write path still marks")
 
+    def test_a_regular_finish_does_not_publish_evidence_when_its_inputs_change(self):
+        r, ev, _ = self.close("echo '# moved' >> calc.py")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("changed during verification", r.stdout + r.stderr)
+        self.assertNotIn("calc.py", ev)
+        self.assertNotEqual(c.find_brief(self.p, "T-0001").status, "done")
+
+    def test_a_deferred_close_cannot_snapshot_a_siblings_changelog_tempfile(self):
+        from sampo import cli, train
+        tid = self.fm_json("task", "new", "Change add", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        read, observed = c.worktree_id, []
+
+        def snapshot(root):
+            # A publishing sibling can have its atomic writer's untracked file open at this instant.
+            if observed:
+                return read(root)
+            try:
+                with train.publication_lock(self.p, timeout=0):
+                    observed.append("overlap")
+                    with tempfile.NamedTemporaryFile(dir=root, prefix=".CHANGELOG.md.", suffix=".tmp"):
+                        return read(root)
+            except c.LockTimeout:
+                observed.append("protected")
+                return read(root)
+
+        def during_checks(*args, **kwargs):
+            with train.publication_lock(self.p, timeout=0):
+                observed.append("checks unlocked")
+
+        env = {"FOREMAN_HOME": self.home, "FOREMAN_INHIBITED": "1", "FOREMAN_DOCTOR_BENCH": "0",
+               "FOREMAN_DOCTOR_BUILD": "0", "FOREMAN_SENTINEL": "off"}
+        err = io.StringIO()
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, env), mock.patch.object(c, "worktree_id", snapshot), \
+                mock.patch.object(cli, "_close_affected", during_checks), contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = cli.main(["task", "finish", tid, "--audit", "self", "--run", "true", "--defer-changelog"])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(observed, ["protected", "checks unlocked"])
+        self.assertEqual(c.find_brief(self.p, tid).status, "done")
+
+    def test_concurrent_changelog_publication_is_retryable_but_never_proves_the_previous_run(self):
+        from sampo import cli
+        cmd = "echo next >> CHANGELOG.md && git add CHANGELOG.md && git commit -qm published"
+        r, ev, _ = self.close(cmd, extra=("--defer-changelog",))
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(cli.TREE_MOVED, r.stdout + r.stderr)
+        self.assertNotIn("CHANGELOG.md", ev)
+        self.assertNotEqual(c.find_brief(self.p, "T-0001").status, "done")
+
+    def test_unpublished_input_changes_still_need_attention(self):
+        from sampo import cli
+        for path in ("calc.py", "CHANGELOG.md"):
+            with self.subTest(path=path):
+                r, ev, _ = self.close("echo '# moved' >> " + path, extra=("--defer-changelog",))
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn(cli.TREE_MOVED, r.stdout + r.stderr)
+                self.assertIn("files changed during verification", r.stdout + r.stderr)
+                self.assertNotIn("echo ", ev)
+
     def test_a_deferred_close_whose_trunk_moved_while_its_criteria_ran_records_nothing(self):
         # T-5368 review: phase 1 holds no lock now: a train's fast-forward can move trunk mid-run, and evidence stamped
         # after it would claim a tree the criteria never ran on
@@ -561,6 +756,19 @@ class PostMergeProof(ForemanTestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(c.find_brief(self.p, "T-0001").status, "done")
         self.assertIn(c.CLOSE_PENDING, c.find_brief(self.p, "T-0001").section("Log"), "done and its commit owed, in one write")
+        self.assertIn("Landed:", r.stdout, "a direct deferred finish still prints its report")
+
+    def test_train_waits_for_the_commit_to_report_where_the_work_landed(self):
+        r, evidence, _ = self.close("true", extra=("--defer-changelog", "--defer-landing-report"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Landed:", r.stdout)
+        self.assertIn("Close steps (", r.stdout)
+        self.assertIn("[ran]", evidence)
+        b = c.find_brief(self.p, "T-0001")
+        self.assertEqual(b.status, "done")
+        self.assertIn(c.CLOSE_PENDING, b.section("Log"))
+        final = self.fm("task", "finish", b.id, "--commit", "Commit verified changes")
+        self.assertIn("Landed:", final.stdout)
 
     def test_the_evidence_is_labelled_a_post_merge_record_the_close_still_accepts(self):
         # T-5368 review: not a bare [ran] (which says fm ran the command): a distinct mark naming the merge
@@ -644,6 +852,35 @@ class ChildClosesTickParentStep(CloseSetup):
         self.assertTrue(any("project lock was held" in line for line in out), out)
 
 
+class GapKindFromProducer(unittest.TestCase):
+    """T-14039: a gap's kind comes from the code that made it (cli.Gap.kind); the words of a title only name the kind of
+    a plain string. A step titled "fix docs impact" is a file-map gap, not a docs gap."""
+
+    def test_step_gap_with_docs_words_keeps_its_producer_kind(self):
+        step = cli.Gap("step 3 needs its own change to handle the input fix docs impact notes.md", "file_map")
+        self.assertEqual(cli._gap_row(step)["kind"], "file_map")
+        self.assertNotEqual(cli._gap_row(step)["kind"], "docs")
+
+    def test_plain_string_still_falls_back_to_the_words(self):
+        self.assertEqual(cli._gap_row("docs impact missing: --docs \"<docs updated | none: why>\"")["kind"], "docs")
+        self.assertEqual(cli._gap_row("audit missing: --lens 'adversary: <result>'")["kind"], "lens")
+
+    def test_producer_kinds_reach_the_row(self):
+        self.assertEqual(cli._gap_row(cli.Gap("docs impact missing: --docs x", "docs"))["kind"], "docs")
+        self.assertEqual(cli._gap_row(cli.Gap("no Decision: research ends in a choice", "decision"))["kind"], "decision")
+
+    def test_a_red_step_titled_fix_docs_impact_is_an_evidence_gap(self):
+        # T-14039: the red-step line is made by a producer that knows it is evidence; its title's words do not decide
+        row = cli._gap_row(cli.Gap("step 2 (fix docs impact): its last run failed; record a passing run (sampo task "
+                                   "evidence T-1 --step 2 --run CMD, or finish with --run CMD)", "evidence"))
+        self.assertEqual(row["kind"], "evidence")
+
+    def test_an_unbalanced_bracket_in_a_label_still_splits_off_the_fix(self):
+        # T-14039: a label with an open bracket has no closing ')' and no ': ' outside it: the first colon names the fix
+        row = cli._gap_row("step (3 x: fix it")
+        self.assertEqual(row["fix"], "fix it", row)
+
+
 class FinishListsAll(ForemanTestCase):
     """T-4147: one refusal of sampo task finish names every field the close still lacks, each with its fix, before a
     gate or a verify command starts; --dry prints the same list and changes nothing, --json carries it as an array."""
@@ -658,13 +895,43 @@ class FinishListsAll(ForemanTestCase):
         """An M FIX with its criterion's check touching the marker: a gate that ran would leave the marker behind."""
         interpretation, approach = valid_m_plan()
         tid = self.fm_json("task", "new", "Fix add", "--type", "FIX", "--tier", "M", "--interpretation", interpretation,
-                           "--approach", approach, "--ac", f"works :: touch {self.marker}", "--step", "s",
+                           "--approach", approach, "--ac", f"works :: touch {self.marker}", "--step", "work in src/calc.py",
                            "--scope", "src/**")["id"]
         self.fm("focus", tid)
         return tid
 
     def items(self, text):
         return [line.strip() for line in text.splitlines() if re.match(r"\s+\d+\. ", line)]
+
+    def test_T_4730_done_and_finish_report_the_shared_gap_list(self):
+        tid = self.m_fix()
+        env = {"FOREMAN_HOME": self.home, "FOREMAN_INHIBITED": "1", "FOREMAN_SENTINEL": "off"}
+        readers = ("toolproof.safe_gaps", "miss.safe_gaps", "incident.safe_gaps", "grants.safe_secret_gaps",
+                   "triggers.safe_follow_gaps", "wired.safe_gaps", "concerns.safe_gaps")
+        here = os.getcwd()
+        os.chdir(self.repo)
+        try:
+            for verb, flags in (("done", []), ("finish", ["--dry", "--run", "true"])):
+                finishing = verb == "finish"
+                output = io.StringIO()
+                with self.subTest(verb=verb), mock.patch.dict(os.environ, env), contextlib.ExitStack() as stack, \
+                        contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), \
+                        mock.patch.object(cli, "_safe_close_gaps", wraps=cli._safe_close_gaps) as shared:
+                    checks = [stack.enter_context(mock.patch("sampo." + reader, return_value=[reader])) for reader in readers]
+                    self.assertNotEqual(cli.main(["task", verb, tid] + flags), 0)
+                    shared.assert_called_once()
+                    for name, check in zip(readers, checks):
+                        self.assertIn(name, output.getvalue())
+                        check.assert_called_once()
+                    self.assertEqual(checks[0].call_args.kwargs["log"], not finishing)
+                    self.assertEqual(checks[2].call_args.kwargs["closing"], finishing)
+                    self.assertFalse(checks[-2].call_args.kwargs.get("apply"))
+                    self.assertEqual(list(checks[-1].call_args.kwargs["then"]), [(1, "true")] if finishing else [])
+                    self.assertEqual(list(checks[-1].call_args.kwargs["then_ac"]),
+                                     [(1, f"touch {self.marker}"), (0, "true")] if finishing else [])
+        finally:
+            os.chdir(here)
+        self.assertFalse(os.path.exists(self.marker))
 
     def test_the_refusal_lists_all_the_missing_fields_with_their_fixes(self):
         tid = self.m_fix()
@@ -677,6 +944,24 @@ class FinishListsAll(ForemanTestCase):
         self.assertIn("nothing ran", r.stderr)
         self.assertFalse(os.path.exists(self.marker), "a gate ran although the close was refused")
         self.assertNotEqual(c.find_brief(self.p, tid).status, "done")
+
+    def test_finish_preview_keeps_incoming_tasks_and_duplicates_untouched(self):
+        tid = self.m_fix()
+        with (contextlib.chdir(self.repo), mock.patch.object(cli, "_sync_in", return_value=self.p) as sync,
+              mock.patch.object(cli, "_fold_trunk_red") as fold, mock.patch.object(cli, "task_finish", return_value=0) as finish,
+              mock.patch.object(c, "read_meta", return_value={"sync": True}),
+              mock.patch("sampo.sync.incoming", return_value=True) as incoming,
+              contextlib.redirect_stderr(io.StringIO()) as err):
+            argv = ["task", "finish", tid, "--json", "--no-close-writer"]
+            self.assertEqual(cli._invoke([*argv, "--dry"]), 0)
+            self.assertTrue(finish.call_args.args[1].dry)
+            self.assertEqual((sync.call_count, fold.call_count), (0, 0))
+            self.assertIn("preview may be stale", err.getvalue())
+            incoming.assert_called_once()
+            self.assertEqual(cli._invoke(argv), 0)
+            self.assertFalse(finish.call_args.args[1].dry)
+            self.assertEqual((sync.call_count, fold.call_count), (1, 1))
+            incoming.assert_called_once()
 
     def test_dry_lists_all_the_same_items_and_changes_nothing(self):
         tid = self.m_fix()
@@ -706,6 +991,23 @@ class FinishListsAll(ForemanTestCase):
 
     def of_kind(self, rows, kind):
         return [row for row in rows if row["kind"] == kind]
+
+    def test_cost_measurement_is_checked_before_running_and_uses_the_replacement(self):
+        tid = self.fm_json("task", "new", "Reduce model cost", "--type", "PERFORMANCE", "--tier", "S",
+                           "--ac", f"works :: touch {self.marker}", "--step", "s", "--scope", "src/**")["id"]
+        self.fm("focus", tid)
+        pending = "all-in USD per landed lane: pending (filled at landing)"
+        bad = ("--numbers", "median wall ms 50 → 25")
+        rows = self.of_kind(self.listed(tid, *bad), "numbers")
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("all-in", rows[0]["fix"])
+        self.assertIn("--numbers", rows[0]["fix"])
+        self.assertIn(rows[0]["text"], self.fm("task", "finish", tid, *bad, check=False).stderr)
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertEqual(self.of_kind(self.listed(tid, "--numbers", pending), "numbers"), [])
+        self.fm("task", "set", tid, "--section", "Measurements", "--text", pending)
+        self.assertEqual(self.of_kind(self.listed(tid), "numbers"), [])
+        self.assertEqual(self.of_kind(self.listed(tid, *bad), "numbers"), rows)
 
     def test_a_missing_audit_and_a_missing_lens_are_different_kinds(self):
         rows = self.listed(self.m_fix())
@@ -741,6 +1043,10 @@ class FinishListsAll(ForemanTestCase):
         self.assertIn("--changelog", log["fix"])
         self.assertGreater(len(rows), 1)
         self.assertEqual(self.of_kind(self.listed(tid, "--changelog", "Fixed add (T-9)"), "changelog"), [])
+        # T-6644 (T-6078): the real close logs the gate, so `sampo gates --evidence` counts what the CHANGELOG line stops
+        self.assertNotEqual(self.fm("task", "finish", tid, check=False).returncode, 0)
+        gates = [e["data"]["gate"] for e in c.ledger_events(self.p, ("gate_refused",)) if e.get("task") == tid]
+        self.assertIn("close:changelog", gates)
 
     def test_a_credential_in_the_files_to_commit_joins_the_one_list(self):
         tid = self.m_fix()
@@ -763,6 +1069,48 @@ class FinishListsAll(ForemanTestCase):
                                 text=True, check=True).stdout.split()
         self.assertEqual(staged, ["src/a.py"], "the dry probe touched the real index")
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".git", "index.lock")))
+
+    def test_T_8253_a_failed_status_read_refuses_the_close_and_commits_nothing(self):
+        tid = self.m_fix()
+        os.makedirs(os.path.join(self.repo, "src"), exist_ok=True)
+        self.write_repo("src/a.py", "x = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "src/a.py"], check=True)  # unrelated to the task: staged
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        head =subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+        real = c._git
+
+        def unread_status(root, *args, **kw):  # the status read fails: it must not read as an empty index
+            if "status" in args and kw.get("fail", "") is None:
+                return None
+            return real(root, *args, **kw)
+
+        with mock.patch.object(c, "_git", side_effect=unread_status):
+            with self.assertRaises(cli.UsageError):
+                cli._commit_task(p, b, "fix add", dry=True)
+        self.assertEqual(c.find_brief(p, tid).status, "active", "the task stayed open")
+        self.assertEqual(subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout,
+                         head, "a commit was made on a failed status read")
+        subprocess.run(["git", "-C", self.repo, "reset", "-q", "--", "src/a.py"], check=True)  # back to a clean index
+        cli._commit_task(p, b, "fix add", dry=True)  # a normal read still passes the dry check
+
+    def test_T_4903_dry_commit_index_preserves_partially_staged_contents_on_refusal(self):
+        from test_secrets import GITHUB  # synthetic fixture
+        tid = self.m_fix()
+        os.makedirs(os.path.join(self.repo, "src"), exist_ok=True)
+        self.write_repo("src/a.py", "x = 1\n")
+        git = ["git", "-C", self.repo]
+        subprocess.run([*git, "add", "src/a.py"], check=True)
+        before = subprocess.check_output([*git, "ls-files", "--stage", "-z"])
+        self.assertIn(b"src/a.py", before)
+        changed = f'x = 2\nTOKEN = "{GITHUB}"\n'
+        self.write_repo("src/a.py", changed)
+        r = self.fm("task", "finish", tid, "--dry", "--commit", "fix add", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("look like a credential", r.stdout + r.stderr, "the probe must actually read the unstaged change")
+        self.assertEqual(subprocess.check_output([*git, "ls-files", "--stage", "-z"]), before)
+        with open(os.path.join(self.repo, "src/a.py")) as f:
+            self.assertEqual(f.read(), changed)
 
     def test_dry_on_a_done_task_lists_nothing_as_text_and_as_json(self):
         tid = self.fm_json("task", "new", "Tiny", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step",
@@ -931,6 +1279,29 @@ class GateEvidence(ForemanTestCase):
         rows = {g["gate"]: g for g in self.fm_json("gates", "--evidence")["gates"]}
         self.assertEqual(rows["close:audit"]["refusals"], 1)
 
+    def test_a_plan_edit_is_the_record_and_its_verb_the_change(self):  # T-14347: recall finds the why, not the echoes
+        import shutil
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import gatemap, recall
+        self.assertNotIn("plan_edit", gatemap.CHANGE_EVENTS)
+        self.assertNotIn("plan_approved", gatemap.CHANGE_EVENTS)
+        self.assertIn("ac_edit", gatemap.CHANGE_EVENTS)
+        events = [{"event": "ac_edit", "task": "T-9", "ts": "2026-12-20T10:00:00Z", "data": {"text": "a reworded criterion"}},
+                  {"event": "plan_edit", "task": "T-9", "ts": "2026-12-20T10:00:01Z",
+                   "data": {"why": "the old wording could not be checked"}},
+                  {"event": "plan_approved", "task": "T-9", "ts": "2026-12-20T10:00:02Z", "data": {"note": "approved as planned"}}]
+        d = tempfile.mkdtemp(prefix="recall-passages-")
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.object(recall.c, "load_briefs", return_value=[]), \
+                mock.patch.object(recall.c, "ledger_tail", return_value=events), \
+                mock.patch.object(recall.c, "passage_decisions", return_value=[]):
+            got = [(label, text) for label, _, text in recall._passages(SimpleNamespace(dir=d))]
+        why = [text for label, text in got if label.startswith("ledger plan_edit")]
+        self.assertEqual(why, ["the old wording could not be checked"])
+        self.assertFalse([label for label, _ in got if label.startswith(("ledger ac_edit", "ledger plan_approved"))])
+
     def test_a_real_plan_edit_after_a_refusal_reads_as_a_change(self):
         # T-6049 round 3: the events the plan verbs really log (ac_edit, ac_add, step_add, step_reword, task_set, dissent,
         # ...) answer a refusal; a list written from memory missed them and marked a fixed gate a removal candidate
@@ -1015,6 +1386,57 @@ class GateEvidence(ForemanTestCase):
         self.assertFalse(hasattr(c, "close_gate_id"), "the text guess is gone")
 
 
+class RefusedCloseStaysMerged(TrainCase):
+    def test_a_missing_audit_keeps_the_real_merge_and_records_the_gap_once(self):
+        from sampo import fastmerge
+        self.fm("check", "affected", "python3 -m unittest {tests}")
+        p = c.find_project(self.repo)
+        c.update_meta(p, standing={"core": {"at": c.now(), "task": "T-0", "why": "test"}})
+        tid = self.lane(1, "lane1.txt")
+        with mock.patch.object(train, "_land_prerun") as pre, mock.patch.object(train, "_Drafter") as writer:
+            result = fastmerge.merge_now(p, [tid], "test")
+        self.assertEqual(result["merged"], [tid])
+        self.assertEqual(result.get("closed"), [])
+        self.assertEqual([t for t, _ in result.get("hand", [])], [tid])
+        pre.assert_not_called()
+        writer.assert_not_called()
+        b = c.find_brief(p, tid)
+        self.assertIn(b.status, c.RUNNABLE)
+        self.assertTrue(b.meta.get("lane_stop", "").startswith("merged "))
+        self.assertEqual(b.section("Log").count("follow-up: no audit recorded"), 1)
+        self.assertIn("no audit recorded", fastmerge.render(result))
+
+
+class RefusedCloseOnTrainPathStaysMerged(TrainCase):  # T-12609: a train or land's refused close is a follow-up, never a block
+    def test_a_refused_close_records_merged_and_a_follow_up_and_is_not_blocked(self):
+        tid = self.lane(1, "lane1.txt")
+        p = c.find_project(self.repo)
+        with mock.patch.object(train, "_close", return_value=("close:audit: no audit after the lane tip", "")):
+            done, left = train.close_landed(p, self.repo, [tid])
+        self.assertEqual(done, [], done)
+        self.assertEqual([t for t, _ in left], [tid], left)
+        b = c.find_brief(p, tid)
+        self.assertTrue(str(b.meta.get("lane_stop") or "").startswith("merged"), b.meta)
+        self.assertNotEqual(b.status, "blocked", "a refused close never blocks the task")
+        self.assertIn("follow-up: the close was refused after the merge", b.section("Log"))
+
+
+class FinishFromOutside(TrainCase):
+    def test_a_close_started_outside_the_project_finishes_only_on_the_landed_trunk(self):
+        tid = self.lane(1, "lane1.txt")
+        self.fm("task", "audit", tid, "self", "reviewed the lane", "no findings")
+        self.git("merge", "--no-ff", "-q", "-m", f"Merge {tid}", "foreman/lane1")
+        p = c.find_project(self.repo)
+        previous = os.getcwd()
+        with contextlib.chdir(self.tmp):
+            done, left = train.close_landed(p, self.repo, [tid], draft=False)
+            self.assertEqual(os.getcwd(), self.tmp)
+        self.assertEqual(os.getcwd(), previous)
+        self.assertEqual(left, [])
+        self.assertEqual([t for t, _ in done], [tid])
+        self.assertEqual(c.find_brief(p, tid).status, "done")
+
+
 class MergedTrunkLaneGates(TrainCase):
     """T-7297: a lane that merged trunk is judged by its close gates on its own change. task_base is where the task
     started, so trunk's commits since then read as the lane's; lane_base is the merge-base with trunk, and the gates
@@ -1038,6 +1460,23 @@ class MergedTrunkLaneGates(TrainCase):
         tid = self.lane(1, "lane1.txt")
         lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
         files = cli._own_view(lp, b, c.lane_base(lp.root, b)).files  # the base the closing gates read from
+        self.assertIn("lane1.txt", files)
+        self.assertNotIn("trunk/t.txt", files, "trunk's file is not the lane's change")
+
+    def test_a_landed_lane_with_no_recorded_start_counts_from_its_landing_point(self):  # T-7954
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        branch = c.find_brief(c.find_project(self.repo), tid).meta.get("lane_branch") or f"foreman/{tid}"
+        landed = subprocess.run(["git", "-C", self.repo, "merge", "-q", "--no-ff", "-m", "land the lane", branch],
+                                capture_output=True, text=True)  # the lane's HEAD is now main's ancestor: landed
+        self.assertEqual(landed.returncode, 0, branch + landed.stdout + landed.stderr)
+        for key in ("base", "base_tree"):
+            b.meta.pop(key, None)  # no recorded start and no base tree: only the landing merge says where its change starts
+        c.save_brief(lp, b)
+        base = c.lane_base(lp.root, b)
+        self.assertTrue(base, "an unknown base is a gap, never the lane's HEAD")
+        self.assertNotEqual(base, c._git(lp.root, "rev-parse", "HEAD").strip(), "the lane's HEAD gives an empty diff")
+        files = cli._own_view(lp, b, base).files
         self.assertIn("lane1.txt", files)
         self.assertNotIn("trunk/t.txt", files, "trunk's file is not the lane's change")
 
@@ -1067,12 +1506,31 @@ class MergedTrunkLaneGates(TrainCase):
         with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="FAIL", detail="stale")):
             self.assertEqual(len(cli._self_docs_gaps(lp, b)), 1)
 
+    def test_the_self_docs_gate_counts_a_lane_that_adds_a_module_without_its_line(self):  # T-14901
+        tid = self.lane(1, "plugin/lib/sampo/zedmod.py")
+        lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
+        with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="FAIL", detail="stale")):
+            self.assertEqual(len(cli._self_docs_gaps(lp, b)), 1)
+
+    def test_the_self_docs_gate_does_not_judge_an_edit_to_an_existing_module(self):  # T-14901
+        os.makedirs(os.path.join(self.repo, "plugin", "lib", "sampo"), exist_ok=True)
+        with open(os.path.join(self.repo, "plugin", "lib", "sampo", "zedmod.py"), "w") as f:
+            f.write("X = 1\n")
+        self.git("add", "plugin/lib/sampo/zedmod.py")
+        self.git("commit", "-qm", "trunk: zedmod")
+        tid = self.lane(1, "plugin/lib/sampo/zedmod.py", text="X = 2\n")
+        lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
+        with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="FAIL", detail="stale")) as check:
+            self.assertEqual(cli._self_docs_gaps(lp, b), [])
+        check.assert_not_called()
+
     def test_the_self_docs_gate_reads_the_lane_tree_it_is_given_not_the_running_checkout(self):
         tid = self.lane(1, "plugin/lib/sampo/cli.py")
         lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
         with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="PASS", detail="")) as check:
             cli._self_docs_gaps(lp, b, tree=lp.root)
-        check.assert_called_once_with(lp.root, os.path.join(lp.root, "plugin"))
+        check.assert_called_once_with(lp.root, os.path.join(lp.root, "plugin"),
+                                      changed=["plugin/lib/sampo/cli.py"], trunk=None)
 
     def test_self_docs_gate_ignores_a_dirty_main_master_naming_a_fake_command(self):
         self.write_master()  # committed, clean on the lane's base
@@ -1083,7 +1541,9 @@ class MergedTrunkLaneGates(TrainCase):
 
         # stands in for the verdict only: the minimal fixture can't pass the real check (no README, install.sh or map),
         # so this test pins which tree is judged; the real judgement is test_doctor's self-docs tests
-        def fake_check(home=None, plugin=None):  # reads the MASTER.md of whichever tree it is asked about
+        def fake_check(home=None, plugin=None, changed=None, trunk=None):
+            self.assertEqual(home, lp.root)
+            self.assertIsNone(trunk)  # T-11972: this project already points to the lane
             with open(os.path.join(home or self.repo, "MASTER.md")) as f:
                 text = f.read()
             stale = "fm fakecmd" in text
@@ -1100,6 +1560,130 @@ class MergedTrunkLaneGates(TrainCase):
         with mock.patch.object(cli, "_self_docs_gaps", return_value=[]) as gate:
             train._close_refusals(p, c.find_brief(p, tid), lp.root)
         self.assertEqual(gate.call_args.kwargs.get("tree"), lp.root, "accept reads the lane's docs, not the main checkout's")
+
+    def test_the_accept_refusals_run_the_real_self_docs_check_on_a_lane_that_adds_a_verb(self):  # T-12860
+        """A lane whose new verb file registers a verb and whose MASTER.md names it passes the real self-docs check; a
+        doc line naming a verb the lane never registers is refused by name. Only the slow map part is patched."""
+        self.write_master()
+        verb = ('NAME = "zed"\nTIER = ("Zed tier", 99)\nHELP = "zed the thing"\nFN = ("sampo.zed", "cmd")\n')
+        tid = self.lane(1, "plugin/lib/sampo/verbs/zed.py", text=verb)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        path = b.meta["lane"]
+        with open(os.path.join(path, "MASTER.md"), "a") as f:
+            f.write("Use `fm zed`\n")
+        self.git("commit", "-qam", "document zed", cwd=path)
+        with mock.patch.object(doctor, "map_shape", return_value=[]):
+            self.assertEqual([g for g in train._close_refusals(p, b, path) if g.startswith("self docs:")], [])
+            with open(os.path.join(path, "MASTER.md"), "a") as f:
+                f.write("Use `fm nosuchverb`\n")
+            self.git("commit", "-qam", "document a verb the lane does not register", cwd=path)
+            gaps = [g for g in train._close_refusals(p, b, path) if g.startswith("self docs:")]
+        self.assertTrue(any("nosuchverb" in g for g in gaps), gaps)
+
+    def landed_docs(self, other=True, invalid=False):
+        """A real first-parent merge. Main's dirty MASTER is absent from the landed lane."""
+        self.write_master()
+        tid = self.lane(1, "plugin/lib/sampo/verbs/zed.py", text="# fixture\n")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        branch = b.meta["lane_branch"]
+        if invalid:
+            path = b.meta["lane"]
+            with open(os.path.join(path, "MASTER.md"), "a") as f:
+                f.write("Use `fm brokenverb`\n")
+            self.git("commit", "-qam", "broken lane doc", cwd=path)
+            self.stamp_accepted(tid, path)
+            b = c.find_brief(p, tid)
+        subprocess.run(["git", "-C", p.root, "merge", "--no-ff", "-qm", f"Merge {tid}: fixture", branch],
+                       check=True, capture_output=True)
+        doc = os.path.join(p.root, "MASTER.md")
+        with open(doc, "a") as f:
+            f.write("Use `fm fakecmd`\n")
+        if other:
+            c.log_event(p, "touched", task="T-9999", data={"file": doc})
+        return p, b
+
+    def docs_at_finish(self, p, b, **kw):
+        # The tiny repo has no full file map. Exercise the real parser and the real close preflight.
+        with mock.patch.object(doctor, "check_self_docs", wraps=doctor.check_self_docs) as check:
+            gaps = cli._close_file_gaps(p, b, ["true"], **kw)
+        check.assert_called_once()
+        return check.call_args.args[:2], [g for g in gaps if g.startswith("self docs:")]
+
+    def test_self_docs_after_merge_isolates_another_tasks_dirty_main_doc(self):
+        p, b = self.landed_docs()
+        path = b.meta["lane"]
+        self.assertEqual(self.docs_at_finish(p, b), ((path, os.path.join(path, "plugin")), []))
+        self.assertIn("fakecmd", self.git("diff", "--", "MASTER.md"))
+
+    def test_self_docs_after_merge_keeps_unattributed_work_and_explicit_files_in_view(self):
+        p, b = self.landed_docs(other=False)
+        self.assertIn("fakecmd", " ".join(self.docs_at_finish(p, b)[1]))
+        os.makedirs(os.path.dirname(cli._dirty_file(p, b.id)), exist_ok=True)
+        c.write_atomic(cli._dirty_file(p, b.id), json.dumps({"paths": ["MASTER.md"]}))
+        self.assertEqual(self.docs_at_finish(p, b)[1], [])
+        self.assertIn("fakecmd", " ".join(self.docs_at_finish(p, b, with_=["MASTER.md"])[1]))
+
+    def test_self_docs_after_merge_still_checks_a_bad_landed_doc_when_main_masks_it(self):
+        p, b = self.landed_docs(invalid=True)
+        with open(os.path.join(p.root, "MASTER.md"), "w") as f:
+            f.write("# Master\nA valid but uncommitted replacement\n")
+        (root, _), gaps = self.docs_at_finish(p, b)
+        self.assertEqual(root, b.meta["lane"])
+        self.assertIn("brokenverb", " ".join(gaps))
+
+    def test_self_docs_after_merge_clean_main_and_different_integration_use_root(self):
+        # A later main edit still falls under this task's scope when the landing changed MASTER too.
+        p, b = self.landed_docs(invalid=True)
+        self.git("commit", "-qam", "main changes the docs")
+        (root, _), gaps = self.docs_at_finish(p, b)
+        self.assertEqual(root, p.root)
+        self.assertIn("fakecmd", " ".join(gaps))
+        with open(os.path.join(p.root, "MASTER.md"), "a") as f:
+            f.write("another edit\n")
+        (root, _), gaps = self.docs_at_finish(p, b)
+        self.assertEqual(root, p.root)
+        self.assertIn("fakecmd", " ".join(gaps))
+
+    def test_self_docs_after_merge_rejects_dirty_detached_or_stale_lane_sources(self):
+        p, b = self.landed_docs()
+        path = b.meta["lane"]
+        child = os.path.join(path, "pending.txt")
+        with open(child, "w") as f:
+            f.write("untracked\n")
+        self.assertIn("fakecmd", " ".join(self.docs_at_finish(p, b)[1]))
+        os.unlink(child)
+        self.git("switch", "--detach", "-q", cwd=path)
+        self.assertIn("fakecmd", " ".join(self.docs_at_finish(p, b)[1]))
+        self.git("switch", "-q", b.meta["lane_branch"], cwd=path)
+        self.git("commit", "-qm", "moved", "--allow-empty", cwd=path)
+        self.assertIn("fakecmd", " ".join(self.docs_at_finish(p, b)[1]))
+
+    def test_self_docs_after_merge_refuses_hidden_lane_edits(self):
+        p, b = self.landed_docs()
+        path = b.meta["lane"]
+        self.git("update-index", "--assume-unchanged", "MASTER.md", cwd=path)
+        with open(os.path.join(path, "MASTER.md"), "a") as f:
+            f.write("# invisible edit\n")
+        self.assertFalse(self.git("status", "--porcelain", cwd=path))
+        (root, _), gaps = self.docs_at_finish(p, b)
+        self.assertEqual(root, p.root)
+        self.assertIn("fakecmd", " ".join(gaps))
+
+    def test_self_docs_after_merge_detects_a_lane_changed_during_the_read(self):
+        p, b = self.landed_docs()
+        check = doctor.check_self_docs
+
+        def moved(*args, **kwargs):
+            result = check(*args, **kwargs)
+            with open(os.path.join(b.meta["lane"], "MASTER.md"), "a") as f:
+                f.write("a concurrent edit\n")
+            return result
+
+        with mock.patch.object(doctor, "check_self_docs", side_effect=moved):
+            gaps = cli._close_file_gaps(p, b, ["true"])
+        self.assertIn("landed lane changed", " ".join(gaps))
 
     def test_self_docs_escapes_control_characters_in_names_it_echoes(self):
         self.assertEqual(doctor._printable("plugin/skills/evil\x1b]0;x\x07.md"), "plugin/skills/evil\\x1b]0;x\\x07.md")
@@ -1130,6 +1714,28 @@ class MergedTrunkLaneGates(TrainCase):
         with open(os.path.join(lp.root, ".fmproved"), "w") as f:
             f.write("trunk/*\n")
         self.assertEqual(cli._proved_gaps(lp, b), [])
+
+    def test_the_proof_gate_fires_for_a_fmproved_path_the_lane_changed(self):  # T-10830: not inert in a real repo
+        tid = self.lane(1, "scores/lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        with open(os.path.join(lp.root, ".fmproved"), "w") as f:
+            f.write("scores/*\n")
+        (gap,) = cli._proved_gaps(lp, b)
+        self.assertIn("scores/lane1.txt is listed in .fmproved", gap)
+
+    def test_the_file_map_gate_fires_for_a_plugin_entry_the_lane_added(self):  # T-10830: real doctor, real git
+        master = "# M\n## 3. File map\n| Path | Purpose |\n|---|---|\n| `plugin/bin/` | cli |\n## 4. Next\n"
+        os.makedirs(os.path.join(self.repo, "plugin", "bin"), exist_ok=True)
+        with open(os.path.join(self.repo, "plugin", "bin", "x"), "w") as f:
+            f.write("x\n")
+        with open(os.path.join(self.repo, "MASTER.md"), "w") as f:
+            f.write(master)
+        self.git("add", "MASTER.md", "plugin")
+        self.git("commit", "-qm", "master with a file map")
+        tid = self.lane(1, "plugin/newdir/x")
+        lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
+        (gap,) = cli._file_map_gaps(lp, b)
+        self.assertIn("plugin/newdir", gap)
 
     def test_the_infra_gate_lists_only_the_lanes_own_files(self):
         from sampo import infra
@@ -1237,6 +1843,55 @@ class MergedTrunkLaneGates(TrainCase):
         self.git("commit", "-qm", "master")
 
 
+class CommittedAndon(TrainCase):
+    """T-8609: the note an agent leaves at its lane's root (ANDON.md) is Sampo's, kept out of git; a lane whose own change
+    commits it (a `git add -f` or an `add -A` past the exclude: 20 stray files) is refused at finish, before review."""
+
+    def own(self, tid):
+        lp = c.find_project(c.find_brief(c.find_project(self.repo), tid).meta["lane"])
+        return lp, c.find_brief(lp, tid)
+
+    def test_a_change_that_commits_andon_md_is_named_and_one_without_it_is_not(self):
+        bad = self.lane(1, "ANDON.md", text="question\n")
+        lp, b = self.own(bad)
+        gaps = cli._andon_gaps(lp, b)
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("ANDON.md", gaps[0])
+        self.assertIn("git rm --cached ANDON.md", gaps[0])
+        ok = self.lane(2, "lane2.txt")
+        self.assertEqual(cli._andon_gaps(*self.own(ok)), [])
+
+    def test_the_lane_that_removes_a_stray_andon_md_is_not_refused(self):
+        tid = self.lane(1, "ANDON.md", text="question\n")
+        lp, b = self.own(tid)
+        self.git("rm", "-q", "ANDON.md", cwd=lp.root)
+        self.git("commit", "-qm", "drop the note", cwd=lp.root)
+        self.assertEqual(cli._andon_gaps(lp, b), [])
+
+    def test_a_committed_note_deleted_from_disk_without_a_commit_is_still_refused(self):
+        # the lane's commit still lands ANDON.md on trunk, whatever the working tree holds (reviewer: the gate read the disk)
+        tid = self.lane(1, "ANDON.md", text="question\n")
+        lp, b = self.own(tid)
+        os.remove(os.path.join(lp.root, "ANDON.md"))
+        gaps = cli._andon_gaps(lp, b)
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("git rm --cached ANDON.md", gaps[0])
+
+    def test_finish_refuses_it_with_the_gap(self):
+        tid = self.lane(1, "ANDON.md", text="question\n")
+        lp, _ = self.own(tid)
+        r = self.fm("task", "finish", tid, "--run", "true", "--audit", "self-review", cwd=lp.root,
+                    check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("git rm --cached ANDON.md", r.stdout + r.stderr)
+
+    def test_no_git_root_gives_no_gap(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.own(tid)
+        with mock.patch.object(c, "git_root", return_value=None):
+            self.assertEqual(cli._andon_gaps(lp, b), [])
+
+
 class AcceptStampsLandProof(tac.AcceptCase):
     """T-6658 review: the land runs a criterion only if the real accept stamped it (accepted_verify): these tests drive
     train.accept, not a hand-set stamp, and fail if the accept stops writing it."""
@@ -1284,6 +1939,3066 @@ class AcceptStampsLandProof(tac.AcceptCase):
         tid = self.launched("CHORE")
         self.assertNotIn("not queued", self.accept(tid, no_check=True))
         self.assertTrue(self.settle(tid))
+
+
+PRE_MODEL = "sonnet"  # T-13509: the pre-critic's family, the cheap look before the strong critic
+
+
+class DesignCritic(CloseSetup):
+    """T-12270: a UI change cannot close until a design critic passes it; the critic is a strong model, never the builder's."""
+    ALL_NINE = {k: 9 for k in critic.CRITERIA}
+
+    def setUp(self):
+        super().setUp()
+        whole = mock.patch.object(critic, "missing_views", return_value=[])  # one picture here: which views it owes is DesignCriticViews'
+        whole.start()
+        self.addCleanup(whole.stop)
+
+    def ui_task(self, path="ui/card.css", body=".card { color: #222; }\n"):
+        """A task whose scope is a UI file and whose step names a screenshot, with both written and committed."""
+        tid = self.fm_json("task", "new", "Restyle the card", "--type", "FEATURE", "--tier", "S", "--ac", "card reads :: true",
+                           "--step", "shoot shots/card.png", "--scope", path)["id"]
+        self.fm("focus", tid)
+        os.makedirs(os.path.join(self.repo, os.path.dirname(path)), exist_ok=True)
+        os.makedirs(os.path.join(self.repo, "shots"), exist_ok=True)
+        self.write(path, body)
+        self.write_shot()
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "ui"], check=True)
+        self.reshoot()  # clean UI files use the commit time, which can fall in a later second
+        return tid
+
+    def write_shot(self):
+        with open(os.path.join(self.repo, "shots/card.png"), "wb") as f:  # a PNG signature: a non-PNG shot is refused (T-13897)
+            f.write(b"\x89PNG\r\n\x1a\nstub image: the critic is replaced in these tests\n")
+
+    def reshoot(self):
+        """The screenshot taken again after a UI change (T-13897: one older than the UI it shows is refused)."""
+        os.utime(os.path.join(self.repo, "shots/card.png"), None)
+
+    def reply(self, scores, notes="looks flat"):
+        return json.dumps({"scores": scores, "notes": notes})
+
+    def refusals(self, tid, reply, pre=None):
+        """The close's critic gaps; the pre-critic (PRE_MODEL) answers `pre` (a pass by default), the strong critic `reply`."""
+        b = c.find_brief(self.p, tid)
+        pre = self.reply(self.ALL_NINE) if pre is None else pre
+        with mock.patch.object(critic, "ask", side_effect=lambda m, *_a: pre if m == PRE_MODEL else reply) as ask:
+            gaps = train._close_refusals(self.p, b, self.repo)
+        return [g for g in gaps if "design critic" in g], ask
+
+    def test_an_empty_or_stale_screenshot_is_refused_before_anyone_judges_it(self):  # T-13897
+        tid = self.ui_task()
+        shot = os.path.join(self.repo, "shots/card.png")
+        open(shot, "wb").close()  # empty
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertTrue(any("is empty" in g for g in gaps), gaps)
+        self.assertEqual(self.strong(ask), [])
+        with open(shot, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\nstub")
+        os.utime(shot, (1, 1))  # shot long before the UI file it shows was last changed
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertTrue(any("older than the UI file" in g for g in gaps), gaps)
+        self.assertEqual(self.strong(ask), [])
+
+    def test_a_fresh_shot_beside_an_old_reference_picture_does_not_refuse_the_close(self):  # T-13897 review
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(root, "ui"))
+        self.put(root, "ui/card.css", b"a", 100)
+        ref = self.put(root, "shots/before.png", b"\x89PNG\r\n\x1a\nold", 1)
+        card = self.put(root, "shots/card.png", b"\x89PNG\r\n\x1a\nnew", 200)
+        self.assertIsNone(critic._stale_shot([ref, card], ["ui/card.css"], root))
+        self.assertEqual(critic._stale_shot([ref], ["ui/card.css"], root), (ref, "is older than the UI file it shows"))
+
+    def test_a_jpeg_or_webp_shot_is_an_image_and_a_text_file_is_not(self):  # T-13897 review: design_shots takes all three
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        jpg = self.put(root, "shots/a.jpg", b"\xff\xd8\xff\xe0stub", 200)
+        webp = self.put(root, "shots/b.webp", b"RIFF\x00\x00\x00\x00WEBPstub", 200)
+        self.assertIsNone(critic._stale_shot([jpg, webp], [], root))
+        text = self.put(root, "shots/c.png", b"GIF89a stub", 200)
+        self.assertEqual(critic._stale_shot([text], [], root)[1], "is not an image (PNG, JPEG or WebP)")
+
+    def test_a_clean_ui_file_is_judged_by_its_commit_time_not_a_newer_mtime(self):  # T-13897 review: a checkout moves mtime
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        git = ["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "-C", root, "init", "-q"], check=True)
+        self.put(root, "ui/card.css", b"a", time.time())
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "ui"], check=True)
+        now = time.time()
+        os.utime(os.path.join(root, "ui/card.css"), (now + 1000, now + 1000))  # clean in git, mtime rewritten later
+        shot = self.put(root, "shots/card.png", b"\x89PNG\r\n\x1a\nnew", now + 10)
+        self.assertIsNone(critic._stale_shot([shot], ["ui/card.css"], root))
+
+    def put(self, root, rel, body, mtime):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(body)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def strong(self, ask):
+        """The strong critic's calls: every ask but the pre-critic's (T-13509)."""
+        return [x for x in ask.call_args_list if x[0][0] != PRE_MODEL]
+
+    def test_a_direct_finish_of_a_ui_change_is_refused_by_the_critic(self):  # T-12270: cli._close_file_gaps reads the critic too
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        failing = self.reply({k: 1 for k in critic.CRITERIA})
+        with mock.patch.object(critic, "ask", side_effect=lambda m, *_a: self.reply(self.ALL_NINE) if m == PRE_MODEL else failing):
+            gaps = cli._close_file_gaps(self.p, b, ["true"])
+        self.assertTrue([g for g in gaps if "design critic" in g], gaps)
+
+    def judged(self, b, reply, dry=False):
+        """The critic's gaps of a finish, as the finish reads them: _close_file_gaps's judgement, run after the others."""
+        later = []
+        cli._close_file_gaps(self.p, b, ["true"], later=later, dry=dry)
+        with mock.patch.object(critic, "ask", side_effect=lambda m, *_a: self.reply(self.ALL_NINE) if m == PRE_MODEL else reply) as ask:
+            gaps = [g for judge in later for g in judge()]
+        return [g for g in gaps if "design critic" in g], ask
+
+    def test_the_land_finish_reads_the_screenshot_in_the_lane_not_the_trunk(self):  # T-12270: the land runs from main, the lane has the shot
+        tid = self.ui_task()
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        lane = os.path.join(root, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "--detach", lane, "HEAD"], check=True)
+        self.addCleanup(subprocess.run, ["git", "-C", self.repo, "worktree", "remove", "--force", lane], check=False)
+        os.remove(os.path.join(self.repo, "shots/card.png"))  # the trunk holds no shot: only the lane does
+        b = c.find_brief(self.p, tid)
+        b.meta["lane"] = lane
+        c.save_brief(self.p, b)
+        gaps, ask = self.judged(b, self.reply(self.ALL_NINE))
+        self.assertEqual(gaps, [], gaps)
+        self.assertEqual(len(self.strong(ask)), 1, "the lane's screenshot reached the critic")
+
+    def test_a_dry_finish_judges_without_a_model_call_or_a_record(self):  # T-12270: a preflight is read, never spent or recorded
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        gaps, ask = self.judged(b, self.reply(self.ALL_NINE), dry=True)
+        self.assertFalse(ask.called, "a dry finish called the model")
+        self.assertEqual(critic._rounds(self.p, tid), 0)
+        self.assertFalse([e for e in self.events("design_critic") if e.get("task") == tid])
+        self.assertTrue([g for g in gaps if "not judged by a preflight" in g], gaps)
+
+    def test_the_automatic_shot_of_this_close_is_what_the_critic_reads(self):  # T-11328 + T-12270: no screenshot named, the finish shot it
+        tid = self.fm_json("task", "new", "Restyle the card", "--type", "FEATURE", "--tier", "S", "--ac", "card reads :: true",
+                           "--step", "edit ui/card.css: restyle", "--scope", "ui/card.css")["id"]
+        self.fm("focus", tid)
+        os.makedirs(os.path.join(self.repo, "ui"), exist_ok=True)
+        self.write("ui/card.css", ".card { color: #222; }\n")
+        shot_dir = os.path.join(self.p.dir, "shots", tid)
+        os.makedirs(shot_dir)
+        with open(os.path.join(shot_dir, "viewport.png"), "wb") as f:  # the automatic shot's page picture, not named in the brief
+            f.write(b"\x89PNG\r\n\x1a\nstub image: the critic is replaced in these tests\n")
+        gaps, ask = self.judged(c.find_brief(self.p, tid), self.reply(self.ALL_NINE))
+        self.assertEqual(gaps, [], gaps)
+
+    def number_task(self, path="docs/page.html"):  # T-14628: a page committed before the task, with one generated number
+        os.makedirs(os.path.join(self.repo, os.path.dirname(path)), exist_ok=True)
+        os.makedirs(os.path.join(self.repo, "shots"), exist_ok=True)
+        self.write(path, '<b class="num" data-count="tests">1,000</b>\n')
+        self.write_shot()
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "page"], check=True)
+        tid = self.fm_json("task", "new", "Refresh the number", "--type", "FEATURE", "--tier", "S", "--ac", "number reads :: true",
+                           "--step", "shoot shots/card.png", "--scope", path)["id"]
+        self.fm("focus", tid)
+        return tid
+
+    def commit_page(self, path, text):
+        self.write(path, text)
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "page change"], check=True)
+        self.reshoot()
+
+    def test_a_number_only_change_in_a_data_count_calls_no_model(self):  # T-14628: the generated number closes with no critic
+        tid = self.number_task()
+        self.commit_page("docs/page.html", '<b class="num" data-count="tests">1,320</b>\n')
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertEqual(len(ask.call_args_list), 0, "a number-only change is no design change: no model is called")
+        self.assertEqual(gaps, [])
+
+    def test_a_number_with_a_class_change_is_judged(self):  # T-14628: any other changed byte still goes to the critic
+        tid = self.number_task()
+        self.commit_page("docs/page.html", '<b class="big" data-count="tests">1,320</b>\n')
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=6)))
+        self.assertEqual(len(self.strong(ask)), 1, "the class change reaches the strong critic")
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("motion 6", gaps[0])
+
+    def test_precritic_a_look_under_eight_spends_no_strong_round(self):  # T-13509: the pre-look refuses, the strong never runs
+        tid = self.ui_task()
+        pre = self.reply(dict(self.ALL_NINE, motion=6), notes="motion flat")
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE), pre=pre)
+        self.assertEqual(len(self.strong(ask)), 0, "a pre-look under 8 never reaches the strong critic")
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("motion 6", gaps[0])
+        self.assertIn("motion flat", gaps[0], "the pre-critic's notes go to the builder")
+        self.assertEqual(critic._rounds(self.p, tid), 0, "a pre-refusal is no strong round")
+        recs = [e for e in self.events("design_precritic") if e.get("task") == tid]
+        self.assertTrue(recs, "the pre-look is in the ledger as design_precritic")
+        self.assertEqual(recs[-1]["data"]["verdict"], "refused")
+
+    def test_precritic_refusals_never_reach_the_strong_decision_limit(self):  # T-13509: no strong round is counted
+        tid = self.ui_task()
+        low = self.reply(dict(self.ALL_NINE, colour=5))
+        for _ in range(critic.MAX_ROUNDS + 2):
+            gaps, _ = self.refusals(tid, self.reply(self.ALL_NINE), pre=low)
+            self.assertEqual(len(gaps), 1, gaps)
+            self.assertNotIn("decision", gaps[0])
+        self.assertEqual(critic._rounds(self.p, tid), 0)
+
+    def test_precritic_a_passing_look_runs_the_strong_critic(self):  # T-13509: pre first, then the strong critic
+        tid = self.ui_task()
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=6)), pre=self.reply(self.ALL_NINE))
+        self.assertEqual([x[0][0] for x in ask.call_args_list], [PRE_MODEL, critic.MODEL])
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("motion 6", gaps[0])
+        self.assertEqual(critic._rounds(self.p, tid), 1, "the strong refusal is the one counted round")
+
+    def test_precritic_gets_the_same_prompt_and_screenshots_as_the_strong_critic(self):  # T-13509
+        tid = self.ui_task()
+        _, ask = self.refusals(tid, self.reply(self.ALL_NINE), pre=self.reply(self.ALL_NINE))
+        (pm, pp, ps), (sm, sp, ss) = [x.args[:3] for x in ask.call_args_list[:2]]
+        self.assertEqual([call.args[3:] for call in ask.call_args_list],
+                         [(self.p.slug, tid, stage) for stage in ("design_precritic", "design_critic")])
+        self.assertEqual(pm, PRE_MODEL)
+        self.assertEqual(sm, critic.MODEL)
+        self.assertEqual(pp, sp, "the same prompt")
+        self.assertEqual(ps, ss, "the same screenshots")
+
+    def test_precritic_unavailable_falls_through_to_the_strong_critic(self):  # T-13509: never a pass on its own
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+
+        def answer(model, *_a):
+            if model == PRE_MODEL:
+                raise critic.CriticUnavailable("no reply")
+            return self.reply(dict(self.ALL_NINE, motion=6))
+        with mock.patch.object(critic, "ask", side_effect=answer) as ask:
+            gaps = [g for g in train._close_refusals(self.p, b, self.repo) if "design critic" in g]
+        self.assertEqual(len(self.strong(ask)), 1, "an unavailable pre-model hands the look to the strong critic")
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("motion 6", gaps[0], "the strong critic judged it, not the missing pre-look")
+
+    def test_precritic_a_budget_error_falls_through_to_the_strong_critic(self):  # T-13509
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        real = budget.check
+
+        def check(feature, *a, **k):
+            if feature == "design_precritic":
+                raise budget.BudgetError("cap reached")
+            return real(feature, *a, **k)
+        with mock.patch.object(budget, "check", side_effect=check), \
+                mock.patch.object(critic, "ask", return_value=self.reply(self.ALL_NINE)) as ask:
+            gaps = [g for g in train._close_refusals(self.p, b, self.repo) if "design critic" in g]
+        self.assertEqual([x[0][0] for x in ask.call_args_list], [critic.MODEL], "no pre-look; the strong critic judges")
+        self.assertEqual(gaps, [])
+
+    def test_precritic_a_builder_in_the_pre_family_skips_the_pre_look(self):  # T-13509: never the builder's own family
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        b.meta["builder_model"] = "claude-sonnet-5-0"
+        with mock.patch.object(critic, "ask", return_value=self.reply(self.ALL_NINE)) as ask:
+            train._close_refusals(self.p, b, self.repo)
+        self.assertEqual([x[0][0] for x in ask.call_args_list], [critic.MODEL], "a sonnet builder gets no pre-look")
+
+    def test_precritic_a_kept_refused_look_is_not_asked_again(self):  # T-13509: the same shots, the same key
+        tid = self.ui_task()
+        low = self.reply(dict(self.ALL_NINE, colour=5))
+        self.refusals(tid, self.reply(self.ALL_NINE), pre=low)
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE), pre=low)
+        self.assertEqual(len(ask.call_args_list), 0, "the kept pre-verdict is read, no model is called")
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("colour 5", gaps[0])
+
+    def test_design_critic_refuses_a_six_on_motion_with_the_weakest_three(self):
+        tid = self.ui_task()
+        scores = dict(self.ALL_NINE, motion=6, hierarchy=7, type=7)
+        gaps, ask = self.refusals(tid, self.reply(scores))
+        self.assertEqual(len(gaps), 1, gaps)
+        for name in ("motion 6", "hierarchy 7", "type 7"):
+            self.assertIn(name, gaps[0])
+        self.assertNotIn("colour", gaps[0])
+        self.assertEqual(len(self.strong(ask)), 1)
+
+    def test_design_critic_pass_closes_and_its_scores_go_in_the_close_record(self):
+        tid = self.ui_task()
+        scores = dict(self.ALL_NINE, first_impression=8, data_viz=8)
+        gaps, ask = self.refusals(tid, self.reply(scores))
+        self.assertEqual(gaps, [], "8 everywhere is a pass")
+        recs = [e for e in self.events("design_critic") if e.get("task") == tid]
+        self.assertTrue(recs, "the critic's verdict is in the ledger")
+        self.assertEqual(recs[-1]["data"]["scores"]["first_impression"], 8)
+        self.assertEqual(recs[-1]["data"]["verdict"], "pass")
+
+    def test_design_critic_skip_a_change_with_no_ui_file_never_reaches_the_critic(self):
+        tid = self.task()  # scope calc.py: not UI
+        self.write("calc.py", "def add(a, b):\n    return a - b\n")
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "calc"], check=True)
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=1)))
+        self.assertEqual(gaps, [])
+        self.assertEqual(len(self.strong(ask)), 0, "a non-UI change is never sent to the critic")
+
+    def test_design_critic_model_is_a_strong_model_never_the_builders(self):
+        tid = self.ui_task()
+        _, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        model = ask.call_args[0][0]
+        self.assertEqual(model, critic.MODEL)
+        self.assertNotIn(model, ("haiku", "sonnet"), "the lanes' builders run haiku; the critic is not a builder model")
+
+    def test_design_critic_five_rounds_then_needs_a_decision(self):  # each round is a new look: an identical one is not a round
+        tid = self.ui_task()
+        low = self.reply(dict(self.ALL_NINE, colour=5))
+        for i in range(critic.MAX_ROUNDS):
+            self.write("ui/card.css", f".card {{ color: #{i}{i}{i}; }}\n")
+            self.reshoot()  # the shot is taken again after the UI change it shows (T-13897)
+            subprocess.run(["git", "-C", self.repo, "commit", "-qam", f"round {i}"], check=True)
+            gaps, _ = self.refusals(tid, low)
+            self.assertEqual(len(gaps), 1, gaps)
+        gaps, ask = self.refusals(tid, low)
+        self.assertEqual(ask.call_count, 0)
+        self.assertIn("decision", gaps[0], "an identical final refusal still needs a decision")
+        self.write("ui/card.css", ".card { color: #999; }\n")
+        self.reshoot()  # the shot is taken again after the UI change it shows (T-13897)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "round 6"], check=True)
+        gaps, ask = self.refusals(tid, low)
+        self.assertEqual(len(self.strong(ask)), 0, "a sixth round is not run")
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("decision", gaps[0])
+
+    def test_design_critic_an_identical_look_after_a_refusal_is_not_judged_again(self):  # T-12354
+        # Force the first shot to predate the commit, as when git crosses a second under load.
+        write_shot = self.write_shot
+
+        def earlier_shot():
+            write_shot()
+            os.utime(os.path.join(self.repo, "shots/card.png"), (1, 1))
+
+        with mock.patch.object(self, "write_shot", earlier_shot):
+            tid = self.ui_task()
+        low = self.reply(dict(self.ALL_NINE, colour=5))
+        gaps, ask = self.refusals(tid, low)
+        self.assertEqual((len(gaps), ask.call_count, len(self.strong(ask))), (1, 2, 1))
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))  # a different reply would pass: the look is kept
+        self.assertEqual(ask.call_count, 0, "the same pictures and code after a refusal: no model call")
+        self.assertEqual(len(gaps), 1, "the kept refusal still refuses the close")
+        self.assertIn("colour 5", gaps[0])
+        self.assertEqual(critic._rounds(self.p, tid), 1, "a reused refusal counts no round")
+
+    def test_design_critic_a_reused_refusal_keeps_the_round_count_honest(self):  # T-12354: rounds are real looks only
+        tid = self.ui_task()
+        low = self.reply(dict(self.ALL_NINE, colour=5))
+        for _ in range(3):
+            self.refusals(tid, low)
+        self.assertEqual(critic._rounds(self.p, tid), 1)
+        self.write("ui/card.css", ".card { color: #777; }\n")
+        self.reshoot()  # the shot is taken again after the UI change it shows (T-13897)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "new look"], check=True)
+        gaps, ask = self.refusals(tid, low)
+        self.assertEqual((ask.call_count, len(self.strong(ask))), (2, 1), "a changed look gets both reviews")
+        self.assertIn("round 2 of", gaps[0])
+
+    def test_design_critic_dry_run_spends_no_round(self):  # lanes.preflight: a real look, not a counted refusal
+        tid = self.ui_task()
+        low = self.reply(dict(self.ALL_NINE, colour=5))
+        for _ in range(critic.MAX_ROUNDS + 2):
+            with critic.dry_run():
+                gaps, _ = self.refusals(tid, low)
+            self.assertEqual(len(gaps), 1, gaps)
+        self.assertEqual(critic._rounds(self.p, tid), 0, "a preflight writes no round")
+        gaps, ask = self.refusals(tid, low)
+        self.assertEqual(len(self.strong(ask)), 1, "a real close still gets the critic")
+        self.assertIn("round 1 of", gaps[0])
+
+    def test_design_critic_a_fractional_score_below_eight_is_refused(self):  # 7.6 is not 8
+        tid = self.ui_task()
+        gaps, _ = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=7.6)))
+        self.assertEqual(len(gaps), 1, "a 7.6 on motion must not round up to a pass")
+        self.assertIn("motion 7.6", gaps[0])
+
+    def test_design_critic_a_builder_on_opus_is_judged_by_another_family(self):
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        b.meta["builder_model"] = "claude-opus-5-5"
+        with mock.patch.object(critic, "ask", return_value=self.reply(self.ALL_NINE)) as ask:
+            train._close_refusals(self.p, b, self.repo)
+        model = ask.call_args[0][0]
+        self.assertNotIn("opus", model, "the critic is never the builder's own family")
+
+    def test_design_critic_unreadable_diff_refuses_instead_of_passing(self):
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        with mock.patch.object(critic, "ask") as ask:
+            gaps = critic.gaps(self.p, self.p, b, None)
+        self.assertEqual(len(self.strong(ask)), 0)
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("cannot be read", gaps[0])
+
+    def test_design_critic_a_lane_whose_diff_git_cannot_read_refuses_through_the_close(self):  # the close passes None, not []
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        # T-12305. A known lane base with a failed diff and a missing lane base have different gates.
+        base = c._git(self.repo, "rev-parse", "HEAD^").strip()
+        self.assertTrue(base)
+        with mock.patch.object(c, "lane_base", return_value=base), \
+                mock.patch.object(c, "task_diff", return_value=None) as diff, \
+                mock.patch.object(critic, "ask") as ask:
+            gaps = [g for g in train._close_refusals(self.p, b, self.repo) if "design critic" in g]
+        diff.assert_any_call(self.repo, base, "--name-only", "--no-renames", "-z", tree=None)
+        ask.assert_not_called()
+        self.assertEqual(len(gaps), 1, "a UI change closes unjudged when the diff is unreadable")
+        self.assertIn("cannot be read", gaps[0])
+
+    def test_design_critic_an_edit_to_the_ui_after_a_pass_is_judged_again(self):  # the verdict is kept for this code
+        tid = self.ui_task()
+        gaps, _ = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertEqual(gaps, [])
+        self.write("ui/card.css", ".card { color: #333; }\n")
+        self.reshoot()  # the shot is taken again after the UI change it shows (T-13897)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "ui edit"], check=True)
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=6)))
+        self.assertEqual(len(self.strong(ask)), 1, "the UI changed: the same pictures are judged again, not read as the pass")
+        self.assertEqual(len(gaps), 1, gaps)
+
+    def test_design_critic_a_shot_outside_the_lane_is_never_read(self):  # a ../ or ~ shot would give its folder to the reviewer
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        outside = os.path.join(tempfile.mkdtemp(), "elsewhere.png")
+        with open(outside, "wb") as f:
+            f.write(b"not in the lane")
+        with mock.patch.object(cli, "design_shots", return_value=[outside]), mock.patch.object(critic, "ask") as ask:
+            gaps = [g for g in train._close_refusals(self.p, b, self.repo) if "design critic" in g]
+        self.assertEqual(len(self.strong(ask)), 0)
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("outside the lane", gaps[0])
+
+    def test_design_review_spend_feeds_the_same_estimate_for_each_stage(self):
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        stages = ["design_precritic", "design_critic"]
+        prices = iter((0.06, 0.32))
+
+        def reviewed(jobs, timeout, feature, **kwargs):
+            self.assertEqual((kwargs.get("project"), kwargs.get("task"), kwargs.get("role")),
+                             (self.p.slug, tid, "reviewer"))
+            budget.record(feature, next(prices), project=kwargs["project"],
+                          child=budget.child_fields("", kwargs["task"], kwargs["role"]))
+            return [(self.reply(self.ALL_NINE), None)]
+
+        with mock.patch.object(critic, "cli_gap", return_value=""), \
+                mock.patch.object(ideas, "run_children", side_effect=reviewed) as calls:
+            gaps = train._close_refusals(self.p, b, self.repo)
+            self.assertFalse([g for g in gaps if "design critic" in g])
+            self.assertEqual([call.args[2] for call in calls.call_args_list], stages)
+            self.assertEqual([budget.estimate(stage, 1, 9) for stage in stages], [0.06, 0.32])
+            train._close_refusals(self.p, b, self.repo)
+            self.assertEqual(calls.call_count, 2, "an unchanged review must cost nothing on reuse")
+
+    def test_design_critic_respects_both_budget_refusals(self):
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        with mock.patch.object(budget, "check", side_effect=budget.BudgetError("cap reached")), \
+                mock.patch.object(ideas, "run_children", return_value=[]) as launch:
+            gaps = train._close_refusals(self.p, b, self.repo)
+        launch.assert_not_called()
+        self.assertTrue(any("cap reached" in g for g in gaps), gaps)
+        self.assertEqual(critic._rounds(self.p, tid), 0)
+
+    def test_design_critic_argv_is_read_only_and_names_the_model(self):
+        argv = critic._argv("opus", ["/shots"])
+        self.assertEqual(argv[argv.index("--model") + 1], "opus")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(argv[argv.index("--add-dir") + 1], "/shots")
+
+    def test_design_critic_unavailable_refuses_and_names_the_rerun(self):
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        with mock.patch.object(critic, "ask", side_effect=critic.CriticUnavailable("no reply")):
+            gaps = [g for g in train._close_refusals(self.p, b, self.repo) if "design critic" in g]
+        self.assertEqual(len(gaps), 1, "never a silent pass")
+        self.assertIn("sampo task finish", gaps[0])
+
+    def test_design_critic_control_characters_in_an_error_never_reach_the_message(self):  # T-12270: every gap is sanitized
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        with mock.patch.object(critic, "ask", side_effect=critic.CriticUnavailable("\x1b]0;owned\x07no reply\x9b2J")):
+            gaps = [g for g in train._close_refusals(self.p, b, self.repo) if "design critic" in g]
+        self.assertEqual(len(gaps), 1, gaps)
+        for ch in ("\x1b", "\x07", "\x9b"):
+            self.assertNotIn(ch, gaps[0], "an error's control characters never reach the terminal")
+        self.assertIn("no reply", gaps[0])
+
+    def test_design_critic_a_close_with_no_lane_base_judges_the_scoped_ui_files(self):  # T-12270 r6: never [] by default
+        tid = self.ui_task()
+        with mock.patch.object(c, "lane_base", return_value=None):
+            gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=6)))
+        self.assertEqual(len(self.strong(ask)), 1, "no lane base still judges the task's UI files")
+        self.assertEqual(len(gaps), 1, gaps)
+
+    def _in_thread(self, fn):
+        out = []
+        t = threading.Thread(target=lambda: out.append(fn()), daemon=True)
+        t.start()
+        t.join(10)
+        self.assertFalse(t.is_alive(), "a FIFO in the lane never blocks the read")
+        return out[0]
+
+    def test_design_critic_a_fifo_or_symlink_in_the_lane_is_never_read(self):  # T-12270 r6
+        root = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(root, "lib"))
+        os.mkfifo(os.path.join(root, "lib", "pipe.js"))
+        self.assertFalse(self._in_thread(lambda: c._js_ui("lib/pipe.js", "lib/pipe.js", root)))
+        unread = critic._code(root, ["gone.tsx"])
+        self.assertNotEqual(self._in_thread(lambda: critic._code(root, ["lib/pipe.js"])), None)
+        outside = os.path.join(self.tmp, "secret.txt")
+        with open(outside, "w") as f:
+            f.write("<Card />\n")
+        os.symlink(outside, os.path.join(root, "gone.tsx"))
+        self.assertEqual(critic._code(root, ["gone.tsx"]), unread, "a symlink's target is never read into the digest")
+        os.symlink(outside, os.path.join(root, "lib", "link.js"))
+        self.assertFalse(c._js_ui("lib/link.js", "lib/link.js", root), "a symlinked .js is not read")
+
+    def test_design_critic_a_git_quoted_path_is_judged_by_its_real_name(self):  # T-12270 r7: git C-quotes odd names
+        self.assertEqual(c.ui_paths(['"src/\\303\\251.tsx"', '"src/a\\tb.tsx"', '"ui/q\\"x.css"', "lib/plain.py"]),
+                         ["src/é.tsx", "src/a\tb.tsx", 'ui/q"x.css'])
+
+    def test_design_critic_a_name_with_a_unicode_line_break_stays_one_name(self):  # T-12270 r9: split on \n alone
+        # with core.quotePath=false git prints U+2028, U+0085 or \x1c inside a name as is; str.splitlines would cut there
+        text = "ui/a b.tsx\nui/c\x85d.css\nui/e\x1cf.html\nlib/plain.py\n"
+        self.assertEqual(c.name_lines(text), ["ui/a b.tsx", "ui/c\x85d.css", "ui/e\x1cf.html", "lib/plain.py"])
+        self.assertEqual(c.ui_paths(c.name_lines(text)), ["ui/a b.tsx", "ui/c\x85d.css", "ui/e\x1cf.html"])
+        self.assertEqual(c.name_lines(""), [])
+        with open(os.path.join(os.path.dirname(c.__file__), "train.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("names.splitlines()", src, "the close gate reads git's name list with c.name_lines")
+
+    def test_design_critic_mdx_templates_and_es_modules_are_ui(self):  # T-12270 r8: JSX in .mdx/.es6/.es, more templates
+        root = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(root, "lib"))
+        for name in ("Card.es6", "Hero.es"):
+            with open(os.path.join(root, "lib", name), "w") as f:
+                f.write("export const X = () => <Card title=\"x\" />;\n")
+        files = ["docs/intro.mdx", "lib/Card.es6", "lib/Hero.es", "views/home.erb", "views/a.haml", "views/b.pug",
+                 "views/c.slim", "views/d.mustache", "views/e.handlebars", "ui/f.styl", "ui/g.pcss", "lib/plain.py"]
+        self.assertEqual(c.ui_paths(files, root), files[:-1])
+
+    def test_design_critic_private_copies_never_overwrite_each_other(self):  # T-12270 r6: a renamed duplicate's name is free
+        shots = []
+        for i, rel in enumerate(("a/x.png", "b/2-x.png", "c/x.png")):
+            path = os.path.join(self.tmp, "shots-" + rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(f"shot {i}\n")
+            shots.append(path)
+        with critic._private_shots(shots) as copies:
+            self.assertEqual(len(set(copies)), 3, copies)
+            got = sorted(Path(x).read_text(encoding="utf-8") for x in copies)
+        self.assertEqual(got, ["shot 0\n", "shot 1\n", "shot 2\n"])
+
+    def test_design_critic_a_ui_file_in_a_built_or_test_folder_is_judged(self):  # T-12484: dist/ is no exemption
+        tid = self.ui_task("dist/Card.tsx", "export const Card = () => <div className=\"card\" />;\n")
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=6)))
+        self.assertEqual(len(self.strong(ask)), 1, "a UI file under dist/ is judged, never skipped")
+        self.assertEqual(len(gaps), 1, gaps)
+
+    def test_design_critic_a_js_component_with_jsx_past_the_padding_is_judged(self):  # T-12484: 1 MB sniff, not 8 KB
+        tid = self.ui_task("lib/Card.js", "// filler\n" * 1000 + "export const Card = () => <Card title=\"x\" />;\n")
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=6)))
+        self.assertEqual(len(self.strong(ask)), 1, "JSX after 10 KB of padding still makes the .js file UI")
+        self.assertEqual(len(gaps), 1, gaps)
+
+    def verdict_files(self):
+        """The strong critic's verdict files: a pre-look's file (PRE_MODEL, T-13509) sits beside them, never counted here."""
+        d = os.path.join(self.p.dir, "critic")
+        out = []
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            path = os.path.join(d, f)
+            if not f.endswith(".json"):
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    model = json.load(fh).get("model")
+            except (OSError, ValueError, AttributeError):
+                model = None
+            if model != PRE_MODEL:
+                out.append(path)
+        return out
+
+    def rewrite(self, path, tid, scores, sig=None):
+        """A verdict file as a builder would write it: a pass with the given scores and no (or a given) signature."""
+        body = {"task": tid, "model": critic.MODEL, "verdict": "pass", "scores": scores}
+        if sig is not None:
+            body["sig"] = sig
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(body, f)
+
+    def test_design_critic_a_hand_written_pass_is_no_verdict(self):  # T-12484: a builder cannot write its own pass
+        tid = self.ui_task()
+        gaps, _ = self.refusals(tid, self.reply(dict(self.ALL_NINE, colour=5)))
+        self.assertEqual(len(gaps), 1, gaps)
+        files = self.verdict_files()
+        self.assertEqual(len(files), 1, "the refused look is stored, signed")
+        self.rewrite(files[0], tid, self.ALL_NINE)
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, colour=5)))
+        self.assertEqual(len(self.strong(ask)), 1, "an unsigned file is no verdict: the critic is asked again")
+        self.assertEqual(len(gaps), 1, "the forged pass does not close the gate")
+
+    def test_design_critic_a_wrong_signature_is_no_verdict(self):
+        tid = self.ui_task()
+        self.refusals(tid, self.reply(dict(self.ALL_NINE, colour=5)))
+        (path,) = self.verdict_files()
+        self.rewrite(path, tid, self.ALL_NINE, sig="0" * 64)
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, colour=5)))
+        self.assertEqual(len(self.strong(ask)), 1, "a mismatched signature is no verdict")
+        self.assertEqual(len(gaps), 1, gaps)
+
+    def test_design_critic_an_edited_score_breaks_the_signature(self):  # the signature covers the scores
+        tid = self.ui_task()
+        self.refusals(tid, self.reply(dict(self.ALL_NINE, colour=5)))
+        (path,) = self.verdict_files()
+        with open(path, encoding="utf-8") as f:
+            body = json.load(f)
+        body["scores"] = self.ALL_NINE
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(body, f)
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, colour=5)))
+        self.assertEqual(len(self.strong(ask)), 1, "a score edited under the signature is no verdict")
+        self.assertEqual(len(gaps), 1, gaps)
+
+    def test_design_critic_a_signed_pass_closes_again_without_asking(self):  # the critic's own verdict is kept
+        tid = self.ui_task()
+        gaps, _ = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertEqual(gaps, [])
+        gaps, ask = self.refusals(tid, self.reply(dict(self.ALL_NINE, colour=5)))
+        self.assertEqual(len(self.strong(ask)), 0, "the same pictures and code: the signed pass is read, not asked again")
+        self.assertEqual(gaps, [])
+
+    def test_design_critic_the_key_is_private_and_outside_the_lane(self):
+        tid = self.ui_task()
+        self.refusals(tid, self.reply(self.ALL_NINE))
+        key = critic._keyfile()  # T-12484 round 4: the account's ~/.config/sampo/critic.key (the test's own, patched)
+        self.assertTrue(os.path.isfile(key), "the first verdict creates the machine-local key")
+        self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
+        self.assertFalse(os.path.realpath(key).startswith(os.path.realpath(self.repo) + os.sep), "outside every worktree")
+        with open(key, "rb") as f:
+            secret = f.read().strip()
+        for path in self.verdict_files():
+            with open(path, "rb") as f:
+                self.assertNotIn(secret, f.read(), "a verdict never carries the key")
+
+    def test_design_critic_a_missing_key_makes_a_verdict_unsigned(self):
+        tid = self.ui_task()
+        self.refusals(tid, self.reply(self.ALL_NINE))
+        os.remove(critic._keyfile())
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertEqual(len(self.strong(ask)), 1, "a verdict whose key is gone cannot be checked: asked again")
+        self.assertEqual(gaps, [])
+        self.assertTrue(os.path.isfile(critic._keyfile()), "the next write makes the key again")
+
+    def test_design_critic_a_shot_at_the_lane_root_gives_the_critic_its_own_folder_only(self):  # T-12484 round 5
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        with open(os.path.join(self.repo, "card.png"), "wb") as f:  # a PNG signature: a non-PNG shot is refused (T-13897)
+            f.write(b"\x89PNG\r\n\x1a\nstub image at the lane root\n")
+        self.write(".env", "SECRET=1\n")
+        seen = []
+
+        def run_children(jobs, *_a, **_k):  # the critic's one child: its argv and the folder it may read
+            argv = jobs[0][0]
+            add = argv[argv.index("--add-dir") + 1]
+            seen.append({"add": add, "names": sorted(os.listdir(add)) if os.path.isdir(add) else None})
+            return [(json.dumps({"scores": self.ALL_NINE, "notes": "ok"}), None)]
+        with mock.patch.object(cli, "design_shots", return_value=[os.path.join(self.repo, "card.png")]), \
+                mock.patch.object(critic, "cli_gap", return_value=""), \
+                mock.patch.object(ideas, "run_children", side_effect=run_children):
+            gaps = [g for g in train._close_refusals(self.p, b, self.repo) if "design critic" in g]
+        self.assertEqual(gaps, [])
+        self.assertEqual(len(seen), 2, "the pre-look and the strong critic each read the shots once")  # T-13509
+        for look in seen:
+            self.assertNotEqual(os.path.realpath(look["add"]), os.path.realpath(self.repo), "never the lane root")
+            self.assertEqual(look["names"], ["card.png"], "the folder holds only the shot's copy, never the lane's .env")
+            self.assertFalse(os.path.exists(look["add"]), "the private folder is removed after the look")
+
+    def test_design_critic_control_characters_in_the_notes_never_reach_the_refusal(self):  # T-12484 round 5
+        tid = self.ui_task()
+        gaps, _ = self.refusals(tid, self.reply(dict(self.ALL_NINE, motion=6), notes="\x1b[2Jlooks flat\x07\n next"))
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertNotIn("\x1b", gaps[0], "an ESC from the critic's notes never reaches the message")
+        self.assertNotIn("\x07", gaps[0])
+        self.assertIn("looks flat", gaps[0])
+        self.assertIn("\n next", gaps[0], "newlines stay")
+
+
+class DesignCriticViews(CloseSetup):
+    """T-12270: one picture is no look at a page. The critic needs it on a desktop and a phone, light and dark, and two frames
+    when it moves; a view the change does not have is waived in the task's log, with why."""
+    ui_task, reply, refusals = DesignCritic.ui_task, DesignCritic.reply, DesignCritic.refusals
+    ALL_NINE, reshoot = DesignCritic.ALL_NINE, DesignCritic.reshoot
+
+    def write_shot(self):
+        self.picture("shots/card.png", 1280)
+
+    def picture(self, rel, width):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:  # a PNG's head: the critic reads how wide the picture is from it
+            f.write(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + width.to_bytes(4, "big") + (800).to_bytes(4, "big") + b"stub")
+
+    def name(self, tid, *rels):
+        """The pictures as the brief's text names them."""
+        b = c.find_brief(self.p, tid)
+        b.set_section("Resume here", "\n".join(rels))
+        c.save_brief(self.p, b)
+
+    def four(self, tid, *more):
+        rels = [f"shots/card-{w}-{t}/viewport.png" for w in (1280, 390) for t in ("light", "dark")]
+        for rel in rels:
+            self.picture(rel, 1280 if "1280" in rel else 390)
+        for rel in more:
+            self.picture(rel, 1280)
+        self.name(tid, *rels, *more)
+
+    def test_one_screenshot_is_refused_before_any_model_call_and_names_the_views_that_are_missing(self):
+        tid = self.ui_task()
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertEqual(len(gaps), 1, gaps)
+        for said in ("desktop dark", "phone light", "phone dark", "--scheme both --width 1280,390", "views waived"):
+            self.assertIn(said, gaps[0])
+        ask.assert_not_called()
+
+    def test_the_four_views_of_a_still_page_are_judged(self):
+        tid = self.ui_task()
+        self.four(tid)
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertEqual(gaps, [])
+        self.assertTrue(ask.called)
+
+    def test_a_page_that_moves_needs_two_frames(self):
+        tid = self.ui_task(body=".card { animation: rise 2s; }\n@keyframes rise { to { top: 0; } }\n")
+        self.four(tid)
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertIn("two frames", " ".join(gaps))
+        ask.assert_not_called()
+        self.four(tid, "shots/card-1280-light/frame-00.png", "shots/card-1280-light/frame-04.png")
+        self.assertEqual(self.refusals(tid, self.reply(self.ALL_NINE))[0], [])
+
+    def test_a_waived_view_is_not_asked_for_and_the_critic_is_told_why(self):
+        tid = self.ui_task()
+        self.fm("task", "log", tid, "views waived: phone, dark: a wall display with one theme")
+        gaps, ask = self.refusals(tid, self.reply(self.ALL_NINE))
+        self.assertEqual(gaps, [])
+        self.assertIn("a wall display with one theme", ask.call_args[0][1])
+
+    def test_a_terminal_pane_has_no_phone_view(self):
+        self.assertEqual(critic.missing_views(["/r/shots/pane.png"], ["mods/x/hooks/pane.tsx", "plugin/lib/fmcodetui.py"], "/r", ""), [])
+
+    def test_the_closes_own_shot_takes_all_four_views_and_the_critic_gets_two_frames_of_it(self):
+        argv = concerns.shot_argv("/x/page.html", "/x/out", phone=True)
+        self.assertEqual(argv[argv.index("--width") + 1], "1280,390")
+        tid = self.ui_task()
+        b = c.find_brief(self.p, tid)
+        self.name(tid)
+        os.unlink(os.path.join(self.repo, "shots/card.png"))
+        for w in (1280, 390):
+            for theme in ("light", "dark"):
+                folder = os.path.join(self.p.dir, "shots", b.id, f"page-{w}-{theme}")
+                os.makedirs(folder)
+                for f in ("viewport.png", "poster.png", *(f"frame-0{i}.png" for i in range(5))):
+                    open(os.path.join(folder, f), "wb").close()
+        got = [os.path.relpath(s, os.path.join(self.p.dir, "shots", b.id)) for s in cli.design_shots(self.p, b)]
+        self.assertEqual(sorted(got[:4]), [f"page-{w}-{t}/viewport.png" for w in (1280, 390) for t in ("dark", "light")])
+        self.assertEqual([os.path.basename(s) for s in got[4:6]], ["frame-00.png", "frame-04.png"])
+        self.assertLessEqual(len(got), 8)
+
+
+class HandCloseDrafts(CloseSetup):  # T-11328: a hand close drafts the owed fields it lacks, as the finish does
+    """handclose._draft_owed asks core.close_fields_for which owed fields are missing and fills each from the land's
+    drafter; the writer is stubbed (no model in a unit test). A draft is written as the brief's Close fields, a 'none:'
+    line included; a draft that fails is left empty for the builder's line or the UNSTATED default."""
+
+    def m_fix(self):
+        interpretation, approach = valid_m_plan()
+        tid = self.fm_json("task", "new", "Fix add", "--type", "FIX", "--tier", "M", "--interpretation", interpretation,
+                           "--approach", approach, "--ac", "works :: true", "--step", "work in calc.py", "--scope", "calc.py",
+                           "--scope", "parse.py", "--scope", "format.py", "--scope", "test_calc.py")["id"]
+        self.fm("focus", tid)
+        # T-13712: focus sizes a one-file plan down to S. The fixture must actually owe these fields.
+        self.assertEqual(c.ptier_now(c.find_brief(self.p, tid))[0], "normal")
+        return tid
+
+    def setUp(self):
+        super().setUp()
+        no_model = mock.patch.object(train._Drafter, "__call__", lambda drafter, kind: "")  # no writer unless stub() gives one
+        no_model.start()
+        self.addCleanup(no_model.stop)
+
+    def stub(self, replies):
+        return mock.patch.object(train._Drafter, "__call__", lambda drafter, kind: replies.get(kind, ""))
+
+    def fields(self, tid):
+        from sampo import lanes
+        return lanes.close_fields(c.find_brief(self.p, tid).section(lanes.CLOSE_FIELDS))
+
+    def test_a_plan_resized_to_small_skips_the_writer(self):
+        from sampo import handclose
+        interpretation, approach = valid_m_plan()
+        tid = self.fm_json("task", "new", "Fix add", "--type", "FIX", "--tier", "M", "--interpretation", interpretation,
+                           "--approach", approach, "--ac", "works :: true", "--step", "work in calc.py", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(b.tier, "S")
+        with mock.patch.object(train._Drafter, "__call__", side_effect=AssertionError("unowed draft")) as draft:
+            self.assertEqual(handclose._draft_owed(self.p, tid), [])
+            draft.assert_not_called()
+
+    def test_each_owed_field_the_hand_close_lacks_is_drafted_and_recorded(self):
+        from sampo import handclose
+        tid = self.m_fix()
+        replies = {"docs": "updated calc.md", "lesson": "Empty input needs its own test first.",
+                   "why_not_caught": "a test that feeds add an empty list"}
+        with self.stub(replies):
+            drafted = handclose._draft_owed(self.p, tid)
+        self.assertEqual(sorted(drafted), ["docs", "lesson", "why_not_caught"])
+        got = self.fields(tid)
+        self.assertIn("Empty input needs its own test first.", got["lesson"])
+        self.assertIn("a test that feeds add an empty list", got["why_not_caught"])
+
+    def test_a_late_lesson_without_a_changelog_cannot_replace_a_builder_report(self):
+        from sampo import handclose, lanes
+        tid = self.m_fix()
+
+        def slow(writer, kind):
+            if kind != "lesson":
+                return ""
+            fresh = c.find_brief(self.p, tid)
+            fresh.set_section(lanes.CLOSE_FIELDS, "LESSON: Keep this builder note.")
+            c.save_brief(self.p, fresh)
+            return "Use this old draft instead."
+
+        with mock.patch.object(train._Drafter, "__call__", slow):
+            self.assertEqual(handclose._draft_owed(self.p, tid), [])
+        self.assertEqual(self.fields(tid)["lesson"], "Keep this builder note.")
+
+    def test_a_slow_default_cannot_overwrite_a_new_builder_value(self):
+        from sampo import handclose, lanes
+        tid = self.m_fix()
+        for key, fill in (("lesson", handclose._fill_lesson), ("docs", handclose._fill_docs),
+                          ("why_not_caught", handclose._fill_wnc)):
+            def slow(*args):
+                fresh = c.find_brief(self.p, tid)
+                if key == "why_not_caught":
+                    fresh.set_section("Why not caught", "Keep this builder note.")
+                else:
+                    fresh.set_section(lanes.CLOSE_FIELDS, lanes.close_with(fresh.section(lanes.CLOSE_FIELDS),
+                                                                         {key: "Keep this builder note."}))
+                c.save_brief(self.p, fresh)
+                return ""
+
+            with self.subTest(key=key), mock.patch.object(handclose, "_builder_text", side_effect=slow):
+                fill(self.p, tid)
+                actual = (c.find_brief(self.p, tid).section("Why not caught").strip()
+                          if key == "why_not_caught" else self.fields(tid)[key])
+                self.assertEqual(actual, "Keep this builder note.")
+
+    def test_a_none_draft_is_recorded_with_its_why(self):
+        from sampo import handclose
+        tid = self.m_fix()
+        with self.stub({"why_not_caught": "none: the change only renames a local variable"}):
+            handclose._draft_owed(self.p, tid)
+        self.assertEqual(self.fields(tid).get("why_not_caught"),
+                         "none: the change only renames a local variable (drafted by the land)")
+
+    def test_a_draft_that_fails_is_left_missing_for_the_builder_line_or_the_default(self):
+        from sampo import handclose
+        tid = self.m_fix()
+        with self.stub({}):
+            self.assertEqual(handclose._draft_owed(self.p, tid), [])
+        self.assertNotIn("why_not_caught", self.fields(tid))
+
+    def test_accept_drafts_the_owed_fields_before_it_names_its_gaps(self):  # T-11328: accept is no refusal for them
+        tid = self.m_fix()
+        with self.stub({"lesson": "Empty input needs its own test first."}):
+            b = train._draft_owed_fields(self.p, c.find_brief(self.p, tid))
+        self.assertIn("Empty input needs its own test first.", self.fields(tid)["lesson"])
+        self.assertIn("lesson", b.section("Close fields").lower(), "the brief handed back is the one as it now stands")
+
+    def test_accept_asks_for_a_missing_changelog_in_the_same_request_as_the_lesson(self):
+        tid = self.m_fix()
+        b = c.find_brief(self.p, tid)
+        b.preamble = re.sub(r"(?m)^# .*$", "# Untitled", b.preamble, count=1)
+        c.save_brief(self.p, b)
+        seen = []
+
+        def answer(writer, kind):
+            seen.append(writer.group)
+            return {"changelog": "Fix empty input in the calculator.",
+                    "lesson": "Check empty input before adding values."}.get(kind, "")
+
+        with mock.patch.object(train._Drafter, "__call__", answer):
+            closed = train._draft_owed_fields(self.p, b)
+        self.assertEqual(self.fields(tid)["changelog"], f"Fix empty input in the calculator ({tid}).")
+        self.assertIn("Check empty input", self.fields(tid)["lesson"])
+        self.assertEqual(len(set(seen)), 1)
+        self.assertIn("changelog", seen[0])
+        self.assertIn("lesson", seen[0])
+        self.assertNotIn("no CHANGELOG line in its Close fields", train._close_gaps(closed))
+
+    def test_accept_leaves_the_changelog_gap_when_a_writer_gives_no_publishable_line(self):
+        tid = self.m_fix()
+        b = c.find_brief(self.p, tid)
+        b.preamble = re.sub(r"(?m)^# .*$", "# Untitled", b.preamble, count=1)
+        c.save_brief(self.p, b)
+        for bad in ("none: no qualifying commit", "Read https://example.invalid for details."):
+            with self.subTest(line=bad), self.stub({"changelog": bad}):
+                got = train._draft_owed_fields(self.p, b)
+                self.assertNotIn("changelog", self.fields(tid))
+                self.assertIn("no CHANGELOG line in its Close fields", train._close_gaps(got))
+
+    def test_accept_keeps_a_concurrent_builder_report_instead_of_a_slow_draft(self):
+        from sampo import lanes
+        tid = self.m_fix()
+        b = c.find_brief(self.p, tid)
+        b.preamble = re.sub(r"(?m)^# .*$", "# Untitled", b.preamble, count=1)
+        c.save_brief(self.p, b)
+
+        def slow(writer, kind):
+            if kind != "changelog":
+                return ""
+            fresh = c.find_brief(self.p, tid)
+            fresh.set_section(lanes.CLOSE_FIELDS, "CHANGELOG: A real builder report.")
+            c.save_brief(self.p, fresh)
+            return "The late writer must never replace the report."
+
+        with mock.patch.object(train._Drafter, "__call__", slow):
+            train._draft_owed_fields(self.p, b)
+        self.assertEqual(self.fields(tid)["changelog"], "A real builder report.")
+
+    def test_accept_preserves_a_title_or_subject_and_never_replaces_a_rejected_report(self):
+        tid = self.m_fix()
+        b = c.find_brief(self.p, tid)
+        with self.stub({"changelog": "The writer must never replace the title."}):
+            train._draft_owed_fields(self.p, b)
+        self.assertNotIn("changelog", self.fields(tid))
+        b.preamble = re.sub(r"(?m)^# .*$", "# Untitled", b.preamble, count=1)
+        c.save_brief(self.p, b)
+        with mock.patch.object(train, "_close_record", return_value=({"changelog": "From subject."}, {})), \
+                self.stub({"changelog": "The writer must never replace the subject."}):
+            train._draft_owed_fields(self.p, b)
+        self.assertNotIn("changelog", self.fields(tid))
+        b.set_section("Log", "close lines not stored")
+        c.save_brief(self.p, b)
+        with self.stub({"changelog": "The writer must never replace the rejected report."}):
+            train._draft_owed_fields(self.p, b)
+        self.assertNotIn("changelog", self.fields(tid))
+
+    def test_task_done_drafts_the_lesson_it_would_refuse_as_missing(self):  # T-11328: done drafts, not refuses
+        tid = self.m_fix()
+        b = c.find_brief(self.p, tid)
+        got = cli._done_lesson(self.p, b, "", "normal", True, draft=lambda kind: "Empty input needs its own test first.")
+        self.assertEqual(got, "Empty input needs its own test first. (drafted by the land)")
+        self.assertEqual(cli._done_lesson(self.p, b, "given by hand", "normal", True), "given by hand", "a given lesson stays")
+
+
+class ShotProof(unittest.TestCase):
+    def test_both_viewports_must_be_reported_for_this_page_in_this_run(self):
+        from sampo import shot
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "page.html")
+            with open(path, "w") as f:
+                f.write("<title>Test</title>")
+            url = shot._url(path)
+            pages = []
+            for theme in ("light", "dark"):
+                folder = os.path.join(d, f"page-{theme}")
+                os.mkdir(folder)
+                view = os.path.join(folder, "viewport.png")
+                with open(view, "wb") as f:
+                    f.write(b"test")
+                pages.append(dict(scheme=theme, url=url, folder=folder, shots=[view]))
+            # Stale frames survive a cleanup failure. They cannot turn a skip or a partial result into a pass.
+            with mock.patch.object(os, "remove", side_effect=PermissionError), \
+                    mock.patch.object(concerns.subprocess, "run") as run:
+                for result in ({"skipped": "no browser"}, {"pages": pages[:1]}, {"pages": pages[:1] * 2},
+                               {"pages": [pages[0], dict(pages[1], url="file:///other.html")]},
+                               {"pages": pages, "failed": ["error"]},
+                               {"pages": [pages[0], dict(pages[1], notes=["layout not checked: the page gave no answer"])]}):
+                    with self.subTest(result=result):
+                        run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(result))
+                        self.assertFalse(concerns._shot_both(path, d))
+                run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({"pages": pages, "failed": []}))
+                self.assertTrue(concerns._shot_both(path, d))
+                os.unlink(pages[0]["shots"][0])
+                self.assertFalse(concerns._shot_both(path, d))
+
+
+class VisualProofCloses(CloseSetup):  # T-11328: the closer takes the visual proof itself, both themes, instead of refusing
+    """The surface gate (concerns._paths_gap) refuses a task whose user-facing page has no surface run; the closer shoots
+    the page with the existing shot tool (sampo shot --scheme both) and records that run as step evidence. The shot is
+    stubbed here: a browser is not a unit test's."""
+
+    def setUp(self):
+        super().setUp()
+        judge = mock.patch.object(concerns, "_judge", return_value=None)  # no model judges the surface commands here
+        judge.start()
+        self.addCleanup(judge.stop)
+
+    def page_task(self):
+        self.write("page.html", "<!DOCTYPE html><title>Page</title><p>Hello</p>\n")
+        tid = self.fm_json("task", "new", "Change page", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "page.html")["id"]
+        self.fm("focus", tid)
+        return tid
+
+    def test_a_page_that_scrolls_sideways_on_a_phone_does_not_close_and_the_repaired_one_does(self):
+        """T-8104: the one test of this class with a real browser: the close's own shot runs the layout check."""
+        chrome = headless_chrome()
+        if not chrome:
+            self.skipTest("no headless Chromium")
+        tid = self.page_task()
+        page = "<!DOCTYPE html><meta name=viewport content='width=device-width'><title>Page</title><div style='width:%s'>Hello</div>\n"
+        with mock.patch.dict(os.environ, FOREMAN_CHROME=chrome, FOREMAN_HOME=self.home):
+            self.write("page.html", page % "700px")
+            gaps = " ".join(cli._safe_close_gaps(self.p, c.find_brief(self.p, tid), [], auto_shot=True))
+            self.assertIn("touches what the user looks at (page.html)", gaps)
+            self.assertNotIn("sampo shot page.html", c.find_brief(self.p, tid).section("Verification evidence") or "")
+            self.write("page.html", page % "auto")
+            self.assertEqual(cli._safe_close_gaps(self.p, c.find_brief(self.p, tid), [], auto_shot=True), [])
+        self.assertIn("sampo shot page.html", c.find_brief(self.p, tid).section("Verification evidence"))
+
+    def test_auto_shot_reads_one_non_page_lane_diff_and_still_requires_surface_evidence(self):
+        b = c.find_brief(self.p, self.page_task())
+        for name, expected in (("worker.py", ""), ("site/build.py", "site/build.py"), ("plugin/lib/sampo/watch.py", "terminal")):
+            with self.subTest(name=name), mock.patch.object(concerns, "_shot_both") as shot, \
+                    mock.patch.object(concerns, "_lane_diff", return_value=[name]) as read:
+                gaps = cli._safe_close_gaps(self.p, b, [], auto_shot=True)
+                if expected:
+                    self.assertIn(expected, " ".join(gaps))
+                else:
+                    self.assertFalse(gaps)
+                read.assert_called_once()
+                shot.assert_not_called()
+
+    def test_auto_shot_keeps_unreadable_diffs_and_explicit_steps_strict(self):
+        b = c.find_brief(self.p, self.page_task())
+        with mock.patch.object(concerns, "_lane_diff", return_value=None), \
+                mock.patch.object(concerns, "_shot_both", return_value=False) as shot:
+            self.assertIn("page.html", " ".join(cli._safe_close_gaps(self.p, b, [], auto_shot=True)))
+            shot.assert_called_once()
+        b.add_step(f"{concerns.SURFACE_STEP}: see the page")
+        with mock.patch.object(concerns, "_lane_diff", return_value=["worker.py"]):
+            self.assertIn("reported again", " ".join(cli._safe_close_gaps(self.p, b, [], auto_shot=True)))
+
+    def test_a_stylesheet_the_map_names_is_shot_through_its_page_and_an_unmapped_one_refuses(self):  # T-14042
+        b = c.find_brief(self.p, self.page_task())
+        calls = []
+
+        def shoot(path, out):
+            calls.append(os.path.basename(path))
+            return True
+        with mock.patch.object(concerns, "_lane_diff", return_value=["style.css"]):
+            self.assertEqual(concerns.visual_proof(self.p, b, shoot=shoot), [], "no map: the refusal stands")
+            self.assertEqual(calls, [])
+            meta = c.read_meta(self.p)
+            meta["visual_map"] = {"*.css": "page.html"}
+            c.write_meta(self.p, meta)
+            self.assertEqual(concerns.visual_proof(self.p, b, shoot=shoot), ["page.html"])
+        self.assertEqual(calls, ["page.html"], "one shot of the page the stylesheet maps to")
+
+    def test_an_unmapped_stylesheet_beside_a_changed_page_does_not_stop_the_page_shot(self):  # T-14042, B-50
+        b = c.find_brief(self.p, self.page_task())
+        calls = []
+
+        def shoot(path, out):
+            calls.append(os.path.basename(path))
+            return True
+        with mock.patch.object(concerns, "_lane_diff", return_value=["page.html", "style.css"]):
+            self.assertEqual(concerns.visual_proof(self.p, b, shoot=shoot), ["page.html"],
+                             "style.css has no map, but the changed page is still shot")
+        self.assertEqual(calls, ["page.html"])
+
+    def test_a_no_change_close_runs_no_affected_tests(self):  # T-14042: no credited commit and no touched file
+        b = c.find_brief(self.p, self.page_task())
+        with mock.patch.object(cli, "_credited_files", return_value=(set(), set())), \
+                mock.patch("sampo.infra.touched", return_value=[]), \
+                mock.patch.object(cli, "affected") as affected:
+            cli._close_affected(self.p, b, {}, SimpleNamespace(skip_affected=None))
+        affected.assert_not_called()
+
+    def test_a_no_change_close_takes_no_page_shot_whatever_its_scope_names(self):  # T-14042, T-13842
+        tid = self.page_task()
+        subprocess.run(["git", "-C", self.repo, "add", "page.html"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "the page"], check=True)
+        lane = os.path.join(self.repo, ".claude", "worktrees", "nochange")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", f"foreman/{tid}", lane], check=True)
+        b = c.find_brief(self.p, tid)
+        b.meta.update(lane=lane, lane_branch=f"foreman/{tid}", lane_base=c._git(self.repo, "rev-parse", "HEAD").strip())
+        with mock.patch.object(concerns, "_shot_both") as shot:
+            self.assertEqual(concerns.visual_proof(self.p, b), [])
+            self.assertEqual(cli._safe_close_gaps(self.p, b, [], auto_shot=True), [], "nothing changed: no look is owed")
+            shot.assert_not_called()
+            with open(os.path.join(lane, "page.html"), "a") as f:  # the same lane once it changes the page
+                f.write("<p>more</p>\n")
+            concerns.visual_proof(self.p, b)
+            shot.assert_called_once()
+
+    def test_T14042_an_unknown_lane_base_is_no_proof_of_an_empty_change(self):
+        b = c.find_brief(self.p, self.page_task())
+        with mock.patch.object(cli, "_credited_files", return_value=(set(), set())), \
+                mock.patch("sampo.core.lane_base", return_value=None):
+            self.assertFalse(cli._empty_change(self.p, b), "affected() would test the edits, so the close must too")
+
+    def test_the_closer_shoots_the_page_and_the_surface_gate_takes_that_run(self):
+        b = c.find_brief(self.p, self.page_task())
+        self.assertTrue(concerns._paths_gap(self.p, b, ()), "the gate refuses before any shot")
+        calls = []
+
+        def shoot(path, out):
+            calls.append((os.path.basename(path), os.path.basename(out)))
+            return True
+        self.assertEqual(concerns.visual_proof(self.p, b, shoot=shoot), ["page.html"])
+        self.assertEqual(calls, [("page.html", b.id)], "one shot of the page, into the task's own shots folder")
+        self.assertEqual(concerns._paths_gap(self.p, b, ()), [], "the recorded run is a surface run")
+        self.assertTrue(any("`sampo shot " in l and "--scheme both" in l for l in b.evidence()), b.evidence())
+
+    def test_the_shot_command_asks_for_both_themes(self):
+        argv = concerns.shot_argv("/x/page.html", "/x/out")
+        self.assertEqual(argv[argv.index("--scheme") + 1], "both")
+        self.assertEqual(argv[argv.index("--out") + 1], "/x/out")
+
+    def test_a_planned_surface_check_does_not_trigger_a_second_shot(self):
+        b = c.find_brief(self.p, self.page_task())
+        shoot = mock.Mock(return_value=True)
+        self.assertEqual(concerns.visual_proof(self.p, b, shoot=shoot, then_ac=[(1, "sampo smoke")]), [])
+        shoot.assert_not_called()
+
+    def test_a_finish_missing_its_audit_neither_launches_the_browser_nor_records_a_run(self):
+        tid = self.page_task()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1", FOREMAN_SENTINEL="off"), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), \
+                mock.patch.object(concerns, "_shot_both", return_value=True) as shot:
+            self.assertNotEqual(cli.main(["task", "finish", tid, "--run", "true"]), 0)
+        self.assertIn("--audit missing", output.getvalue())
+        shot.assert_not_called()
+        self.assertFalse(any("sampo shot" in line for line in c.find_brief(self.p, tid).evidence()))
+
+    def test_shot_uses_the_unmerged_task_checkout_and_preserves_both_pages(self):
+        self.write("page.html", "<title>Old</title>\n")
+        subprocess.run(["git", "-C", self.repo, "add", "page.html"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "original page"], check=True)
+        tid = self.fm_json("task", "new", "Change page", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "page.html", "--scope", "another/page.html")["id"]
+        data = self.fm_json("lane", "new", tid)
+        lane = data["path"]
+        pages = ["page.html", "another/page.html"]
+        os.makedirs(os.path.join(lane, "another"))
+        for name in pages:
+            with open(os.path.join(lane, name), "w") as f:
+                f.write("<title>New</title>\n")
+        subprocess.run(["git", "-C", lane, "add", "."], check=True)
+        subprocess.run(["git", "-C", lane, "commit", "-qm", f"{tid} change both pages"], check=True)
+        b = c.find_brief(self.p, tid)
+        seen = {}
+
+        def shoot(path, out):
+            seen[out] = path
+            return True
+
+        self.assertCountEqual(concerns.visual_proof(self.p, b, shoot=shoot), pages)
+        self.assertCountEqual(seen.values(), [os.path.join(lane, name) for name in pages])
+        self.assertEqual(len(seen), 2, "the second run clears previous viewport files in its output folder")
+
+    def test_a_changed_page_during_capture_never_acquires_visual_evidence(self):
+        b = c.find_brief(self.p, self.page_task())
+
+        def shoot(path, out):
+            self.write("page.html", "<title>Different page</title>\n")
+            return True
+
+        self.assertEqual(concerns.visual_proof(self.p, b, shoot=shoot), [])
+        self.assertFalse(any("sampo shot" in line for line in c.find_brief(self.p, b.id).evidence()))
+
+    def test_an_html_link_outside_the_checkout_is_not_task_evidence(self):
+        b = c.find_brief(self.p, self.page_task())
+        path = os.path.join(self.repo, "page.html")
+        with tempfile.NamedTemporaryFile(suffix=".html") as target:
+            os.remove(path)
+            os.symlink(target.name, path)
+            shoot = mock.Mock(return_value=True)
+            self.assertEqual(concerns.visual_proof(self.p, b, shoot=shoot), [])
+            shoot.assert_not_called()
+
+    def test_a_shot_that_fails_leaves_the_refusal_and_records_nothing(self):
+        b = c.find_brief(self.p, self.page_task())
+        self.assertEqual(concerns.visual_proof(self.p, b, shoot=lambda path, out: False), [])
+        self.assertTrue(concerns._paths_gap(self.p, b, ()), "the refusal stands")
+        self.assertFalse(any("sampo shot" in l for l in b.evidence()))
+
+    def test_a_refusal_after_a_shot_that_failed_says_what_the_shot_said(self):
+        """Without it the close says only that no surface run is there, and the fault (a layout, no browser) stays with the shot."""
+        b = c.find_brief(self.p, self.page_task())
+        sideways = {"kind": "sideways", "width": 390, "by": 120, "what": "div.hero", "scheme": "light"}
+        for code, answer, stderr, words in (
+                (1, {"pages": [{"layout": [sideways, dict(sideways, what="div.b")]}], "failed": []}, "", "scrolls sideways by 120 px, past the edge: div.hero (and 1 more)"),
+                (1, {"pages": [], "failed": [{"url": "file:///p", "error": "net::ERR_FILE_NOT_FOUND"}]}, "", "net::ERR_FILE_NOT_FOUND"),
+                (1, {"pages": [], "failed": [{"url": "file:///p", "error": ""}]}, "", "exit 1"),
+                (0, {"skipped": "no Chromium on this machine"}, "", "no Chromium on this machine"),
+                (2, None, "Traceback\nOSError: no room left\n", "OSError: no room left"),
+                (subprocess.TimeoutExpired(["sampo", "shot"], concerns.SHOT_S), None, "", f"no answer in {concerns.SHOT_S:g} s")):
+            def run(argv, *a, real=subprocess.run, code=code, answer=answer, stderr=stderr, **kw):
+                if argv[:1] == ["git"]:
+                    return real(argv, *a, **kw)
+                if isinstance(code, Exception):
+                    raise code
+                return SimpleNamespace(returncode=code, stdout="" if answer is None else json.dumps(answer), stderr=stderr)
+            with self.subTest(words=words), mock.patch.object(concerns.subprocess, "run", run):
+                gaps = concerns.safe_gaps(self.p, b, auto_shot=True)
+                self.assertEqual(len(gaps), 1)
+                self.assertIn("page.html was shot for this close and failed: ", gaps[0])
+                self.assertIn(words, gaps[0])
+
+    def test_a_task_with_no_user_facing_page_shoots_nothing(self):
+        b = c.find_brief(self.p, self.task())  # scope calc.py: not a page
+        seen = []
+        self.assertEqual(concerns.visual_proof(self.p, b, shoot=lambda path, out: seen.append(path) or True), [])
+        self.assertEqual(seen, [])
+
+
+class CloseFieldsDrafted(CloseSetup):  # T-11328: the owed close fields are drafted at the close, not refused
+    """The finish gate (cli._field_gaps) is the refusal; a field the close drafted clears it, and a field the drafter
+    could not write stays named there with the one command that fills it."""
+
+    def m_fix(self):
+        interpretation, approach = valid_m_plan()
+        tid = self.fm_json("task", "new", "Fix add", "--type", "FIX", "--tier", "M", "--interpretation", interpretation,
+                           "--approach", approach, "--ac", "works :: true", "--step", "work in calc.py", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        return tid
+
+    def args(self):
+        return SimpleNamespace(docs=None, lesson=None, why_not_caught=None, numbers=None, changelog=None,
+                               cause="a wrong operator", sites_checked="none: one add", callers_tested="none: no caller")  # T-10710: never drafted
+
+    def test_drafted_fields_clear_the_gate_and_an_undrafted_one_is_named_with_its_command(self):
+        b = c.find_brief(self.p, self.m_fix())
+        self.assertEqual(len(cli._field_gaps(b, self.args(), "normal")), 3, "the three owed fields refuse a bare close")
+        args = self.args()
+        still = c.close_fields_for(b, args, "normal", draft=lambda kind: "" if kind == "why_not_caught"
+                                   else f"A drafted {kind} line that names the calc change.")
+        self.assertEqual(still, ["why_not_caught"])
+        gaps = cli._field_gaps(b, args, "normal")
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("why-not-caught missing", gaps[0])
+        self.assertIn("--why-not-caught", gaps[0], "the one command that fills it is named")
+
+    def test_a_close_with_no_drafter_still_refuses_and_names_each_field(self):
+        b = c.find_brief(self.p, self.m_fix())
+        self.assertEqual(c.close_fields_for(b, self.args(), "normal"), ["docs", "lesson", "why_not_caught"])
+        self.assertEqual(len(cli._field_gaps(b, self.args(), "normal")), 3)
+
+
+class RepeatedAuditRefusal(ForemanTestCase):
+    """T-13309: a task refused for its audits the same way three times (T-5909: 173 refusals, 125 of them "its audits
+    predate the lane tip") gets fm audit prep at the lane's tip on the third, once, and the refusal says so."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Audit loop", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        self.p = c.find_project(self.repo)
+        self.b = c.load_briefs(self.p)[-1]
+        self.stale = "its audits predate the lane tip abc1234: review it again"
+
+    def test_the_third_identical_refusal_runs_audit_prep_once_and_says_so(self):
+        with mock.patch.object(cli, "cmd_audit") as prep:
+            got = [train._audit_refused(self.p, self.b, self.stale)[0] for _ in range(4)]
+            other = train._audit_refused(self.p, self.b, "no audit recorded: review the merged diff")[0]
+        self.assertEqual(prep.call_count, 1, "audit prep runs once, on the third identical refusal")
+        self.assertEqual((prep.call_args.args[0].action, prep.call_args.args[0].id), ("prep", self.b.id))
+        self.assertEqual([("audit prep" in g) for g in got], [False, False, True, False], got)
+        self.assertIn(f"ran sampo audit prep {self.b.id} at the lane's tip", got[2])
+        self.assertNotIn("audit prep", other, "a different audit refusal counts on its own")
+
+    def test_three_attempts_hold_across_reload_without_rescanning_the_ledger(self):
+        with mock.patch.object(cli, "cmd_audit") as prep, mock.patch.object(c, "ledger_events", return_value=[]) as read:
+            replies = [train._audit_refused(self.p, c.find_brief(self.p, self.b.id), self.stale)[0]
+                       for _ in range(7)]
+        self.assertEqual(prep.call_count, 1)
+        self.assertEqual(read.call_count, 0)
+        self.assertTrue(all("waiting on the brief" in reply for reply in replies[3:]))
+        self.assertEqual(len(c.ledger_events(self.p, ["gate_refused"])), 3)
+        self.assertEqual(len(c.ledger_events(self.p, ["close_audit_held"])), 1)
+
+    def test_new_tip_or_review_gets_a_new_attempt_budget_even_with_the_same_message(self):
+        with mock.patch.object(cli, "cmd_audit") as prep:
+            for tip in ("aaa", "bbb"):
+                for _ in range(5):
+                    train._audit_refused(self.p, self.b, "no audit recorded", tip=tip)
+            self.assertEqual(prep.call_count, 2)
+            self.b.add_audit("self", "checked new diff", "needs review")
+            why, _ = train._audit_refused(self.p, self.b, "no audit recorded", tip="bbb")
+            self.assertNotIn("waiting on the brief", why)
+            self.assertEqual(len(c.ledger_events(self.p, ["gate_refused"])), 7)
+
+    def test_unwritable_audit_state_keeps_the_refusal(self):
+        with mock.patch.object(c, "write_atomic", side_effect=OSError("disk full")), mock.patch.object(cli, "cmd_audit") as prep:
+            why, line = train._audit_refused(self.p, self.b, self.stale)
+        self.assertIn(self.stale, why)
+        self.assertIn("cannot record", why)
+        self.assertEqual(line, "")
+        prep.assert_not_called()
+
+    def test_a_prep_that_fails_is_said_and_the_refusal_still_stands(self):
+        with mock.patch.object(cli, "cmd_audit", side_effect=cli.UsageError("no lane folder")):
+            got = [train._audit_refused(self.p, self.b, self.stale) for _ in range(3)]
+        why, _ = got[2]
+        self.assertIn("predate the lane tip abc1234", why)
+        self.assertIn("did not run", why)
+        self.assertIn("no lane folder", why)
+
+    def test_a_refusal_that_is_no_audit_matter_never_runs_prep(self):
+        with mock.patch.object(cli, "cmd_audit") as prep:
+            for _ in range(3):
+                train._gate_refused(self.p, self.b.id, "close:fields", "CHANGELOG is the one field missing")
+                train._audit_refused(self.p, self.b, "its audit asks for changes")
+        self.assertEqual(prep.call_count, 0)
+
+    def test_the_accept_refusal_counts_the_same_way(self):
+        msg = f"{self.b.id} not accepted, nothing recorded: the close would refuse this lane: {self.stale}."
+        with mock.patch.object(cli, "cmd_audit") as prep:
+            notes = []
+            for _ in range(3):
+                c.log_gate_refused(self.p, "accept:gaps", task=self.b.id, where="accept", why=msg)
+                notes.append(train._prep_on_repeat(self.p, self.b, "accept:gaps", msg))
+        self.assertEqual(prep.call_count, 1)
+        self.assertEqual(notes[:2], ["", ""])
+        self.assertIn("ran sampo audit prep", notes[2])
+
+
+class DeferredToFullGateReader(unittest.TestCase):
+    """T-12202: the close_affected mark a deferred close writes (T-12039) has a reader: a green full run names the
+    closes it covers, and a red one covers none."""
+
+    @staticmethod
+    def deferred(task):
+        return {"event": "close_affected", "task": task, "data": {"deferred": "next full gate"}}
+
+    @staticmethod
+    def full_run(ok):
+        return {"event": "check_run", "data": {"results": [{"cmd": "x", "exit": 0 if ok else 1}]}}
+
+    def test_a_green_full_run_covers_the_closes_deferred_before_it(self):
+        from sampo import ledger
+        ev = [self.deferred("T-1"), self.deferred("T-2"), self.full_run(True)]
+        self.assertEqual(ledger.covered_by_full(ev), ["T-1", "T-2"])
+
+    def test_a_red_full_run_covers_none(self):
+        from sampo import ledger
+        self.assertEqual(ledger.covered_by_full([self.deferred("T-1"), self.full_run(False)]), [])
+
+    def test_a_green_run_clears_the_pending_closes_for_the_next(self):
+        from sampo import ledger
+        ev = [self.deferred("T-1"), self.full_run(True), self.deferred("T-2"), self.full_run(False)]
+        self.assertEqual(ledger.covered_by_full(ev), [])
+        self.assertEqual(ledger.covered_by_full(ev[:2] + [self.deferred("T-2"), self.full_run(True)]), ["T-2"])
+
+    def test_a_land_gate_or_other_mark_is_not_a_deferral_to_the_full_gate(self):
+        from sampo import ledger
+        land = {"event": "close_affected", "task": "T-3", "data": {"deferred": "land gate"}}
+        self.assertEqual(ledger.covered_by_full([land, self.full_run(True)]), [])
+
+    # T-13845: a full run that is red covers a deferral whose recorded linked modules none of its failures name. The
+    # full gate is never green on this project (fm doctor, the e2e roundtrip and ~60 classes are red), so the closes
+    # waited forever.
+    FULL = "python3 plugin/tests/run.py"
+
+    @staticmethod
+    def linked(task, modules):
+        return {"event": "close_affected", "task": task, "data": {"deferred": "next full gate", "linked": modules}}
+
+    @staticmethod
+    def run_of(*results, **data):
+        return {"event": "check_run", "data": {"results": list(results), **data}}
+
+    @classmethod
+    def red_suite(cls, *names):
+        return {"cmd": cls.FULL, "exit": 1, "failing": list(names), "failing_n": len(names)}
+
+    def test_a_red_full_run_covers_a_deferral_none_of_whose_linked_modules_failed(self):  # T-13845
+        from sampo import ledger
+        ev = [self.linked("T-1", ["test_x"]), self.run_of(self.red_suite("test_y.C.t"))]
+        self.assertEqual(ledger.covered_by_full(ev), ["T-1"])
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]),
+                                                 self.run_of(self.red_suite("test_xy.C.t"))]), ["T-1"],
+                         "test_xy is not test_x: a module name is matched whole")
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]),
+                                                 self.run_of(self.red_suite("test_y.C.t", "test_x.C.t"))]), [],
+                         "a failing class of a linked module covers nothing")
+
+    def test_a_red_non_test_gate_does_not_block_the_cover(self):  # T-13845
+        from sampo import ledger
+        doctor = {"cmd": "fm doctor", "exit": 1, "failing": [], "failing_n": 0}
+        e2e = {"cmd": "python3 plugin/tests/e2e/roundtrip.py", "exit": 1, "note": "environment: a module or tool is missing"}
+        ev = [self.linked("T-1", ["test_x"]), self.run_of(doctor, e2e, self.red_suite("test_y.C.t"))]
+        self.assertEqual(ledger.covered_by_full(ev), ["T-1"])
+
+    def test_a_test_command_that_failed_without_names_covers_nothing(self):  # T-13845
+        from sampo import ledger
+        ok = {"cmd": "claude plugin test mods/foreman-ui", "exit": 0}
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]),
+                                                 self.run_of(ok, self.red_suite("test_y.C.t"))]), ["T-1"])
+        crash = {"cmd": self.FULL, "exit": 124, "failing": [], "failing_n": 0}
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]), self.run_of(ok, crash)]), [])
+        bare = {"cmd": self.FULL, "exit": 1}
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]), self.run_of(bare)]), [])
+
+    def test_a_cut_failing_list_covers_nothing(self):  # T-13845
+        from sampo import ledger
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]),
+                                                 self.run_of(self.red_suite("test_y.C.t"))]), ["T-1"])
+        cut = {"cmd": self.FULL, "exit": 1, "failing": ["test_y.C.t"], "failing_n": 300}  # the ledger keeps 200 names
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]), self.run_of(cut)]), [])
+
+    def test_partial_results_are_not_whole_even_if_every_visible_test_passes(self):
+        from sampo import ledger
+        mark = self.linked("T-1", ["test_x"])
+        ok = {"cmd": self.FULL, "exit": 0}
+        for data in (dict(ok, affected=[]), dict(ok, unstable=True), dict(ok, skipped=True),
+                     dict(ok, cmd=self.FULL + " test_y"), dict(ok, cmd=self.FULL + " -ktest_y"),
+                     dict(ok, cmd=self.FULL + " -ptest_y"), {"cmd": self.FULL}, dict(ok, exit=False),
+                     dict(ok, cmd="echo " + self.FULL)):
+            with self.subTest(data=data):
+                self.assertTrue(ledger.pending_for([mark, self.run_of(data)], "T-1"))
+        for data in ({"results_n": 2}, {"skip_tests_n": 4}):
+            self.assertTrue(ledger.pending_for([mark, self.run_of(ok, **data)], "T-1"))
+        for flags in ("", " -j4", " -j 6 --timeout 600"):
+            self.assertEqual(ledger.covered_by_full([mark, self.run_of(dict(ok, cmd=self.FULL + flags))]), ["T-1"])
+
+    def test_incomplete_red_results_do_not_acquit_unrelated_modules(self):
+        from sampo import ledger
+        mark = self.linked("T-1", ["test_x"])
+        red = self.red_suite("test_y.C.test")
+        for row in (dict(red, exit=124), dict(red, affected=["test_y"]), dict(red, failing=[""]),
+                    dict(red, cmd=self.FULL + " -ktest_y"), dict(red, cmd="echo " + self.FULL)):
+            with self.subTest(row=row):
+                self.assertTrue(ledger.pending_for([mark, self.run_of(row)], "T-1"))
+
+    def test_a_deferral_with_no_linked_list_is_covered_only_by_a_green_run(self):  # T-13845
+        from sampo import ledger
+        ev = [self.linked("T-1", ["test_x"]), self.deferred("T-2"), self.run_of(self.red_suite("test_y.C.t"))]
+        self.assertEqual(ledger.covered_by_full(ev), ["T-1"], "an older deferral (no linked list) stays pending on red")
+        ok = {"cmd": self.FULL, "exit": 0}
+        self.assertEqual(ledger.covered_by_full([self.deferred("T-2"), self.run_of(ok)]), ["T-2"])
+
+    def test_a_red_run_that_skipped_tests_or_is_not_the_full_suite_covers_nothing(self):  # T-13845
+        from sampo import ledger
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]),
+                                                 self.run_of(self.red_suite("test_y.C.t"))]), ["T-1"])
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]),
+                                                 self.run_of(self.red_suite("test_y.C.t"), skip_tests=["test_z"])]), [])
+        shape = {"cmd": "python3 plugin/tests/run.py test_docs.PluginFiles", "exit": 1,
+                 "failing": ["test_docs.PluginFiles.t"], "failing_n": 1}
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]), self.run_of(shape)]), [],
+                         "a run of named classes is not the full suite")
+
+    def test_a_python_suite_cannot_verify_the_ui_part_of_a_mixed_close(self):
+        from sampo import ledger
+        ok = {"cmd": self.FULL, "exit": 0}
+        ui = {"cmd": "claude plugin test mods/foreman-ui", "exit": 0}
+        for extra in ({}, {"linked_n": 376}, {"linked_mods": ["sampo-ui"]}):
+            mixed = self.linked("T-1", ["sampo-ui.test", "test_x"])
+            mixed["data"].update(extra)
+            for results in ([ok], [ui], [ok, dict(ui, cmd="claude plugin test mods/other")],
+                            [ok, dict(ui, cmd="echo claude plugin test mods/sampo-ui")],
+                            [ok, dict(ui, exit=1, failing=["another.test.tsx"], failing_n=1)]):
+                with self.subTest(extra=extra, results=results):
+                    self.assertTrue(ledger.pending_for([mixed, self.run_of(*results)], "T-1"))
+            for name in ("sampo-ui", "foreman-ui"):
+                both = self.run_of(ok, dict(ui, cmd="claude plugin test mods/" + name))
+                self.assertEqual(ledger.covered_by_full([mixed, both]), ["T-1"])
+
+    def test_a_test_beyond_the_ledger_cap_still_needs_its_plugin_to_pass(self):
+        from sampo import ledger
+        rows = [f"plugin/tests/test_{i}.py" for i in range(220)] + ["mods/z-ui/tests/view.test.tsx"]
+        data = c.cap_payload(ledger.linked_checks(rows))
+        self.assertEqual(data["linked_n"], 221)
+        self.assertNotIn("view.test", data["linked"])
+        self.assertEqual(data["linked_mods"], ["z-ui"])
+        mark = self.linked("T-1", [])
+        mark["data"].update(data)
+        full = {"cmd": self.FULL, "exit": 0}
+        ui = {"cmd": "claude plugin test mods/z-ui", "exit": 0}
+        self.assertTrue(ledger.pending_for([mark, self.run_of(full)], "T-1"))
+        self.assertEqual(ledger.covered_by_full([mark, self.run_of(full, ui)]), ["T-1"])
+        self.assertTrue(ledger.pending_for([mark, self.run_of(self.red_suite("test_other.C.t"), ui)], "T-1"))
+        for change in ({"linked_mods_n": 2}, {"linked_mods": "z-ui"}, {"linked_mods": ["../other"]}):
+            self.assertTrue(ledger.pending_for([dict(mark, data={**mark["data"], **change}),
+                                                self.run_of(full, ui)], "T-1"))
+
+    def test_a_green_non_suite_check_cannot_clear_named_python_modules(self):
+        from sampo import ledger
+        mark = self.linked("T-1", ["test_x"])
+        for cmd in ("fm doctor", "python3 -m pytest test_y.py", "claude plugin test mods/sampo-ui"):
+            self.assertTrue(ledger.pending_for([mark, self.run_of({"cmd": cmd, "exit": 0})], "T-1"))
+
+    def test_a_red_run_with_no_test_command_covers_nothing(self):  # T-13845
+        from sampo import ledger
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]),
+                                                 self.run_of(self.red_suite("test_y.C.t"))]), ["T-1"])
+        doctor = {"cmd": "fm doctor", "exit": 1, "failing": [], "failing_n": 0}
+        self.assertEqual(ledger.covered_by_full([self.linked("T-1", ["test_x"]), self.run_of(doctor)]), [])
+
+
+
+class DeferredToFullGateOnDisk(ForemanTestCase):
+    """T-12202: the deferral is read from the real ledger. The check report names what a green full run covers, the
+    close reads its own deferral, and a deferral far back is still named (the window is wider than 2000 events)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def deferred(self, task):
+        c.log_event(self.p, "close_affected", task=task, data={"deferred": "next full gate"})
+
+    def green(self):
+        c.log_event(self.p, "check_run", data={"results": [{"cmd": "x", "exit": 0}]})
+
+    def test_a_green_full_run_names_the_closes_it_covers(self):
+        from sampo import ledger
+        self.deferred("T-1")
+        self.green()
+        self.assertEqual(ledger.covers_notes(self.p),
+                         ["✓ covers the linked tests deferred to the next full gate by T-1"])
+
+    def test_capped_linked_list_does_not_hide_a_failure_beyond_the_cut(self):
+        from sampo import ledger
+        modules = [f"test_{i:04d}" for i in range(c.LEDGER_LIST_CAP + 1)]
+        for task, linked in [("T-1", modules), ("T-2", modules[:-1])]:
+            c.log_event(self.p, "close_affected", task=task,
+                        data={"deferred": ledger.DEFERRED_TO_FULL, "linked": linked})
+        c.log_event(self.p, "check_run", data={"results": [{"cmd": "python3 plugin/tests/run.py", "exit": 1,
+                    "failing": [modules[-1] + ".C.test"], "failing_n": 1}]})
+        self.assertTrue(ledger.pending_line(self.p, "T-1"))
+        self.assertFalse(ledger.pending_line(self.p, "T-2"))
+        c.log_event(self.p, "check_run", data={"results": [{"cmd": "python3 plugin/tests/run.py", "exit": 0}]})
+        self.assertFalse(ledger.pending_line(self.p, "T-1"))
+
+    def test_a_deferral_far_back_is_still_named(self):
+        from sampo import ledger
+        self.deferred("T-1")
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a") as f:  # 2100 unrelated closes between the two
+            for _ in range(2100):
+                f.write(json.dumps({"event": "close_affected", "task": "T-9", "data": {"exit": 0}}) + "\n")
+        self.green()
+        self.assertEqual(ledger.covers_notes(self.p),
+                         ["✓ covers the linked tests deferred to the next full gate by T-1"])
+
+    def test_a_green_run_that_skipped_tests_covers_nothing(self):
+        from sampo import ledger
+        self.deferred("T-1")
+        c.log_event(self.p, "check_run", data={"results": [{"cmd": "x", "exit": 0}], "skip_tests": ["tests/test_x.py"]})
+        self.assertEqual(ledger.covers_notes(self.p), [])
+        self.assertIn("T-1", ledger.pending_line(self.p, "T-1"))
+
+    def test_a_close_reads_its_deferral_until_a_green_full_run_covers_it(self):
+        from sampo import ledger
+        self.deferred("T-1")
+        self.assertIn("T-1: its linked tests are deferred to the next full gate", ledger.pending_line(self.p, "T-1"))
+        self.assertEqual(ledger.pending_line(self.p, "T-2"), "")
+        self.green()
+        self.assertEqual(ledger.pending_line(self.p, "T-1"), "")
+
+    def test_a_red_full_run_covers_a_deferral_outside_its_failing_modules(self):  # T-13845
+        from sampo import ledger
+        c.log_event(self.p, "close_affected", task="T-1", data={"deferred": "next full gate", "linked": ["test_x"]})
+        c.log_event(self.p, "check_run", data={"results": [{"cmd": "python3 plugin/tests/run.py", "exit": 1,
+                                                            "failing": ["test_y.C.t"], "failing_n": 1}]})
+        self.assertEqual(ledger.covers_notes(self.p),
+                         ["✓ covers the linked tests deferred to the next full gate by T-1"])
+        self.assertEqual(ledger.pending_line(self.p, "T-1"), "")
+
+    def test_the_check_report_names_what_a_red_full_run_covers(self):  # T-13845: not only on a green run
+        self.assertRegex(inspect.getsource(cli._cmd_check), r"(?m)^    lines \+= ledger\.covers_notes\(p\)")
+
+    def test_the_check_report_and_the_close_call_the_reader(self):  # a deleted call site fails here, not only the helpers
+        self.assertIn("ledger.covers_notes(p)", inspect.getsource(cli._cmd_check))
+        self.assertIn("ledger.pending_line(p, b.id)", inspect.getsource(cli._task_finish_body))
+
+
+class OversizedClose(CloseSetup):
+    def test_batch_subtraction_does_not_move_an_oversized_check_out_of_the_full_gate(self):
+        from sampo import ambient
+        cmd = "python3 plugin/tests/run.py test_big test_last"
+        paths = ["plugin/tests/test_big.py", "plugin/tests/test_last.py"]
+        b = SimpleNamespace(id="T-1", meta={})
+        args = SimpleNamespace(timeout=900, timeout_sized=True, json=True)
+        def affected(project, brief, **kw):
+            kw["reached"][paths[1]] = ["test_last"]
+            return cmd, paths, ["main.py"]
+        def cover(project, names, why, keep):
+            if names == [paths[0]]:
+                return "release"
+            keep.update(batch_selection=({"test_big"}, "release"), batch_tree="b" * 40)
+        def size(project, files, command, env):
+            return (None, "too big") if files == paths else (300, "smaller")
+        with (mock.patch.object(cli, "affected", side_effect=affected),
+              mock.patch.object(cli, "_automatic_batch", return_value=True),
+              mock.patch.object(cli, "_gates_cover", side_effect=cover),
+              mock.patch.object(cli, "_residual", return_value=None),
+              mock.patch.object(cli, "guard_stored"),
+              mock.patch.object(cli, "_close_limit", side_effect=size),
+              mock.patch.object(cli, "_require_reached", return_value=[]) as readers,
+              mock.patch.object(cli, "_shape_run_stands_in", return_value=True) as shape,
+              mock.patch.object(ambient, "passed", return_value=False),
+              mock.patch.object(c, "run_command", return_value=(0, "Ran 2 tests in 1s\nOK\n")) as run):
+            cli._close_affected(self.p, b, {}, args)
+            run.assert_not_called()
+            self.assertEqual(readers.call_args.args[3], paths)
+            self.assertEqual(shape.call_args.args[2], cmd)
+            self.assertEqual(shape.call_args.args[-1], paths)
+            self.assertIsNone(args._batch_witness)
+            readers.side_effect = c.PolicyError("direct reader missing")
+            with self.assertRaisesRegex(c.PolicyError, "direct reader missing"):
+                cli._close_affected(self.p, b, {}, args)
+            shape.assert_called_once()  # the known gap starts no shape suite and writes no deferral
+            run.assert_not_called()
+            # T-14119 probes for missing readers before the checks on each side of the shape run.
+            readers.side_effect = [[], [], c.PolicyError("direct reader changed")]
+            with self.assertRaisesRegex(c.PolicyError, "direct reader changed"):
+                cli._close_affected(self.p, b, {}, args)
+            self.assertEqual(shape.call_count, 2)
+            run.assert_not_called()
+
+    def test_batch_remainder_keeps_mutation_checks_focused_only_on_the_same_verified_tree(self):
+        # One already verified module, one fresh remainder. A mutation is always run again.
+        suite = "python3 plugin/tests/run.py "
+        full = suite + "test_changed test_due"
+        paths = ["plugin/tests/test_changed.py", "plugin/tests/test_due.py"]
+        changed = ["core.py", paths[0]]
+        b = SimpleNamespace(id="T-1", meta={}, tier="M", acceptance=lambda: [])
+        args = SimpleNamespace(timeout=900, json=True)
+        tree = "b" * 40
+        def cover(project, names, why, keep):
+            if names == [paths[0]]:
+                return "release"
+            keep.update(batch_selection=({"test_changed"}, "release"), batch_tree=tree)
+        def mutation(project, brief, a, *, snapshot):
+            a.hunks_result = dict(total=1, proven=0, not_run=0, unproven=[dict(file="core.py", at="1", text="x")])
+        with (mock.patch.object(cli, "affected", return_value=(full, paths, changed)),
+              mock.patch.object(cli, "_gates_cover", side_effect=cover) as gates,
+              mock.patch.object(cli, "_residual", return_value=None),
+              mock.patch.object(cli, "guard_stored"),
+              mock.patch.object(c, "run_command", return_value=(0, "Ran 2 tests in 1s\nOK\n")) as run,
+              mock.patch.object(cli, "_proof_snapshot", return_value=("base", tree, changed)) as snap,
+              mock.patch.object(cli, "task_prove_hunks", side_effect=mutation) as prove):
+            cli._close_affected(self.p, b, {}, args)
+            self.assertEqual(run.call_args.args[1], suite + "test_due")
+            cli._ablate(self.p, b, args)
+            self.assertEqual(prove.call_args.args[2].run, suite + "test_changed")
+            self.assertTrue(args.ablation["unproven"])
+            snap.return_value = ("base", "d" * 40, changed)
+            cli._ablate(self.p, b, args)
+            self.assertEqual(prove.call_args.args[2].run, full)
+            snap.return_value = ("base", tree, changed)
+            gates.side_effect = lambda p, names, why, keep: cover(p, names, why, keep) if names == paths else None
+            with self.assertRaisesRegex(c.PolicyError, "batch changed"):
+                cli._close_affected(self.p, b, {}, args)
+            cli._ablate(self.p, b, args)
+            self.assertEqual(prove.call_args.args[2].run, full)
+
+    def test_partial_batch_reduces_native_class_groups_and_preserves_ui_and_shape(self):
+        from sampo import cli
+        suite = "python3 plugin/tests/run.py "
+        plugin = "cd mods/foreman-ui && ~/.local/bin/claude plugin test ."
+        first = suite + "test_one::A test_other::B test_one::C test_left"
+        files = ["plugin/tests/test_" + name + ".py" for name in ("one", "other", "left")]
+        ui = ["mods/sampo-ui/tests/sampo-ui.test.tsx"]
+        selection = {"test_one"}, "batch pass"
+        for tail in ("", " && " + plugin, " && (" + plugin + ") && " + suite + "test_one.Shape"):
+            with self.subTest(tail=tail):
+                self.assertEqual(cli._batch_remainder(first + tail, files + (ui if tail else []), selection),
+                                 (suite + "test_other::B test_left" + tail, [files[0]], "batch pass"))
+        for cmd, tests in ((first, files + ui), (first + " && " + plugin, files + ["missing.py"]),
+                           (first + " && " + plugin + " && echo unexpected", files + ui),
+                           (first + " test_one", files), (first + " test_one::C", files),
+                           (first + " test_one::", files), (first + " test_one::X.extra", files),
+                           (first + " && (" + plugin + ") && " + suite + "test_extra.Shape", files + ui),
+                           (first, files[:-1]), (first + " --deadline 30", files)):
+            with self.subTest(cmd=cmd, tests=tests):
+                self.assertIsNone(cli._batch_remainder(cmd, tests, selection))
+
+    """T-12039: a close whose linked set is over the sizing ceiling is no refusal while the repo-shape classes pass: those
+    run in its place and the close is deferred to the next full gate, which covers the set. Red shape classes refuse it.
+    Sampo's own layout (plugin/tests/run.py) is what makes the shape run apply, so the layout is copied here."""
+
+    def setUp(self):
+        super().setUp()
+        tests = os.path.join(self.repo, "plugin", "tests")
+        os.makedirs(tests)
+        shutil.copy(os.path.join(HERE, "run.py"), os.path.join(tests, "run.py"))
+        # T-8612: a verify selector that names no class of a module is refused at task new, so each shape class exists here
+        modules = {}
+        for name in c.repo_shape_classes():
+            mod, cls = name.split(".")
+            modules.setdefault(mod, []).append(cls)
+        for mod, classes in modules.items():
+            with open(os.path.join(tests, mod + ".py"), "w", encoding="utf-8") as f:
+                f.write("import unittest\n\n\n" + "".join(
+                    f"class {k}(unittest.TestCase):\n    def test_x(self):\n        pass\n\n\n" for k in classes))
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "layout"], check=True)
+        self.shape = c.repo_shape_cmd(c.repo_shape_classes())
+
+    def close_in_process(self, tid, shape_result):
+        """The close in this process with the sizing forced over the ceiling; the shape run answers `shape_result`, the
+        linked run is recorded (it must not run). Returns (exit code, text, commands run)."""
+        ran, real = [], c.run_command
+
+        def stub(root, cmd, timeout_s, env=None, **kw):
+            if cmd == self.shape:
+                ran.append("shape")
+                return shape_result
+            if "run.py" in cmd:
+                ran.append("linked")
+                return 0, ""
+            return real(root, cmd, timeout_s, env=env, **kw)
+        out, err, cwd = io.StringIO(), io.StringIO(), os.getcwd()
+        os.chdir(self.repo)
+        try:
+            with mock.patch.dict(os.environ, {"FOREMAN_SENTINEL": "off"}), \
+                    mock.patch.object(cli, "_close_limit", return_value=(None, "over the ceiling")), \
+                    mock.patch.object(c, "run_command", side_effect=stub), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = cli.main(["task", "finish", tid, "--audit", "self", "--run", "true"])
+                except SystemExit as e:
+                    code = e.code
+        finally:
+            os.chdir(cwd)
+        return code, out.getvalue() + err.getvalue(), ran
+
+    def shape_checkout(self):
+        overrides = mock.patch.dict(os.environ, SAMPO_RUN_ORIGIN="", FOREMAN_RUN_ORIGIN="",
+                                    FOREMAN_SKIP_TESTS="", SAMPO_SKIP_TESTS="", FM_POSTMERGE_CMD="", FM_POSTMERGE_SHAPE="")
+        overrides.start()
+        self.addCleanup(overrides.stop)
+        for name in ("run.require-proof", "run.integration-branch"):
+            c.write_atomic(os.path.join(self.p.dir, name), "main")
+        self.record = dict(worktree=self.repo, argv=list(c.repo_shape_classes()), origin="builder", ok=True, whole=False,
+                           selection=" ".join(c.repo_shape_classes()), ran=73, classes=len(c.repo_shape_classes()),
+                           cached=0, joined=0, n_failed=0, n_not_run=0, n_admission_stop=0, failed=[], not_run=[],
+                           classes_failed=0, classes_not_run=0, reused=[], kind="normal", t=time.time())
+        self.native = mock.patch.object(c, "run_record", side_effect=lambda root, cmd, stamp: dict(self.record, run_id=stamp))
+        self.native.start()
+        self.addCleanup(self.native.stop)
+
+    def shape_close(self, tid, result=(0, "Ran 73 tests in 1s\nOK"), env=None):
+        from sampo import ledger
+        args = SimpleNamespace(json=True)
+        env = cli._skip_env(()) if env is None else env
+        with mock.patch.object(c, "run_command", return_value=result) as run:
+            self.assertTrue(cli._shape_run_stands_in(self.p, SimpleNamespace(id=tid), "linked", "big", env, 900, args,
+                                                    ["plugin/tests/test_x.py", "mods/sampo-ui/x.test.ts"]))
+        self.assertEqual(args._deferred_proof, (tid, "linked"))
+        self.assertTrue(ledger.pending_line(self.p, tid))
+        return run.call_count
+
+    pair = ("python3 plugin/tests/run.py test_a test_b && python3 plugin/tests/run.py test_c.Other")
+
+    def linked_close(self, tid, cmd=None, results=None):
+        from sampo import ambient
+        args = SimpleNamespace(timeout=900, json=True)
+        brief = SimpleNamespace(id=tid, meta={})
+        summary = "Ran 3 tests in 1s\nOK\n" * len((cmd or self.pair).split(" && "))
+        with (mock.patch.object(cli, "affected", return_value=(cmd or self.pair, ["test_a.py"], ["x.py"])),
+              mock.patch.object(cli, "_gates_cover", return_value=None),
+              mock.patch.object(cli, "_residual", return_value=None),
+              mock.patch.object(cli, "guard_stored") as guard,
+              mock.patch.object(ambient, "passed", return_value=False),
+              mock.patch.object(c, "run_command", side_effect=results or [(0, summary)]) as run):
+            cli._close_affected(self.p, brief, {}, args)
+            guard.assert_called_once()
+        return run.call_count
+
+    def native_pair(self):
+        from sampo import measure
+        self.shape_checkout()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        runs = mock.patch.object(measure, "runs_folder", return_value=folder.name)
+        runs.start()
+        self.addCleanup(runs.stop)
+        self.rows = []
+        self.files = [os.path.join(folder.name, f"{n:020}-1.json") for n in (1, 2)]
+        def run(root, cmd, timeout, env, run_id):
+            self.rows.clear()
+            for path, stage in zip(self.files, cmd.split(" && ")):
+                names = stage.split()[2:]
+                self.rows.append(dict(self.record, run_id=run_id, argv=names, selection=" ".join(names),
+                                      classes=len(names), partial=False, t=time.time()))
+                with open(path, "w") as f:
+                    json.dump(self.rows[-1], f)
+            return 0, "Ran 3 tests in 1s\nOK\n" * len(cmd.split(" && "))
+        self.fresh = run
+
+    def test_linked_pair_requires_both_successes_on_a_strict_close_without_stage_receipts(self):
+        self.native_pair()
+        one = "Ran 3 tests in 1s\nOK\n"
+        for text in (one, "Ran 0 tests in 1s\nOK\n" + one):
+            with self.subTest(text=text), self.assertRaisesRegex(c.PolicyError, "every runner"):
+                self.linked_close("T-1", results=[(0, text)])
+        self.assertEqual(self.linked_close("T-2", results=[(0, one + one)]), 1)
+        self.assertNotIn("linked_run_id", self.events("close_affected")[-1]["data"])
+        cached = "Ran 0 tests in 1s; 2 more green in the cache\nOK\n"
+        self.assertEqual(self.linked_close("T-3", results=[(0, cached + one)]), 1)
+
+    def test_linked_pair_rejects_contradictory_zero_stage_without_lending_the_receipt(self):
+        self.native_pair()
+
+        def conflict(*a, **kw):
+            self.fresh(*a, **kw)
+            return 0, "Ran 0 tests in 1s\nOK\nRan 3 tests in 1s\nOK"
+
+        with self.assertRaisesRegex(c.PolicyError, "every runner"):
+            self.linked_close("T-1", results=conflict)
+        self.assertNotIn("linked_run_id", self.events("close_affected")[-1]["data"])
+        self.assertEqual(self.linked_close("T-2"), 1)
+
+    def test_linked_pair_verified_stage_receipts_can_cover_a_short_output_tail(self):
+        self.native_pair()
+
+        def clipped(*a, **kw):
+            self.fresh(*a, **kw)
+            return 0, "Ran 3 tests in 1s\nOK"
+
+        self.assertEqual(self.linked_close("T-1", results=clipped), 1)
+        self.assertIn("linked_run_id", self.events("close_affected")[-1]["data"])
+
+    def test_identical_linked_pair_uses_original_evidence_once_and_never_renews_it(self):
+        self.native_pair()
+        self.assertEqual(self.linked_close("T-1", results=self.fresh), 1)
+        self.assertEqual(self.linked_close("T-2"), 0)
+        self.assertEqual(self.linked_close("T-3"), 0)
+        one, two, three = [e["data"] for e in self.events("close_affected")]
+        for shared in (two, three):
+            self.assertEqual(shared["linked_reused_from"], one["linked_run_id"])
+            self.assertNotIn("linked_run_id", shared)
+            self.assertNotIn("deferred", shared)
+        os.unlink(self.files[0])
+        self.assertEqual(self.linked_close("T-4"), 1)
+
+    def test_each_native_stage_must_still_be_cold_complete_and_fresh(self):
+        self.native_pair()
+        for changes in (dict(partial=True), dict(partial=None), dict(reused=["test_a"]), dict(joined=1),
+                        dict(n_failed=1), dict(ok=False), dict(whole=True), dict(ran=0), dict(kind="probe"),
+                        dict(t=time.time() - 901), dict(t=time.time() + 900), dict(n_admission_stop=1),
+                        dict(not_run=["other"]), dict(origin="train"), dict(worktree="/elsewhere"),
+                        dict(selection="test_a"), dict(argv=["test_b", "test_a"]), dict(run_id="foreign")):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.linked_close("T-1", results=self.fresh), 1)
+                self.assertIn("linked_run_id", self.events("close_affected")[-1]["data"])
+                with open(self.files[0], "w") as f:
+                    json.dump(dict(self.rows[0], **changes), f)
+                self.assertEqual(self.linked_close("T-2"), 1)
+
+    def test_cannot_share_linked_results_across_new_inputs_or_failures(self):
+        self.native_pair()
+        self.assertEqual(self.linked_close("T-1", results=self.fresh), 1)
+        self.assertEqual(self.linked_close("T-2", self.pair.replace("test_a", "test_z")), 1)
+        self.assertEqual(self.linked_close("T-3"), 1)
+        self.assertEqual(self.linked_close("T-4", results=self.fresh), 1)
+        with mock.patch.object(c, "env_id", return_value="other"):
+            self.assertEqual(self.linked_close("T-5"), 1)
+        self.assertEqual(self.linked_close("T-6", results=self.fresh), 1)
+        self.write("extra.py", "# untracked\n")
+        self.assertEqual(self.linked_close("T-7"), 1)
+        os.unlink(os.path.join(self.repo, "extra.py"))
+        self.assertEqual(self.linked_close("T-8", results=self.fresh), 1)
+        c.log_event(self.p, "check_run", data={"results": [{"cmd": "x", "exit": 1}]})
+        self.assertEqual(self.linked_close("T-9"), 1)
+        self.assertEqual(self.linked_close("T-10", results=self.fresh), 1)
+        c.log_event(self.p, "close_affected", data={"exit": 0, "first_exit": 1, "flaky": True})
+        self.assertEqual(self.linked_close("T-11"), 1)
+        self.assertEqual(self.linked_close("T-12", results=self.fresh), 1)
+        with mock.patch.dict(os.environ, PYTHONHASHSEED="531"):
+            self.assertEqual(self.linked_close("T-13"), 1)
+
+    def test_no_receipt_for_shell_or_changed_checkout_during_linked_command(self):
+        self.native_pair()
+        for suffix in (" && true", " -k x", "; true", " && " + self.pair, "\ntrue"):
+            self.assertEqual(self.linked_close("T-1", self.pair + suffix, results=self.fresh), 1)
+            self.assertNotIn("linked_run_id", self.events("close_affected")[-1]["data"])
+
+        def changed(*a, **kw):
+            self.write("extra.py", "# untracked\n")
+            return self.fresh(*a, **kw)
+        self.assertEqual(self.linked_close("T-2", results=changed), 1)
+        self.assertNotIn("linked_run_id", self.events("close_affected")[-1]["data"])
+
+    def acceptance_shape(self, mutation=None):
+        """Exercise the normal finish path through verification and the oversized fallback."""
+        from sampo import ledger
+        self.native_pair()
+        shape_modules(self.repo)  # T-8612: the criterion names these classes, so the repo holds them
+        subprocess.run(["git", "-C", self.repo, "add", "plugin/tests"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "the repo-shape classes"], check=True)
+        tid = self.fm_json("task", "new", "Check layout", "--type", "FEATURE", "--tier", "S",
+                           "--step", "Check layout", "--scope", "calc.py", "--ac", "shape :: " + self.shape)["id"]
+        self.fm("focus", tid)
+        calls = []
+        real = c.run_command
+
+        def command(root, cmd, timeout, **kw):
+            if cmd != self.shape:
+                return real(root, cmd, timeout, **kw)
+            calls.append(kw.get("run_id"))
+            # The real runner distinguishes a main checkout acceptance check from a fallback.
+            self.record["kind"] = "priority" if kw.get("priority") else "normal"
+            self.fresh(root, cmd, timeout, kw.get("env"), calls[-1])
+            return 0, "Ran 73 tests in 1s\nOK"
+
+        def fallback(p, b, runs, args):
+            self.assertIn(self.shape, runs)
+            if mutation:
+                mutation()
+            self.assertTrue(cli._shape_run_stands_in(p, b, "linked", "big", cli._skip_env(()), 900, args))
+            self.assertEqual(args._deferred_proof, (tid, "linked"))
+            raise c.PolicyError("end of fallback experiment")
+
+        cwd, msg = os.getcwd(), io.StringIO()
+        os.chdir(self.repo)
+        try:
+            with (mock.patch.object(c, "run_command", side_effect=command),
+                  mock.patch.object(cli, "_close_affected", side_effect=fallback),
+                  contextlib.redirect_stdout(msg), contextlib.redirect_stderr(msg)):
+                try:
+                    cli.main(["task", "finish", tid, "--audit", "self", "--run", self.shape])
+                except SystemExit:
+                    pass
+        finally:
+            os.chdir(cwd)
+        self.assertIn("end of fallback experiment", msg.getvalue())
+        self.assertTrue(ledger.pending_line(self.p, tid))
+        return calls, self.events("close_affected")[-1]["data"]
+
+    def test_fresh_acceptance_shape_also_covers_the_same_close_but_leaves_linked_debt(self):
+        calls, data = self.acceptance_shape()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0])
+        self.assertEqual(data["shape_reused_from"], calls[0])
+        self.assertTrue(data["shape_in_close"])
+        self.assertNotIn("shape_run_id", data)
+        self.assertEqual(self.rows[0]["kind"], "priority")
+        self.assertIsNone(cli._linked_receipt(self.p, calls[0], [list(c.repo_shape_classes())]))
+        self.assertEqual(self.shape_close("T-2"), 1, "a local priority receipt cannot cover another close")
+
+    def test_a_modified_priority_receipt_cannot_cover_its_own_close(self):
+        def edit():
+            with open(self.files[0], "w") as f:
+                json.dump(dict(self.rows[0], ran=self.rows[0]["ran"] + 1), f)
+        calls, data = self.acceptance_shape(edit)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("shape_reused_from", data)
+
+    def test_partial_priority_criteria_cannot_supply_a_shape_receipt(self):
+        self.native_pair()
+        names = list(c.repo_shape_classes())
+        for bad in (dict(partial=True), dict(origin="land"), dict(classes=len(names) + 1),
+                    dict(cached=1), dict(joined=1), dict(kind="low"), dict(whole=True)):
+            with self.subTest(bad=bad):
+                self.fresh(self.repo, self.shape, 900, {}, "a" * 16)
+                row = dict(self.rows[0], kind="priority")
+                row.update(bad)
+                with open(self.files[0], "w") as f:
+                    json.dump(row, f)
+                self.assertIsNone(cli._criterion_shape_receipt(self.p, "a" * 16))
+
+    def test_shape_in_the_same_close_requires_the_original_record(self):
+        calls, data = self.acceptance_shape(lambda: os.unlink(self.files[0]))
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("shape_reused_from", data)
+
+    def test_edit_after_the_acceptance_shape_requires_another_run(self):
+        calls, data = self.acceptance_shape(lambda: self.write("extra.py", "# changed\n"))
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("shape_reused_from", data)
+
+    def test_two_closes_share_only_a_fresh_cold_shape_run_and_keep_both_debts(self):
+        from sampo import ledger
+        self.shape_checkout()
+        self.assertEqual(self.shape_close("T-1"), 1)
+        self.assertEqual(self.shape_close("T-2"), 0)
+        self.assertEqual(self.shape_close("T-3"), 0)
+        one, two, three = [e["data"] for e in self.events("close_affected")]
+        for data in (two, three):
+            self.assertEqual(data["shape_reused_from"], one["shape_run_id"])
+            self.assertNotIn("shape_run_id", data)
+            self.assertNotIn("shape_covered_by", data)
+            self.assertEqual(data["linked_mods"], ["sampo-ui"])
+        self.assertTrue(ledger.pending_line(self.p, "T-1"))
+        self.record["t"] -= 901
+        self.assertEqual(self.shape_close("T-4"), 1)
+        self.record["t"] = time.time()
+        self.assertEqual(self.shape_close("T-5"), 1)  # no receipt from the stale record
+
+    def test_shape_receipt_expires_on_changed_inputs_or_a_later_failure(self):
+        self.shape_checkout()
+        self.assertEqual(self.shape_close("T-1"), 1)
+        self.assertEqual(self.shape_close("T-2"), 0)
+        with mock.patch.object(c, "env_id", return_value="other"):
+            self.assertEqual(self.shape_close("T-3"), 1)
+        self.assertEqual(self.shape_close("T-4"), 1)
+        self.assertEqual(self.shape_close("T-5", env=cli._skip_env({"test_x"})), 1)
+        self.assertEqual(self.shape_close("T-6"), 1)
+        self.write("extra.py", "# untracked\n")
+        self.assertEqual(self.shape_close("T-7"), 1)
+        os.remove(os.path.join(self.repo, "extra.py"))
+        self.assertEqual(self.shape_close("T-8"), 1)
+        self.assertEqual(self.shape_close("T-9"), 0)
+        with self.assertRaises(c.PolicyError), mock.patch.object(c, "env_id", return_value="other"):
+            self.shape_close("T-10", (1, "FAIL: real"))
+        self.assertEqual(self.shape_close("T-11"), 1)
+        self.assertEqual(self.shape_close("T-12"), 0)
+        c.log_event(self.p, "check_run", data={"results": [{"cmd": "x", "exit": 1}]})
+        self.assertEqual(self.shape_close("T-13"), 1)
+        with self.assertRaises(c.PolicyError), mock.patch.object(c, "env_id", return_value="other"):
+            self.shape_close("T-14", (124, "timed out"))
+        self.assertEqual(self.shape_close("T-15"), 1)
+
+    def test_no_shape_credit_for_retry_or_changed_checkout_during_the_run(self):
+        self.shape_checkout()
+        def invoke():
+            cli._shape_run_stands_in(self.p, SimpleNamespace(id="T-1"), "linked", "big", cli._skip_env(()),
+                                     900, SimpleNamespace(json=True))
+
+        passed = 0, "Ran 73 tests in 1s\nOK"
+        with mock.patch.object(c, "run_command", side_effect=[(1, "FAIL: real"), passed]):
+            invoke()
+        def changed(*a, **kw):
+            self.write("extra.py", "# changed\n")
+            return passed
+        with mock.patch.object(c, "run_command", side_effect=changed) as run:
+            invoke()
+            self.assertEqual(run.call_count, 1)
+        os.remove(os.path.join(self.repo, "extra.py"))
+        self.assertEqual(self.shape_close("T-2"), 1)
+        self.assertEqual(self.shape_close("T-3"), 0)
+
+    def test_no_shape_credit_for_an_incomplete_or_mismatched_runner_record(self):
+        self.shape_checkout()
+        for k, v in (("n_failed", 1), ("n_not_run", 1), ("n_admission_stop", 1), ("cached", 1), ("joined", 1),
+                     ("ran", 0), ("argv", []), ("whole", True), ("classes", 1), ("worktree", "other"), ("t", "bad")):
+            with self.subTest(k=k), mock.patch.dict(self.record, {k: v}):
+                self.assertEqual(self.shape_close("T-1"), 1)
+            self.assertEqual(self.shape_close("T-2"), 1)
+            self.assertEqual(self.shape_close("T-3"), 0)
+
+    def test_linked_checks_can_use_a_fully_delivered_batch_on_the_same_checkout(self):
+        from sampo import lanes
+        tid = self.task()
+        self.write("plugin/tests/test_one.py", "import unittest\nclass Case(unittest.TestCase):\n    def test_one(self): pass\n")
+        subprocess.run(["git", "-C", self.repo, "add", "plugin/tests/test_one.py"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "linked test"], check=True)
+        head = c._git_head(self.repo)
+        branch = c._git(self.repo, "branch", "--show-current").strip()
+        c.write_atomic(os.path.join(self.p.dir, "run.require-proof"), "1")
+        ref = os.path.join(self.p.dir, "run.integration-branch")
+        c.write_atomic(ref, branch)
+        suite = "python3 plugin/tests/run.py"
+        checks = ["echo first", suite, "echo last"]
+        extra = [checks[0], checks[-1]]
+        c.update_meta(self.p, checks=checks, affected=suite + " {names}")
+        lanes.pm_record(self.p, head, tid, self.repo, spawn=False, behind=extra)
+        record = lanes.pm_set(self.p, head, state="green", covered_by=head, narrowed=False)
+        batch = lanes._pm_batch_proof(self.repo, [record])
+        lanes.pm_full_pass(self.p, self.repo, head, suite, checks=extra, batch=batch)
+
+        def covered():
+            return cli._gates_cover(self.p, ["plugin/tests/test_one.py"], [], {"task": tid, "files": set()})
+
+        self.assertIsNone(covered(), "older receipts do not identify the actual modules")
+        probe = dict(run_id="a123456789abcdef", origin="verify", ok=True, whole=True, ran=3, classes=1,
+                     n_failed=0, cached=0, joined=0, n_not_run=0, n_admission_stop=0, verified_modules=["test_one"])
+        lanes.pm_full_pass(self.p, self.repo, head, suite, checks=extra, batch=batch, probe=probe)
+        reader = mock.patch.object(c, "run_record", return_value=probe)
+        call = reader.start()
+        self.addCleanup(reader.stop)
+        self.assertIn(head[:12], covered() or "")
+        call.assert_called_with(self.repo, suite, probe["run_id"])
+        self.assertIsNone(cli._gates_cover(self.p, ["plugin/tests/test_other.py"], [], {"task": tid}))
+
+        reached = {"plugin/tests/test_one.py": ["test_one::Case"],
+                   "plugin/tests/test_other.py": ["test_other"]}
+        def missing():
+            with self.assertRaises(c.PolicyError) as refused:
+                cli._require_reached(self.p, c.find_brief(self.p, tid), reached, sorted(reached), ["x.py"])
+            self.assertIn("test_other", str(refused.exception))
+            return str(refused.exception)
+        self.assertNotIn("test_one::Case", missing())
+        with mock.patch.object(c, "run_record", return_value=dict(probe, joined=1)):
+            self.assertIn("test_one::Case", missing())
+
+        def partial(command, *, after=None, files=("one", "other")):
+            from sampo import ambient
+            paths = [f"plugin/tests/test_{name}.py" for name in files]
+            def run(*args, **kwargs):
+                if after:
+                    after()
+                # Even a reduced command can keep the second class sweep.
+                return 0, "Ran 3 tests in 1s\nOK\n" * len(args[1].split(" && "))
+            with (mock.patch.object(cli, "affected", return_value=(command, paths, ["x.py"])),
+                  mock.patch.object(cli, "guard_stored"),
+                  mock.patch.object(cli, "_missing_plugin_runner", return_value=None),
+                  mock.patch.object(ambient, "passed", return_value=False),
+                  mock.patch.object(c, "run_command", side_effect=run) as launched):
+                cli._close_affected(self.p, SimpleNamespace(id=tid, meta={}), {}, SimpleNamespace(timeout=900, json=True))
+                launched.assert_called_once()
+                return launched.call_args.args[1]
+
+        tail = " && " + suite + " test_other.Cases"
+        original = suite + " test_one test_other" + tail
+        self.assertEqual(partial(original), suite + " test_other" + tail)
+        selected = suite + " test_one::A test_other::B test_one::C" + tail
+        self.assertEqual(partial(selected), suite + " test_other::B" + tail)
+        # A class in a covered module can be an additional shape obligation.
+        self.assertEqual(partial(original + " test_one.Shape"), suite + " test_other" + tail + " test_one.Shape")
+        for other in (original + " --flag", original + " && echo done",
+                      suite + " test_one test_extra", suite + " test_one.Case test_other"):
+            self.assertEqual(partial(other), other)
+        with mock.patch.object(c, "run_record", return_value=dict(probe, ran=4)):
+            self.assertEqual(partial(original), original)
+        with self.assertRaisesRegex(c.PolicyError, "batch"):
+            partial(original, after=lambda: self.write("moved.txt", "after\n"))
+        os.remove(os.path.join(self.repo, "moved.txt"))
+        with self.assertRaisesRegex(c.PolicyError, "batch"):
+            partial(selected, after=lambda: self.write("moved.txt", "another change\n"))
+        os.remove(os.path.join(self.repo, "moved.txt"))
+        for rec in (None, dict(probe, ran=4), dict(probe, joined=1), dict(probe, verified_modules=["test_other"])):
+            with mock.patch.object(c, "run_record", return_value=rec):
+                self.assertIsNone(covered())
+        self.assertIsNone(cli._full_pass(self.p), "only linked tests can use the batch")
+        self.assertIsNone(lanes._pm_delivered_suite(self.p, self.repo, head), "cannot append checks to this batch")
+        with mock.patch.object(c, "env_id", return_value="other"):
+            self.assertIsNone(covered())
+        with mock.patch.dict(os.environ, FOREMAN_SKIP_TESTS="test_one"):
+            self.assertIsNone(covered())
+        for new in (checks[:-1], list(reversed(checks)), [*checks, "echo more"]):
+            c.update_meta(self.p, checks=new)
+            self.assertIsNone(covered())
+        c.update_meta(self.p, checks=checks)
+        c.write_atomic(ref, "moved")
+        self.assertIsNone(covered())
+        c.write_atomic(ref, branch)
+        self.write("not-in-batch.py", "extra\n")
+        self.assertIsNone(covered())
+        os.remove(os.path.join(self.repo, "not-in-batch.py"))
+        self.assertTrue(covered())
+        for change in (dict(narrowed=True), dict(receipt_pending=True), dict(state="pending"),
+                       dict(attempt="new"), dict(behind=[])):
+            with self.subTest(change=change), mock.patch.object(lanes, "pm_records",
+                    return_value={head: dict(record, **change)}):
+                self.assertIsNone(covered())
+        lanes.pm_full_pass(self.p, self.repo, head, suite, checks=extra, cached=True)
+        self.assertIsNone(covered())
+
+    def test_delivered_whole_suite_replaces_shape_only_on_the_exact_clean_checkout(self):
+        from sampo import lanes, ledger
+        tid = self.task()
+        head = c._git_head(self.repo)
+        for name in ("run.require-proof", "run.integration-branch"):
+            c.write_atomic(os.path.join(self.p.dir, name), "main")
+        lanes.pm_record(self.p, head, tid, self.repo, spawn=False)
+        row = lanes.pm_set(self.p, head, state="green", covered_by=head, narrowed=False)
+        cmd = "python3 plugin/tests/run.py"
+        tests = ["plugin/tests/test_one.py", "mods/sampo-ui/a.test.tsx"]
+        proof = lanes._pm_batch_proof(self.repo, [row])
+        lanes.pm_full_pass(self.p, self.repo, head, cmd, batch=proof)
+
+        def invoke():
+            args = SimpleNamespace(json=True)
+            with mock.patch.object(c, "run_command", return_value=(0, "Ran 2 tests in 0.3s\nOK")) as run:
+                self.assertTrue(cli._shape_run_stands_in(self.p, SimpleNamespace(id=tid), "linked", "big",
+                                                        {}, 900, args, tests))
+            self.assertEqual(args._deferred_proof, (tid, "linked"))
+            return run.call_count
+
+        self.assertEqual(invoke(), 0)
+        ev = c.ledger_events(self.p, ("close_affected",))[-1]["data"]
+        self.assertEqual(ev["shape_covered_by"], head)
+        self.assertEqual(ev["linked_mods"], ["sampo-ui"])
+        self.assertEqual(ev["deferred"], ledger.DEFERRED_TO_FULL)
+        self.assertTrue(ledger.pending_line(self.p, tid))
+        with mock.patch.dict(os.environ, FM_POSTMERGE_CMD="true"):
+            self.assertEqual(invoke(), 1)
+        with mock.patch.object(c, "env_id", return_value="new"):
+            self.assertEqual(invoke(), 1)
+        with mock.patch.object(c, "worktree_tree", return_value=None):
+            self.assertEqual(invoke(), 1)
+        self.write("extra.py", "# untracked input\n")
+        self.assertEqual(invoke(), 1)
+        os.remove(os.path.join(self.repo, "extra.py"))
+        lanes.pm_set(self.p, head, receipt_pending={"token": "incomplete"})
+        self.assertEqual(invoke(), 1)
+
+    def test_hand_shape_is_scoped_and_can_reuse_only_exact_green_inputs(self):
+        self.shape_checkout()
+        changed = ["calc.py"]
+        check = lambda: cli._hand_shape(self.p, changed, lane=False, deferred=False)
+        self.assertIsNone(check(), "a project with only a similar runner is not Sampo")
+        with mock.patch.object(c, "sampo_shape_checkout", return_value=True):
+            self.assertIsNone(cli._hand_shape(self.p, [], lane=False, deferred=False))
+            self.assertIsNone(cli._hand_shape(self.p, changed, lane=True, deferred=False))
+            self.assertIsNone(cli._hand_shape(self.p, changed, lane=False, deferred=True))
+            self.assertEqual(check(), self.shape)
+            self.assertEqual(self.shape_close("T-1"), 1)
+            self.assertIsNone(check(), "the exact clean receipt covers this shape gate")
+            self.write("extra.py", "# new input\n")
+            self.assertEqual(check(), self.shape)
+
+    def test_a_sampo_hand_finish_with_no_linked_tests_still_needs_shape_proof(self):
+        os.makedirs(os.path.join(self.repo, "plugin", "lib", "sampo"))
+        self.write("plugin/lib/sampo/core.py", "# Sampo layout\n")
+        subprocess.run(["git", "-C", self.repo, "add", "plugin/lib/sampo/core.py"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "Sampo layout"], check=True)
+        tid = self.task()
+        self.write("calc.py", SRC + "# tidy\n")
+        with mock.patch.object(cli, "affected", return_value=(None, [], ["calc.py"])):
+            for result in ((1, "FAIL: test_x (test_docs.PluginFiles.test_x)"), (0, "Ran 0 tests in 1s\nOK")):
+                code, text, ran = self.close_in_process(tid, result)
+                self.assertNotEqual(code, 0, text)
+                self.assertEqual(ran, ["shape"])
+                self.assertNotEqual(c.find_brief(self.p, tid).status, "done")
+            code, text, ran = self.close_in_process(tid, (0, "Ran 73 tests in 1s\nOK"))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(ran, ["shape"])
+        self.assertEqual(c.find_brief(self.p, tid).status, "done")
+
+    def test_an_oversized_set_runs_the_shape_classes_and_defers_to_the_next_full_gate(self):
+        tid = self.task()
+        self.write("calc.py", SRC + "# tidy\n")
+        code, text, ran = self.close_in_process(tid, (0, ""))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(ran, ["shape"], "the linked set is not run here: the shape classes stand in for it")
+        self.assertIn("the next full gate covers the set", text)
+        ev = c.ledger_events(self.p, ("close_affected",))[-1]["data"]
+        self.assertEqual((ev["exit"], ev["deferred"]), (0, "next full gate"), ev)
+        self.assertTrue(ev.get("linked") and all(isinstance(m, str) for m in ev["linked"]), ev)  # T-13845: the modules it covers
+
+    def test_an_oversized_set_is_refused_when_the_shape_classes_are_red(self):
+        tid = self.task()
+        self.write("calc.py", SRC + "# tidy\n")
+        code, text, ran = self.close_in_process(tid, (1, "FAIL: test_x (test_docs.PluginFiles.test_x)\n"))
+        self.assertNotEqual(code, 0, text)
+        self.assertEqual(ran, ["shape", "shape"], "a red run is rerun once, as the linked run is")
+        self.assertIn("repo-shape classes are red", text)
+        self.assertIn("test_docs.PluginFiles.test_x", text)
+
+    def test_a_shape_run_that_cannot_run_here_is_not_held_against_the_close(self):
+        tid = self.task()
+        self.write("calc.py", SRC + "# tidy\n")
+        code, text, ran = self.close_in_process(tid, (1, "ModuleNotFoundError: No module named 'yaml'\n"))
+        self.assertEqual(code, 0, text)
+        self.assertIn("not held against the close", text)
+        self.assertNotIn("repo-shape classes are red", text)
+
+    def test_a_red_shape_class_whose_output_quotes_an_environment_phrase_is_refused(self):
+        tid = self.task()
+        self.write("calc.py", SRC + "# tidy\n")
+        out = "FAIL: test_x (test_docs.PluginFiles.test_x)\nAssertionError: 'No module named yaml' not in text\n"
+        code, text, ran = self.close_in_process(tid, (1, out))
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("repo-shape classes are red", text)
+        self.assertIn("test_docs.PluginFiles.test_x", text)
+        self.assertNotIn("not held against the close", text)
+
+
+class TrunkMergeKeepsAudits(unittest.TestCase):
+    """T-8611: a lane's freshness time (own_last_commit) skips a merge that only brings in trunk's files the lane never
+    changed, so the audits made on the lane's own code still count at the close; a merge that brings in a file the lane
+    changed still counts as the lane's own work."""
+
+    def _repo(self, td):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@x"}
+
+        def git(*args, at=None):
+            e = dict(env, GIT_AUTHOR_DATE=f"@{at or 0} +0000", GIT_COMMITTER_DATE=f"@{at or 0} +0000")
+            subprocess.run(["git", "-C", td, *args], check=True, env=e, capture_output=True)
+        git("init", "-q", "-b", "trunk")
+        with open(os.path.join(td, "code.py"), "w") as f:
+            f.write("a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n")
+        with open(os.path.join(td, "other.txt"), "w") as f:
+            f.write("x\n")
+        git("add", "-A", at=1000)
+        git("commit", "-q", "-m", "base", at=1000)
+        git("checkout", "-q", "-b", "lane", at=1000)
+        return git
+
+    def _write(self, td, name, text):
+        with open(os.path.join(td, name), "w") as f:
+            f.write(text)
+
+    def test_a_sync_renaming_lane_code_into_docs_requires_a_new_audit(self):
+        from sampo import lanes
+        with tempfile.TemporaryDirectory() as td:
+            git = self._repo(td)
+            git("config", "diff.renames", "true")
+            self._write(td, "code.py", "a = 10\nb = 2\nc = 3\nd = 4\ne = 5\n")
+            git("commit", "-q", "-am", "lane changes code", at=2000)
+            git("checkout", "-q", "trunk", at=2500)
+            os.makedirs(os.path.join(td, "docs", "map"))
+            git("mv", "code.py", "docs/map/code.md")
+            git("commit", "-q", "-m", "move source", at=3000)
+            git("checkout", "-q", "lane", at=3500)
+            git("merge", "--no-commit", "trunk", at=3900)
+            git("commit", "--author=sampo <sampo@localhost>", "-qm", "Sync trunk", at=4000)
+            for trunk in (None, "trunk"):
+                with self.subTest(trunk=trunk):
+                    self.assertEqual(lanes.own_last_commit(td, trunk=trunk), 4000)
+
+    def test_failed_path_read_does_not_preserve_an_old_audit(self):
+        from unittest import mock
+        from sampo import lanes
+        lines = "tip\t4000\tsampo@localhost\tSync trunk\tfirst second\nfirst\t2000\tx\twork\tbase\n"
+        def git(path, cmd, *args):
+            return subprocess.CompletedProcess(args, 0 if cmd == "log" else 1, lines if cmd == "log" else "", "")
+        with mock.patch.object(lanes, "_git", git):
+            self.assertEqual(lanes.own_last_commit("/fixture"), 4000)
+
+    def test_a_trunk_only_merge_is_not_the_lanes_own_work(self):
+        from sampo import lanes
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None) as td:
+            git = self._repo(td)
+            self._write(td, "code.py", "a = 10\nb = 2\nc = 3\nd = 4\ne = 5\n")
+            git("commit", "-q", "-am", "T-1: own work", at=2000)
+            git("checkout", "-q", "trunk", at=2500)
+            self._write(td, "other.txt", "x\ny\n")
+            git("commit", "-q", "-am", "trunk moves", at=3000)
+            git("checkout", "-q", "lane", at=3500)
+            git("merge", "-q", "--no-edit", "trunk", at=4000)  # brings in other.txt only: the lane never changed it
+            self.assertEqual(lanes.own_last_commit(td, trunk="trunk"), 2000)
+            self.assertEqual(lanes.own_last_commit(td), 4000, "no trunk named: no merge is taken as trunk's (fail closed)")
+
+    def test_an_unrelated_second_parent_is_the_lanes_own_work(self):
+        """T-8611 review: a merge whose second parent is not on the trunk hides no trunk sync; a lane could fold its own
+        work in that way, so its audits must not survive it."""
+        from sampo import lanes
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None) as td:
+            git = self._repo(td)
+            git("checkout", "-q", "-b", "side", at=2000)  # never merged into trunk
+            self._write(td, "other.txt", "x\nside work\n")
+            git("commit", "-q", "-am", "T-1: side work", at=2000)
+            git("checkout", "-q", "trunk", at=2500)
+            self._write(td, "unrelated.txt", "trunk moves\n")
+            git("add", "-A", at=2500)
+            git("commit", "-q", "-m", "trunk moves", at=2600)
+            git("checkout", "-q", "lane", at=3000)
+            self._write(td, "code.py", "a = 10\nb = 2\nc = 3\nd = 4\ne = 5\n")
+            git("commit", "-q", "-am", "T-1: own work", at=3100)
+            git("merge", "-q", "--no-edit", "side", at=4000)  # brings in other.txt, the side's own work
+            self.assertEqual(lanes.own_last_commit(td, trunk="trunk"), 4000)
+
+            git("checkout", "-q", "trunk", at=4500)
+            git("merge", "-q", "--no-ff", "--no-edit", "lane", at=5000)
+            git("checkout", "-q", "lane", at=5500)
+            self.assertEqual(lanes.own_last_commit(td, trunk="trunk"), 4000,
+                             "landing must not turn the side branch into an audited trunk sync")
+
+    def test_unreadable_history_cannot_make_an_old_audit_fresh(self):
+        from unittest import mock
+        from sampo import lanes
+        for result in (subprocess.CompletedProcess([], 128, "", ""),
+                       subprocess.CompletedProcess([], 0, "unreadable", "")):
+            with mock.patch.object(lanes, "_git", return_value=result):
+                self.assertGreater(lanes.own_last_commit("/fixture"), 5000)
+
+    def test_a_trunk_merge_that_adds_its_own_change_is_the_lanes_own_work(self):
+        """T-8611 review: a merge commit that carries a change of its own (not the auto-merge of trunk's) is no trunk sync."""
+        from sampo import lanes
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None) as td:
+            git = self._repo(td)
+            self._write(td, "code.py", "a = 10\nb = 2\nc = 3\nd = 4\ne = 5\n")
+            git("commit", "-q", "-am", "T-1: own work", at=2000)
+            git("checkout", "-q", "trunk", at=2500)
+            self._write(td, "other.txt", "x\ny\n")
+            git("commit", "-q", "-am", "trunk moves", at=3000)
+            git("checkout", "-q", "lane", at=3500)
+            git("merge", "-q", "--no-commit", "--no-edit", "trunk", at=4000)
+            self._write(td, "sneaked.txt", "the lane's own change, folded into the merge\n")
+            git("add", "-A", at=4000)
+            git("commit", "-q", "-m", "Merge trunk", at=4000)
+            self.assertEqual(lanes.own_last_commit(td, trunk="trunk"), 4000)
+
+    def test_a_merge_of_a_file_the_lane_changed_counts(self):
+        from sampo import lanes
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None) as td:
+            git = self._repo(td)
+            self._write(td, "code.py", "a = 10\nb = 2\nc = 3\nd = 4\ne = 5\n")
+            git("commit", "-q", "-am", "T-1: own work", at=2000)
+            git("checkout", "-q", "trunk", at=2500)
+            self._write(td, "code.py", "a = 1\nb = 2\nc = 3\nd = 4\ne = 50\n")
+            git("commit", "-q", "-am", "trunk edits the same file", at=3000)
+            git("checkout", "-q", "lane", at=3500)
+            git("merge", "-q", "--no-edit", "trunk", at=4000)  # trunk's change to code.py is a change the lane must review
+            self.assertEqual(lanes.own_last_commit(td), 4000)
+
+
+class LandCloseParallel(CloseSetup):
+    """T-5743: a land of several lanes runs their criteria overlapped before the serial closes, and each close reuses the
+    pass the pre-run recorded: no criterion runs twice, and a red lane is still judged by its own close."""
+
+    def setUp(self):
+        super().setUp()
+        self.marks = os.path.join(tempfile.mkdtemp(dir=os.environ.get("TMPDIR") or None), "marks.txt")  # outside the repo
+        open(self.marks, "w").close()
+
+    def lane(self, name, verify):
+        return self.fm_json("task", "new", f"Lane {name}", "--type", "FEATURE", "--tier", "S", "--ac",
+                            f"works :: {verify}", "--step", "s", "--scope", "calc.py")["id"]
+
+    def marked(self):
+        with open(self.marks) as f:
+            return f.read().split()
+
+    def test_prerun_overlaps_two_lanes_criteria(self):
+        ids = [self.lane(n, f"sleep 1 && echo {n} >> {self.marks}") for n in ("A", "B")]
+        t0 = time.monotonic()
+        train._land_prerun(self.p, self.repo, ids, "test")
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 1.9, f"two 1 s criteria took {elapsed:.2f} s: run one after the other")
+        self.assertEqual(sorted(self.marked()), ["A", "B"])
+
+    def _checked_lane(self):
+        c.write_atomic(os.path.join(self.p.dir, "run.require-proof"), "1")
+        verify = f"echo claim >> {self.marks} && ! grep -q forbidden calc.py"
+        tid = self.lane("checked", verify)
+        self.fm("focus", tid)
+        self.fm("task", "evidence", tid, "--ac", "1", "--run", verify)
+        def checked(b):
+            b.check_ac(1)
+            b.meta["lane_stop"] = "merged " + c.now()
+        cli.mutate(self.p, tid, checked, "lane_merged")
+        self.assertEqual(c.find_brief(self.p, tid).status, "active")
+        self.assertEqual(self.marked(), ["claim"])
+        return tid
+
+    def test_checked_active_merge_cannot_close_with_a_stale_pass_and_a_different_green(self):
+        tid = self._checked_lane()
+        self.write("calc.py", SRC + "# forbidden\n")
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "test -f tests/test_calc.py",
+                    check=False, env={"FOREMAN_SENTINEL": "off"})
+        self.assertEqual(self.marked(), ["claim", "claim"], r.stdout + r.stderr)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotEqual(c.find_brief(self.p, tid).status, "done")
+
+    def test_checked_active_merge_refreshes_once_on_new_code(self):
+        tid = self._checked_lane()
+        self.write("calc.py", SRC + "# merged\n")
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "merged"], check=True)
+        r = self.finish(tid)
+        self.assertEqual(self.marked(), ["claim", "claim"], r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(c.find_brief(self.p, tid).status, "done")
+
+    def test_unrelated_current_pass_cannot_replace_the_declared_check_on_direct_done(self):
+        tid = self._checked_lane()
+        self.write("calc.py", SRC + "# forbidden\n")
+        self.fm("task", "evidence", tid, "--run", "test -f tests/test_calc.py")
+        b = c.find_brief(self.p, tid)
+        tree = c.worktree_id(self.repo)
+        self.assertIn("test -f tests/test_calc.py", cli._recorded_checks(b, tree)[0])
+        with self.assertRaisesRegex(c.PolicyError, "criterion 1"):
+            cli._proof_required(self.p, b, tree=tree)
+
+    def test_checked_active_merge_reuses_a_matching_pass(self):
+        tid = self._checked_lane()
+        r = self.finish(tid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.marked(), ["claim"], "already proved on this tree and world")
+
+    def test_each_close_reuses_its_prerun_pass(self):
+        ids = [self.lane(n, f"echo {n} >> {self.marks}") for n in ("A", "B")]
+        train._land_prerun(self.p, self.repo, ids, "test")
+        self.assertEqual(sorted(self.marked()), ["A", "B"])  # the pre-run ran each criterion once
+        for tid in ids:
+            r = self.finish(tid)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sorted(self.marked()), ["A", "B"], "a close ran a criterion the pre-run had already passed")
+
+    def test_sweep_defers_scratch_work_while_a_refused_lane_still_has_no_review(self):
+        from sampo import bisecthunk
+        waiting, ready = [self.lane(n, f"echo {n} >> {self.marks}") for n in ("waiting", "ready")]
+        brief = c.find_brief(self.p, waiting)
+        why, _ = train._audit_gate(brief, 0, "")
+        train._audit_refused(self.p, brief, why)
+        cli.mutate(self.p, ready, lambda b: b.add_audit("intent", "checked the diff", "ok"), None)
+        with mock.patch.object(bisecthunk, "scratch_worktree", wraps=bisecthunk.scratch_worktree) as scratch:
+            train._land_prerun(self.p, self.repo, [waiting, ready], "test")
+            self.assertEqual(self.marked(), ["ready"])
+            scratch.assert_called_once()
+            self.assertFalse(c.find_brief(self.p, waiting).evidence())
+            self.assertEqual(len(self.events("gate_refused")), 1)
+            cli.mutate(self.p, waiting, lambda b: b.add_audit("intent", "checked the diff", "ok"), None)
+            train._land_prerun(self.p, self.repo, [waiting, ready], "test")
+            self.assertEqual(self.marked(), ["ready", "waiting"])
+            self.assertEqual(scratch.call_count, 2)
+        self.assertNotEqual(c.find_brief(self.p, waiting).status, "done")
+
+    def test_sweep_skips_proven_checks_before_creating_a_checkout(self):
+        from sampo import bisecthunk
+        cmd = f"echo A >> {self.marks}"
+        ids = [self.lane("a", cmd), self.lane("b", cmd)]
+        self.fm("task", "ac", ids[0], "add", "same check", "--verify", cmd)
+        train._land_prerun(self.p, self.repo, ids, "test")
+        with mock.patch.object(bisecthunk, "scratch_worktree", wraps=bisecthunk.scratch_worktree) as scratch:
+            train._land_prerun(self.p, self.repo, ids, "test")
+            scratch.assert_not_called()
+        self.assertEqual(self.marked(), ["A", "A"], "one run per task, even when criteria share a command")
+        self.write("calc.py", SRC + "# new tree")
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "change"], check=True)
+        train._land_prerun(self.p, self.repo, ids, "test")
+        self.assertEqual(len(self.marked()), 4)
+        with mock.patch.object(c, "world_here", return_value="changed"):
+            train._land_prerun(self.p, self.repo, ids, "test")
+        self.assertEqual(len(self.marked()), 6)
+
+    def test_sweep_reruns_only_the_check_with_newer_red_or_typed_evidence(self):
+        ids = [self.lane(n, f"echo {n} >> {self.marks}") for n in ("A", "B", "C")]
+        train._land_prerun(self.p, self.repo, ids, "test")
+        for tid, name in zip(ids, ("A", "B")):
+            def newest(b):
+                b.add_evidence(f"echo {name} >> {self.marks}", "✗ exit 1" if name == "A" else "exit 0",
+                               ran=name == "A", ac=1, tree=c.worktree_id(self.repo))
+            cli.mutate(self.p, tid, newest, "evidence")
+        train._land_prerun(self.p, self.repo, ids, "test")
+        self.assertEqual(sorted(self.marked()), ["A", "A", "B", "B", "C"])
+
+    def test_sweep_leaves_finish_only_checks_and_gate_proofs_to_finish(self):
+        from sampo import bisecthunk
+        open(os.path.join(self.p.dir, "run.require-proof"), "w").close()
+        shutil.copytree(os.path.join(self.repo, "tests"), os.path.join(self.repo, "plugin", "tests"))
+        subprocess.run(["git", "-C", self.repo, "add", "plugin"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "install test runner"], check=True)
+        pm = self.lane("pm", "python3 plugin/tests/run.py test_calc")
+        ids = [self.lane("pipe", "false | true"), self.lane("gate", "sampo check"), pm,
+               self.fm_json("task", "new", "manual", "--type", "FEATURE", "--tier", "S", "--ac", "manual",
+                            "--step", "s", "--scope", "calc.py")["id"]]
+        with mock.patch.object(cli, "_pm_proof", return_value={"sha": "a" * 40}) as proof, \
+                mock.patch.object(bisecthunk, "scratch_worktree", wraps=bisecthunk.scratch_worktree) as scratch:
+            train._land_prerun(self.p, self.repo, ids, "test")
+            scratch.assert_not_called()
+            self.assertEqual(proof.call_args.kwargs["tid"], pm)
+        for tid in ids:
+            self.assertFalse(c.find_brief(self.p, tid).evidence())
+
+    def test_prerun_cannot_overwrite_a_newer_failure_during_a_slow_check(self):
+        from sampo import lanes
+        tid, other = self.lane("slow", "true"), self.lane("other", "true")
+        verify = lanes._verify
+
+        def race(b, *a, **kw):
+            result = verify(b, *a, **kw)
+            if b.id == tid:
+                cli.mutate(self.p, tid, lambda x: x.add_evidence("true", "✗ exit 1", ran=True, ac=1), "evidence")
+            return result
+        with mock.patch.object(lanes, "_verify", race):
+            train._land_prerun(self.p, self.repo, [tid, other], "test")
+        self.assertIn("✗ exit 1", c.find_brief(self.p, tid).evidence()[-1])
+        self.assertIn("exit 0", c.find_brief(self.p, other).evidence()[-1])
+
+    def test_prerun_does_not_assign_a_pass_to_a_changed_world(self):
+        ids = [self.lane(n, "true") for n in ("A", "B")]
+        with mock.patch.object(c, "world_here", side_effect=lambda: "before" if threading.current_thread()
+                               is threading.main_thread() else "after"):
+            train._land_prerun(self.p, self.repo, ids, "test")
+        for tid in ids:
+            self.assertFalse(c.find_brief(self.p, tid).evidence())
+
+    def test_prerun_cannot_credit_changes_to_the_original_commit(self):
+        ids = [self.lane("edit", "echo changed >> calc.py"),
+               self.lane("new", "touch generated"),
+               self.lane("commit", "echo changed >> calc.py && git commit -qam moved")]
+        train._land_prerun(self.p, self.repo, ids, "test")
+        for tid in ids:
+            with self.subTest(tid=tid):
+                self.assertFalse(c.find_brief(self.p, tid).evidence())
+
+    def test_prerun_stops_before_a_second_check_can_read_then_undo_edits(self):
+        tid = self.lane("writes", "touch generated")
+        self.fm("task", "ac", tid, "add", "second", "--verify",
+                f"test -f generated && rm generated && echo read >> {self.marks}")
+        with c.git_seen():
+            train._land_prerun(self.p, self.repo, [tid, self.lane("clean", "true")], "test")
+        self.assertFalse(self.marked())
+        self.assertFalse(c.find_brief(self.p, tid).evidence())
+
+    def test_a_red_lane_records_no_pass_and_its_close_refuses(self):
+        good = self.lane("G", f"echo G >> {self.marks}")
+        red = self.lane("R", f"echo R >> {self.marks} && exit 1")
+        train._land_prerun(self.p, self.repo, [good, red], "test")
+        r = self.finish(red)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotEqual(c.find_brief(self.p, red).status, "done")
+
+
+class AuditFreshByTreeDiff(unittest.TestCase):  # T-8827: a stale audit is fresh when no file the lane owns moved since its tree
+    TREE = "a" * 40
+    TIP = "b" * 40
+
+    def brief(self, ts="2026-12-01T10:00:00Z"):
+        b = c.Brief.new("T-1", "t", "FIX", "S", raw="x", status="verifying")
+        b.meta["scope"] = ["plugin/lib/sampo/x.py"]
+        b.audits = lambda: [("intent", ts, self.TREE)]
+        b.evidence = lambda: [f"- (audit intent) `review` → ok [tree {self.TREE}] (reviewed)"]
+        return b
+
+    def gate(self, b, git_out="", rc=0, lane=("plugin/lib/sampo/x.py",)):
+        proc = SimpleNamespace(returncode=rc, stdout=git_out)
+        # the lane's own files are the lane's real diff against trunk (lanes.lane_files), not the brief's scope
+        with mock.patch.object(train, "_git", return_value=proc) as git, \
+                mock.patch("sampo.lanes.lane_files", return_value=list(lane)):
+            why, fresh = train._audit_gate(b, c.parse_ts("2026-12-02T10:00:00Z").timestamp(), self.TIP, root="/repo")
+        return why, fresh, git
+
+    def test_a_commit_outside_the_lane_files_keeps_the_audit_fresh(self):
+        why, fresh, git = self.gate(self.brief(), git_out="docs/CHANGELOG.md\0")
+        self.assertEqual(why, "")
+        self.assertIn("intent", fresh)
+        self.assertEqual(git.call_args.args[1:3], ("diff", "--name-only"))
+
+    def test_a_changed_lane_file_refuses_and_names_it(self):
+        why, fresh, _ = self.gate(self.brief(), git_out="plugin/lib/sampo/x.py\0docs/CHANGELOG.md\0")
+        self.assertIn("review it again", why)
+        self.assertIn("plugin/lib/sampo/x.py", why)
+        self.assertNotIn("CHANGELOG", why)
+
+    def test_a_changed_file_the_lane_touched_outside_its_scope_is_named_too(self):  # the scope is not the lane's files
+        why, _, _ = self.gate(self.brief(), git_out="plugin/lib/sampo/y.py\0",
+                              lane=("plugin/lib/sampo/x.py", "plugin/lib/sampo/y.py"))
+        self.assertIn("review it again", why)
+        self.assertIn("plugin/lib/sampo/y.py", why)
+
+    def test_an_unresolvable_tree_keeps_the_timestamp_rule(self):
+        why, _, _ = self.gate(self.brief(), rc=128)
+        self.assertIn("review it again", why)
+
+    def test_a_tree_mark_that_is_not_a_hex_id_never_reaches_git(self):  # git would read --output=PATH as an option
+        b = self.brief()
+        b.audits = lambda: [("intent", "2026-12-01T10:00:00Z", "--output=/tmp/x")]
+        why, _, git = self.gate(b)
+        self.assertIn("review it again", why)
+        git.assert_not_called()
+
+    def test_an_audit_with_no_tree_mark_keeps_the_timestamp_rule(self):
+        b = self.brief()
+        b.audits = lambda: [("intent", "2026-12-01T10:00:00Z", None)]
+        b.evidence = lambda: ["- (audit intent) `review` → ok (reviewed)"]
+        why, fresh, git = self.gate(b, git_out="docs/CHANGELOG.md\0")
+        self.assertIn("review it again", why)
+        self.assertEqual(fresh, {})
+        git.assert_not_called()
+
+    def test_a_file_put_back_or_deleted_after_the_audit_makes_it_stale_at_the_close(self):
+        """77eeabad69 was taken out for this: the lane's own files after the landing no longer name guard.py or helper.py,
+        so x.py would have landed without the check, or the helper, that its audit saw."""
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, True)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        def put(message, **files):
+            for name, text in files.items():
+                path = Path(repo, name + ".py")
+                path.write_text(text) if text is not None else path.unlink()
+            git("add", "-A")
+            git("commit", "-qm", message)
+        git("init", "-q", "-b", "main")
+        put("base", guard="A = 1\n")
+        base = git("rev-parse", "HEAD")
+        for n, undo in enumerate(({"guard": "A = 1\n"}, {"helper": None}), 1):
+            with self.subTest(undo=undo):
+                git("checkout", "-q", "-b", f"foreman/T-{n}", base)
+                put(f"work (T-{n})", x=f"X = {n}\n", guard="A = 1\nCHECK = 1\n", helper="H = 1\n")
+                reviewed = git("rev-parse", "HEAD^{tree}")
+                put(f"take it out again (T-{n})", **undo)
+                tip = git("rev-parse", "HEAD")
+                git("checkout", "-q", "-B", "main", base)
+                git("merge", "-q", "--no-ff", "-m", f"Merge T-{n}: work", f"foreman/T-{n}")
+                b = self.brief()
+                b.meta["base"] = base
+                b.audits = lambda: [("intent", "2026-12-01T10:00:00Z", reviewed)]
+                why, fresh = train._audit_gate(b, c.parse_ts("2026-12-02T10:00:00Z").timestamp(), tip, root=repo)
+                self.assertIn("review it again", why)
+                self.assertEqual(fresh, {})
+
+
+class CloseRecord(ForemanTestCase):  # T-14040
+    def ready(self):
+        self.fm("init")
+        self.p = c.find_project(self.repo, create=False)
+        tid = json.loads(self.fm("task", "new", "Say hello", "--type", "CLEAN", "--tier", "S", "--ac", "a :: true", "--step", "s",
+                                 "--focus", "--json").stdout)["id"]
+        with open(os.path.join(self.repo, "hello.txt"), "w") as f:
+            f.write("hello\n")
+        return tid
+
+    def test_the_close_keeps_each_decisions_why_and_the_grants_it_ran_under(self):
+        tid = self.ready()
+        self.fm("decide", "Greet in lower case", "--why", "the other files do", "--task", tid)
+        self.fm("task", "set", tid, "--allow", "system")
+        self.fm("task", "finish", tid, "--run", "true", "--audit", "read the file")
+        done, = c.ledger_events(self.p, ("task_done",))
+        self.assertEqual(done["data"]["decisions"], [{"decision": "Greet in lower case", "why": "the other files do"}])
+        self.assertEqual(done["data"]["grants"], ["system"])
+
+    @unittest.skipUnless(os.path.exists("/proc/self/fd"), "needs a process whose child keeps its lock")
+    def test_a_finish_on_a_lock_a_dead_process_left_behind_ends_in_time_and_says_so(self):
+        """The recorded holder is gone and a child of it still holds the descriptor (T-13080): the finish sat for an hour."""
+        tid = self.ready()
+        holder = ("import os, sys, time\nsys.path.insert(0, sys.argv[1])\nfrom sampo import core as c\nlock = c.lock(sys.argv[2])\n"
+                  "lock.__enter__()\n"
+                  "if os.fork() == 0:\n    print(os.getpid(), flush=True)\n    os.close(1)\n    os.close(2)\n    time.sleep(120)\nos._exit(0)\n")
+        r = subprocess.run([sys.executable, "-c", holder, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"), self.p.dir], capture_output=True, text=True, timeout=60)
+        self.addCleanup(os.kill, int(r.stdout), signal.SIGKILL)
+        at = time.monotonic()
+        r = self.fm("task", "finish", tid, "--run", "true", "--audit", "read the file", check=False, env={"SAMPO_LOCK_WAIT": "2"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertLess(time.monotonic() - at, 60, "one bounded wait, not one per write")
+        self.assertIn("recorded pid is gone", r.stderr)
+        self.assertNotEqual(c.find_brief(self.p, tid).status, "done")
+
+
+class SiblingWrites(ForemanTestCase):  # T-14040: a sibling repo's file the task's scope names is committed there, alone
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.other = os.path.join(self.tmp, "other")
+        os.makedirs(self.other)
+        for args in (["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
+                     ["commit", "-q", "--allow-empty", "-m", "seed"]):
+            subprocess.run(["git", "-C", self.other, *args], check=True, capture_output=True)
+        self.p = c.find_project(self.repo, create=False)
+
+    def close(self, *scope, name="x.py", text="N = 2\n", dry=False):
+        tid = json.loads(self.fm("task", "new", "sibling edit", "--type", "FIX", "--tier", "S", "--ac", "a :: true",
+                                 "--step", "s", "--focus", *[x for s in scope for x in ("--scope", s)], "--json").stdout)["id"]
+        self.tid = tid
+        with open(os.path.join(self.other, name), "w") as f:
+            f.write(text)
+        with open(os.path.join(self.repo, "src.py"), "w") as f:
+            f.write("N = 2\n")
+        c.log_event(self.p, "touched", tid, {"file": os.path.join(self.other, name)})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli._commit_task(self.p, c.find_brief(self.p, tid), f"{tid} sibling edit", dry=dry)
+        return out.getvalue()
+
+    def staged_in_sibling(self):
+        return subprocess.run(["git", "-C", self.other, "diff", "--cached", "--name-only"], capture_output=True,
+                              text=True, check=True).stdout.split()
+
+    def sibling_log(self):
+        return subprocess.run(["git", "-C", self.other, "log", "--format=%s", "--name-only"], capture_output=True,
+                              text=True, check=True).stdout
+
+    def test_a_permitted_sibling_file_is_committed_there_alone(self):
+        self.close("../other/x.py")
+        self.assertIn("sibling edit", self.sibling_log())
+        names = subprocess.run(["git", "-C", self.other, "show", "--name-only", "--format=", "HEAD"], capture_output=True,
+                               text=True, check=True).stdout.split()
+        self.assertEqual(names, ["x.py"])
+        self.assertEqual(subprocess.run(["git", "-C", self.other, "rev-list", "--count", "HEAD"], capture_output=True,
+                                        text=True, check=True).stdout.strip(), "2")
+
+    def test_other_files_staged_in_the_sibling_refuse_the_close_and_nothing_is_written_there(self):
+        with open(os.path.join(self.other, "y.py"), "w") as f:
+            f.write("N = 1\n")
+        subprocess.run(["git", "-C", self.other, "add", "y.py"], check=True, capture_output=True)
+        with self.assertRaisesRegex(cli.UsageError, "staged"):
+            self.close("../other/x.py")
+        self.assertEqual(subprocess.run(["git", "-C", self.other, "rev-list", "--count", "HEAD"], capture_output=True,
+                                        text=True, check=True).stdout.strip(), "1")
+
+    def test_T14040_a_credential_in_a_sibling_file_refuses_the_dry_pass_and_the_task_stays_open(self):
+        with self.assertRaisesRegex(cli.UsageError, "credential"):
+            self.close("../other/x.py", text='KEY = "' + "AKIA" + "Q7ZT4M2XK9" + "PL3VBN" + '"\n', dry=True)
+        self.assertNotIn(c.find_brief(self.p, self.tid).status, c.CLOSED, "the close refused before it closed the task")
+        self.assertEqual(self.sibling_log().count("sibling edit"), 0)
+
+    def test_T14040_a_credential_in_a_sibling_file_is_unstaged_and_never_committed(self):
+        with self.assertRaisesRegex(cli.UsageError, "credential"):
+            self.close("../other/x.py", text='KEY = "' + "AKIA" + "Q7ZT4M2XK9" + "PL3VBN" + '"\n')
+        self.assertEqual(self.staged_in_sibling(), [], "the sibling's index is left as it was")
+        self.assertEqual(subprocess.run(["git", "-C", self.other, "rev-list", "--count", "HEAD"], capture_output=True,
+                                        text=True, check=True).stdout.strip(), "1")
+
+    def test_T14040_a_credential_named_sibling_file_refuses_the_close(self):
+        with self.assertRaisesRegex(cli.UsageError, "looks like a credential"):
+            self.close("../other/.netrc", name=".netrc", text="machine example.com\n")
+        self.assertEqual(subprocess.run(["git", "-C", self.other, "rev-list", "--count", "HEAD"], capture_output=True,
+                                        text=True, check=True).stdout.strip(), "1")
+
+    def test_an_unpermitted_sibling_repo_is_only_named(self):
+        out = self.close()
+        self.assertEqual(subprocess.run(["git", "-C", self.other, "rev-list", "--count", "HEAD"], capture_output=True,
+                                        text=True, check=True).stdout.strip(), "1")
+        self.assertIn("edited file(s) in", out)
+        self.assertIn("commit them there", out)
+
+
+class FixCloseNames(CloseSetup):  # T-10710: a FIX close names its cause, the sites checked and the callers' tests run
+    def gaps(self, tid, **given):
+        import argparse
+        args = argparse.Namespace(docs="none: test only", lesson="none: test only", why_not_caught="none: test only",
+                                  numbers=None, cause=None, sites_checked=None, callers_tested=None)
+        vars(args).update(given)
+        return cli._field_gaps(c.find_brief(self.p, tid), args, "normal")
+
+    def test_a_fix_close_without_cause_sites_or_callers_is_refused(self):
+        tid = self.fm_json("task", "new", "Fix add", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        got = self.gaps(tid)
+        for flag in ("cause", "sites-checked", "callers-tested"):
+            self.assertTrue(any(g.startswith(f"{flag} missing: --{flag}") for g in got), (flag, got))
+
+    def test_a_fix_close_that_names_them_is_not_refused_for_them(self):
+        tid = self.fm_json("task", "new", "Fix add", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        got = self.gaps(tid, cause="add used minus", sites_checked="grep 'add(' : one hit, calc.py",
+                        callers_tested="tests/test_calc.py: passes")
+        self.assertEqual([g for g in got if "missing" in g and ("cause" in g or "sites" in g or "callers" in g)], [])
+
+    def test_a_none_reason_is_accepted_for_sites_and_callers(self):
+        tid = self.fm_json("task", "new", "Fix add", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        got = self.gaps(tid, cause="add used minus", sites_checked="none: one call site",
+                        callers_tested="none: no caller imports it")
+        self.assertEqual([g for g in got if "sites" in g or "callers" in g], [])
+
+    def test_a_chore_is_not_asked_for_them(self):
+        tid = self.fm_json("task", "new", "Tidy add", "--type", "CLEAN", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        self.assertEqual([g for g in self.gaps(tid) if "cause" in g or "sites" in g or "callers" in g], [])
+
+
+class RecurringClass(ForemanTestCase):
+    """T-12263: a fix of a recurring class must change the class. A third done FIX of one failure key is refused at close
+    with the earlier ids, unless its diff changes the key's shared contract function or its lesson names why an instance
+    fix is right. recall.failure_key names the class; recall.FAILURE_CONTRACTS maps a class to its contract."""
+
+    CONTRACT_DIFF = "+++ b/plugin/lib/sampo/train.py\n-def _close_refusals(p, b, path, ptier=None):\n" \
+                    "+def _close_refusals(p, b, path, ptier=None, who=None):\n"
+    CALLER_DIFF = "+++ b/plugin/lib/sampo/cli.py\n+    x = 1\n"
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def fix(self, title, done=False):
+        tid = self.fm_json("task", "new", title, "--type", "FIX", "--tier", "M", "--ac", "ok :: true", "--step", "work in notes.md")["id"]
+        if done:
+            b = c.find_brief(self.p, tid)
+            b.meta["status"] = "done"
+            c.save_brief(self.p, b)
+        return c.find_brief(self.p, tid)
+
+    def test_recurring_class_third_instance_fix_is_refused_with_the_two_earlier_ids(self):
+        from sampo import train
+        first = self.fix("Fix test_docs.PluginFiles red one", done=True)
+        second = self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        gaps = train._instance_refusals(self.p, third, self.CALLER_DIFF, "a caller passed None")
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn(first.id, gaps[0])
+        self.assertIn(second.id, gaps[0])
+        self.assertIn("test_docs.PluginFiles", gaps[0])
+
+    def test_recurring_class_second_instance_fix_is_not_refused(self):  # the control: only a third is refused
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        second = self.fix("Fix test_docs.PluginFiles red two")
+        self.assertEqual(train._instance_refusals(self.p, second, self.CALLER_DIFF, "a caller passed None"), [])
+
+    def test_recurring_class_other_class_fixes_do_not_count(self):
+        from sampo import train
+        self.fix("Fix test_cli.HelpRegistrations red one", done=True)
+        self.fix("Fix test_cli.HelpRegistrations red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        self.assertEqual(train._instance_refusals(self.p, third, self.CALLER_DIFF, "a caller passed None"), [])
+
+    def test_recurring_contract_diff_touching_the_contract_closes_a_third_fix(self):
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        self.assertEqual(train._instance_refusals(self.p, third, self.CONTRACT_DIFF, "a caller passed None"), [])
+
+    def test_recurring_contract_lesson_naming_the_instance_closes_a_third_fix(self):
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        lesson = "an instance fix is right because the duplicate def in cli.py is a one-off in a lane"
+        self.assertEqual(train._instance_refusals(self.p, third, self.CALLER_DIFF, lesson), [])
+
+    BODY = ("import os\n\n\ndef _close_refusals(p, b, path, ptier=None):\n    \"\"\"doc.\"\"\"\n    gaps = []\n"
+            "    gaps.append('a')\n    return gaps\n")
+
+    def test_recurring_contract_body_only_edit_in_the_lane_closes_a_third_fix(self):  # T-12263 review: no def line changed
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        body = "+++ b/plugin/lib/sampo/train.py\n@@ -6,3 +6,4 @@\n     gaps = []\n+    gaps += ['b']\n     gaps.append('a')\n     return gaps\n"
+        with tempfile.TemporaryDirectory() as lane:
+            os.makedirs(os.path.join(lane, "plugin", "lib", "sampo"))
+            with open(os.path.join(lane, "plugin", "lib", "sampo", "train.py"), "w") as f:
+                f.write(self.BODY)
+            self.assertEqual(train._instance_refusals(self.p, third, body, "a caller passed None", lane), [],
+                             "a line inside the contract's body is a change to the contract")
+            outside = body.replace("@@ -6,3 +6,4 @@", "@@ -1,1 +1,2 @@").replace("+    gaps += ['b']", "+import sys")
+            self.assertTrue(train._instance_refusals(self.p, third, outside, "a caller passed None", lane),
+                            "a line above the function is not")
+
+    def test_recurring_contract_lesson_reasoned_across_two_lines_closes_a_third_fix(self):  # T-12263 review
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        lesson = "an instance fix is right here:\nbecause the duplicate def in cli.py is a one-off in a lane"
+        self.assertEqual(train._instance_refusals(self.p, third, self.CALLER_DIFF, lesson), [])
+
+    def test_recurring_contract_refusal_names_the_words_the_lesson_needs(self):  # T-12263 review
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        (gap,) = train._instance_refusals(self.p, third, self.CALLER_DIFF, "a caller passed None")
+        self.assertIn("write 'an instance fix is right because ...'", gap)
+
+    def test_recurring_contract_lesson_saying_only_the_word_instance_does_not_close_a_third_fix(self):
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        self.assertTrue(train._instance_refusals(self.p, third, self.CALLER_DIFF, "instance"), "no reason named")
+
+    def test_recurring_contract_a_comment_naming_the_contract_does_not_close_a_third_fix(self):
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        comment = "+++ b/plugin/lib/sampo/train.py\n+# _close_refusals is where this is read, not changed\n"
+        self.assertTrue(train._instance_refusals(self.p, third, comment, "a caller passed None"), "a comment is no change")
+
+    def test_recurring_contract_a_trailing_comment_naming_the_contract_does_not_close_a_third_fix(self):
+        from sampo import train
+        self.fix("Fix test_docs.PluginFiles red one", done=True)
+        self.fix("Fix test_docs.PluginFiles red two", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        trailing = "+++ b/plugin/lib/sampo/train.py\n+    gaps = []  # _close_refusals reads this, it is not changed\n"
+        self.assertTrue(train._instance_refusals(self.p, third, trailing, "a caller passed None"), "a comment is no change")
+
+    def test_recurring_contract_a_caller_in_another_file_does_not_close_a_third_fix(self):
+        from sampo import train
+        for rel, text in (("plugin/lib/sampo/cli.py", "def build_parser():\n    return 1\n"),
+                          ("plugin/tests/test_cli.py", "from sampo import cli\n\n\nclass HelpRegistrations:\n"
+                                                       "    def test_help(self):\n        cli.build_parser()\n")):
+            os.makedirs(os.path.dirname(os.path.join(self.p.root, rel)), exist_ok=True)
+            with open(os.path.join(self.p.root, rel), "w") as f:
+                f.write(text)
+        self.fix("Fix test_cli.HelpRegistrations red one", done=True)
+        self.fix("Fix test_cli.HelpRegistrations red two", done=True)
+        third = self.fix("Fix test_cli.HelpRegistrations red three")
+        caller = "+++ b/plugin/tests/test_cli.py\n+    cli.build_parser()\n"
+        self.assertTrue(train._instance_refusals(self.p, third, caller, "a caller passed None"), "build_parser is not in cli.py")
+        contract = "+++ b/plugin/lib/sampo/cli.py\n-def build_parser():\n+def build_parser(extra=None):\n"
+        self.assertEqual(train._instance_refusals(self.p, third, contract, "a caller passed None"), [])
+
+    def test_recurring_key_is_read_from_a_recall_filed_brief_raw_request(self):  # the key line lands where the matcher reads
+        from sampo import eco, recall
+        b, new = eco.capture_once(self.p, "Recurring failure across 3 tasks: boom\nrecurring-failure 0123456789ab\n"
+                                          "failure key: test_docs.PluginFiles\n(hit in T-1, T-2, T-3)", "FIX", "discovered",
+                                  key="recurring-failure 0123456789ab")
+        self.assertTrue(new)
+        self.assertEqual(recall.brief_failure_key(c.find_brief(self.p, b.id)), "test_docs.PluginFiles")
+
+    def test_a_vague_reason_does_not_close_a_third_fix_and_one_that_names_the_cause_does(self):  # T-12350, in T-14194
+        from sampo import train
+        for n in ("one", "two"):
+            self.fix(f"Fix test_docs.PluginFiles red {n}", done=True)
+        third = self.fix("Fix test_docs.PluginFiles red three")
+        diff = "--- a/plugin/lib/sampo/cli.py\n+++ b/plugin/lib/sampo/cli.py\n@@ -4,2 +4,3 @@ def read_words(x):\n+    x = 1\n+def run(x):\n"
+        for vague in ("this instance is fine because it is fine", "an instance fix is right since the train is slow",
+                      "cli.py: an instance fix is right because it is small",  # the name must be in the reason
+                      "an instance fix is right because the run is short"):  # a function whose name is an ordinary word
+            self.assertTrue(train._instance_refusals(self.p, third, diff, vague), vague)
+        for named in ("an instance fix is right because read_words is the only caller that passes None",
+                      "an instance fix is right because only plugin/lib/sampo/cli.py. reads it",
+                      "an instance fix is right because run() alone passes None"):
+            self.assertEqual(train._instance_refusals(self.p, third, diff, named), [], named)
+
+    def test_a_key_line_cannot_move_a_fix_out_of_its_count(self):  # T-12352, in T-14194
+        from sampo import recall, train
+        for n in ("one", "two"):
+            self.fix(f"Fix test_docs.PluginFiles red {n}", done=True)
+        for raw in ("failure key: something else", "recurring-failure 0123456789ab\nfailure key: something else"):
+            third = self.fix(f"Fix test_docs.PluginFiles red three\n{raw}")
+            self.assertIn("something else", third.section("Raw request"))
+            self.assertEqual(recall.brief_failure_key(third), "test_docs.PluginFiles")
+            self.assertTrue(train._instance_refusals(self.p, third, self.CALLER_DIFF, "a caller passed None"))
+        self.assertIsNone(recall.brief_failure_key(self.fix("Fix the thing\nfailure key: something else")),
+                          "a hand-written line without recall's digest line names no class")
+
+    def test_a_new_class_needs_no_map_row_its_tests_name_the_contract(self):  # T-12351
+        from sampo import recall
+        for rel, text in (
+                ("src/pkg/parse.py", "def words(x):\n    return x\n\n\ndef rare(x):\n    return x\n"),
+                ("tests/helpers.py", "def make():\n    return 1\n"),
+                ("tests/test_words.py", "import json\nfrom helpers import make\nfrom pkg import parse\n"
+                                        "from pkg.parse import words as w\n\n\nclass Words:\n"
+                                        "    def test_a(self):\n        parse.words(make())\n        parse.gone(1)\n\n"
+                                        "    def test_b(self):\n        w(json.loads('1'))\n\n"
+                                        "    def test_c(self):\n        parse.words(1)\n        parse.rare(1)\n\n\n"
+                                        "class Files:\n    def test_a(self):\n        open('x')\n")):
+            os.makedirs(os.path.dirname(os.path.join(self.p.root, rel)), exist_ok=True)
+            with open(os.path.join(self.p.root, rel), "w") as f:
+                f.write(text)
+        self.assertEqual(recall.failure_contracts(self.p.root, "test_words.Words"), ["src/pkg/parse.py::words"])
+        for key in ("test_words.Files", "test_words.Gone", "test_gone.Words", "error: boom", ""):
+            self.assertEqual(recall.failure_contracts(self.p.root, key), [], key)
+
+    def test_recurring_map_each_named_class_maps_to_a_real_contract_function(self):
+        import ast
+        from sampo import recall
+        root = os.path.realpath(os.path.join(HERE, "..", ".."))
+        self.assertEqual(recall.failure_key("FAIL: test_x (test_docs.PluginFiles.test_no_library_module)"),
+                         "test_docs.PluginFiles")
+        self.assertNotIn("test_cli.HelpRegistrations", recall.FAILURE_CONTRACTS, "its tests call build_parser: no row")
+        self.assertEqual(recall.failure_contracts(root, "test_cli.HelpRegistrations"),
+                         ["plugin/lib/sampo/cli.py::build_parser"])
+        for contract in [x for cls in ("test_docs.PluginFiles", "test_cli.HelpRegistrations")
+                         for x in recall.failure_contracts(root, cls)]:
+            rel, _, fn = contract.partition("::")
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                names = {n.name for n in ast.walk(ast.parse(f.read(), rel)) if isinstance(n, ast.FunctionDef)}
+            self.assertIn(fn, names, f"{contract} is not a function defined in {rel}")
+
 
 
 if __name__ == "__main__":

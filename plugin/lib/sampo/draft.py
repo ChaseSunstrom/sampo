@@ -11,13 +11,14 @@ import subprocess
 from sampo import core as c
 
 TIMEOUT = 1800
+DRAFT_USD = 0.5  # what one draft is taken to cost until the ledger has a mean of its own (a builder's estimate)
 
 
 def _top(p):
     """The first queued S task whose dependencies are closed, or None."""
     briefs = c.load_briefs(p)
     by_id = {b.id: b for b in briefs}
-    return next((b for b in c.order_queue(briefs)[0] if b.tier == "S" and not c.open_deps(b, by_id)), None)  # T-8848
+    return next((b for b in c.work_queue(briefs) if b.tier == "S" and not c.open_deps(b, by_id)), None)  # T-8848
 
 
 def _fp(b):
@@ -52,6 +53,23 @@ def sweep(p):
     return [old["task"]]
 
 
+def _run(p, tid, cmd, wt, env):
+    """The draft's one session, and its row in the spend ledger, also when it is cut before it told its cost."""
+    from sampo import budget
+    out = ""
+    try:
+        out = subprocess.run(cmd, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT).stdout or ""
+    except OSError:  # it never started
+        raise
+    except BaseException:
+        budget.record("draft", None, project=p.slug, detail=f"{tid} (stopped: cost unknown)",
+                      child=budget.child_fields("", tid, "builder"), assumed=budget.assume(None, "draft", DRAFT_USD, cmd))
+        raise
+    _, usd = budget.result(out)
+    budget.record("draft", usd, project=p.slug, detail=tid, child=budget.child_fields(out, tid, "builder"),
+                  assumed=budget.assume(usd, "draft", DRAFT_USD, cmd))
+
+
 def cmd_draft(args):
     from sampo import cli
     p = cli.resolve(args)
@@ -78,18 +96,21 @@ def cmd_draft(args):
               f"to review, with its test. Do not commit, push or merge; do not run fm. Brief:\n{top.section('Acceptance criteria')[:1500]}")
     try:
         import argparse
-        from sampo import serve
+        from sampo import budget, serve
         # same flags fm run gives its sessions (sandbox, models, permission mode); only the prompt differs
         # acceptEdits: a headless session can't answer an edit prompt, and the draft only ever edits its own throwaway
-        # worktree (never merged); shell commands still ask (denied headless) and the guard still runs
+        # worktree (never merged); shell commands still ask (denied headless) and the guard still runs. GR-1: never the mode
+        # pilotsig picks (T-14893 took it): its bypassPermissions is for a run under the kernel's bound, and a draft has none
         cmd = serve._claude_cmd(p, top, argparse.Namespace(max_usd=0, permission_mode="acceptEdits"), {})
         cmd[2] = prompt
-        subprocess.run(cmd, cwd=wt, capture_output=True, text=True,
-                       timeout=TIMEOUT)
+        est = budget.estimate("draft", 1, DRAFT_USD)
+        with budget.admit("draft", p, est, cap=budget.session_cap(p, est)) as operation:
+            cmd = budget.limited(cmd, operation.cap)
+            _run(p, top.id, cmd, wt, serve._lane_env({**os.environ, **c.CLAUDE_WORKER_ENV}, wt))
         c._git(wt, "add", "-A", timeout=60)
         c._git(wt, "-c", "user.name=Sampo draft", "-c", "user.email=foreman@localhost", "-c", "commit.gpgsign=false",
                "commit", "-q", "--no-verify", "-m", f"draft: {top.id} (not reviewed)", timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, subprocess.SubprocessError, budget.BudgetError) as e:
         _drop(p, top.id)
         raise cli.UsageError(f"the draft of {top.id} failed: {e}")
     with c.lock(p.dir):
@@ -135,6 +156,38 @@ def _drop_ahead(p, score=None):
                       json.dumps(dict({"kind": "draft", "id": d["id"], "at": c.now()}, **score)) + "\n")
 
 
+def sparse_checkout(wt, lines):
+    """T-14700: on a worktree made with --no-checkout, materialize only the paths the sparse patterns `lines` keep. The
+    whole tree stays in the index (skip-worktree on the rest), so git status is clean and a commit keeps every path.
+    Sparse patterns and options belong to this new worktree and this one read-tree call. A Git without a private
+    patterns path, or patterns already there, gets a normal checkout. True when the index tree equals HEAD's."""
+    gitdir = c._git(wt, "rev-parse", "--absolute-git-dir").rstrip("\n")
+    patterns = c._git(wt, "rev-parse", "--git-path", "info/sparse-checkout").rstrip("\n")
+    opts = []
+    if gitdir and patterns == os.path.join(gitdir, "info", "sparse-checkout"):
+        try:
+            os.makedirs(os.path.dirname(patterns), exist_ok=True)
+            with open(patterns, "x", encoding="utf-8") as f:
+                f.write("".join(line + "\n" for line in lines))
+        except OSError:
+            pass  # never replace existing patterns
+        else:
+            opts = ["-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false"]
+    if c._git(wt, *opts, "read-tree", "-mu", "HEAD", timeout=120, proc=True).returncode:
+        return False
+    # Never commit a partial or empty index on top of a populated parent.
+    tree = c._git(wt, "rev-parse", "HEAD^{tree}", fresh=True).strip()
+    return bool(tree and c._git(wt, "write-tree", timeout=60).strip() == tree)
+
+
+def _plan_worktree(p, tid, wt):
+    """Keep the entire Git tree in the index, but materialize only the plan (sparse_checkout)."""
+    if c._git(p.root, "worktree", "add", "-q", "--no-checkout", "-b", f"draft/{tid}", wt, "HEAD",
+              timeout=120, proc=True).returncode:
+        return False
+    return sparse_checkout(wt, ["/DRAFTED-AHEAD.md"])
+
+
 def ahead(p):
     """T-2407 (#3), on the tick: while next-request beats its naive baseline (and neither the kind nor the draft-ahead
     trigger route is muted), the newest unscored prediction is planned ahead: the plan of this user's closest past
@@ -173,17 +226,33 @@ def ahead(p):
     tid = "ahead-" + re.sub(r"[^\w.-]", "-", pred["id"])
     wt = _wt(p, tid)
     os.makedirs(os.path.dirname(wt), exist_ok=True)
-    if c._git(p.root, "worktree", "add", "-q", "-b", f"draft/{tid}", wt, "HEAD", timeout=120, proc=True).returncode:
-        return None
-    with open(os.path.join(wt, "DRAFTED-AHEAD.md"), "w", encoding="utf-8") as f:
-        f.write(f"# Drafted ahead\n\n{plan}")
-    c._git(wt, "add", "DRAFTED-AHEAD.md", timeout=60)
-    c._git(wt, "-c", "user.name=Sampo draft", "-c", "user.email=foreman@localhost", "-c", "commit.gpgsign=false",
-           "commit", "-q", "--no-verify", "-m", f"draft ahead: {pred['id']} (speculative, not reviewed)", timeout=60)
+    def blocked(stage):
+        # Do not score, adopt or retry a failed prediction. The explicit reason contains no command output.
+        c.append_line(os.path.join(p.dir, fs.PREDICTIONS),
+                      json.dumps({"kind": "draft", "id": pred["id"], "at": c.now(), "blocked": stage}) + "\n")
+
+    filename = "DRAFTED-AHEAD.md"
+    # A tracked file or symlink with the reserved name belongs to the project.
+    if c._git(p.root, "ls-tree", "--name-only", "HEAD", "--", filename, fail="unknown", fresh=True):
+        return blocked("reserved path")
+    if not _plan_worktree(p, tid, wt):
+        return blocked("worktree")
+    try:
+        with open(os.path.join(wt, filename), "x", encoding="utf-8") as f:
+            f.write(f"# Drafted ahead\n\n{plan}")
+    except OSError:
+        return blocked("write")
+    if c._git(wt, "add", "--", filename, timeout=60, proc=True).returncode:
+        return blocked("add")
+    result = c._git(wt, "-c", "user.name=Sampo draft", "-c", "user.email=foreman@localhost", "-c", "commit.gpgsign=false",
+                    "commit", "-q", "--no-verify", "-m", f"draft ahead: {pred['id']} (speculative, not reviewed)",
+                    "--only", "--", filename, timeout=60, proc=True)
+    committed = c.git_paths(c._git(wt, "diff", "-z", "--name-only", "HEAD~", "HEAD", fresh=True, fail=None))
+    if result.returncode or committed != [filename]:  # an unreadable diff (None) is unequal: blocked, fail closed
+        return blocked("commit")
     doc = {"id": pred["id"], "tid": tid, "wt": wt, "at": c.now(), "keys": _keys(src.title, wp), "plan": plan}
     with c.lock(p.dir):
-        with open(os.path.join(p.dir, AHEAD), "w", encoding="utf-8") as f:
-            json.dump(doc, f)
+        c.write_atomic(os.path.join(p.dir, AHEAD), json.dumps(doc))
         c.append_line(os.path.join(p.dir, fs.PREDICTIONS),
                       json.dumps({"kind": "draft", "id": pred["id"], "at": doc["at"], "made": src.id}) + "\n")
     return doc

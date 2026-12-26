@@ -568,6 +568,13 @@ def cmd_critique(args):
     if args.note and not (args.marks or "").lower().endswith(".png"):
         return _fail("--note goes with --marks FILE.png (a .json mark carries its own note)")
     census = target.lower().endswith(".json") and os.path.isfile(target)
+    if args.surface is not None:  # T-4236: the record measure surfaces-off-kit counts; a census has no page to look at
+        from sampo import measure
+        if args.surface not in measure.SURFACES:
+            return _fail(f"--surface is one of: {', '.join(measure.SURFACES)}")
+        if modes or census:
+            return _fail("--surface goes with a page alone (a URL or an HTML file)")
+        surface_p, drawn = cli.resolve(args), []
     if census and modes and modes != ["--bingo"]:
         return _fail(f"{modes[0]} needs a page (a URL or an HTML file), not a census")
     if selector is not None and not 0 < len(selector) <= 500:
@@ -618,7 +625,7 @@ def cmd_critique(args):
             return 2
         with shot.killable():  # SIGTERM unwinds, so the browser's process group dies
             try:
-                b = shot.Browser(path, (marks[1].width, marks[1].height) if marks and marks[0] == "png"
+                b = shot.shared(path, (marks[1].width, marks[1].height) if marks and marks[0] == "png"
                                    else shot.SIZE)  # the marked shot's own size, so the page lays out the same
             except (OSError, RuntimeError, EOFError, ValueError) as e:
                 why_not = f"the browser ({shot.safe(path)}) did not start: {clean(e, 300)}"
@@ -643,6 +650,8 @@ def cmd_critique(args):
                 else:
                     raw, notes = take(b, url, root, args.any_url)
                     data = load(raw)
+                    if args.surface is not None:
+                        drawn = kit_drawings(_eval(b, KIT_JS))
                 notes = ([note] if note else []) + notes
             except (OSError, RuntimeError, EOFError, ValueError) as e:  # TimeoutError is an OSError
                 return _fail(f"not run: {clean(e, 300)}")
@@ -669,8 +678,38 @@ def cmd_critique(args):
         return 1 if res["lines"] else 0
     res = critique(data, tokens)
     res["notes"] = notes
+    bad = bool(res["unnamed"] or res["near"] or res["outliers"])
+    if args.surface is not None:
+        res["surface"] = {"name": args.surface, "kit": drawn, "ok": not bad}
+        notes.append(f"{args.surface}: " + (f"{len(drawn)} panel(s) of the kit drawn ({', '.join(sorted(set(drawn))[:8])})" if drawn
+                                            else "no panel of the kit on this page") + ", recorded for measure surfaces-off-kit")
+        if drawn:
+            c.log_event(surface_p, "surface_kit", data={"surface": args.surface})
+        c.log_event(surface_p, "surface_critique", data={"surface": args.surface, "ok": not bad})
     cli.out(args, res, report(res, notes))
-    return 1 if res["unnamed"] or res["near"] or res["outliers"] else 0
+    return 1 if bad else 0
+
+
+# the text a panel of the kit opens its <desc> with ("tanks: active; …"), the file name `sampo panels render` gives it, and
+# the name the live page asks for a picture by (T-6732: its own were never counted; one that fails to load leaves the page)
+KIT_JS = """[...document.querySelectorAll('svg[aria-labelledby] desc')].map(d => d.textContent.slice(0, 60))
+  .concat([...document.querySelectorAll('img[src]')].map(i => { const u = new URL(i.src, location.href);
+    return u.pathname === '/api/panel' ? 'live ' + u.searchParams.get('key') : 'file ' + i.src.slice(-80); })).slice(0, 2000)"""
+
+
+def kit_drawings(texts):
+    """T-4236: the kinds of the panel kit's drawings among a page's SVG descriptions and image names."""
+    from sampo import boardspecs, panelfeed, panels
+    kinds, out, live = panels.kit().KINDS, [], None
+    for t in texts if isinstance(texts, list) else []:
+        if t.startswith("live "):
+            live = live or {**{d["key"]: d["kind"] for d in boardspecs.discover()}, **panelfeed.PARTS}
+            out += [live[t[5:]]] if t[5:] in live else []
+            continue
+        m = re.search(r"/\d\d-([a-z0-9-]+)-(?:dark|light)\.svg$", t) if t.startswith("file ") else re.match(r"([a-z0-9-]+): ", t)
+        if m and m.group(1) in kinds:
+            out.append(m.group(1))
+    return out
 
 
 # ---------------------------------------------------------------- slop bingo, red-pencil marks, brief vs built (T-1644)

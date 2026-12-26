@@ -9,51 +9,54 @@
 <text x="50.4" y="23.5" font-size="11.5" class="h i">WHEN NOT TO USE SAMPO</text>
 <text x="864" y="23.5" font-size="10.5" class="h" text-anchor="end" style="fill:#4cc9f0">6 ROWS</text>
 <text x="46" y="56" font-size="10" class="h d">SKIP IT FOR</text>
-<text x="293.4" y="56" font-size="10" class="h d">WHY, AND WHAT INSTEAD</text>
+<text x="286.9" y="56" font-size="10" class="h d">WHY, AND WHAT INSTEAD</text>
 <text x="14" y="91.5" font-size="10.5" class="h d">01</text>
 <text x="46" y="92" font-size="14" class="b" xml:space="preserve">Quick one-off questions or</text>
 <text x="46" y="112" font-size="14" class="b" xml:space="preserve">scripts</text>
-<text x="293.4" y="92" font-size="14" xml:space="preserve">Planning, evidence and audits are overhead for a five-minute job; even an S task has a</text>
-<text x="293.4" y="112" font-size="14" xml:space="preserve">brief. Plain Claude Code is faster.</text>
+<text x="286.9" y="92" font-size="14" xml:space="preserve">Planning, evidence and audits are overhead for a five-minute job; even an S task has a</text>
+<text x="286.9" y="112" font-size="14" xml:space="preserve">brief. Plain Claude Code is faster.</text>
 <rect x="1" y="128" width="878" height="42" fill="#0e1420"/>
 <path d="M14 128H864" stroke="#141b28"/>
 <text x="14" y="153.5" font-size="10.5" class="h d">02</text>
 <text x="46" y="154" font-size="14" class="b" xml:space="preserve">Native Windows</text>
-<text x="293.4" y="154" font-size="14" xml:space="preserve">Sampo needs Linux, macOS or WSL.</text>
+<text x="286.9" y="154" font-size="14" xml:space="preserve">Sampo needs Linux, macOS or WSL.</text>
 <path d="M14 170H864" stroke="#141b28"/>
 <text x="14" y="195.5" font-size="10.5" class="h d">03</text>
 <text x="46" y="196" font-size="14" class="b" xml:space="preserve">Approving every command</text>
 <text x="46" y="216" font-size="14" class="b" xml:space="preserve">yourself</text>
-<text x="293.4" y="196" font-size="14" xml:space="preserve">It&#x27;s built for bypass mode with the Ward as the brake. It works in the default mode</text>
-<text x="293.4" y="216" font-size="14" xml:space="preserve">too, but its drive keeps stopping at prompts.</text>
+<text x="286.9" y="196" font-size="14" xml:space="preserve">It&#x27;s built for bypass mode with the Ward as the brake. It works in the default mode too,</text>
+<text x="286.9" y="216" font-size="14" xml:space="preserve">but its drive keeps stopping at prompts.</text>
 <rect x="1" y="232" width="878" height="62" fill="#0e1420"/>
 <path d="M14 232H864" stroke="#141b28"/>
 <text x="14" y="257.5" font-size="10.5" class="h d">04</text>
 <text x="46" y="258" font-size="14" class="b" xml:space="preserve">Tight token budgets</text>
-<text x="293.4" y="258" font-size="14" xml:space="preserve">Brainstorms, second plans and audits run extra model sessions (capped by</text>
-<rect x="293.4" y="263.9" width="98.7" height="18.6" rx="3" class="k"/>
-<text x="297.4" y="277.5" font-size="12.6" textLength="90.7" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo budget</text>
-<text x="394.1" y="278" font-size="14" xml:space="preserve">). Turn them down, or skip Sampo.</text>
+<text x="286.9" y="258" font-size="14" xml:space="preserve">Brainstorms, second plans and audits run extra model sessions (capped by</text>
+<rect x="286.9" y="263.9" width="98.7" height="18.6" rx="3" class="k"/>
+<text x="290.9" y="277.5" font-size="12.6" textLength="90.7" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo budget</text>
+<text x="387.7" y="278" font-size="14" xml:space="preserve">). Turn them down, or skip Sampo.</text>
 <path d="M14 294H864" stroke="#141b28"/>
 <text x="14" y="319.5" font-size="10.5" class="h d">05</text>
 <text x="46" y="320" font-size="14" class="b" xml:space="preserve">Installing no plugins</text>
-<rect x="293.4" y="305.9" width="242.4" height="18.6" rx="3" class="k"/>
-<text x="297.4" y="319.5" font-size="12.6" textLength="234.4" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">plugin/templates/CLAUDE.lite.md</text>
-<text x="541.4" y="320" font-size="14" xml:space="preserve">is the discipline in under 40 lines for a</text>
-<text x="293.4" y="340" font-size="14" textLength="252.8" lengthAdjust="spacing" xml:space="preserve">CLAUDE.md, with nothing enforcing it.</text>
-<rect x="551.8" y="325.9" width="227.2" height="18.6" rx="3" class="k"/>
-<text x="555.8" y="339.5" font-size="12.6" textLength="219.2" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo bench duel --vs snippet</text>
-<text x="784.7" y="340" font-size="14" xml:space="preserve">measures</text>
-<text x="293.4" y="360" font-size="14" xml:space="preserve">what it&#x27;s worth.</text>
+<rect x="286.9" y="305.9" width="242.4" height="18.6" rx="3" class="k"/>
+<text x="290.9" y="319.5" font-size="12.6" textLength="234.4" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">plugin/templates/CLAUDE.lite.md</text>
+<text x="534.9" y="320" font-size="14" xml:space="preserve">is the discipline in under 40 lines for a</text>
+<text x="286.9" y="340" font-size="14" textLength="252.8" lengthAdjust="spacing" xml:space="preserve">CLAUDE.md, with nothing enforcing it.</text>
+<rect x="545.4" y="325.9" width="227.2" height="18.6" rx="3" class="k"/>
+<text x="549.4" y="339.5" font-size="12.6" textLength="219.2" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo bench duel --vs snippet</text>
+<text x="778.2" y="340" font-size="14" xml:space="preserve">measures</text>
+<text x="286.9" y="360" font-size="14" textLength="277.5" lengthAdjust="spacing" xml:space="preserve">what it&#x27;s worth; it calls Claude, so you type</text>
+<rect x="570" y="345.9" width="181.9" height="18.6" rx="3" class="k"/>
+<text x="574" y="359.5" font-size="12.6" textLength="173.9" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">! sampo claude-bench on</text>
+<text x="757.6" y="360" font-size="14" xml:space="preserve">first.</text>
 <rect x="1" y="376" width="878" height="62" fill="#0e1420"/>
 <path d="M14 376H864" stroke="#141b28"/>
 <text x="14" y="401.5" font-size="10.5" class="h d">06</text>
 <text x="46" y="402" font-size="14" class="b" xml:space="preserve">Code that must not leave the</text>
 <text x="46" y="422" font-size="14" class="b" xml:space="preserve">machine</text>
-<text x="293.4" y="402" font-size="14" textLength="162.2" lengthAdjust="spacing" xml:space="preserve">Mark the repo sensitive (</text>
-<rect x="457.5" y="387.9" width="144.1" height="18.6" rx="3" class="k"/>
-<text x="461.5" y="401.5" font-size="12.6" textLength="136.1" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo sensitive on</text>
-<text x="603.6" y="402" font-size="14" xml:space="preserve">) so outward tools are refused, or</text>
-<text x="293.4" y="422" font-size="14" xml:space="preserve">don&#x27;t use cloud-facing features there.</text>
+<text x="286.9" y="402" font-size="14" textLength="162.2" lengthAdjust="spacing" xml:space="preserve">Mark the repo sensitive (</text>
+<rect x="451.1" y="387.9" width="144.1" height="18.6" rx="3" class="k"/>
+<text x="455.1" y="401.5" font-size="12.6" textLength="136.1" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo sensitive on</text>
+<text x="597.2" y="402" font-size="14" xml:space="preserve">) so outward tools are refused, or don&#x27;t</text>
+<text x="286.9" y="422" font-size="14" xml:space="preserve">use cloud-facing features there.</text>
 <path d="M1 13V1H13M867 441H879V429" fill="none" stroke="#4cc9f0" stroke-width="2"/>
 </svg>

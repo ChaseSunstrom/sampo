@@ -37,7 +37,7 @@
   Done when: a weekly job proposes retiring unused skills, each with last use and token cost, and nothing is deleted without approval.
 
 - **Wild: let spare quota run a bounty board overnight** — FEATURE — value 4 — effort L — risk high — category: unattended work
-  Why: wild; tier massive; domain: labor markets. Parents: spend receipts × deferred-task wake-ups. The user's `--stall-usd` ask suggests unattended runs are wanted but bounded. Prior art: bug-bounty and Dependabot-style bots. Cheapest experiment: file three small briefs, run one night with a $5 cap, and count tasks landed with proof.
+  Why: wild; tier massive; domain: labor markets. Parents: spend receipts × deferred-task wake-ups. The user's `--stall-usd` ask suggests unattended runs are wanted but bounded. Prior art: bug-bounty and Dependabot-style bots. Cheapest experiment: file three small briefs, run one night with a $N cap, and count tasks landed with proof.
   Done when: a morning receipt shows briefs cleared, spend per close and any left, with every landing proven.
 
 - **Wild: act as escrow between a client and an agent** — FEATURE — value 3 — effort L — risk high — category: contracts

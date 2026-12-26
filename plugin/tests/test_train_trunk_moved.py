@@ -51,14 +51,43 @@ class TrunkWaits(TrainCase):
         self.assertTrue(lanes._pm_revert(self.p, self.repo, sha), "the lock free: the revert goes through")
         self.assertIn(f"This reverts commit {sha}", self.git("log", "-1", "--format=%B"))
 
+    def test_a_revert_cannot_publish_during_the_deferred_status_write(self):
+        from types import SimpleNamespace
+        from sampo import cli
+        sha = self.red_merge("a")
+        before = self.git("rev-parse", "HEAD")
+        closing = SimpleNamespace(id=self.tid, defer_changelog=True, _tested_trunk=c.code_tree(self.repo, "HEAD"))
+        results = []
+
+        def revert():
+            results.append(lanes._pm_revert(self.p, self.repo, sha))
+
+        with self.assertRaisesRegex(RuntimeError, "cancel"):
+            with cli._deferred_publication(self.p, closing), mock.patch.object(c, "LOCK_WAIT", 0.1):
+                worker = threading.Thread(target=revert, daemon=True)
+                worker.start()
+                worker.join(10)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(results, [False])
+                self.assertEqual(self.git("rev-parse", "HEAD"), before)
+                self.assertEqual(lanes.pm_records(self.p)[sha]["state"], "red")
+                raise RuntimeError("cancel")
+        self.assertTrue(lanes._pm_revert(self.p, self.repo, sha))
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), before)
+        self.assertEqual(lanes.pm_records(self.p)[sha]["state"], "reverted")
+
     def test_a_land_hand_close_waits_for_a_running_train_and_is_left_for_the_next_land(self):
         self.fm("task", "set", self.tid, "--section", "Close fields", "--text", report(self.tid))
-        self.fm("task", "audit", self.tid, "self", "one fm-reviewer pass on the branch", "no findings")
+        self.fm("task", "audit", self.tid, "self", "one reviewer pass on the branch", "no findings")
+        self.train(self.tid)  # only a landed lane can reach the hand close's commit lock
         with self.held_train_lock(), mock.patch.object(lanes, "TRUNK_WAIT_S", 0.2), \
                 mock.patch.object(train, "_sampo", wraps=train._sampo) as sampo, LandCase.in_project(self):
             why, title = train._close(self.p, self.repo, self.tid)
         # T-5368: the criteria run without the lock; only the commit waits for it
         finishes = [call.args[0] for call in sampo.call_args_list if call.args and call.args[0][:2] == ["task", "finish"]]
+        self.assertEqual(len(finishes), 1, finishes)
+        self.assertIn("--defer-changelog", finishes[0])
+        self.assertIn("--defer-landing-report", finishes[0])
         self.assertTrue(all("--commit" not in argv for argv in finishes), "the hand close did not commit beside the train")
         self.assertIn("train", why, why)
         self.assertEqual(title, "")
@@ -125,15 +154,16 @@ class TrunkWaits(TrainCase):
         self.assertTrue(entered, "the train got in after the close")
         self.assertFalse(os.path.exists(os.path.join(self.p.dir, "train", "closing")), "the close's mark is cleared")
 
-    def test_a_red_merge_refused_at_the_merge_starts_a_pass_that_retries_its_revert(self):
-        """Review T-4540 (4): a revert that lost the wait is retried by the next verify, even if its train was killed."""
+    def test_a_red_merge_refused_at_the_merge_starts_a_pass_that_keeps_it_and_lifts_the_hold(self):
+        """Review T-4540 (4): a red whose train was killed before it was handled is taken up by the next verify. It stays on trunk."""
         sha = self.red_merge("a")
         with self.held_train_lock(), mock.patch.object(lanes, "pm_spawn") as spawn:
             with self.assertRaises(c.PolicyError):
                 lanes._pm_check(self.p, self.repo)
-            self.assertTrue(spawn.called, "the refusal starts a pass that retries the revert")
-        lanes.pm_run(self.p, self.repo)  # the lock is free: the next verify pass reverts it
-        self.assertEqual(lanes.pm_records(self.p)[sha]["state"], "reverted")
+            self.assertTrue(spawn.called, "the refusal starts a pass that files its fix")
+        lanes.pm_run(self.p, self.repo)
+        self.assertEqual(lanes.pm_records(self.p)[sha]["state"], "kept")
+        lanes._pm_check(self.p, self.repo)  # no PolicyError: a kept red holds no merge
 
 
 class TrunkMoves(TrainCase):

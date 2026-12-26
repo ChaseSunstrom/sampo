@@ -9,7 +9,7 @@ related: [pytest, ruff, uv, fastapi, django]
 Python baseline: isolated env, ruff for lint and format, pytest, type hints checked in CI, pyproject.toml as the single manifest.
 
 ## Verify
-- `python -m pytest -q`: the suite, run with the project's interpreter and installed deps.
+- The repo's own test runner first (e.g. `python tests/run.py`, or the command its README names). `python -m pytest -q` only when the repo has no runner and pytest is installed: the suite, run with the project's interpreter and installed deps.
 - `ruff check . && ruff format --check .`: lint and formatting.
 - `pyright` (or `mypy .`): static types.
 - `python -m pip check`: installed dependencies have no conflicting requirements.

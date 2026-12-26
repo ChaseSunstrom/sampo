@@ -5,6 +5,7 @@ only those.
 
 The docker binary is `docker` or $SAMPO_DOCKER (tests point it at a fake). No library is needed."""
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -26,19 +27,29 @@ def binary():
     return os.environ.get("SAMPO_DOCKER") or os.environ.get("FOREMAN_DOCKER") or "docker"
 
 
-def docker(*args, stdin=None, timeout=300, out_only=False):
-    """(exit code, stdout+stderr, or stdout alone with out_only). DockerError when the binary is missing or docker hangs
-    past `timeout`."""
+def _encode(text):
+    """T-14180: text read with surrogateescape (a file name or patch with non-UTF-8 bytes) goes back to the same bytes."""
     try:
-        p = subprocess.run([binary(), *args], input=stdin, capture_output=True, text=True, errors="replace",
+        return text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace")
+
+
+def docker(*args, stdin=None, timeout=300, out_only=False, errors="replace"):
+    """(exit code, stdout+stderr, or stdout alone with out_only). DockerError when the binary is missing or docker hangs
+    past `timeout`. Output decodes with `errors`; stdin is encoded so that surrogateescape text comes back byte for byte
+    (T-14180: a git listing or patch round trip keeps a non-UTF-8 file name)."""
+    try:
+        p = subprocess.run([binary(), *args], input=None if stdin is None else _encode(stdin), capture_output=True,
                            timeout=timeout)
     except FileNotFoundError:
         raise DockerError(f"docker is not installed here ({binary()} not found)") from None
     except subprocess.TimeoutExpired:
         raise DockerError(f"docker {args[0]} took over {timeout} s") from None
+    out = (p.stdout or b"").decode("utf-8", errors)
     if out_only:
-        return p.returncode, p.stdout or ""
-    return p.returncode, (p.stdout or "") + (p.stderr or "")
+        return p.returncode, out
+    return p.returncode, out + (p.stderr or b"").decode("utf-8", errors)
 
 
 def unavailable():
@@ -60,13 +71,32 @@ def has_image(image):
     return docker("image", "inspect", image, timeout=60)[0] == 0
 
 
+def _owner_gone(name):
+    """T-13929: a container's name carries its run's pid (-p<pid>-); true when that process is this one or has exited.
+    A name with no pid (made before pids were named) has no live owner to spare."""
+    m = re.search(r"-p(\d+)-[0-9a-f]{6}$", name)
+    if not m:
+        return True
+    pid = int(m.group(1))
+    if pid == os.getpid():
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:  # alive, another user's
+        return False
+    return False
+
+
 def prune():
-    """Remove every container whose name starts with PREFIX, and nothing else."""
-    code, out = docker("ps", "-aq", "--filter", f"name=^{PREFIX}", timeout=60)
-    ids = out.split() if code == 0 else []
-    if ids:
-        docker("rm", "-f", *ids, timeout=120)
-    return len(ids)
+    """Remove this run's sampo-bench-* containers and those of runs that have exited, and nothing else: another live
+    run's containers survive (T-13929)."""
+    code, out = docker("ps", "-a", "--format", "{{.Names}}", "--filter", f"name=^{PREFIX}", timeout=60)
+    names = [n for n in out.split() if _owner_gone(n)] if code == 0 else []
+    if names:
+        docker("rm", "-f", *names, timeout=120)
+    return len(names)
 
 
 def _ours(tag):
@@ -91,13 +121,25 @@ def cap(text, n=OUT_CAP):
     return text if len(text) <= n else text[:n // 2] + f"\n… ({len(text) - n} characters left out) …\n" + text[-n // 2:]
 
 
+def _timed(call):
+    """(code, out) of call(): GNU timeout's 124 read as the time limit (code None), and a docker failure as code -1 with
+    docker's message. The one place both exec forms map them (T-9157)."""
+    try:
+        code, out = call()
+    except DockerError as e:
+        return -1, f"docker: {e}"
+    return (None, out) if code == 124 else (code, out)
+
+
 class Container:
     """with Container(name, image) as c: c.edit(...) — started on enter, force-removed on exit."""
 
     def __init__(self, name, image, workdir="/testbed", prefix=ACTIVATE, run_seconds=RUN_SECONDS):
         if not name.startswith(PREFIX):
             name = PREFIX + name
-        self.name, self.image, self.workdir, self.prefix = f"{name}-{uuid.uuid4().hex[:6]}", image, workdir, prefix
+        # T-13929: the owner's pid in the name, so prune() spares a live run's containers
+        self.name = f"{name}-p{os.getpid()}-{uuid.uuid4().hex[:6]}"
+        self.image, self.workdir, self.prefix = image, workdir, prefix
         self.run_seconds = run_seconds
         self.up = False
 
@@ -119,25 +161,36 @@ class Container:
 
     def exec(self, cmd, stdin=None, seconds=None):
         """(code, output) of `bash -c cmd` in the workdir; code None on the time limit. Not shell-quoted by us:
-        the command is the model's, and it runs inside the container."""
+        the command is the model's, and it runs inside the container. A docker failure is code -1 with docker's message,
+        as exec_quiet (T-9070: a None there read as the time limit)."""
         seconds = seconds or self.run_seconds
-        try:
-            code, out = docker("exec", "-i", "-w", self.workdir, self.name, "timeout", "-k", "5", str(seconds),
-                               "bash", "-c", self.prefix + cmd, stdin=stdin, timeout=seconds + 30)
-        except DockerError:
-            return None, ""
-        return (None, out) if code == 124 else (code, out)
+        return _timed(lambda: docker("exec", "-i", "-w", self.workdir, self.name, "timeout", "-k", "5", str(seconds),
+                                     "bash", "-c", self.prefix + cmd, stdin=stdin, timeout=seconds + 30))
 
     def exec_quiet(self, cmd, seconds=None):
-        """(code, stdout) of `bash -c cmd` in the workdir: no activation prefix, stderr dropped, as exec otherwise
-        (T-8312). A shell or docker notice merged into a git listing or patch would read as file text. code None on
-        the time limit or a docker failure."""
+        """(code, stdout) of `bash -c cmd` in the workdir: no activation prefix, stderr dropped (T-8312), so a shell or
+        docker notice never merges into a git listing or patch. Unlike exec, stderr is not returned. code None on the
+        time limit; a docker failure is code -1 with docker's message (T-9070: not read as a timeout)."""
         seconds = seconds or self.run_seconds
-        try:
-            code, out = self._sh(f"timeout -k 5 {int(seconds)} bash -c {shlex.quote(cmd)}", seconds=seconds)
-        except DockerError:
-            return None, ""
-        return (None, out) if code == 124 else (code, out)
+        return _timed(lambda: self._sh(cmd, seconds=seconds))  # _sh bounds it in the container too (T-13929)
+
+    def reap(self):
+        """T-9005: kill the processes a run left in the workdir (a background loop the model started with `&` outlives
+        its command: timeout reaches only the command's own group, and a normal exit kills nothing). Those whose cwd is
+        the workdir or below it (T-9070: a loop started from tests/ too); never pid 1, this shell or a process above
+        it. ponytail: a stray that cd'd outside the workdir survives; add a pid-tree walk."""
+        # T-13929: the time limit's own `timeout` stands in the workdir too, so a reap that spared only its shell killed
+        # its own wrapper (exit 247)
+        script = ('own=" "; q=$$; while [ "${q:-0}" -gt 0 ]; do own="$own$q "; '
+                  'q=$(sed -n "s/^PPid:[[:space:]]*//p" "/proc/$q/status" 2>/dev/null); done; '
+                  'wd=' + shlex.quote(self.workdir) + '; for d in /proc/[0-9]*; do p=${d#/proc/}; '
+                  '[ "$p" -gt 1 ] || continue; case "$own" in *" $p "*) continue;; esac; '
+                  'c=$(readlink "$d/cwd" 2>/dev/null); '
+                  'case "$c/" in "$wd"/*) kill -9 "$p" 2>/dev/null;; esac; done; true')
+        # A failure raises, so the caller stops instead of resetting the files beside a live writer
+        code, _ = self._sh(script, seconds=60)
+        if code:
+            raise DockerError(f"the workdir's processes could not be stopped (exit {code})")
 
     # -- the tools, result text as Smith's own
     def rel(self, path):
@@ -174,8 +227,13 @@ class Container:
 
     def _sh(self, script, seconds=60):
         """(exit code, stdout) of `bash -c script` in the workdir, no activation prefix and stderr dropped: the
-        shell's and docker's notices are not file text (T-3775, T-6686). DockerError when docker fails."""
-        return docker("exec", "-w", self.workdir, self.name, "bash", "-c", script, timeout=seconds + 30, out_only=True)
+        shell's and docker's notices are not file text (T-3775, T-6686). DockerError when docker fails. T-13929: the
+        script is bounded inside the container too (GNU timeout, so a hung read can't outlive its host limit);
+        seconds is a str in the shell, not an int: int(0.5) is 0, which timeout reads as no limit at all (T-9070)."""
+        wrapped = f"timeout -k 5 {seconds} bash -c {shlex.quote(script)}"
+        # surrogateescape: a listing or file text keeps its non-UTF-8 bytes, so it reads back to the same file (T-14180)
+        return docker("exec", "-w", self.workdir, self.name, "bash", "-c", wrapped, timeout=seconds + 30, out_only=True,
+                      errors="surrogateescape")
 
     def fetch(self, rel):
         """The file's text, or None when it can't be read: missing, or docker failed (T-3775)."""

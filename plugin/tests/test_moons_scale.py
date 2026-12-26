@@ -8,7 +8,7 @@ import os
 import re
 from unittest import mock
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, after
 from test_genesis import GEN0_CAPS
 
 
@@ -134,6 +134,13 @@ class Route(_Moons):
     PROFILE = {"name": "jarvis", "kind": "openai", "base_url": "https://127.0.0.1:9/v1", "model": "m",
                "key_env": "MOONS_TEST_KEY", "context": 8192, "tools": False}
 
+    def setUp(self):
+        super().setUp()
+        down = mock.patch.object(self.ms, "_down", {})  # T-5758: a failed probe's mark (in-process or shared) never leaks
+        down.start()                                    # into the next test: the named path honours marks now
+        self.addCleanup(down.stop)
+        self.ms._clear_down()
+
     def ask(self, env, up=True):
         from sampo import ideas, models
         with mock.patch.dict(os.environ, {"MOONS_LOCAL": "jarvis", **env}), \
@@ -159,13 +166,168 @@ class Route(_Moons):
                 comp.assert_not_called()
                 self.assertEqual((child.call_args[0][0], child.call_args[0][3]), ("moons-grow", "haiku"))
 
+    def test_a_down_mark_is_shared_across_processes(self):  # T-5758: one failed probe spares a fresh process too
+        from sampo import ideas, models
+        os.environ.pop("MOONS_LOCAL", None)
+        for call in (1, 2):  # call 1: this process's server fails and is marked; call 2: a fresh process, its own view empty
+            with self.subTest(process=call), mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), \
+                    mock.patch.object(self.ms, "_generative", return_value=[dict(self.PROFILE)]), \
+                    mock.patch.object(self.ms, "_up", return_value=True), \
+                    mock.patch.object(self.ms, "_down", {}), \
+                    mock.patch.object(models, "complete", side_effect=models.ModelError("timed out", transient=True)) as comp, \
+                    mock.patch.object(ideas, "run_child", return_value="haiku text"):
+                self.assertEqual(self.ms._ask(self.p, "sys", "prompt"), ("haiku text", "haiku"))
+                self.assertEqual(comp.call_count, 1 if call == 1 else 0, "a dead server is not probed again within DOWN_S")
+
+    def test_an_http_error_or_a_bad_reply_is_marked_here_only_not_for_every_process(self):  # T-5758 review: a bad prompt
+        # (HTTP 400) on a healthy server must not skip that server in other processes for DOWN_S
+        from sampo import ideas, models
+        os.environ.pop("MOONS_LOCAL", None)
+        for call in (1, 2):
+            with self.subTest(process=call), mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), \
+                    mock.patch.object(self.ms, "_generative", return_value=[dict(self.PROFILE)]), \
+                    mock.patch.object(self.ms, "_up", return_value=True), \
+                    mock.patch.object(self.ms, "_down", {}), \
+                    mock.patch.object(models, "complete", side_effect=models.ModelError("HTTP 400: context too long", 400)) as comp, \
+                    mock.patch.object(ideas, "run_child", return_value="haiku text"):
+                self.assertEqual(self.ms._ask(self.p, "sys", "prompt"), ("haiku text", "haiku"))
+                self.assertEqual(comp.call_count, 1, "the local server is asked again by a fresh process")
+        self.assertFalse(os.path.exists(self.ms._down_path()), "no shared mark for an HTTP error")
+
+    def test_a_live_server_answering_an_http_error_to_the_probe_is_not_shared(self):  # T-5758 review: 401/503 is up
+        import urllib.error
+        from sampo import models
+        os.environ.pop("MOONS_LOCAL", None)
+        err = urllib.error.HTTPError("http://x/v1/models", 503, "busy", {}, None)
+        with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), \
+                mock.patch.object(models, "_check_url"), \
+                mock.patch.object(models._LOCAL_OPENER, "open", side_effect=err), \
+                mock.patch.object(self.ms, "_down", {}):
+            self.assertIsNone(self.ms._usable(dict(self.PROFILE), False))
+            self.assertTrue(self.ms._is_down(self.PROFILE["name"]), "marked in this process")
+        self.assertFalse(os.path.exists(self.ms._down_path()), "an HTTP answer is this process's business, not every process's")
+        self.ms._clear_down()
+
+    def test_the_embed_stage_skips_a_profile_inside_its_window(self):  # T-5758 review: the embed path reads the mark too
+        import time
+        from sampo import models
+        os.environ.pop("MOONS_EMBED", None)
+        with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), \
+                mock.patch.object(models, "embedding_profiles", return_value=[dict(self.PROFILE)]), \
+                mock.patch.object(self.ms, "_local", return_value=None), \
+                mock.patch.object(self.ms.c, "read_meta", return_value={}), \
+                mock.patch.object(self.ms, "_up", return_value=True) as up, \
+                mock.patch.object(self.ms, "_down", {}):
+            self.ms._mark_down(self.PROFILE["name"], time.time() + self.ms.DOWN_S)  # a failed probe, here or in another process
+            self.assertIsNone(self.ms._embedder(self.p))
+            self.assertEqual(up.call_count, 0, "the embedding server inside its window is not probed again")
+        self.ms._clear_down()
+
+    def test_a_named_local_profile_inside_its_window_is_not_probed_again(self):  # T-5758 review: MOONS_LOCAL too
+        import time
+        from sampo import models
+        with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k", "MOONS_LOCAL": "jarvis"}), \
+                mock.patch.object(models, "resolve", return_value=dict(self.PROFILE)), \
+                mock.patch.object(self.ms, "_up", return_value=True) as up, \
+                mock.patch.object(self.ms, "_down", {}):
+            self.ms._mark_down("jarvis", time.time() + self.ms.DOWN_S)  # the window the named call's own failure left
+            self.assertEqual(list(self.ms._locals(False)), [], "the named profile in its window is skipped unprobed")
+            self.assertEqual(up.call_count, 0)
+            self.ms._clear_down()  # the shared file outlives this test in the class's state dir: the next test would skip jarvis
+
+    def test_a_shared_mark_stops_skipping_once_its_window_passes(self):  # T-5758: until DOWN_S passes, then probed again
+        import time
+        with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), \
+                mock.patch.object(self.ms, "_generative", return_value=[dict(self.PROFILE)]), \
+                mock.patch.object(self.ms, "_up", return_value=True) as up, \
+                mock.patch.object(self.ms, "_down", {}):
+            self.ms._mark_down("jarvis", time.time() - 1)  # a mark whose DOWN_S window has passed, as another process left it
+            os.environ.pop("MOONS_LOCAL", None)
+            self.assertEqual([x["name"] for x in self.ms._locals(False)], ["jarvis"])
+            self.assertEqual(up.call_count, 1)
+
+    def probe(self, answer):
+        """One call that probes the local server through the real _up: its /models request raises answer (an exception),
+        or answers 200 when answer is None. Returns (the usable profiles, how many probes went out)."""
+        from sampo import models
+        os.environ.pop("MOONS_LOCAL", None)
+        ok = mock.MagicMock()
+        ok.__enter__.return_value.status = 200
+        opener = mock.patch.object(models._LOCAL_OPENER, "open", return_value=ok) if answer is None \
+            else mock.patch.object(models._LOCAL_OPENER, "open", side_effect=answer)
+        with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), \
+                mock.patch.object(self.ms, "_generative", return_value=[dict(self.PROFILE)]), \
+                mock.patch.object(models, "_check_url"), opener as opened:
+            out = list(self.ms._locals(False))
+        return out, opened.call_count
+
+    def fresh_process(self):  # its own in-process marks; the shared file is the only mark left
+        self.ms._down.clear()
+
+    def test_a_probe_timeout_marks_the_server_down_for_every_process(self):  # T-5758: one failed probe spares every caller
+        self.assertEqual(self.probe(TimeoutError("timed out")), ([], 1))
+        self.assertTrue(self.ms._is_down(self.PROFILE["name"]), "marked in this process")
+        self.assertTrue(os.path.exists(self.ms._down_path()), "a server that accepts but never answers is shared at once")
+        self.fresh_process()
+        self.assertEqual(self.probe(TimeoutError("timed out"))[1], 0, "a fresh process skips the slow server within DOWN_S")
+
+    def test_a_connect_timeout_wrapped_in_url_error_marks_the_server_down_for_every_process(self):  # T-5758
+        import urllib.error
+        timeout = urllib.error.URLError(TimeoutError("timed out"))  # a connect timeout arrives wrapped in URLError
+        self.assertEqual(self.probe(timeout)[1], 1)
+        self.assertTrue(os.path.exists(self.ms._down_path()), "the first wrapped timeout is shared")
+        self.fresh_process()
+        self.assertEqual(self.probe(timeout)[1], 0, "a fresh process skips the server the timeout marked")
+
+    def test_a_refused_connection_marks_the_server_down_for_every_process(self):  # T-5758: the ~2 s cost is the /models probe
+        import urllib.error
+        refused = urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+        self.assertEqual(self.probe(refused), ([], 1))
+        self.assertTrue(os.path.exists(self.ms._down_path()), "a refused server is shared")
+        self.fresh_process()
+        self.assertEqual(self.probe(refused)[1], 0, "a fresh process skips a refused server within DOWN_S")
+
+    def test_the_shared_file_is_read_at_most_once_per_probe_interval(self):  # T-5758: a check reads the file, not every call
+        now = [1000.0]
+        self.ms._shared[:] = [0.0, {}]
+        with mock.patch.object(self.ms, "_down_map", return_value={}) as read, \
+                mock.patch("time.time", side_effect=lambda: now[0]):
+            for _ in range(50):
+                self.ms._is_down("jarvis")
+            self.assertEqual(read.call_count, 1, "one read serves every check within a PROBE interval")
+            now[0] += self.ms.PROBE
+            self.ms._is_down("jarvis")
+            self.assertEqual(read.call_count, 2, "the next interval reads the file again")
+
+    def test_a_corrupt_or_odd_backoff_file_falls_back_to_the_in_process_mark(self):  # T-5758: it never blocks a call
+        from sampo import models
+        os.makedirs(os.path.dirname(self.ms._down_path()), exist_ok=True)
+        with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), \
+                mock.patch.object(self.ms, "_generative", return_value=[dict(self.PROFILE)]), \
+                mock.patch.object(self.ms, "_up", return_value=True):
+            os.environ.pop("MOONS_LOCAL", None)
+            for junk in ("{not json", "[1, 2]", '{"jarvis": "soon"}', ""):
+                with self.subTest(junk=junk):
+                    with open(self.ms._down_path(), "w", encoding="utf-8") as f:
+                        f.write(junk)
+                    self.ms._shared[:] = [0.0, {}]  # the file was written behind the reader's back: read it afresh
+                    with mock.patch.object(self.ms, "_down", {}):  # nothing marked in this process: the file is all there is
+                        self.assertEqual([x["name"] for x in self.ms._locals(False)], ["jarvis"], "probed, not raised")
+                    with mock.patch.object(self.ms, "_down", {"jarvis": self.ms.time.time() + 600}):  # the in-process mark holds
+                        self.assertEqual(list(self.ms._locals(False)), [], "the fallback still skips a marked profile")
+        import time
+        with open(self.ms._down_path(), "w", encoding="utf-8") as f:
+            f.write('{"jarvis": Infinity}')  # json reads Infinity: a mark still never outlasts one DOWN_S window
+        self.assertLessEqual(self.ms._down_map()["jarvis"], time.time() + self.ms.DOWN_S + 1)
+
     def test_haiku_when_the_local_model_errs(self):
         from sampo import ideas, models
         with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k", "MOONS_LOCAL": "jarvis"}), \
                 mock.patch.object(models, "resolve", return_value=dict(self.PROFILE)), \
                 mock.patch.object(self.ms, "_up", return_value=True), \
                 mock.patch.object(models, "complete", side_effect=models.ModelError("down")), \
-                mock.patch.object(ideas, "run_child", return_value="haiku text"):
+                mock.patch.object(self.ms, "_down", {}), \
+                mock.patch.object(ideas, "run_child", return_value="haiku text"):  # its failure mark stays in this test
             self.assertEqual(self.ms._ask(self.p, "sys", "prompt"), ("haiku text", "haiku"))
 
     def test_a_failing_local_model_falls_through_to_the_next_and_the_stop_names_each_error(self):  # T-3152
@@ -189,6 +351,7 @@ class Route(_Moons):
             self.assertEqual([c[0][0]["name"] for c in comp.call_args_list], ["jarvis", "gpu-mimo9", "gpu-mimo9"],
                              "a model that just failed is skipped for a while, not waited on every call")
             gpu_answers = False
+            self.ms._clear_down()  # T-5758: the shared mark from the calls above would skip jarvis; this run probes it afresh
             with mock.patch.object(self.ms, "_LOCAL_ONLY", True), mock.patch.object(self.ms, "_down", {}):
                 with self.assertRaises(self.ms.LocalOnly) as e:
                     self.ms._ask(self.p, "sys", "prompt")
@@ -263,6 +426,61 @@ class Route(_Moons):
         with self.assertRaises(ValueError):
             out, _, child = self.ask({})
         self.assertIsNone(out)
+
+
+class JudgeNotWriter(_Moons):
+    """T-8845: a local judge never grades a batch its own model wrote while another local model can answer."""
+    A, B = {"name": "A", "kind": "openai"}, {"name": "B", "kind": "openai"}
+
+    def ask(self, locals_, avoid=(), profile=None):
+        from sampo import models
+        seen = []
+
+        def complete(prof, msgs, **kw):
+            seen.append(prof["name"])
+            return {"text": "ok"}
+        with mock.patch.object(self.ms, "_locals", side_effect=lambda s, purpose="text", **kw: iter(locals_)), \
+                mock.patch.object(models, "complete", side_effect=complete):
+            out = self.ms._ask(self.p, "sys", "prompt", avoid=avoid, profile=profile)
+        return out, seen
+
+    def test_a_judge_asks_the_other_local_model_first_when_the_writer_is_avoided(self):
+        out, seen = self.ask([self.A, self.B], avoid={"A"})
+        self.assertEqual(seen[0], "B")
+        self.assertEqual(out, ("ok", "B"))
+
+    def test_the_writer_is_still_asked_when_it_is_the_only_usable_local_model(self):
+        out, seen = self.ask([self.A], avoid={"A"})
+        self.assertEqual(seen, ["A"])
+        self.assertEqual(out, ("ok", "A"))
+
+    def test_a_picked_judge_that_wrote_the_batch_waits_for_the_other_model_except_in_the_bench(self):  # T-14154
+        from sampo import models
+        with mock.patch.object(models, "resolve", return_value=self.A), mock.patch.object(models, "route", return_value=[self.A]), \
+                mock.patch.object(self.ms, "_usable", side_effect=lambda prof, *a: prof):
+            for avoid, pin, first in (({"A"}, None, "B"), (set(), None, "A"), ({"A"}, {"kill": ("local", "A")}, "A")):
+                with self.subTest(avoid=avoid, pin=pin), mock.patch.object(self.ms, "_PIN", pin):
+                    out, seen = self.ask([self.A, self.B], avoid=avoid, profile="A")
+                    self.assertEqual((seen, out), ([first], ("ok", first)))
+            out, seen = self.ask([self.A], avoid={"A"}, profile="A")
+            self.assertEqual((seen, out), (["A"], ("ok", "A")), "the only local model still answers")
+
+    def test_a_think_suffix_on_the_writer_name_still_avoids_it(self):
+        out, seen = self.ask([self.A, self.B], avoid={"A+think"})
+        self.assertEqual(seen[0], "B")
+
+    def test_without_avoid_the_order_is_unchanged(self):
+        out, seen = self.ask([self.A, self.B])
+        self.assertEqual(seen[0], "A")
+
+    def test_the_judge_passes_each_batch_rows_writer_as_avoid(self):
+        r = {"calls": 0, "fails": 0, "paid": 0, "models": {}, "stopped": None}
+        batch = [good(title="one", model="A"), good(title="two", model="A+think")]
+        with mock.patch.object(self.ms, "_ask", return_value=("1: yes", "B")) as ask:
+            got = self.ms._judge(self.p, r, None, "SYS", batch, ("what",), lambda text, n: {1: text})
+        self.assertEqual(got, ({1: "1: yes"}, "B"))
+        self.assertIn("A", ask.call_args.kwargs["avoid"])
+        self.assertIn("A+think", ask.call_args.kwargs["avoid"])
 
 
 class Grow(_Moons):
@@ -422,6 +640,25 @@ class Grow(_Moons):
         with mock.patch.object(self.ms, "_ask", return_value=(reply(30), "haiku")):
             r = self.ms.grow(self.p, 100, batch=3, max_calls=1)
         self.assertEqual(r["added"], 3)
+
+    def test_gpu_wait_is_counted_once_for_failed_and_retired_workers(self):
+        import threading
+        from sampo import budget, models
+
+        with mock.patch.object(models, "_turns", threading.local()):
+            for error, stop, count in [(models.ModelError("busy"), "failed", 3),
+                                       (budget.BudgetError("cap"), "budget", 1),
+                                       (self.ms.LocalOnly("offline"), "local", 1)]:
+                with self.subTest(stop=stop):
+                    start = models.gpu_waited()
+                    def fail(*args, **kwargs):
+                        models.add_gpu_waited(0.25)
+                        raise error
+                    with mock.patch.object(self.ms, "_ask", side_effect=fail):
+                        got = self.ms.grow(self.p, 50, workers=1)
+                    self.assertEqual((got["stopped"], got["calls"]), (stop, count))
+                    self.assertEqual(models.gpu_waited() - start, count * 0.25)
+                    self.assertFalse(hasattr(error, "gpu_wait"))
 
     def test_grow_stops_cleanly_on_the_budget_and_after_three_failures(self):
         from sampo import budget
@@ -676,7 +913,7 @@ class Funnel(_Funnel):
         self.assertEqual((f[ids[0]]["tier"], f[ids[0]]["wild"]), ("extreme", 5))
         self.assertEqual(len(self.embeds), 1, "one embed call for the six rows that passed the exact check")
         self.assertEqual(len(self.embeds[0]), 6)
-        with open(os.path.join(self.ms._dir(self.p), self.ms.VECTORS)) as fh:
+        with open(os.path.join(self.ms._dir(self.p), "vectors.idx")) as fh:  # T-5183: one idx line a cached row
             self.assertEqual(len(fh.read().splitlines()), 6)
         # export: the funnel's counts, and the one survivor's family
         x = self.ms.export(self.p)["funnel"]
@@ -942,7 +1179,8 @@ class Catalogue(_Funnel):
         self.assertNotIn("PRIVATE", raw)
         self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123", raw, "the scrub ran over every file")
         self.assertEqual(set(self.load_cat(out)[0]),
-                         {"id", "title", "today", "with_this", "grid", "tier", "wild", "family", "lead", "drawn"})
+                         {"id", "title", "today", "with_this", "grid", "tier", "wild", "family", "lead", "drawn",
+                          "ground", "evidence"})  # T-5189: its grade and the evidence for it
 
     def test_export_writes_every_kept_moon_beside_the_page_data_not_a_top_slice(self):
         ids = self.many(250)
@@ -1053,7 +1291,7 @@ class Catalogue(_Funnel):
         d = {x["id"]: x["block"] for e in self.c.ledger_events(self.p, ["moons_drawn"]) for x in e["data"]["draws"]}
         self.assertEqual(d, {ids[0]: "", ids[1]: ""}, "the refused draw and the duplicate title are both spent")
 
-    def test_a_promote_run_while_another_holds_the_store_draws_nothing(self):  # T-3047 review 11
+    def test_a_promote_run_while_another_holds_the_store_still_promotes(self):  # T-3047 review 11; T-5189: the draw lock
         Families.survive(self, (Families.MUTATE, "massive", 5))
         self.build_families()
         import threading
@@ -1071,8 +1309,8 @@ class Catalogue(_Funnel):
         finally:
             done.set()
             t.join()
-        self.assertEqual((r["blocks"], seen), ([], []))
-        self.assertIn("another funnel", r["error"])
+        self.assertEqual(r["error"], "")  # T-5189: promote takes the draw lock, so a keep run's store lock does not stop it
+        self.assertTrue(r["blocks"] and seen)
 
     def test_a_draw_that_gave_no_kill_test_is_recorded_and_not_paid_for_again(self):
         ids = Families.survive(self, (Families.MUTATE, "massive", 5))
@@ -1385,28 +1623,33 @@ class KeepGrow(_Moons):  # T-3046: the goal counts kept moons, so grow and the f
         sleeps = []
         with mock.patch.object(self.ms, "_sleep", sleeps.append):
             r, seen = self.run_keep(1000, grow_stop="local")
-            self.assertEqual((r["stopped"], sleeps), ("local", [30, 60, 120, 240]))
-            self.assertEqual(r["waited"], 450)
-            self.assertIn("after waiting 450 s", self.ms.grow_line(r))
+            self.assertEqual((r["stopped"], sleeps), ("local", [30, 60]))
+            self.assertEqual([s[0] for s in seen].count("grow"), 3)
+            self.assertEqual(r["waited"], 90)
+            self.assertIn("after waiting 90 s", self.ms.grow_line(r))
             sleeps.clear()
             r, _ = self.run_keep(10, stops=iter(["local", "local"]))  # two failed rounds, then it answers
             self.assertEqual((r["stopped"], sleeps), ("keep", [30, 60]))
 
     def test_a_timed_out_default_profile_is_asked_again_after_the_wait(self):  # T-3096: a failure marks it down for DOWN_S
         from sampo import models
-        st, sleeps, calls = {"s": 0}, [], []
+        st, sleeps, calls, shared_at_wait = {"s": 0}, [], [], []
 
         def complete(prof, *a, **kw):
             calls.append(1)
             if len(calls) == 1:
-                raise models.ModelError("timed out")
+                raise models.ModelError("timed out", transient=True)  # a server that didn't answer: shared
             return {"text": reply(4)}
+
+        def wait(s):
+            sleeps.append(s)
+            shared_at_wait.append(os.path.exists(self.ms._down_path()))
 
         def funnel(p, stage=None, max_calls=None, local_only=False):
             st["s"] = 1 if self.ms.rows(p) else 0
             return {"stages": {}, "calls": 0, "stopped": "done", "error": "", "models": {}}
         self.ms._down.clear()
-        with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), mock.patch.object(self.ms, "_sleep", sleeps.append), \
+        with mock.patch.dict(os.environ, {"MOONS_TEST_KEY": "k"}), mock.patch.object(self.ms, "_sleep", wait), \
                 mock.patch.object(self.ms, "_generative", return_value=[dict(PROFILE, name="jarvis")]), \
                 mock.patch.object(self.ms, "_up", return_value=True), mock.patch.object(models, "complete", complete), \
                 mock.patch.object(self.ms, "survivors", side_effect=lambda p: st["s"]), mock.patch.object(self.ms, "funnel", funnel), \
@@ -1416,7 +1659,18 @@ class KeepGrow(_Moons):  # T-3046: the goal counts kept moons, so grow and the f
             r = self.ms.grow(self.p, keep=1, local_only=True)  # T-7357: _keep runs only inside grow's grow lock
         self.ms._down.clear()
         self.assertEqual((r["stopped"], sleeps, len(calls) > 1), ("keep", [30], True))
+        self.assertEqual(shared_at_wait, [True], "the timed-out server's mark is shared while the run waits")
+        with open(self.ms._down_path(), encoding="utf-8") as f:  # T-13926: only the failed profile's mark goes, the file stays
+            self.assertEqual(json.load(f), {}, "the retry after a wait clears the shared mark too (T-5758)")
         self.assertGreater(r["added"], 0)
+
+    def test_grow_retries_a_busy_store_through_the_backoff_then_stops_busy(self):  # T-6662: as a busy local model is
+        sleeps = []
+        with mock.patch.object(self.ms, "_sleep", sleeps.append):
+            r, seen = self.run_keep(1000, grow_stop="busy")
+        self.assertEqual((r["stopped"], sleeps), ("busy", [30, 60]))
+        self.assertEqual([s[0] for s in seen].count("grow"), 3)
+        self.assertEqual(r["waited"], 90)
 
     def test_a_wait_is_skipped_when_max_calls_is_spent(self):  # T-3096
         sleeps = []
@@ -1555,7 +1809,8 @@ class FamilyLinks(_Funnel):  # T-3046: the novelty scan stores each survivor's l
         path = os.path.join(self.ms._dir(self.p), self.ms.LINKS)
         with open(path) as g:
             before = g.read()
-        os.remove(os.path.join(self.ms._dir(self.p), self.ms.VECTORS))  # no cached vectors: a down embedder means shingles
+        for name in ("vectors.bin", "vectors.idx"):  # no cached vectors (T-5183: the compact cache): a down embedder means shingles
+            os.remove(os.path.join(self.ms._dir(self.p), name))
         rs, f = self.ms.rows(self.p), self.ms.fate(self.p)
         surv = sorted(self.ms._at(rs, f, ("novelty",), ("kept",)), key=lambda x: self.ms._num(x["id"]))
         recs = [json.loads(x) for x in before.splitlines() if x.strip()]
@@ -1728,8 +1983,8 @@ class Writers(_Funnel):
                  ms.REPAIR_SYSTEM: "repair", ms.WILDER_SYSTEM: "wilder", self.rate: "tier"}
         bad = bad or {}
 
-        def ask(p, system, prompt, cheap=True, paid=0, feature=None, writer=None, profile=None):
-            who = profile or writer
+        def ask(p, system, prompt, cheap=True, paid=0, feature=None, writer=None, profile=None, avoid=(), role=None):  # T-8635: role
+            who = profile or writer  # avoid (T-8845) is moot here: the bench's named pick is asked first anyway
             stage = names[next(k for k in names if system.startswith(k))]  # T-3310: the kill judge's note follows its rule
             asked.append((stage, who))
             if stage == "write":
@@ -1966,7 +2221,7 @@ class ParallelEndpoints(_Funnel):
 
     def run_grow(self, local, fake, **kw):
         kw = {"batch": 2, "max_calls": 5, **kw}
-        with mock.patch.object(self.ms, "_locals", side_effect=lambda s: iter(local)), \
+        with mock.patch.object(self.ms, "_locals", side_effect=lambda s, purpose="text", **kw: iter(local)), \
                 mock.patch.object(self.ms, "_ask", side_effect=fake):
             return self.ms.grow(self.p, 1000, **kw)
 
@@ -1992,6 +2247,17 @@ class ParallelEndpoints(_Funnel):
         self.assertEqual(r["workers"], 5, "the run's slots are the endpoints' slots together")
         self.assertEqual(sorted(paid), [0, 1], "each Haiku call is told how many paid calls were in flight before it")
         self.assertEqual([x["id"] for x in self.ms.rows(self.p)], [f"C-{n:06d}" for n in range(1, 11)])
+
+    def test_failures_per_call_so_eight_slots_run_eight_calls_at_once(self):  # T-6623 (T-3622)
+        import threading
+        gate, seen = threading.Barrier(8, timeout=5), []
+
+        def fake(p, system, prompt, cheap=True, paid=0, **kw):
+            gate.wait()  # BrokenBarrierError unless eight calls are in flight together (FAILS capped them at 3)
+            seen.append(kw.get("profile"))
+            return reply(2), "gpu"
+        r = self.run_grow(profs(("gpu", 8)), fake, max_calls=8, workers=8, local_only=True)
+        self.assertEqual((r["calls"], len(seen)), (8, 8))
 
     def test_the_store_lock_is_held_only_around_writes_not_while_a_batch_is_generated(self):
         import threading
@@ -2035,15 +2301,23 @@ class ParallelEndpoints(_Funnel):
             spent.wait(5)  # the GPU holds its answer until Haiku has used its three tries
             return reply(2), "gpu"
         r = self.run_grow(profs(("gpu", 1)), fake, max_calls=8)
-        self.assertEqual(len(haiku), 3, "an endpoint stops at FAILS failures in a row, the others don't")
-        self.assertEqual((r["stopped"], r["models"], r["added"]), ("max_calls", {"gpu": 5}, 10))
+        # T-6623 (T-3622): Haiku's two slots may have a call out when its third failure lands, so it makes 3 or 4 tries
+        self.assertTrue(3 <= len(haiku) <= 3 + self.ms.HAIKU_SLOTS - 1, "an endpoint stops at FAILS failures in a row")
+        gpu = 8 - len(haiku)  # the run's calls are Haiku's tries and the GPU's
+        self.assertEqual((r["stopped"], r["models"], r["added"]), ("max_calls", {"gpu": gpu}, 2 * gpu))
 
     def test_the_run_stops_failed_once_every_endpoint_has_retired(self):
+        seen = []
+
         def fake(p, system, prompt, cheap=True, paid=0, **kw):
+            seen.append(self.model_of(kw))
             raise ValueError("down")
         r = self.run_grow(profs(("gpu", 1)), fake, max_calls=50)
         self.assertEqual((r["stopped"], r["added"]), ("failed", 0))
-        self.assertEqual(r["calls"], 3 + 3, "three tries for the GPU endpoint, three for the Haiku one, however many slots it has")
+        self.assertEqual(seen.count("gpu"), 3, "three tries for the GPU endpoint, which has one slot")
+        # T-6623 (T-3622): a call a slot had in flight when the third failure retired its endpoint still runs, so Haiku's
+        # two slots allow at most one extra try
+        self.assertTrue(3 <= seen.count("haiku") <= 3 + self.ms.HAIKU_SLOTS - 1, seen)
 
     def test_local_only_and_a_sensitive_project_get_no_haiku_endpoint(self):
         for label in ("local-only", "sensitive"):
@@ -2270,7 +2544,7 @@ class YieldRouting(_Funnel):
                 gate.wait()  # all three dispatched before any answers: the routing alone picks who gets them
                 got.append(1)
                 return reply(2), ParallelEndpoints.model_of(kw)
-            with mock.patch.object(self.ms, "_locals", side_effect=lambda s: iter(profs(("gpu", 2), ("jarvis", 2)))), \
+            with mock.patch.object(self.ms, "_locals", side_effect=lambda s, purpose="text", **kw: iter(profs(("gpu", 2), ("jarvis", 2)))), \
                     mock.patch.object(self.ms, "_ask", side_effect=fake):
                 return self.ms.grow(self.p, 1000, batch=2, max_calls=3)["models"]
         self.assertEqual(trio(), {"gpu": 1, "jarvis": 1, "haiku": 1}, "no yield known: an even share, in order")
@@ -2378,7 +2652,7 @@ class GrowHeld(_Funnel):
                         threading.Timer(hold_for, release.set).start()
             gate.wait()
             return reply(2), "gpu"
-        with mock.patch.object(self.ms, "_locals", side_effect=lambda s: iter(profs(("gpu", 3)))), \
+        with mock.patch.object(self.ms, "_locals", side_effect=lambda s, purpose="text", **kw: iter(profs(("gpu", 3)))), \
                 mock.patch.object(self.ms, "_ask", side_effect=fake), \
                 mock.patch.object(self.ms, "WRITE_WAIT", 0.2), mock.patch.object(self.ms, "DRAIN_WAIT", 0.2):
             r = self.ms.grow(self.p, 1000, batch=2, max_calls=3, **kw)
@@ -2655,7 +2929,7 @@ class Misses(_Funnel):
         with mock.patch.object(self.ms, "_ask", side_effect=ask), mock.patch.object(self.ms, "_pick", return_value=[cell]), \
                 mock.patch.object(self.ms, "_embedder", return_value=dict(PROFILE)), \
                 mock.patch.object(models, "embed", side_effect=self.embed), \
-                mock.patch.object(self.ms, "_locals", side_effect=lambda s: iter([])):
+                mock.patch.object(self.ms, "_locals", side_effect=lambda s, purpose="text", **kw: iter([])):
             self.ms.grow(self.p, 1000, batch=1, max_calls=1)
         self.assertEqual(len(seen), 1)
         self.assertIn("Blind spot", seen[0])
@@ -2696,3 +2970,89 @@ class Misses(_Funnel):
         self.assertIn("nearest", out)
         js = self.fm_json("genesis", "moonshot", "misses")
         self.assertEqual(js["asks"], 3)
+
+
+class DownMarks(ForemanTestCase):
+    """T-13926: a retry clears only the profiles it retries. T-14154: a hosted MOONS_LOCAL profile is refused by name, and
+    a moon's writer is never asked to judge that moon."""
+
+    def test_retry_clears_only_the_named_profiles_marks(self):
+        import time
+        from sampo import moonscale as ms
+        ms._clear_down()
+        until = time.time() + 300
+        ms._mark_down("alpha", until)
+        ms._mark_down("beta", until)
+        ms._clear_down(["alpha"])
+        self.assertFalse(ms._is_down("alpha"))
+        self.assertTrue(ms._is_down("beta"))
+        with open(ms._down_path(), encoding="utf-8") as f:
+            self.assertEqual(sorted(json.load(f)), ["beta"])
+        ms._clear_down()
+        self.assertFalse(ms._is_down("beta"))
+
+    def test_a_gate_error_is_named_as_one_and_holds_the_profile_only_until_the_next_probe(self):  # T-14154 (T-11045)
+        import time
+        from sampo import models
+        from sampo import moonscale as ms
+        ms._clear_down()
+        self.addCleanup(ms._clear_down)
+        self.fm("init")
+        p, pool = ms.c.find_project(self.repo), [{"name": "alpha", "kind": "openai", "base_url": "http://127.0.0.1:1/v1"}]
+        with mock.patch.object(ms, "_locals", side_effect=lambda *a, **k: iter(pool)), \
+                mock.patch.object(models, "complete", side_effect=models.ModelDown("the gate is shut")):
+            with self.assertRaises(ms.LocalOnly) as cm:
+                ms._ask(p, "sys", "prompt", writer="local")
+        self.assertIn("alpha: gate or server down, probed again after", str(cm.exception))
+        held = ms._down["alpha"] - time.time()
+        self.assertTrue(0 < held <= models.LAN_TTL < ms.DOWN_S, held)
+
+    def test_the_local_only_stop_names_every_profile_skipped_on_a_down_mark(self):  # T-13926
+        from sampo import models
+        from sampo import moonscale as ms
+        self.fm("init")
+        p = ms.c.find_project(self.repo)
+        ms._clear_down()
+        self.addCleanup(ms._clear_down)
+        until = after(300)
+        ms.c.write_atomic(ms._down_path(), json.dumps({"beta": until}))  # another process's mark, in the shared file only
+        ms._mark_down("alpha", until)
+        self.assertNotIn("beta", ms._down)
+        pool = [{"name": n, "kind": "openai", "base_url": "http://127.0.0.1:1/v1"} for n in ("alpha", "beta")]
+        with mock.patch.dict(os.environ), mock.patch.object(ms, "_generative", return_value=pool), \
+                mock.patch.object(models, "route", side_effect=lambda purpose, rows: rows), \
+                mock.patch.object(models, "complete", side_effect=AssertionError("a marked profile was asked")):
+            os.environ.pop("MOONS_LOCAL", None)
+            with self.assertRaises(ms.LocalOnly) as cm:
+                ms._ask(p, "sys", "prompt", writer="local")
+        self.assertIn("skipped (marked down): alpha, beta", str(cm.exception))
+
+    def test_a_hosted_moons_local_profile_is_refused_and_named(self):
+        from sampo import models
+        from sampo import moonscale as ms
+        hosted = {"name": "hosted-x", "kind": "openai", "base_url": "https://api.example.com/v1", "model": "x"}
+        with mock.patch.dict(os.environ, {"MOONS_LOCAL": "hosted-x"}), \
+                mock.patch.object(models, "resolve", return_value=hosted), \
+                mock.patch.object(models, "route", return_value=[hosted]), \
+                mock.patch.object(models, "profile_local", return_value=False):
+            with self.assertRaises(ms.LocalOnly) as cm:
+                list(ms._locals(False, strict=True))
+        self.assertIn("hosted-x", str(cm.exception))
+
+    def test_the_writer_of_a_moon_is_never_asked_to_judge_it(self):
+        from sampo import moonheld
+        asked = []
+
+        def fake_ask(p, system, prompt, paid=0, feature=None, **kw):
+            asked.append(kw["profile"])
+            return "[]", kw["profile"]
+
+        cands = [("writer-model", {"writer": "local", "profile": "writer-model"}),
+                 ("judge", {"writer": "local", "profile": "judge"})]
+        run = {"paid": 0, "calls": 0, "error": None}
+        with mock.patch.object(moonheld.ms, "_ask", side_effect=fake_ask), \
+                mock.patch.object(moonheld.ms, "_moons_prompt", return_value="p"):
+            out = moonheld._rejudge(None, "sys", ["m"], ["k"], lambda text, n: {"k": 1}, {"writer-model"}, cands, run)
+        self.assertEqual(asked, ["judge"])
+        self.assertEqual(out, ({"k": 1}, "judge"))
+

@@ -76,7 +76,6 @@ Reading 1: do T-3493, T-3710, T-3735, T-3754, T-3889, T-4095, T-4112, T-5551 as 
 ## Approach (options → choice → why)
 1. use what exists: record each user steer with fm decide --cites 'user steer' --check CMD, keeping the user's words as written, and add a pytest check per rule. Fails if: the expander widens a steer into a broader rule than the user's words, which the 22% held-out coverage suggests can happen. 2. do less: record only the two steers that change behaviour now (T-3493 and T-3889) and leave the rest as notes; likely outcome: the other steers get repeated later and the user has to say them again. 3. keep one verbatim steer file with no expander; fails if: the file is not read by the tools, so the rules have no effect. Choice 1 (55%): it keeps the user's wording and gives each rule a check, though the expander risk means each check must test the narrow reading. T-3889: the sudo password must not be written into the plan, the repo or the checks; store it in the secret store the user already uses, and the T-3889 check should fail if the plaintext appears in the repo.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_guard_sampo.py, plugin/tests/test_guard.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py; past FIXes T-3538, T-6441, T-6677, T-6689, T-6706.
 ## Execution prompt
 ## Steps
 1. [x] T-3493: Sampo must not use a risk budget for this project: disable the risk-budget setting in…

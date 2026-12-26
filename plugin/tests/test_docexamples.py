@@ -15,8 +15,6 @@ PLACEHOLDER = "placeholder"  # what a doc's <angle>, NAME or ... placeholder bec
 ALLOWED = {
     "MASTER.md: sampo landscape [--if-due]|deps": "the one-line grammar of every verb: `|` lists alternatives, not one "
     "command, so its flags are not one verb's. Each verb has its own examples; the parser tests cover the rest.",
-    "MASTER.md: sampo recall --backtest-built": "history: the flag was removed by T-2587 (test_recall pins that it is "
-    "gone); the map line names it as what went away.",
 }
 FENCE = re.compile(r"^\s*(```|~~~)")
 INLINE = re.compile(r"`((?:sampo|fm)\b[^`\n]*)`")
@@ -28,6 +26,7 @@ UPPER = re.compile(r"[A-Z]")  # a word with a capital is a placeholder (ID, N, P
 def doc_files():
     """The docs that teach the CLI: the front door, the map, the install guide, every skill, command and the rules."""
     names = ["README.md", "MASTER.md", "INSTALL.md"]
+    names += [os.path.join("docs", n + ".md") for n in ("features", "ward", "smith", "headless", "agents", "claude-code")]  # T-7531
     skills = os.path.join(PLUGIN, "skills")
     names += [os.path.join("plugin", "skills", d, "SKILL.md") for d in sorted(os.listdir(skills))
               if os.path.isfile(os.path.join(skills, d, "SKILL.md"))]

@@ -50,18 +50,15 @@ Reading 1 (chosen): four pipeline defects that each cost a lane a refusal or a w
 - [x] the three pipeline cases have tests and pass — verify with `python3 plugin/tests/run.py test_lanes test_audit`
 ## Non-goals
 ## Approach (options → choice → why)
-1. use what exists: speed_blocks asks ast for the Call nodes' line ranges in parseable .py files and keeps the line rule otherwise; lane start reuses git worktree prune for a [missing] entry; audit prep reads the merge commit from the lane's meta (or git log --merges) and diffs merge^1..merge; resume_cause returns '' for kind 'guard'. likely outcome: four small changes, one test each. 2. do less: fix only the speed gate (it blocks T-7801 now). fails if: the other three keep costing hand fixes on every land. 3. rewrite the speed gate as a full AST pass over every hook. fails if: non-Python hooks and unparsable mid-edit files lose their check. Choice 1 (75%): each fix is local and uses the existing helper.
 ## Risks and rollback
 ## Execution prompt
 ## Steps
-1. [x] speed_blocks (lanes.py ~4220-4330): in a .py hook file a spawn-regex hit counts only on lines inside an ast.Call node's line range; a docstring or comment naming subprocess.run never blocks (T-7801 false positive); non-Python or unparsable files keep the line rule
 2. [x] lane start over a registered lane whose worktree is gone ([missing]) prunes the stale registration and starts, instead of refusing until lane rm
 3. [x] audit prep for a lane already merged diffs its merge commit against the merge's first parent, not the stale base to trunk (T-5879, T-6966 saw unrelated trunk deletions)
 4. [x] resume_cause (lanes.py:1886) never resumes a guard_refused park (_stop kind 'guard'): the grant is the user's and a rebuild meets the same refusal, as recovery's grants list already says (lanes.py:2227); test: a parked guard_refused lane gives '' (T-7110 intent audit)
 5. [x] lane brief (lanes.py ~7128-7160) checks the cheap plan gaps (c.plan_gaps + _door_gaps, after _autofill) BEFORE verify_at_head runs the criteria on HEAD: an unplanned task is refused in seconds, not after a minutes-long verify (2026-11-28: three briefs each ran ~5 min, then refused on the plan); test: a brief with a plan gap refuses without calling verify_at_head
 ## Resume here
 <!-- auto -->
-- 2026-11-29T03:21:19Z step 1/5: speed_blocks (lanes.py ~4220-4330): in a .py hook file a spawn-regex hit counts only on lines inside an ast.Call node's line range; a docstring or comment naming subprocess.run never blocks (T-7801 false positive); non-Python or unparsable files keep the line rule
 - git: worktree-agent-ad61c6fb09b35777f; 6 uncommitted: plugin/lib/sampo/cli.py, plugin/lib/sampo/lanes.py, plugin/tests/test_audit.py, plugin/tests/test_lane_brief.py, plugin/tests/test_lanes.py, plugin/tests/test_serve.py
 - touched since last checkpoint: plugin/tests/test_audit.py, plugin/lib/sampo/cli.py, plugin/tests/test_serve.py, plugin/tests/test_lane_brief.py, plugin/lib/sampo/lanes.py
 ## Docs impact

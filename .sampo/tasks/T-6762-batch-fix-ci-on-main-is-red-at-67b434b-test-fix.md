@@ -177,7 +177,6 @@ none: a test-helper change (plugin/tests/helpers.py): the key shim's folder move
 - 2026-12-03T00:13:26Z merged foreman/T-6762 in merge train
 - 2026-12-03T00:13:32Z lane removed: ~/.claude/foreman.lanes/T-6762
 ## Follow-ups captured
-- [captured T-10253] FIX: FIX: Guard: the refusal for cd $X && python3 -c 'import yaml' says 'which the run folder holds' when the folder is unknown; separate message (T-6625 audit, edge; test at test_guard_exec_vectors.py:2042) (f-bbcef2ff discovered)
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):
 Readings:

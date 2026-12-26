@@ -1,0 +1,302 @@
+{
+  "readme": {
+    "What it does": [
+      "test_find.FindProve.test_capture_files_each_proven_finding_as_a_planned_task_red_until_fixed",
+      "test_readme_figures.Tables.test_every_table_has_a_figure_in_both_themes"
+    ],
+    "How it works": [
+      "test_readme_diagrams.ReadmeDiagrams.test_source_gates_pass",
+      "test_train.CliLandOneGate.test_cli_land_one_gate_three_green_lanes_are_one_train_with_one_gate_run"
+    ],
+    "Kalevala: it improves itself": [
+      "test_site.KalevalaExport.test_towers_gens_and_acts_come_from_the_ledger_and_the_manifest"
+    ],
+    "Start your own towers": [
+      "test_face_proofs.Guides.test_a_command_is_shown_with_the_step_a_fresh_machine_needs_first"
+    ],
+    "By the numbers": [
+      "test_readme_figures.Charts.test_four_charts_from_measured_data",
+      "test_readme_figures.Refresh.test_the_per_day_window_ends_yesterday"
+    ],
+    "Quick start": [
+      "test_install.InstallDocsAgree.test_readme_install_list_matches_the_step_order"
+    ],
+    "Talking to it": [
+      "test_docs.SampoFrontDoor.test_every_sampo_verb_the_front_door_docs_show_exists"
+    ],
+    "The Ward": [
+      "test_risk.Risk.test_the_weeks_guard_collisions_by_rule_with_the_rewrite_that_passes",
+      "test_site.CurrentNames.test_current_names_the_loop_and_guard_diagrams_say_the_ward_and_sampo_oops"
+    ],
+    "Features": [
+      "test_site_features.Places.test_every_readme_feature_has_a_place_here",
+      "test_site_features.Places.test_every_feature_is_on_its_page_and_in_the_readme_with_the_same_mark"
+    ],
+    "Where you see it": [
+      "test_readme_claims.ReadmeClaims.test_the_readme_counts_match_the_live_ones",
+      "test_code_tui.Events.test_the_event_stream_has_what_a_live_view_draws",
+      "test_face_media.ReadmeLengths.test_live_mp4_length_is_the_cast_length"
+    ],
+    "Every harness: headless, other agents and Smith": [
+      "test_agents.Forms.test_install_writes_a_form_per_skill_and_command_for_each_host",
+      "test_docs.CodeExamples.test_every_fm_code_example_parses_to_the_code_verb"
+    ],
+    "When not to use Sampo": [
+      "test_setup.InstallScript.test_native_windows_is_pointed_at_wsl",
+      "test_code.Repairs.test_a_sensitive_repo_never_reaches_an_offsite_model",
+      "test_readme_claims.ReadmeClaims.test_the_readme_counts_match_the_live_ones"
+    ],
+    "Documentation": [
+      "test_docs.SampoFrontDoor.test_readme_anchor_links_match_headings",
+      "test_site_commands.SiteCommands.test_readme_links_resolve",
+      "test_docs.ReadmeShape.test_the_readme_is_scannable_not_a_wall_of_text"
+    ],
+    "Updating and removing": [
+      "test_install.InstallDocsAgree.test_readme_and_install_md_give_the_same_reload_instruction",
+      "test_update.Refusals.test_a_dirty_tree_is_refused_and_nothing_moves"
+    ],
+    "Development": [
+      "test_docs.Fences.test_the_documented_runnable_fences_run_green_in_a_temp_home",
+      "test_recordings.Recordings.test_a_recording_no_entry_maps_fails_so_a_new_one_says_what_it_shows",
+      "test_readme_diagrams.ReadmeDiagrams.test_source_gates_pass"
+    ],
+    "License": [
+      "test_license.License.test_readme_has_one_licence_line_linking_license"
+    ],
+    "Templates and new tools": [
+      "test_docs.Fences.test_each_template_passes_its_own_check"
+    ],
+    "More ways to install, requirements and flags": [
+      "test_docs.MasterShape.test_install_md_has_a_flags_table"
+    ],
+    "Starting from a clean slate (optional)": [
+      "test_setup.Install.test_uninstall_on_a_bare_home_leaves_no_shell_behind"
+    ],
+    "Tests, recordings and the repo layout": [
+      "test_recordings.Recordings.test_a_recording_no_entry_maps_fails_so_a_new_one_says_what_it_shows",
+      "test_face_media.ReadmeLengths.test_live_mp4_length_is_the_cast_length"
+    ]
+  },
+  "docs": {
+    "docs/README.md": [
+      "test_face_proofs.Guides.test_every_link_and_heading_a_guide_names_is_there"
+    ],
+    "docs/features.md": [
+      "test_face_proofs.Guides.test_the_features_guide_has_a_section_for_every_row_of_the_readmes_table",
+      "test_face_proofs.Guides.test_a_command_is_shown_with_the_step_a_fresh_machine_needs_first",
+      "test_docs.Skills.test_the_job_skills_are_short_and_name_only_real_playbooks_and_verbs",
+      "test_site.GoalPage.test_the_planning_page_describes_the_goal_verbs_and_the_across_days_line",
+      "test_live_at_once.LiveAtOnce.test_red_outside_reach_keeps_the_merge_and_never_proves_the_red_tree",
+      "test_drive_cutoff.CutoffHold.test_a_cutoff_that_would_refuse_a_new_lane_leaves_no_lane_free",
+      "test_fixes.KnownFixes.test_a_fix_taught_after_a_command_was_checked_is_flagged_before_it_runs",
+      "test_batch_edit.BatchEdit.test_a_batch_applies_every_replacement",
+      "test_genesis.GenesisPropose.test_the_site_shows_each_generations_drift_and_sweep_verdict",
+      "test_site.KalevalaExport.test_current_names_the_exported_next_command_teaches_sampo_rune",
+      "test_site_features.Places.test_the_machines_page_has_a_heading_for_each_capability"
+    ],
+    "docs/ward.md": [
+      "test_approval_forgery.TrustLifetime.test_trust_lasts_until_it_is_turned_off_and_never_from_the_future",
+      "test_risk.Risk.test_spending_rules_show_first_in_fm_risk",
+      "test_guard.NativeBuild.test_a_standing_yes_never_covers_what_the_installer_makes",
+      "test_fixes.KnownFixes.test_a_sensitive_project_keeps_its_fixes_to_itself"
+    ],
+    "docs/claude-code.md": [
+      "test_mod_rename.Layout.test_sampo_ui_is_the_real_folder_and_foreman_ui_a_relative_link",
+      "test_readme_claims.ReadmeClaims.test_the_readme_counts_match_the_live_ones"
+    ],
+    "docs/agents.md": [
+      "test_mcp.RoundTrip.test_initialize_list_and_call",
+      "test_agents.Forms.test_install_writes_a_form_per_skill_and_command_for_each_host",
+      "test_docs.ReadmeShape.test_install_md_names_the_desktop_app_as_install_sh_does"
+    ],
+    "docs/headless.md": [
+      "test_guard_hardening.LandlockOptional.test_fm_doctor_says_whether_workers_are_confined"
+    ],
+    "docs/smith.md": [
+      "test_code.Resume.test_resume_after_a_killed_run_finishes_the_task",
+      "test_code_worker.Worker.test_runners_lists_every_cli_and_what_it_can_do",
+      "test_code_worker.Worker.test_a_sensitive_repo_never_goes_to_a_worker",
+      "test_code_worker.Config.test_each_setting_shows_its_value_and_where_it_came_from",
+      "test_code.RunHooks.test_a_closed_run_hands_its_event_to_the_on_closed_command",
+      "test_site.ModelLayerPage.test_model_layer_page_states_the_rules_and_renders_the_newest_replay"
+    ],
+    "docs/factory.md": [
+      "test_factory_serve.Units.test_writes_the_hub_and_agent_units_under_the_user_unit_dir",
+      "test_factory_serve.Units.test_the_hub_unit_serves_on_loopback_and_the_port"
+    ]
+  },
+  "site": {
+    "index": [
+      "test_site_hero.Proof.test_the_built_hero_shows_the_real_totals_inline",
+      "test_site_hero.Session.test_the_loop_walks_the_eight_stations_in_order"
+    ],
+    "features/index": [
+      "test_site_features.SiteFeatures.test_the_index_has_a_filter_box_that_scripts_off_never_sees"
+    ],
+    "genesis/index": [
+      "test_site_claims.SiteClaims.test_the_genesis_page_counts_its_levels_from_its_script"
+    ],
+    "cards": [
+      "test_site_build.CardsPage.test_the_page_is_built_linked_and_writes_card_text_as_text"
+    ],
+    "works": [
+      "test_site_build.WorksPage.test_the_page_is_built_linked_from_every_nav_and_writes_work_text_as_text"
+    ],
+    "stories/*": [
+      "test_site_build.Stories.test_a_case_study_renders_from_a_fixture_ledger"
+    ],
+    "gallery/*": [
+      "test_site_gallery.Gallery.test_the_build_copies_each_example_and_the_gallery_page_links_it"
+    ],
+    "gallery/effects/*": [
+      "test_ui_templates.Gallery.test_gallery_the_build_copies_each_template"
+    ],
+    "features/planning": [
+      "test_site.GoalPage.test_the_planning_page_describes_the_goal_verbs_and_the_across_days_line",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/judgment": [
+      "test_site.JudgmentPage.test_judgment_page_describes_the_plan_shape_races_doors_and_scores_from_calibration_data",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/proof": [
+      "test_site.ProofPage.test_proof_page_names_every_kind_from_the_code_and_renders_counts_over_time",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/verifying": [
+      "test_close_affected.CloseSized.test_shape_retry_keeps_the_first_record_and_does_not_repeat_a_missing_selector",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/decisions": [
+      "test_site_build.PublicStats.test_only_doors_are_published_and_none_about_this_machine_or_its_owner",
+      "test_site_build.PublicStats.test_a_row_that_names_a_private_term_is_left_out_and_other_text_loses_the_name",
+      "test_site.DecisionTape.test_the_decisions_page_lists_rows_newest_first_with_kind_confidence_and_reversal",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/learning": [
+      "test_fixes.KnownFixes.test_a_fix_that_worked_again_counts_up",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/guard": [
+      "test_site.CurrentNames.test_current_names_the_loop_and_guard_diagrams_say_the_ward_and_sampo_oops",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/permissions": [
+      "test_guard.NativeBuild.test_a_standing_yes_never_covers_what_the_installer_makes",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/review": [
+      "test_lanes.ReviewRoundsConverge.test_third_review_needs_a_new_class",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/lanes": [
+      "test_lane_land.WaitingFresh.test_the_rerun_runs_the_red_classes_once_more_and_a_flaky_one_parks_nothing",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/drive": [
+      "test_drive_cutoff.CutoffHold.test_a_cutoff_that_would_refuse_a_new_lane_leaves_no_lane_free",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/self-running": [
+      "test_site.SelfRunningPage.test_self_running_page_names_each_surface_and_renders_from_state",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/initiative": [
+      "test_ahead.Tick.test_tick_writes_up_to_three_rows_in_the_strict_line_format",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/machines": [
+      "test_site_features.Places.test_the_machines_page_has_a_heading_for_each_capability",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse",
+      "test_site_features.Places.test_the_organization_level_says_plainly_what_does_not_exist"
+    ],
+    "features/fleet": [
+      "test_site_features.SiteFeatures.test_the_group_has_pages_the_index_links_and_the_nine_verbs_live_in_it",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/sharing": [
+      "test_site_features.SiteFeatures.test_the_group_pages_carry_only_real_commands",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/sessions": [
+      "test_sessions.ManyClones.test_n_clones_racing_for_one_task_give_exactly_one_holder",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse",
+      "test_sessions.ManyClones.test_different_tasks_taken_at_once_all_land_and_every_clone_sees_them_all"
+    ],
+    "features/kalevala": [
+      "test_site.KalevalaPage.test_the_switch_the_city_and_the_section_are_in_the_page",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/louhi": [
+      "test_site_sections.Pages.test_louhi_shows_the_scorecard_and_the_trend_by_generation",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/moons": [
+      "test_site_sections.Pages.test_moons_lists_each_moon_with_its_stage",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/underworld": [
+      "test_site_sections.Pages.test_the_underworld_lists_what_waits_and_why",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/model-layer": [
+      "test_site.ModelLayerPage.test_model_layer_page_states_the_rules_and_renders_the_newest_replay",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/lacks": [
+      "test_site.LacksPage.test_the_tools_it_lacks_page_names_every_surface_and_renders_from_state",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/panel": [
+      "test_panel_cells.Grid.test_every_kind_fills_its_panel_width_at_80_and_160",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/code": [
+      "test_site_build.TrueNumbers.test_a_run_whose_worker_turns_report_no_tokens_shows_them_as_planning",
+      "test_site_build.Landing.test_the_code_page_is_drawn_from_todays_tui",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/tools": [
+      "test_site_features.SiteFeatures.test_every_verb_is_named_on_a_page_or_excluded_with_a_reason",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/speed": [
+      "test_site_build.PhoneBars.test_each_bar_chart_has_a_drawing_for_a_phone_with_every_label_and_value",
+      "test_site_features.SiteFeatures.test_the_claim_tiles_are_the_timings_claims_py_enforces",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/cards": [
+      "test_site_build.CardsDemo.test_the_cards_export_resolves_the_store_and_the_kit",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/playbooks": [
+      "test_docs.Site.test_the_playbooks_page_lists_every_playbook_by_stage",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/shaders": [
+      "test_site_build.Landing.test_the_landing_runs_shader_cards_live",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/gallery": [
+      "test_site_build.WorksGallery.test_the_gallery_page_carries_the_works_section",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/effects": [
+      "test_ui_templates.Gallery.test_gallery_one_tile_per_family_and_none_outside_the_manifest",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/benchmarks": [
+      "test_site_build.TrueNumbers.test_the_benchmarks_say_both_sides_passed_only_where_both_did",
+      "test_docs.Site.test_the_benchmarks_page_opens_with_why_use_foreman",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/native-bench": [
+      "test_site.NativeBenchPage.test_every_task_figure_on_the_page_equals_the_data_file",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ],
+    "features/releases": [
+      "test_site_build.Stories.test_the_releases_wall_draws_a_cover_per_release",
+      "test_site_commands.SiteCommands.test_commands_in_pages_parse"
+    ]
+  }
+}

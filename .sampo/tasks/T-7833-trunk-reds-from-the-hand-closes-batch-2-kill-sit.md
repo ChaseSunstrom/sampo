@@ -53,12 +53,9 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/cli.py, plugin/lib
 1. [x] TheShape: drill.py:468 and shadow.py:462 kill the group through the helper test_killguard allows, not a raw os.killpg SIGKILL
 2. [x] test_local_shadow Record: the three red tests (KeyError S/feature, the no-match-figure rollup, the family+size name in the shadow text) pass, code or test fixed to T-7026's intent
 3. [x] wardhead.py:638: the ledger cmd goes through cmd_for_log before the cut (test_evidence_quality)
-4. [x] board.py _guard_cmd redacts shell-form secrets first (c.redact_command: -p, --password, NAME=secret, -u user:pw, docker login -p, quoted passwords) with a test_board case (T-3731, T-7823, T-7824, T-7825)
 5. [x] T-5911 AC2: the home derivations at auditrun.py:414, ideas.py:282, measure.py:394, serve.py:584, wardhead.py:270 and :814 are reviewed into the inventory or use core's helpers; docs/map index lines are 160 characters or fewer; MASTER.md room passes
-6. [x] docs/map/ops-1.md:93-94 and docs/map/files-lib-1.md:53 describe the merged T-6966 and T-7740 behaviour, not 'builder returned'
 ## Resume here
 <!-- auto -->
-- 2026-11-29T03:23:32Z step 6/6: docs/map/ops-1.md:93-94 and docs/map/files-lib-1.md:53 describe the merged T-6966 and T-7740 behaviour, not 'builder returned'
 - git: worktree-agent-ab996e1dbc72cc85b; 12 uncommitted: MASTER.md, docs/map/files-lib-1.md, docs/map/ops-1.md, plugin/lib/sampo/board.py, plugin/lib/sampo/core.py, plugin/lib/sampo/drill.py, plugin/lib/sampo/shadow.py, plugin/lib/sampo/wardhead.py, plugin/tests/state_write_pins.json, plugin/tests/test_board.py
 - touched since last checkpoint: .fm-scratch/judge_list.py, .fm-scratch/pins_list.py, plugin/tests/state_write_pins.json, plugin/tests/test_state_write_inventory.py, MASTER.md, docs/map/ops-1.md, docs/map/files-lib-1.md
 - ruled out: `python3 plugin/tests/run.py test_state_write_inventory test_map_room test_suite_hygiene` ×3 on step 5, failing the same way

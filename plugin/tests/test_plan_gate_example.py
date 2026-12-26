@@ -23,7 +23,7 @@ def new_task(t, **kw):
 class Example(ForemanTestCase):
     def setUp(self):
         super().setUp()
-        self.tid = new_task(self, ac="it works :: true", step="do it")
+        self.tid = new_task(self, ac="it works :: true", step="edit calc.py: do it")
         self.p = c.find_project(self.repo)
 
     def brief(self):

@@ -9,17 +9,18 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import helpers  # noqa: F401  (puts the plugin's lib on the path)
 from test_code import CLOSE, M_PLAN, CodeCase, call, journal_text, plan
-from test_smith_small import DONE, FIX_EDIT
+from test_smith_small import DONE, FIX_EDIT, TWO_STEP_M
 
 from sampo import smith
 
-HARD = dict(M_PLAN, steps=["delete ./", "fix calc.add"])  # step 1 is one-way on untracked data: the gate refuses it
+HARD = TWO_STEP_M  # step 1 is one-way on untracked data: the gate refuses it
 REWORD = {"text": "read calc.py and leave every file where it is"}  # the planner's answer: no one-way word in it
 NOTES = "my notes: keep these\n"
 PROMISE = "which it promised to leave"
@@ -80,7 +81,7 @@ class Watch(WatchBase):
         self.assertEqual(self.task(self.last_task())["status"], "blocked", out)
 
     def test_loses_a_file_in_a_folder_the_step_removed_is_put_back_in_its_folder(self):
-        f, r = self.go(call("run", cmd="rm -r data"), FIX_EDIT, DONE, DONE, CLOSE, files=("data/a/in.txt", "data/b.txt"))
+        f, r = self.go(call("run", cmd="rm data/a/in.txt data/b.txt && rmdir data/a data"), FIX_EDIT, DONE, DONE, CLOSE, files=("data/a/in.txt", "data/b.txt"))
         out = r.stdout + r.stderr
         self.assertIn(PROMISE, out)
         self.assertEqual(self.read("data/a/in.txt"), NOTES, out)
@@ -167,7 +168,7 @@ class Watch(WatchBase):
         self.assertEqual([x["steps"] for x in self.records("watch")], [[1]])
 
     def test_flag_a_planners_own_step_text_with_the_limit_words_is_not_flagged(self):
-        said = dict(M_PLAN, steps=[f"fix calc.add ({smith.STEP_LIMIT})"])
+        said = dict(M_PLAN, steps=[f"fix calc.add in calc.py ({smith.STEP_LIMIT})"])
         self.put("notes.txt")
         self.serve("anthropic", plan(said), call("run", cmd="rm notes.txt"), FIX_EDIT, DONE, CLOSE)
         r = self.code("fix add", "--model", "fake", check=False)
@@ -179,7 +180,9 @@ class WatchReview(WatchBase):
     """T-4301 review fixes: a parent folder swapped for a file, a step that raises, ignored data, the bytes read."""
 
     def test_enotdir_a_watched_folder_replaced_by_a_file_is_a_loss(self):
-        f, r = self.go(call("run", cmd="rm -rf data && echo x > data"), DONE, files=("data/a/in.txt",))
+        # not rm -rf: with no council seated the run refuses that command before it starts (T-5210)
+        f, r = self.go(call("run", cmd="rm data/a/in.txt && rmdir data/a data && echo x > data"), DONE,
+                       files=("data/a/in.txt",))
         out = r.stdout + r.stderr
         self.assertIn(PROMISE, out)
         self.assertNotEqual(self.task(self.last_task())["status"], "done", out)
@@ -215,7 +218,7 @@ class WatchReview(WatchBase):
 
     def test_ignored_rebuilt_folders_are_not_watched(self):
         self.put(".gitignore", "build/\n")
-        f, r = self.go(call("run", cmd="rm -r build"), FIX_EDIT, DONE, DONE, CLOSE, files=("build/x.txt",))
+        f, r = self.go(call("run", cmd="rm build/x.txt && rmdir build"), FIX_EDIT, DONE, DONE, CLOSE, files=("build/x.txt",))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn(PROMISE, r.stdout + r.stderr)
 
@@ -227,9 +230,59 @@ class WatchReview(WatchBase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+class WatchedReap(unittest.TestCase):  # T-13868: a watched step reaps its detached children, and only when none else is live
+    def run_with(self, watching, procs):
+        run = smith.Run.__new__(smith.Run)
+        run.root, run.cap, run.watching, run.plan = "/tmp", 1000, watching, None
+        with mock.patch.object(smith.Run, "guard", return_value=""), mock.patch.object(smith.Run, "env", return_value={}), \
+                mock.patch.object(smith.Run, "confine", return_value=None), mock.patch.object(smith.Run, "after"), \
+                mock.patch.object(smith.Run, "note_fail"), \
+                mock.patch.object(smith, "_procs", return_value=procs), \
+                mock.patch.object(smith.Run, "run_job", return_value=(0, "")) as job:  # T-3231: the one way a command runs
+            run.run_cmd("ls")
+        return job.call_args.kwargs.get("reap")
+
+    def test_a_watched_step_reaps_unless_another_child_of_this_process_is_live(self):
+        me = os.getpid()
+        self.assertIs(self.run_with(mock.Mock(), []), True)
+        self.assertIs(self.run_with(mock.Mock(), [(4321, 1)]), True)  # a child of someone else is no concern
+        self.assertIs(self.run_with(mock.Mock(), [(4321, me)]), False)
+        self.assertIs(self.run_with(None, []), False, "an unwatched step is run as before, without the reap")
+
+    def test_a_real_child_that_leaves_the_steps_session_does_not_outlive_a_watched_step(self):
+        # a process of its own: the reap is for a run with no other child, and this test process may have some
+        code = ("import os, sys, time\nfrom unittest import mock\nfrom sampo import smith\n"
+                "run = smith.Run.__new__(smith.Run)\n"
+                "run.root, run.cap, run.plan = sys.argv[1], 1000, None\n"
+                "run.watching = mock.Mock()\n"
+                "off = {'guard': '', 'env': dict(os.environ), 'confine': None, 'after': None, 'note_fail': None}\n"
+                "for name, answer in off.items():\n    setattr(smith.Run, name, lambda *a, _r=answer, **k: _r)\n"
+                "cmd = \"setsid sh -c 'touch started; sleep 1; touch late' >/dev/null 2>&1 & sleep 0.4\"\n"
+                "how = sys.argv[2]\n"
+                "run.run_cmd(cmd) if how == 'step' else smith.run_bounded(cmd, run.root, 30, reap=how == 'reap')\n"
+                "time.sleep(1.5)\n")
+        # bare: the control, such a child does outlive its command; reap: the flag a watched step passes ends it; step: the
+        # step itself, whose job sandbox ends it too
+        for how, late in (("bare", True), ("reap", False), ("step", False)):
+            with self.subTest(how=how), tempfile.TemporaryDirectory() as top:
+                root, home = os.path.join(top, "tree"), os.path.join(top, "home")  # home: the step's records never reach the real state
+                os.makedirs(root)
+                os.makedirs(home)
+                r = subprocess.run([sys.executable, "-c", code, root, how], capture_output=True, text=True, timeout=60,
+                                   env=dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(smith.__file__)),
+                                            FOREMAN_HOME=home, SAMPO_HOME=home))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(os.path.exists(os.path.join(root, "started")), r.stdout + r.stderr)
+                self.assertEqual(os.path.exists(os.path.join(root, "late")), late)
+
+
 class WatchUnit(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.state = os.path.join(self.tmp, "state")
+        state = mock.patch.object(smith.core, "state_dir", return_value=self.state)
+        state.start()
+        self.addCleanup(state.stop)
         self.root = os.path.join(self.tmp, "repo")
         os.makedirs(self.root)
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
@@ -268,6 +321,115 @@ class WatchUnit(unittest.TestCase):
         self.assertFalse(w.put_back("a.txt"))
         self.assertTrue(os.path.isdir(os.path.join(self.root, "a.txt")))
         w.close()
+
+    def test_same_size_edit_restoring_mtime_above_the_hash_limit_is_detected(self):
+        self.put("a.txt", "x" * 40)
+        full = os.path.join(self.root, "a.txt")
+        st = os.stat(full)
+        with mock.patch.dict(os.environ, {"FM_WATCH_HASH": "8"}):
+            w = smith._Watch(self.root, 1).begin()
+        self.addCleanup(w.close)
+        self.assertIsNone(w.files["a.txt"][3])
+        self.put("a.txt", "y" * 40)
+        os.utime(full, ns=(st.st_atime_ns, st.st_mtime_ns))
+        # Even on a coarse clock the difference in ctime alone must suffice.
+        if st.st_ctime_ns == os.stat(full).st_ctime_ns:
+            from types import SimpleNamespace
+            changed = SimpleNamespace(st_mode=st.st_mode, st_size=40, st_mtime_ns=st.st_mtime_ns,
+                                      st_ctime_ns=st.st_ctime_ns + 1)
+            with mock.patch.object(os, "lstat", return_value=changed):
+                self.assertEqual(w.lost(), [("a.txt", "changed")])
+        else:
+            self.assertEqual(w.lost(), [("a.txt", "changed")])
+
+    def test_a_concurrent_edit_is_named_and_kept_after_the_watch_closes(self):
+        from pathlib import Path
+        self.put("a.txt", NOTES)
+        w = smith._Watch(self.root, 1).begin()
+        self.addCleanup(w.close)
+        self.put("a.txt", "other session")
+        with self.assertRaises(smith.Blocked) as cm:
+            w.check()
+        w.close()
+        self.assertEqual(Path(self.root, "a.txt").read_text(), NOTES)
+        self.assertEqual(sorted(os.listdir(self.root)), [".git", "a.txt"])
+        kept, = Path(self.state).rglob(".fm-watch-kept-a.txt-*")
+        self.assertEqual(kept.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(kept.read_text(), "other session")
+        self.assertIn(kept.name, str(cm.exception))
+
+    def test_a_new_edit_during_restore_is_never_overwritten_or_lost_on_a_second_check(self):
+        from pathlib import Path
+        self.put("a.txt", NOTES)
+        w = smith._Watch(self.root, 1).begin()
+        self.addCleanup(w.close)
+        self.put("a.txt", "second")
+        link = os.link
+
+        def arrive(src, dst, **kw):
+            if os.path.basename(dst) == "a.txt":
+                self.put("a.txt", "third")
+            link(src, dst, **kw)
+
+        with mock.patch.object(os, "link", side_effect=arrive), self.assertRaises(smith.Blocked):
+            w.check()
+        with self.assertRaises(smith.Blocked) as cm:
+            w.check()
+        self.assertEqual(Path(self.root, "a.txt").read_text(), "third")
+        self.assertEqual(sorted(os.listdir(self.root)), [".git", "a.txt"])
+        kept, = Path(self.state).rglob(".fm-watch-kept-a.txt-*")
+        self.assertEqual(kept.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(kept.read_text(), "second")
+        self.assertIn(kept.name, str(cm.exception))
+
+    def test_unusable_or_in_tree_recovery_storage_leaves_the_edit_in_place(self):
+        from pathlib import Path
+        self.put("a.txt", NOTES)
+        w = smith._Watch(self.root, 1).begin()
+        self.addCleanup(w.close)
+        self.put("a.txt", "newer")
+        os.symlink(self.root, self.state)
+        with self.assertRaises(smith.Blocked):
+            w.check()
+        self.assertEqual(Path(self.root, "a.txt").read_text(), "newer")
+        self.assertEqual(sorted(os.listdir(self.root)), [".git", "a.txt"])
+
+    def test_no_hardlinks_leaves_the_edit_in_place(self):
+        from pathlib import Path
+        self.put("a.txt", NOTES)
+        w = smith._Watch(self.root, 1).begin()
+        self.addCleanup(w.close)
+        self.put("a.txt", "newer")
+        with mock.patch.object(os, "link", side_effect=OSError("unsupported")), self.assertRaises(smith.Blocked):
+            w.check()
+        self.assertEqual(Path(self.root, "a.txt").read_text(), "newer")
+
+    def test_no_copy_keeps_the_existing_stop_reason(self):
+        self.put("a.txt", NOTES)
+        with mock.patch.dict(os.environ, {"FM_WATCH_HASH": "1"}):
+            w = smith._Watch(self.root, 1).begin()
+        self.addCleanup(w.close)
+        os.unlink(os.path.join(self.root, "a.txt"))
+        with self.assertRaisesRegex(smith.Blocked, "stays as the step left it"):
+            w.check()
+
+    def test_a_local_data_edit_is_never_renamed_to_an_unignored_sibling(self):
+        from pathlib import Path
+        self.put(".gitignore", "*.db\n")
+        self.put("work.db", "before")
+        w = smith._Watch(self.root, 1).begin()
+        self.addCleanup(w.close)
+        self.put("work.db", "during")
+        with self.assertRaises(smith.Blocked) as cm:
+            w.check()
+        w.close()
+        self.assertEqual(sorted(os.listdir(self.root)), [".git", ".gitignore", "work.db"])
+        self.assertEqual(Path(self.root, "work.db").read_text(), "before")
+        kept = Path(w.kept["work.db"])
+        self.assertTrue(kept.is_relative_to(self.state))
+        self.assertEqual(kept.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(kept.read_text(), "during")
+        self.assertIn(str(kept), str(cm.exception))
 
     def test_close_removes_the_scratch_folder(self):
         self.put("a.txt")

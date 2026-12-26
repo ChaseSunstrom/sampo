@@ -46,7 +46,6 @@ pilot_exc_at: 2026-12-02T08:21:27Z
 run_kept: ~/.claude/foreman/.claude/worktrees/agent-a79d8d6443a531570
 resume_model: sonnet
 builder: 2026-12-03T05:58:35Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_c55aabdf-f07-106
 lane_started: 2026-12-03T07:53:52Z
 dead_ask_said: e4fa6fc1d20241709223a43e2d3ae7b53facf42e
@@ -73,7 +72,6 @@ Reading 1: do T-7575, T-7576 as one batch: one plan read, one gate run, one revi
 ## Approach (options → choice → why)
 1. Batch as one: one plan read, one gate run, one review, one commit. Fails if: the two members' new tests interfere in the same test module, so one red blocks both. Likely outcome: one review covers both at the lowest cost. 2. Each alone: likely outcome: two plan reads, two gate runs and two commits. Costlier, but a failure stays in its own commit. 3. Use what exists: the listed runner `python3 plugin/tests/run.py test_lane_train -k <keyword>`, with keywords taken from the brief. Fails if: the module or keyword is not in the repository, so the run exits nonzero and the gate stays red until the test is placed. 4. Do less: fix urgent ranking and leave the alarm. Likely outcome: criterion 2 stays red and the task stays open. Choice 1 (60%): one review and one commit serve both members, and each keeps its own criterion, so a coupled failure is visible per criterion.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_lanepilot_trigger.py, plugin/tests/test_board.py, plugin/tests/test_lanepilot.py, plugin/lib/sampo/lanepilot.py, CHANGELOG.md; past FIXes T-5512, T-5899, T-6689, T-6846, T-6966.
 ## Execution prompt
 ## Steps
 1. [x] T-7575: FIX: urgent no longer ranks anything, so fixes for the pipeline's own defects wait days…
@@ -132,10 +130,8 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanepilot_trigger
 - [captured T-10395] FIX: A second fm-builder was dispatched on T-8428 while lane agent-a79d8d6443a531570 held it (active, criteria green, pilot asked for changes): lane brief or its launch line did not refuse a task a live lane holds. The duplicate made no edits (… (f-799dc118 folded) — whole text: audits/T-8428.finding-799dc118.md
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6846 [FIX M, active, 2 steps] Batch: The pilot's 'tip moved during review' e…; The lane pilot reports 'tip moved X->X'… — lesson: none: the lane's branch carries merge…
 - T-8419 [FIX M, done, 3 steps] Batch: Lanes past RECOVERIES_MAX or blocked ge…; train.EXCEPTION_TRIES dead-ends a lane …; A verify command that matche… — lesson: Full tes…
 - T-8403 [FIX M, active, 8 steps] Batch: Repeated failure: another land running; A parked pipeline fix (it changes the p…; Sampo lane recover leaves meta… — lesson: a lock…
-- decision 2026-12-01: [costly] Parked T-6719 at a one-way, ambiguous step: T-6315: in plugin/lib/sampo/lanes.py, set per-lane CARGO_HOME, npm_config_cache, GOMODCACHE, PI…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_board.py, plugin/tests/test_pilotsig.py
 ## Preflight
 Changed in scope since this was planned (2026-11-29): plugin/lib/sampo/board.py, plugin/lib/sampo/core.py, plugin/lib/sampo/pilotsig.py, plugin/tests/test_lane_train.py, plugin/tests/test_pilotsig.py; re-ground the plan against them before editing

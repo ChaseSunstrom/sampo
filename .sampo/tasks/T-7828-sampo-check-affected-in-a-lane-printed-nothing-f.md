@@ -14,7 +14,6 @@ batched_in: T-8292
 ---
 # Sampo check --affected in a lane printed nothing for 15 min and was killed at its 900 s…
 ## Raw request
-> PERFORMANCE: sampo check --affected in a lane printed nothing for 15 min and was killed at its 900 s timeout while a land held the train lock (T-7801's lane); it should stream progress or say what it waits on (f-e812448b)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

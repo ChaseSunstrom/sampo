@@ -25,10 +25,14 @@ class Hit(str):
     (tell; level: told again the same day only when it rises). A plain str only prints, as before.
     T-5709: lead sorts the line first in sampo next, before its action (a regressed firm outcome target, the run-out
     forecast); target names the outcome target whose filing the action is (claimed once a day before it runs)."""
-    def __new__(cls, text, action=None, tell=False, level=0, lead=False, target=None):
+    def __new__(cls, text, action=None, tell=False, level=0, lead=False, target=None, *, notices=None, backoff=None,
+                stamps="acted"):
         s = super().__new__(cls, text)
         s.action, s.tell, s.level, s.lead = list(action) if action else None, bool(tell), level, bool(lead)
         s.target = target
+        s.backoff = backoff  # T-5316: seconds between actions, default ACT_BACKOFF_S
+        s.stamps = stamps  # T-13538: the state field its actions count in: a check with two levels gives each its own caps
+        s.notices = notices  # T-5231: {stable row id: line} when separate stalls need independent notices
         return s
 
 
@@ -66,13 +70,91 @@ def unshipped_read(p, now):
     return (len(times), max(0, now - int(times[-1]))) if times else (0, 0)
 
 
+SHIP_AUTO_H = 6  # T-4121: unshipped this long on a green main, sampo ship runs; on a red one the user is told why
+
+
+def main_green(p):
+    """T-4121: whether main's newest post-merge verify is green: True, False (red or still pending), or None when no
+    record reads (lanes.pm_records, in landing order)."""
+    from sampo import lanes
+    try:
+        recs = list(lanes.pm_records(p).values())
+    except (OSError, ValueError, TypeError):
+        return None
+    if not recs or not isinstance(recs[-1], dict):
+        return None
+    return recs[-1].get("state") == "green"
+
+
+def ship_grant(p):
+    """T-4121 review: the id of the active task when it holds the user's publish grant, else None (also on any error: no
+    grant read is no ship). The auto-ship runs only on a grant the user gave, so it never starts a ship that must refuse."""
+    from sampo import release
+    try:
+        b = release._grant(p)
+    except Exception:  # noqa: BLE001 — a check never costs the sweep
+        return None
+    return b.id if b else None
+
+
+TRAIN_SHIP_S = 3600  # T-8117: still unshipped after an hour of back-to-back trains
+
+
+def _live_train(p):
+    """Avoid taking or creating a lock on the ordinary idle path."""
+    from sampo import lanes
+    return (bool(getattr(p, "dir", None)) and c.lock_held(os.path.join(p.dir, "train", ".lock"))
+            and lanes.train_live(p))
+
+
+def _train_ship_ready(p):
+    """An early ship requires *both* explicit auto mode and the active task's own publish grant.
+    The land alone can consume standing authority. No paused, occupied or unverified head is eligible."""
+    from sampo import lanes, train
+    try:
+        if (p.lane or c.panicked() or not c.standing_ship(p) or c.ship_pause(p) or train.paused_stop(p)
+                or train._ship_alive(p) or c.read_meta(p).get("ship_claim")):
+            return None
+        grant = ship_grant(p)
+        if not grant or not re.fullmatch(r"T-\d+", grant):
+            return None
+        head = c.git_head(p.root)
+        if head and (lanes.pm_records(p).get(head) or {}).get("state") == "green":
+            return head, grant
+    except (OSError, TypeError, ValueError, AttributeError, c.CorruptState, c.LockTimeout):
+        pass
+    return None
+
+
 def unshipped(p, briefs, now):
     """Commits since the last sampo ship (its ref) whose oldest is SHIP_H hours old: ship_waiting says how many only
-    when no task is open, so a busy session never saw 22 hours of work wait."""
+    when no task is open, so a busy session never saw 22 hours of work wait. T-4121: past SHIP_AUTO_H, sampo ship runs
+    itself on a green main, and a red one is told once per 6 h with its why."""
     got = unshipped_read(p, now)
-    if not got or not got[0] or got[1] < SHIP_H * 3600:
+    if not got or not got[0] or got[1] < TRAIN_SHIP_S:
         return None
     n, oldest = got
+    if _live_train(p):
+        text = f"{n} landed commit(s) unshipped {_age(oldest)} while trains run"
+        ready = _train_ship_ready(p)
+        if not ready:
+            return Hit(text + " (waiting for an idle publisher, green head, auto mode and task grant)", tell=True)
+        head, grant = ready
+        hit = Hit(text + f" → sampo ship --task {grant}", tell=True, action=_fm("ship", "--task", grant))
+        hit.train_ship = (head, grant)
+        return hit
+    if oldest < SHIP_H * 3600:
+        return None
+    if oldest >= SHIP_AUTO_H * 3600:
+        if main_green(p):
+            grant = ship_grant(p)
+            if grant:  # the user's own publish grant, named: never the one a different active task holds by luck
+                return Hit(f"{n} landed commit(s) unshipped {_age(oldest)} on a green main → sampo ship --task {grant}",
+                           tell=True, level=int(oldest // (6 * 3600)), action=_fm("ship", "--task", grant))
+            return Hit(f"{n} landed commit(s) unshipped {_age(oldest)} on a green main: sampo ship needs a publish grant "
+                       "(fm ask ID publish)", tell=True, level=int(oldest // (6 * 3600)))
+        return Hit(f"{n} landed commit(s) unshipped {_age(oldest)}: main is red (or not verified), so sampo ship "
+                   "waits for green", tell=True, level=int(oldest // (6 * 3600)))
     # T-6042: files a task through act (backoff, daily cap) as well as telling: the 2-day no-push only told the lead
     return Hit(f"{n} landed commit(s) unshipped, the oldest {_age(oldest)} → sampo ship", tell=True,
                level=int(oldest // (6 * 3600)),  # T-4118: told; again each 6 h it grows (T-4121 ships it)
@@ -90,31 +172,60 @@ def old_mirror(p, briefs, now):
     return f"the retired {old}/ is tracked beside {new}/ → sampo sync export folds it in and commits it gone"
 
 
-def concern_rows(held, max_days=ASK_DAYS):
+def concern_rows(held, max_days=ASK_DAYS, *, landed=False):
     """T-4200: the open concerns from the last ASK_DAYS days, open ASK_H hours or more, oldest first: [(days, concern)].
-    A shown or answered one is not waiting, nor one whose tasks are all done (landed); a concern said again after its proof is
-    open again (concerns.fold says so)."""
+    Waiting and landed asks are separate. A shown or answered ask is in neither group."""
     rows = []
     for x in held:
         made = c.age_days(x["opened"])
         if x["state"] != "open" or made is None or (max_days is not None and made > max_days) or made * 24 < ASK_H:
             continue
-        if x.get("landed"):  # T-5473: its tasks are all done: landed, though nobody showed or answered it
+        if bool(x.get("landed")) != landed:
             continue
         rows.append((made, x))
     rows.sort(key=lambda r: -r[0])
     return rows
 
 
-def _concerns_waiting(held):
-    rows = concern_rows(held)
+def _unswept(held):
+    """T-10734: the open concerns the backlog sweep has not sorted (no task, no verdict), any age past ASK_H hours."""
+    from sampo import concerns
+    return [x for x in concerns.unswept(held) if (made := c.age_days(x["opened"])) is not None and made * 24 >= ASK_H]
+
+
+def _concerns_waiting(held, waits=()):
+    """waits: the repeated wishes whose FIX is not filed yet (concerns.waiting). The open ones among them are named first,
+    the ones no pass will file apart from the ones that wait."""
+    line, said, waits = _concerns_line(held), [], dict(waits)
+    ids = sorted(x["id"] for x in held if x["state"] == "open" and x["id"] in waits)
+    if not ids:
+        return line
+    if failed := [i for i in ids if waits[i]]:
+        from sampo import concerns
+        said.append(f"{len(failed)} repeated wish(es) got no FIX, {concerns.FILING_FAILED}: {', '.join(failed)}")
+    if slot := [i for i in ids if not waits[i]]:
+        said.append(f"{len(slot)} repeated wish(es) wait for a day's slot, or for the owner of their task, to get a FIX: "
+                    f"{', '.join(slot)} → do one now, or answer it")
+    return Hit("; ".join(said + ([str(line)] if line else [])), tell=True, level=getattr(line, "level", 0) + len(ids))
+
+
+def _concerns_line(held):
+    rows, loose = concern_rows(held), _unswept(held)
+    # T-7739: report completions without putting their IDs back in the waiting list or raising an alert.
+    count = len(concern_rows(held, landed=True))
+    landed = f"{count} user {'ask' if count == 1 else 'asks'} from the last {ASK_DAYS} days landed" if count else ""
+    if not rows and not loose:
+        return Hit(landed) if landed else None
+    tail = f" · {landed}" if landed else ""
+    sweep = (f"{len(loose)} open concern{'s are' if len(loose) != 1 else ' is'} unswept (no task, no landed commit "
+             "found yet) → sampo concerns sweep") if loose else ""
     if not rows:
-        return None
+        return Hit(sweep + tail, tell=True, level=len(loose) // 25)
     shown = [f"{x['id']} ({_age(made * 86400)}, said {x['said']}x, surface: {x['surface'] or 'none'})"
              for made, x in rows[:3]]
     return Hit(f"{len(rows)} of the user's concerns from the last {ASK_DAYS} days aren't shown; oldest: "
-               + "; ".join(shown) + " → show the oldest with a proof, or answer it", tell=True,
-               level=len(rows) // 5)
+               + "; ".join(shown) + " → show the oldest with a proof, or answer it" + ("; " + sweep if sweep else "") + tail,
+               tell=True, level=len(rows) // 5)
 
 
 def open_asks(p, briefs, max_days=ASK_DAYS):
@@ -140,12 +251,54 @@ def open_asks(p, briefs, max_days=ASK_DAYS):
     return held, rows
 
 
+def joined_asks(briefs, p=None):
+    """T-14529: show a swept request until its destination closed with proof naming the original ID.
+    T-14997: with p, a destination that tidy archived is read there, not called missing."""
+    from sampo import cli, concerns
+    if p is not None:
+        briefs = list(briefs)
+        briefs += concerns.archived_briefs(p, briefs, filter(None, map(c.swept_user_target, briefs)))
+    by_id = {b.id: b for b in briefs}
+    proven, rows = {}, []
+    for b in by_id.values():
+        target = c.swept_user_target(b)
+        if not target or c.is_noted(b):
+            continue
+        host = by_id.get(target)
+        if host and host.status == "done":
+            if target not in proven:
+                proven[target] = cli._proven_members(host, *cli._recorded_checks(host))
+            if b.id in proven[target]:
+                continue
+        rows.append({"id": b.id, "joined_to": target, "status": host.status if host else "missing",
+                     "age_days": c.age_days(b.meta.get("created")) or 0})
+    return sorted(rows, key=lambda x: (-x["age_days"], x["id"]))
+
+
+def joined_line(rows):
+    if not rows:
+        return ""
+    shown = ", ".join(f"{x['id']} in {x['joined_to']} ({x['status']})" for x in rows[:3])
+    return f"{len(rows)} joined user request(s) need proof, oldest first: {shown} → sampo task show {rows[0]['id']}"
+
+
 def asks_waiting(p, briefs, now):
+    briefs = list(briefs)
+    ordinary = _ordinary_waiting(p, briefs, now)
+    joined = joined_asks(briefs, p)
+    if not joined:
+        return ordinary
+    return Hit((str(ordinary) + " · " if ordinary else "") + joined_line(joined),
+               tell=True, level=max(getattr(ordinary, "level", 0), len(joined) // 5))
+
+
+def _ordinary_waiting(p, briefs, now):
     """The user's own asks from the last ASK_DAYS days that are open ASK_H hours or more, oldest first, each with
     where it sits: they ask "why isn't X done" next."""
     held, rows = open_asks(p, briefs)
     if held:
-        return _concerns_waiting(held)
+        from sampo import concerns
+        return _concerns_waiting(held, concerns.waiting(p))
     if not rows:
         return None
     shown = []
@@ -173,12 +326,77 @@ def _secs(e):
     return d["s"] if "s" in d else sum(r.get("s") or 0 for r in rs)
 
 
+def _median_last(secs):
+    """The median of the last HISTORY runs (oldest first in, as the ledger holds them), None under 3."""
+    past = sorted([n for n in secs if type(n) in (int, float) and 0 < n < 2**63][-HISTORY:])
+    return past[len(past) // 2] if len(past) >= 3 else None
+
+
 def typical_s(p, event, now):
     """T-5034: the median seconds of the last HISTORY passing runs of a ledger event (check_run, ship_test) from the
     last HISTORY_DAYS days, None under 3 runs: one rule for slow_jobs and the live page's job rows (jobprog)."""
-    past = [s for s in map(_secs, c.ledger_events(p, [event], since=c.iso(now - HISTORY_DAYS * 86400))) if s]
-    past = sorted(past[-HISTORY:])
-    return past[len(past) // 2] if len(past) >= 3 else None
+    return _median_last([s for s in map(_secs, c.ledger_events(p, [event], since=_history_since(now))) if s])
+
+
+def _history_since(now):
+    """The ISO start of the HISTORY_DAYS window (named apart from _since(b, key, now) below, which shadowed it)."""
+    return c.iso(now - HISTORY_DAYS * 86400)
+
+
+def _passing_commands(p, now):
+    """T-5228: command and seconds in each passing run, oldest first: its check_run result (a run with any red result
+    is out whole, as _secs reads it; a cached pass carries `since` and no real time) and its timed evidence (`s` is set
+    only on a pass)."""
+    for e in c.ledger_events(p, ["check_run", "evidence"], since=_history_since(now)):
+        d = e.get("data") or {}
+        if e.get("event") == "evidence":
+            if d.get("cmd") and "s" in d and not d.get("exit") \
+                    and not re.search(r"✗|\bexit\s+-?[1-9]\d*\b", str(d.get("result") or "")):
+                yield str(d["cmd"])[:200], d["s"]
+            continue
+        rs = d.get("results") or []
+        if d.get("train") or d.get("exit") or any(r.get("exit") for r in rs):
+            continue
+        for r in rs:
+            if r.get("cmd") and "since" not in r and r.get("s"):
+                yield str(r["cmd"])[:200], r["s"]
+
+
+def command_tag(logged):
+    """T-5229. A timing lookup key from the already redacted ledger spelling, never a raw command."""
+    return c.sha1(logged[:200].encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def typical_commands(p, now, tags):
+    """Match background starts in one ledger pass, even when the engine supplies no task list at Stop."""
+    samples = {tag: collections.deque(maxlen=HISTORY) for tag in tags}
+    for cmd, seconds in _passing_commands(p, now):
+        tag = command_tag(cmd)
+        if tag in samples and type(seconds) in (int, float) and 0 < seconds < 2**63:
+            samples[tag].append(seconds)
+    return {tag: _median_last(values) for tag, values in samples.items()}
+
+
+def typical_of(p, now, *, cmd=None, event=None, train=False):
+    """T-5228: one job's measured typical seconds, None under 3 passing runs: a command (cmd: its check_run results and
+    timed evidence), an event (event: typical_s), or the train (train: its land_train seconds)."""
+    if event:
+        return typical_s(p, event, now)
+    if train:
+        secs = []
+        for e in c.ledger_events(p, ["land_train"], since=_history_since(now)):
+            data = e.get("data") or {}
+            # T-10408 logs trains that landed nothing too. They cannot establish a successful wait time.
+            if isinstance(data, dict) and data.get("lanes") != [] and not data.get("exit"):
+                secs.append(data.get("seconds"))
+        return _median_last(secs)
+    return _median_last(s for name, s in _passing_commands(p, now) if name == cmd[:200]) if cmd else None
+
+
+def over_typical(ran, typ):
+    """T-5228: a job that has run `ran` seconds is over its typical `typ` only past SLOW_X times it and SLOW_OVER_S
+    beyond it (no typical: never over)."""
+    return bool(typ) and ran > SLOW_X * typ and ran - typ > SLOW_OVER_S
 
 
 def slow_jobs(p, briefs, now):
@@ -190,8 +408,8 @@ def slow_jobs(p, briefs, now):
         if not start:
             continue
         ran = now - start.timestamp()
-        typ = typical_s(p, event, now)
-        if typ and ran > SLOW_X * typ and ran - typ > SLOW_OVER_S:
+        typ = typical_of(p, now, event=event)
+        if over_typical(ran, typ):
             out.append(f"{name} has run {_age(ran)}, {ran / typ:.1f}x its typical {_age(typ)} → see what it waits on")
     return Hit(" · ".join(out), tell=True) if out else None
 
@@ -253,6 +471,9 @@ def stuck_agent_calls(p, briefs, now):
     Any tool counts, bar Agent/Task/Monitor (they wait on others by design). A parent thread waits on it silently, so
     nothing else would say it: besides the Stop sweep and the timer, any tool call's PreToolUse (the main thread's too,
     after the guard has answered) ticks this check once a minute (hooks._stuck_tick_after). Read uncached: a few small files."""
+    calls = [r for r in c.stuck_calls(STUCK_CALL_S, now) if r["cwd"]]
+    if not calls:
+        return None
     from sampo import lanes
     real = os.path.realpath
     main = real(p.root or "")
@@ -261,8 +482,7 @@ def stuck_agent_calls(p, briefs, now):
     except Exception:  # noqa: BLE001 — git unreadable: this root's own homes
         pass
     homes = (main, *lanes._lane_homes(main))  # the repo, <repo>.lanes/ and <repo>/.claude/worktrees/, real paths
-    rows = [r for r in c.stuck_calls(STUCK_CALL_S, now)  # a stamp with no cwd belongs to no project: it would show in every one
-            if r["cwd"] and any(real(r["cwd"]) == h or real(r["cwd"]).startswith(h + os.sep) for h in homes)]
+    rows = [r for r in calls if any(real(r["cwd"]) == h or real(r["cwd"]).startswith(h + os.sep) for h in homes)]
     if not rows:
         return None
     # the command is the agent's text: a secret in it never reaches the alert, the log, the desktop or the user's command
@@ -274,6 +494,50 @@ def stuck_agent_calls(p, briefs, now):
 
 
 CHECKS += (slow_jobs, repeats)
+
+MERGE_STUCK_S = 20 * 60  # T-14057: a `sampo lane merge` alive this long is not a merge in progress
+
+
+def _merge_procs(proc="/proc"):
+    """T-14057: (pid, age in seconds, argv) of each live `sampo lane merge`, read from proc's files (no child process).
+    Age is uptime less the process's start time in clock ticks (stat field 22)."""
+    try:
+        with open(os.path.join(proc, "uptime"), encoding="utf-8") as f:
+            up = float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return []
+    tick = os.sysconf("SC_CLK_TCK")
+    out = []
+    for pid in os.listdir(proc):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            with open(os.path.join(proc, pid, "stat"), encoding="utf-8") as f:
+                start = int(f.read().rsplit(")", 1)[1].split()[19])  # fields after the name start at 3: index 19 is 22
+        except (OSError, ValueError, IndexError):
+            continue  # the process ended meanwhile, or it isn't ours to read
+        named = any(a == "lane" and b == "merge" for a, b in zip(argv, argv[1:]))
+        if named and any("sampo" in os.path.basename(a) or os.path.basename(a) == "fm" for a in argv[:2]):
+            out.append((int(pid), up - start / tick, argv))
+    return out
+
+
+def stuck_merge(p, briefs, now, *, proc="/proc"):
+    """T-14057: a `sampo lane merge` process alive past MERGE_STUCK_S is named with its pid and command. Nothing else
+    says it: the land log shows no merge, and the queue still shows the lane as going. Any project, this machine."""
+    rows = [r for r in _merge_procs(proc) if r[1] >= MERGE_STUCK_S]
+    if not rows:
+        return None
+    shown = [f"pid {pid} alive {_age(age)}: `{c.fit(' '.join(c.plain(c.redact(' '.join(argv))).split()), 80)}`"
+             for pid, age, argv in rows[:2]]
+    more = f" (+{len(rows) - 2} more)" if len(rows) > 2 else ""
+    return Hit("sampo lane merge stuck: " + "; ".join(shown) + more + " → read its land.log, then sampo doctor -v",
+               tell=True, level=max(r[0] for r in rows))  # T-14057: a pid, not an age: it stays put between looks, so a stuck merge tells once
+
+
+CHECKS += (stuck_merge,)
 LIVE = (wait_turns, stuck_agent_calls)  # cheap reads, run past the cache: a wait shows on the next turn, not 5 minutes on
 
 
@@ -302,8 +566,8 @@ def _trunk_red_hold(p):
     head = c._git(c.main_worktree(p.root) or p.root, "rev-parse", "HEAD", timeout=5).strip()
     if not head:
         return None
-    last = c.read_meta(p).get(train.LIVE_SHAPE_BASE)
-    last = [x for x in last["red"] if isinstance(x, str)] if isinstance(last, dict) and isinstance(last.get("red"), list) else []
+    last = train._shape_entries(c.read_meta(p).get(train.LIVE_SHAPE_BASE))  # T-7771: the newest base run kept
+    last = [x for x in last[-1]["red"] if isinstance(x, str)] if last and isinstance(last[-1].get("red"), list) else []
     kept = train._base_shape_cached(p, head)
     red = set(kept) if kept is not None else set(last) & train._fix_classes(p)
     return (head, sorted(red)) if red else None
@@ -326,17 +590,18 @@ def _trunk_red_fix(p, head, classes):
     return fixes[0].id if fixes else None
 
 
-def landing_rate(p, briefs, now):
+def landing_rate(p, briefs, now, *, pending=None):
     """T-3478: finished lanes waiting on a merge, the landings of the last RATE_H hours (minutes each) and the hours
     the pile takes to clear at that rate: 'why is this taking so long just to push?' was asked with ~50 waiting at
     ~15 min each, a number nobody had said."""
     from sampo import lanes as slanes
-    waiting = slanes.awaiting_merge(p, briefs)
+    waiting = slanes.awaiting_merge(p, briefs) if pending is None else pending
     if len(waiting) < WAIT_MIN:
         return None
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - RATE_H * 3600))
-    landed = {e.get("task") for e in c.ledger_events(p, ("lane_merge",), since=since)
-              if str(e.get("ts", "")) >= since and not (e.get("data") or {}).get("undone")}
+    from sampo import concerns  # T-7779: a merge later undone is no landing
+    landed = concerns.landed_tasks(e for e in c.ledger_events(p, ("lane_merge",), since=since)
+                                   if str(e.get("ts", "")) >= since)
     if not landed:
         try:  # T-10749: a read that fails is no hold (the land starts as before), never an error that drops the line
             held = _trunk_red_hold(p)
@@ -361,11 +626,12 @@ def landing_rate(p, briefs, now):
             f"so the pile clears in ~{len(waiting) * each / 60:.0f} h at this rate → measure the slowest step and cut it")
 
 
-def orphaned_lanes(p, briefs, now):
+def orphaned_lanes(p, briefs, now, *, pending=None):
     """T-4938: finished lanes with commits past trunk that nobody accepted for a day: no check ran, so no train took them
     and the land line never counted them as held (49 sat 5-12 days). The oldest is named with the two moves."""
     from sampo import lanes as slanes
-    return slanes.never_accepted_line(slanes.never_accepted(p, c.load_briefs(p) if briefs is None else briefs, now)) or None
+    briefs = c.load_briefs(p) if briefs is None else briefs
+    return slanes.never_accepted_line(slanes.never_accepted(p, briefs, now, pending=pending)) or None
 
 
 CHECKS += (landing_rate, orphaned_lanes)
@@ -440,6 +706,10 @@ def map_room(p, briefs, now):
         elif left < MAP_LANES_ROOM:
             near[rel] = left
     adds = _lane_adds(p, briefs, near) if near else {}
+    if adds is None:  # decision: unreadable lanes leave their room unknown, so each near file is named as unknown, never as none
+        out += [f"{rel} has {left} bytes left of its {c.MAP_FILE_BYTES}: git could not read the accepted lanes, so the room "
+                f"they take is unknown" for rel, left in near.items()]
+        near, adds = {}, {}
     for rel, left in near.items():  # T-4411: room on the trunk, none once the accepted lanes land
         rows = adds.get(rel) or []
         total = sum(n for _, n in rows)
@@ -462,8 +732,11 @@ def _lane_adds(p, briefs, rels):
     against its merge base with the trunk (three git calls a lane, only made when a file in `rels` is near its cap).
     The cap is checked on the trunk's tree; what waits to land filled files-lib-1.md past it twice in one afternoon."""
     def sizes(rev):
+        rows = c.git_paths(c._git(p.root, "ls-tree", "-lz", rev, "--", *sorted(rels), timeout=10, fail=None))
+        if rows is None:  # None: the caller can't say what the lane adds
+            return None
         got = {}
-        for line in c._git(p.root, "ls-tree", "-l", rev, "--", *sorted(rels), timeout=10).splitlines():
+        for line in rows:
             head, _, path = line.partition("\t")
             size = head.split()[-1] if head.split() else ""
             if size.isdigit():
@@ -474,10 +747,15 @@ def _lane_adds(p, briefs, rels):
         branch = b.meta.get("lane_branch")
         if not branch or not b.meta.get("accepted_at") or b.status in c.CLOSED:
             continue
-        base = c._git(p.root, "merge-base", "HEAD", branch, timeout=10).strip()
+        base = c._git(p.root, "merge-base", "HEAD", branch, timeout=10, fail=None)
+        if base is None:  # decision: an unknown base can't show what the lane adds, so the caller names the room unknown
+            return None
+        base = base.strip()
         if not base:
             continue
         was, now = sizes(base), sizes(branch)
+        if was is None or now is None:
+            return None
         for rel in rels:
             n = now.get(rel, 0) - was.get(rel, 0)
             if n > 0:
@@ -508,7 +786,8 @@ def usage_burn(p, briefs, now):
     text, hours = r
     if targets.filed_recently(p, "usage_run_out", now) or hours is None:
         return Hit(text, tell=True, lead=True)  # filed today already, or no hours to file with: said, not filed
-    title = f"{targets.PREFIX}usage_run_out {hours:g} h before reset"
+    top = re.search(r"top consumer (.+?) \d+% of tokens", text)  # T-14059: the title names the cause, not just the hours
+    title = f"{targets.PREFIX}usage_run_out {hours:g} h before reset" + (f", top consumer {top.group(1)}" if top else "")
     return Hit(text, action=_fm("capture", "--source", "discovered", title), tell=True, lead=True, target="usage_run_out")
 
 
@@ -556,32 +835,54 @@ def targets_regressed(p, briefs, now):
     return Hit(targets.title(max(rest, key=_over)), tell=True) if rest else None
 
 
-def turn_waste_fix(p, briefs, now):
-    """T-5731: a wasted-turn cause that cost 3 or more lead turns in the last day, across all its verbs, files one
-    discovered FIX task, once a day per cause (claim_filing records each cause's filing). The most-lost cause that has
-    not filed today, one per run; the generic target check leaves turn_waste to this. The title names the cause's most-
-    lost verb when one verb carries all its turns, else how many verbs it spans (T-5731: no single verb is blamed for
-    turns the others cost); the cause's total is in it. A gap is the failing call's own error text (hooks._retry_waste),
-    and `sampo next` shows the title to the lead, so no gap rides in it (the ledger row and `sampo cost --turns` keep it)."""
-    from sampo import cost, targets
-    rows = cost.turn_waste_classes(p, 1)  # per (cause, verb), most first: a cause's first row is its top verb
-    totals = collections.Counter()
-    verbs = collections.Counter()
-    for x in rows:
-        totals[x["cause"]] += x["count"]
-        verbs[x["cause"]] += 1
-    for x in rows:
-        total = totals[x["cause"]]
-        if total < targets.TURN_WASTE_FIX_AT:
+def _pending_waste(briefs, cause, label):
+    """T-14673. A changing count alone need not create a daily backlog. Require a generated request with the same cause
+    and leading label. An assigned brief, or one whose request now asks for something else, stands alone. T-8831: an escalated, scoped or batched one still counts (it is
+    the open record of this cause), so a second is not filed beside it."""
+    if cause == "guard_refusal" and not label:
+        label = "unlabelled"  # targets.turn_waste_title's spelling for a still-unknown refusal
+    if not label or cause not in c.TURN_WASTE_CAUSES:
+        return None
+    top = re.escape(label)
+    if cause == "guard_refusal" and label.startswith("category "):
+        # T-14777: these labels used to be empty. Only the old unlabelled title can stand for any category.
+        top = rf"(?:{top}|unlabelled)"
+    detail = rf"(?:{top}|[0-9]+ (?:sampo verbs|labels)(?:, most {top}| \({top} [0-9]+ of [0-9]+\)))"
+    pattern = rf"Turns lost to {cause} behind {detail}: [0-9]+ in a day"
+    if cause == "guard_refusal":
+        pattern += rf"|guard_refusal · [0-9]+ events in a day · {detail}"
+    for b in briefs:
+        if not re.fullmatch(pattern, b.title):
             continue
-        key = targets.turn_waste_key({"cause": x["cause"], "what": ""})
+        if any(b.meta.get(k) for k in ("owner", "builder", "lane", "lane_branch")):  # assigned work stands alone
+            continue
+        if not b.section("Raw request").strip().startswith(f"> {b.title}"):  # another goal under the old title hides other work
+            continue
+        return b
+    return None
+
+
+def turn_waste_fix(p, briefs, now):
+    """T-5731. File the highest-count eligible cause once a day, across all labels. The daily
+    threshold applies to the total. Keep failing calls' error text out of the title and sampo next."""
+    from sampo import targets
+    prior = candidates = None
+    for cause, total, rows in targets.turn_waste_causes(p):
+        if total < targets.TURN_WASTE_FIX_AT:
+            break
+        key = targets.turn_waste_key({"cause": cause, "what": ""})
         if targets.filed_recently(p, key, now):
             continue
-        top = x["what"] or "no sampo verb"
-        behind = top if x["count"] == total else f"{verbs[x['cause']]} sampo verbs, most {top}"
-        title = f"Turns lost to {x['cause']} behind {behind}: {total} in a day"
-        return Hit(title, action=_fm("capture", "--source", "discovered", "--type", "FIX", title), lead=True, target=key)
-    return None
+        title = targets.turn_waste_title(cause, total, rows)
+        if candidates is None:
+            candidates = [b for b in briefs or () if b.status == "captured" and b.meta.get("source") == "discovered"
+                          and b.meta.get("asked") == "derived" and b.type == "FIX"]
+        if b := _pending_waste(candidates, cause, rows[0]["what"]):
+            prior = prior or f"{b.id} tracks {title}"
+            continue
+        line = f"{title} · {prior}" if prior else title
+        return Hit(line, action=_fm("capture", "--source", "discovered", "--type", "FIX", title), lead=True, target=key)
+    return Hit(prior, lead=True) if prior else None
 
 
 CHECKS += (turn_waste_fix,)  # T-5731: its own line, so other lanes' checks join the tuple without a conflict
@@ -589,6 +890,8 @@ CHECKS += (turn_waste_fix,)  # T-5731: its own line, so other lanes' checks join
 
 def stale_beats(p, briefs, now):
     """T-4118: a background job's heartbeat (fm run, the merge loop) past its next beat: it stopped without a word."""
+    if not next(glob.iglob(os.path.join(glob.escape(p.dir), "heartbeat-*.json")), None):
+        return None
     from sampo import serve
     late = serve.stale_beats(p, now)
     return Hit("stale heartbeat: " + ", ".join(n for n, _ in late) + " → see whether it died", tell=True) if late else None
@@ -597,6 +900,8 @@ def stale_beats(p, briefs, now):
 def stale_stats(p, briefs, now):
     """T-4868: the homepage's stats (site/data/stats.json) more than 2 days old: the daily refresh stalled for two weeks
     once and nothing said so. Told, so the session that sees it looks at sampo genesis."""
+    if not os.path.isfile(os.path.join(p.root, "site", "stats.py")):
+        return None
     from sampo import rune
     line = rune.stats_alarm(p, time.strftime("%Y-%m-%d", time.localtime(now)))
     return Hit(line, tell=True) if line else None
@@ -621,19 +926,45 @@ def pause_lingers(p, briefs, now):
 PAUSE_AGENT_MIN = 10  # a session's own pause told after this many minutes
 
 
+DISK_TIDY_BACKOFF_S = 3600
+
+
+def _disk_tidy_allowed(p):
+    """Only an explicit grant for the main checkout of this project can enable closed-lane cleanup."""
+    if not p.slug or c.env_get("SAMPO_DISK_TIDY") != p.slug or p.lane or c.panicked():
+        return False
+    try:
+        meta = c.read_meta(p)
+    except (OSError, c.CorruptState):
+        return False
+    return (isinstance(meta, dict) and meta.get("slug") == p.slug and meta.get("path") == p.root
+            and not meta.get("paused") and not meta.get("sensitive"))
+
+
+DISK_KEEP_BYTES = 12e9  # T-13538: under this much free the keeper sweeps finished lanes (tidy --finished), before the fail
+
+
 def disk_low(p, briefs, now):
     """T-4543: under 5 GB free (a doctor fail): hooks, tests and builders fail writing. A warn is doctor's to show; only
-    a fail reaches the Next line, with what tidy would free of this project's finished lanes. Told once a day."""
+    a fail reaches the Next line, with what tidy would free of this project's finished lanes. Told once a day.
+    T-13538: under DISK_KEEP_BYTES the keeper acts (tidy --apply --finished), with the same hourly backoff."""
     from sampo import lanes as slanes
     try:
         u = slanes.disk_usage()
     except OSError:
         return None
-    if slanes.disk_level(u) != "fail":
+    fail = slanes.disk_level(u) == "fail"
+    if not fail and u.free >= DISK_KEEP_BYTES:
         return None
     held = _disk_held(p, briefs, now)
+    # T-13538: the flag matches the level the keeper acts at: under the fail floor, closed tasks' lanes (--lanes-only, the
+    # one _spawn runs there); under DISK_KEEP_BYTES, the clean worktrees of finished lanes (--finished). Each runs only its own.
+    flag, what = ("--lanes-only", "closed tasks' lanes") if fail else ("--finished", "clean worktrees of finished lanes")
+    action = _fm("tidy", "--apply", flag) if _disk_tidy_allowed(p) else None
     return Hit(f"disk: {u.free / 1e9:.0f} GB free ({100 * u.free / u.total:.0f}%): writes fail when it fills{held} "
-               f"→ sampo tidy --apply, then sampo doctor names the rest", tell=True)
+               f"→ sampo tidy --apply {flag} removes {what}, then sampo doctor names the rest", tell=fail,
+               level=int(fail), action=action, backoff=DISK_TIDY_BACKOFF_S,
+               stamps="acted" if fail else "kept")  # T-13538: the keeper's sweeps never spend the fail level's
 
 
 def _disk_held(p, briefs, now):
@@ -667,7 +998,27 @@ def _disk_held(p, briefs, now):
     return held
 
 
-CHECKS += (usage_burn, stale_beats, stale_stats, pause_lingers, disk_low)
+def box_disk(p, briefs, now):
+    """T-5320: each box record past ten minutes gets one detached refresh. A box at disk fail is repaired by
+    `sampo conductor remote repair` (each box under its own hourly stamp, see bus.box_repair); a paused box is named
+    and not repaired."""
+    from sampo import bus, lanes
+    fail, paused = [], []
+    for name in bus.remotes():
+        bus.box_stale(name)
+        h = bus.box_health(name)
+        disk = h and h["disk"]
+        if disk and disk["level"] == "fail":
+            (paused if h["pause"] else fail).append(f"{name} ({lanes.human(disk['free'])} free)")
+    if not fail and not paused:
+        return None
+    text = "box disk fail: " + ", ".join(fail or ["none to repair"])
+    if paused:
+        text += "; paused, not repaired: " + ", ".join(paused)
+    return Hit(text, action=_fm("conductor", "remote", "repair") if fail else None, tell=not fail)
+
+
+CHECKS += (usage_burn, stale_beats, stale_stats, pause_lingers, disk_low, box_disk)
 CHECKS += (targets_regressed,)  # T-5709: its own line, so other lanes' checks join without a conflict
 CHECKS += (watchdog_note,)  # T-6859: the watchdog's lead line, its own line for the same reason
 
@@ -678,48 +1029,69 @@ def lines(p, briefs=None, now=None):
     return _ordered(p, briefs, now)
 
 
-def split(p, briefs=None, now=None):
+def split(p, briefs=None, now=None, *, pending=None):
     """(leads, others): the lines of lines() that lead (a firm regressed target, the run-out forecast) and the rest, each
     in lines()' order. sampo next puts the leads before its action and the others after it (T-5709)."""
-    hits = _ordered(p, briefs, now)
+    hits = _ordered(p, briefs, now, pending)
     return [h for h in hits if _lead(h)], [h for h in hits if not _lead(h)]
 
 
-def _ordered(p, briefs, now):
+def _ordered(p, briefs, now, pending=None):
     now = time.time() if now is None else now
-    cached, live = _cached(p, briefs, now), _run(LIVE, p, briefs, now)
+    cached, live = _cached(p, briefs, now, pending), _run(LIVE, p, briefs, now)
     # T-5709: the leads first, the cached lines then the live ones (each group keeps its own order)
     return ([h for h in live if _lead(h)] + [h for h in cached if _lead(h)]
             + [h for h in cached if not _lead(h)] + [h for h in live if not _lead(h)])
 
 
-def _run(checks, p, briefs, now):
+def _run(checks, p, briefs, now, pending=None):
     out = []
     for check in checks:
         try:
-            hit = check(p, briefs, now)
+            # T-2059. Reuse only this invocation's default quiet window. A failed scan stays unknown.
+            if check in (landing_rate, orphaned_lanes, waiting_long):
+                if pending is None:
+                    from sampo import lanes
+                    pending = lanes.awaiting_merge(p, briefs)
+                hit = check(p, briefs, now, pending=pending)
+            else:
+                hit = check(p, briefs, now)
         except Exception:  # noqa: BLE001 — a check never costs the next action
             hit = None
         if hit:
+            if isinstance(hit, Hit):
+                hit.check = getattr(check, "__name__", "check")  # T-13969: the name a shown line is logged under
             out.append(hit)
     return out
 
 
-def _cached(p, briefs, now):
+def _cached_hit(x):
+    """T-5709: a cached line {text, lead, check}; T-13969: check is the name the line was logged under."""
+    h = Hit(x["text"], lead=x.get("lead"))
+    h.check = x.get("check")
+    return h
+
+
+def _cached(p, briefs, now, pending=None):
     path = os.path.join(p.dir, "selfcheck.json")
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
         if 0 <= now - float(d.get("at", 0)) < CACHE_S:
             # T-5709: a line is {text, lead}; an older cache's plain string is a line that leads nothing
-            return [Hit(x["text"], lead=x.get("lead")) if isinstance(x, dict) else Hit(str(x))
+            return [_cached_hit(x) if isinstance(x, dict) else Hit(str(x))
                     for x in d.get("lines") or [] if isinstance(x, (dict, str))]
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
-    out = _run(CHECKS, p, c.load_briefs(p) if briefs is None else briefs, now)
+    # next reports joined requests from its current snapshot in text and JSON. Caching a second copy
+    # here would repeat it and keep an old warning alive for five minutes after a member passed.
+    checks = (_ordinary_waiting if check is asks_waiting else check for check in CHECKS)
+    out = _run(checks, p, c.load_briefs(p) if briefs is None else briefs, now, pending)
     out.sort(key=lambda h: not _lead(h))  # T-5709: stable: the leads first, each group in the checks' order
     try:
-        c.write_atomic(path, json.dumps({"at": now, "lines": [{"text": str(h), "lead": _lead(h)} for h in out]}))
+        c.write_atomic(path, json.dumps({"at": now, "lines": [{"text": str(h), "lead": _lead(h),
+                                                               "check": getattr(h, "check", None)} for h in out]}),
+                       durable=False)
     except OSError:
         pass
     return out
@@ -817,7 +1189,7 @@ def dead_feature(p, briefs, now):
 CHECKS += (dead_feature,)  # its own line: another lane's check joins the tuple above without a conflict
 
 # T-3123 part 2: a turn-end check per class of miss the user points out (selfaware.CLASSES), each naming its numbers
-STALL_H, WORKAROUND_H, WAIT_LONG_MIN, SILENT_MIN = 1, 1, 30, 30  # an hour unmoved; an hour of scripts; 30 min waits
+STALL_H, WORKAROUND_H, WAIT_LONG_MIN, SILENT_MIN = 1, 1, 30, 20  # T-14536: two ten-minute checks with no progress
 STORE_ITEMS, BACKLOG_DAYS, CLEAR_DAYS, BACKLOG_MIN = 500, 3, 7, 3  # a store over 500; asks open vs. landings of 3 days
 PAGE_SOURCES = ("web/live/*.js", "web/live/*.html", "lib/sampo/serve.py", "lib/sampo/live.py", "lib/sampo/page.py",
                 "lib/sampo/panels.py")  # the code behind the pages, under the plugin folder
@@ -838,7 +1210,7 @@ def _user_asks(p, briefs):
     from sampo import foresight
     tower = foresight._tower_ids(p)
     return [b for b in briefs if b.meta.get("source") == "user" and b.status in OPEN and b.id not in tower
-            and not c._NOTE_RAW.search(b.section("Raw request"))]
+            and not c.is_noted(b)]
 
 
 def _since(b, key, now):
@@ -868,24 +1240,26 @@ def workaround_unfiled(p, briefs, now):
     refusal or a gap; "are you also tracking the workarounds you come across" is the ask. The scripts of the last
     WORKAROUND_H hour with no capture in the ledger since the first of them."""
     since = _iso(now - WORKAROUND_H * 3600)
+    c.flush_turn_waste(p)
     rows = [e for e in c.ledger_events(p, ("turn_waste",), since=since) if (e.get("data") or {}).get("cause") == "workaround_script"]
     if not rows or c.ledger_events(p, ("capture",), since=min(str(e.get("ts")) for e in rows)):
         return None
-    verbs = collections.Counter(str((e.get("data") or {}).get("what") or "?") for e in rows)
+    verbs = collections.Counter(c.plain(str((e.get("data") or {}).get("what") or "?")) for e in rows)  # T-13969: printed as-is
     n = len(rows)
     return Hit(f"{n} script{'s' if n > 1 else ''} routed around sampo verbs ({c.joinmore([f'{v} x{k}' for v, k in verbs.most_common()], 3)}) "
                f"in the last {WORKAROUND_H} h and nothing was captured since → capture what each stood in for "
                "(sampo capture --source discovered)", tell=True, level=n // 3)
 
 
-def waiting_long(p, briefs, now):
+def waiting_long(p, briefs, now, *, pending=None):
     """T-3123 (unmeasured): "how can we speed up the merge queue": a finished lane that waits WAIT_LONG_MIN minutes or
     more on a merge (since its builder returned), and a free builder slot beside a planned ask of the user's that waited as
     long, each with its minutes."""
     from sampo import hooks
     from sampo import lanes as slanes
     by_id = {b.id: b for b in briefs}
-    waits = [w for i in slanes.awaiting_merge(p, briefs) if i in by_id
+    waiting = slanes.awaiting_merge(p, briefs) if pending is None else pending
+    waits = [w for i in waiting if i in by_id
              and (w := _since(by_id[i], "builder_returned", now)) is not None and w >= WAIT_LONG_MIN * 60]
     parts = []
     if waits:
@@ -964,7 +1338,8 @@ def backlog_rate(p, briefs, now):
     if len(asks) < BACKLOG_MIN:
         return None
     since = _iso(now - BACKLOG_DAYS * 86400)
-    landed = {e.get("task") for e in c.ledger_events(p, ("lane_merge",), since=since) if not (e.get("data") or {}).get("undone")}
+    from sampo import concerns  # T-7779: a merge later undone is no landing
+    landed = concerns.landed_tasks(c.ledger_events(p, ("lane_merge",), since=since))
     n = len(asks)
     tail = " → land the finished lanes (sampo lane land), start the planned ones, or drop what is not wanted"
     if not landed:
@@ -1003,10 +1378,59 @@ def silent_jobs(p, briefs, now):
     n = len(rows)
     return Hit(f"{n} running builder{'s' if n > 1 else ''} silent {SILENT_MIN}+ min: "
                + c.joinmore([f"{k} ({_mins(q)})" for q, k in rows], 3)
-               + " → SendMessage it to see where it waits, or stop it (TaskStop)", tell=True, level=n // 2)
+               + " → ask for a progress update with SendMessage. If a background check vanished, rerun it in the foreground.",
+               tell=True, level=n // 2)
+
+
+def stalled_work(p, briefs, now):
+    """T-5231. Report work quiet past its normal gap only while there is an agent to help."""
+    from types import SimpleNamespace
+    from sampo import bus, lanes, steward_stall as watch
+    active = {b.id: b for b in briefs if b.status in c.ACTIVE_STATUS}
+    args = SimpleNamespace(top=1 << 30,  # every row: the filters below pick, and a cut before them would hide a stall
+                           task_states={tid: b.status for tid, b in active.items()})
+    rows = watch.stalled(p, args)
+    candidates = {}
+    for r in rows:
+        if r["kind_of"] != "task" or r["silent_s"] <= r["threshold_s"]:
+            continue
+        b = active.get(r["id"])
+        if not b or not re.fullmatch(r"T-[0-9]+", b.id) or lanes._builder_returned(b):
+            continue
+        # A new builder may have started since the last ledger row. It has no measured gap yet.
+        launch = c.parse_ts(b.meta.get("builder") or "")
+        last = c.parse_ts(r["last_ts"])
+        if launch and (not last or launch > last):
+            continue
+        if bus.proc_state(b.meta.get("builder_proc")) == "alive":
+            candidates[b.id] = b
+    held = [b for b in candidates.values() if b.meta.get("lane")]
+    named = lanes.stalled(p, held) if held else {}
+    notices = {}
+    for r in rows:
+        ident, kind = r["id"], r["kind_of"]
+        if r["silent_s"] <= r["threshold_s"]:
+            continue
+        if kind == "session" and (r.get("state") == "live" or "state" not in r and watch.live_session(ident)):
+            action = "message the agent to check where it is waiting"
+        elif kind == "task" and ident in candidates and ident not in named:
+            action = (f"sampo lane recover {ident}" if candidates[ident].meta.get("lane")
+                      else f'sampo task block {ident} "builder quiet past the stall threshold"')
+        else:
+            continue
+        usual = f"{r['usual_s']}s" if r["usual_s"] is not None and r["basis"] == "history" else "unknown"
+        name = c.fit(c.plain(ident), 72)
+        # The quiet interval gets longer each sweep. Its start, unlike its length or order, stays fixed.
+        key = json.dumps([kind, ident, r["last_ts"]])
+        notices[key] = (f"{kind} {name} quiet {r['silent_s']}s (usual {usual}, threshold {r['threshold_s']}s) "
+                        f"→ {action}")
+    if notices:
+        return Hit("\n".join(notices.values()), tell=True, notices=notices)
+    return None
 
 
 CHECKS += (stalled_asks, workaround_unfiled, waiting_long, unviewed_store, backlog_rate, silent_jobs)
+CHECKS += (stalled_work,)
 # T-3123: the checks that answer each class of miss (selfaware.CLASSES: stalled ... dead), a test holds every class covered
 MISS_CLASS = {"stalled": ("stalled_asks", "asks_waiting"), "unfiled": ("workaround_unfiled", "turn_waste_fix"),
               "unmeasured": ("waiting_long", "landing_rate"), "invisible": ("unviewed_store",),
@@ -1071,6 +1495,19 @@ def _spawn(p, argv):
     """argv detached at nice 19 (the desktop first), its pid, or None when it couldn't start."""
     if os.environ.get("FOREMAN_NO_BACKGROUND"):
         return None
+    if argv in (_fm("tidy", "--apply", "--lanes-only"), _fm("tidy", "--apply", "--finished")):
+        # A pinned reading exercises the decision with an injected spawn only. Check permission, pause and
+        # the actual pressure again here, after the scan and the durable reservation. T-13538: the keeper's
+        # argv (--finished) runs under DISK_KEEP_BYTES, the closed-lane one under the fail floor.
+        from sampo import lanes
+        floor = DISK_KEEP_BYTES if argv == _fm("tidy", "--apply", "--finished") else lanes.DISK_FAIL_BYTES
+        if lanes.disk_pinned() or not _disk_tidy_allowed(p):
+            return None
+        try:
+            if lanes.disk_usage().free >= floor:
+                return None
+        except OSError:
+            return None
     import subprocess
     try:
         return subprocess.Popen(["nice", "-n", "19", *argv], cwd=p.root, stdin=subprocess.DEVNULL,
@@ -1110,48 +1547,153 @@ def act(p, briefs=None, now=None, checks=None, spawn=_spawn, tell=notify):
     subset), only those checks' state is judged: a check that did not run keeps its ledger and when its finding began."""
     now = time.time() if now is None else now
     briefs = c.load_briefs(p) if briefs is None else briefs
-    path = os.path.join(p.dir, "selfcheck-act.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            st = json.load(f)
-    except (OSError, ValueError):
-        st = {}
-    out, seen = [], set()
-    ran = None if checks is None else {getattr(check, "__name__", "check") for check in checks}  # T-5045: a subset run (the hook's minute tick) judges only these
+    hits = []
+    # The automatic sweep runs in every managed project. Only Sampo's own
+    # checkout can repair its routing and instrumentation. Keep these findings
+    # as alerts elsewhere, including after the normal two-hour escalation.
+    advisory = checks is None and not c.sampo_shape_checkout(p.root)
     for check in (CHECKS + LIVE if checks is None else checks):
         try:
             hit = check(p, briefs, now)
         except Exception:  # noqa: BLE001 — a check never costs the sweep
-            hit = None
+            continue  # A read failure does not prove resolution or clear the last reservation.
+        if advisory and hit and check in (usage_burn, turn_waste_fix, targets_regressed):
+            hit = Hit(str(hit), tell=True, level=getattr(hit, "level", 0))
+        hits.append((getattr(check, "__name__", "check"), hit))
+    # The minute tick and Stop sweep share this ledger. Do not hold its lease for a check or a slow notifier.
+    # A tick that loses the race can try on its next pass.
+    try:
+        with c.lock(os.path.join(p.dir, "selfcheck-actions"), timeout=0):
+            out = _act_locked(p, now, hits, spawn)
+    except (c.LockTimeout, OSError):
+        return []
+    for _, kind, line in out:
+        if kind == "tell":
+            tell(p, line)
+    return out
+
+
+def _act_state(path):
+    """Unreadable state might hide an existing reservation. Never treat it as a fresh allowance."""
+    import stat
+
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    def unique(pairs):
+        row = dict(pairs)
+        if len(row) != len(pairs):
+            raise ValueError("duplicate action state keys")
+        return row
+
+    try:
+        with open(path, encoding="utf-8", opener=opener) as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return None
+            state = json.load(f, object_pairs_hook=unique)
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError, RecursionError):
+        return None
+    if not isinstance(state, dict):
+        return None
+    for row in state.values():
+        if not isinstance(row, dict):
+            return None
+        times, kept, notices = row.get("acted", []), row.get("kept", []), row.get("notices", [])
+        expiry = notices.values() if isinstance(notices, dict) else ()
+        if (not isinstance(times, list) or not isinstance(kept, list) or not isinstance(notices, (list, dict))
+                or any(not isinstance(k, str) for k in notices)
+                or any(type(t) not in (int, float) or not 0 <= t < 2**63
+                       for t in [*times, *kept, *expiry, *(row[k] for k in ("first", "told", "level") if k in row)])):
+            return None
+    return state
+
+
+def action_state(p, briefs, now):
+    """Explain a damaged reservation file even when its own action and tell path is unavailable."""
+    if _act_state(os.path.join(p.dir, "selfcheck-act.json")) is None:
+        return Hit("Self-check actions and alerts are on hold. Inspect selfcheck-act.json in project state "
+                   "and restore the last valid reservations.", lead=True)
+    return None
+
+
+CHECKS += (action_state,)
+
+
+def _act_locked(p, now, hits, spawn):
+    path = os.path.join(p.dir, "selfcheck-act.json")
+    st = _act_state(path)
+    if st is None:
+        return []
+    out = []
+    for k, hit in hits:
         if not hit:
+            if k in st:
+                # A momentary recovery must not erase the disk action's hourly or daily cap.
+                keep = ("told", "level", "acted", "kept") if k == "disk_low" else ("told", "level")
+                st[k] = {field: st[k][field] for field in (*keep, "notices") if field in st[k]}
             continue
-        k = getattr(check, "__name__", "check")
-        seen.add(k)
         s = st.setdefault(k, {})
         if s.get("first") is None:
             s["first"] = now
+        if notices := getattr(hit, "notices", None):
+            from sampo.steward_stall import DORMANT_S
+            # A lane warning or an unreadable marker can hide this interval temporarily. Keep its
+            # identity until the steward can no longer report it. Older files contain just the keys.
+            prior = s.get("notices", {})
+            if isinstance(prior, list):
+                prior = dict.fromkeys(prior, now + DORMANT_S)
+            prior = {key: until for key, until in prior.items() if until > now}
+            for key, line in notices.items():
+                if key not in prior:
+                    c.log_event(p, "self_tell", data={"check": k, "text": c.plain(line)[:300]})
+                    out.append((k, "tell", line))
+                    prior[key] = now + DORMANT_S
+            s["notices"] = prior
+            continue
         say, action = getattr(hit, "tell", False), getattr(hit, "action", None)
+        if request := getattr(hit, "train_ship", None):
+            # T-8117: a train may have advanced or lost its grant between the scan and this reservation.
+            # The regular ship command still checks the grant and runs its release gates.
+            if not _live_train(p) or _train_ship_ready(p) != request:
+                continue
         if action:
-            day = [t for t in s.get("acted") or [] if now - t < 86400]
-            if (not day or now - day[-1] >= ACT_BACKOFF_S) and len(day) < ACT_PER_DAY and _may_file(p, hit, now):
-                pid = spawn(p, action)
+            stamps = getattr(hit, "stamps", "acted")
+            day = [t for t in s.get(stamps) or [] if now - t < 86400]
+            wait = getattr(hit, "backoff", None) or ACT_BACKOFF_S
+            if (not day or now - max(day) >= wait) and len(day) < ACT_PER_DAY and _may_file(p, hit, now):
+                # Reserve before spawning. A full disk or an interrupted sweep must never cause a launch storm.
+                s[stamps] = day + [now]
+                try:
+                    c.write_atomic(path, json.dumps(st), mode=0o600)
+                except OSError:
+                    s[stamps] = day
+                    continue
                 day.append(now)
+                pid = spawn(p, action)
                 c.log_event(p, "self_act", data={"check": k, "cmd": c.cmd_for_log(" ".join(action), 200), "pid": pid})
                 out.append((k, "act", str(hit)))
                 say = say or pid is None
-            s["acted"] = day
+            s[stamps] = day
             say = say or (bool(day) and now - s["first"] >= ESCALATE_S)
+        elif getattr(hit, "lead", False) and now - s["first"] >= ESCALATE_S and s.get("filed") != s["first"]:
+            # T-14210: a lead held two hours with no action to take files one FIX for this episode (`first` is reset
+            # when the hit clears, so a later episode files its own); the sweep must go on if the filing fails.
+            s["filed"] = s["first"]
+            try:
+                from sampo import eco
+                text = c.plain(str(hit))[:300]
+                eco.capture_once(p, f"Selfcheck {k} held 2 h with no action: {text}\n\nHeld since {c.iso(s['first'])}.",
+                                 "FIX", "discovered", key=f"CONTEXT: selfcheck {k} held, ", trigger="selfcheck",
+                                 open_only=True)  # T-14210: a closed FIX from an earlier episode doesn't stand for this one
+            except Exception as e:  # noqa: BLE001 - a sweep never dies on one filing
+                c.log_event(p, "self_file_failed", data={"check": k, "why": c.fit(str(e), 200)})
         level = getattr(hit, "level", 0)
         if say and (now - (s.get("told") or 0) >= TELL_EVERY_S or level > s.get("level", -1)):
-            tell(p, str(hit))
             s["told"], s["level"] = now, level
             c.log_event(p, "self_tell", data={"check": k, "text": c.plain(str(hit))[:300]})
             out.append((k, "tell", str(hit)))
-    for k, s in st.items():
-        if k not in seen and (ran is None or k in ran):  # resolved (a check that did not run says nothing): a new finding starts fresh; when it was last told still holds the day's limit
-            st[k] = {key: s[key] for key in ("told", "level") if key in s}
-    try:
-        c.write_atomic(path, json.dumps(st))
-    except OSError:
-        pass
+    c.write_atomic(path, json.dumps(st), mode=0o600)
     return out

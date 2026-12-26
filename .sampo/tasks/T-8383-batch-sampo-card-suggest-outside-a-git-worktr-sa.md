@@ -11,8 +11,7 @@ created: 2026-11-29T23:27:10Z
 updated: 2026-12-04T00:20:36Z
 asked: derived
 batch: [T-7058, T-7229, T-7230, T-7328, T-7695, T-7989, T-8036, T-8182]
-inferred_deps: [T-5001, T-6678, T-8155]
-inferred_why: T-5001: named in its request; T-6678: named in its request; T-8155: named in its request
+inferred_deps: [T-5001, T-6678]
 rival_at: 2026-12-02T02:31:45Z
 rival_split: true
 builder_model: haiku
@@ -38,7 +37,6 @@ pilot_done_for: 2026-12-02T09:58:44Z
 pilot_done_tip: d9d4f2187a384ca43a1f5f8d65c25d082bdf82dd
 pilot_outcome: exception
 builder: 2026-12-03T15:03:12Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_4ccf9b8e-ff2-142
 lane_started: 2026-12-03T15:05:54Z
 reviewed_tip: e8c0d67915f9b00a0b6385d6c5922eed665f8e71
@@ -49,16 +47,6 @@ accepted_at: 1796343636.4
 ---
 # Batch: Sampo card suggest outside a git worktr…; Sampo card suggest --json: json.dumps e…; Sampo card suggest counts un…
 ## Raw request
-> T-7058: FIX: sampo card suggest outside a git worktree walks the whole cwd: the 100k cap is per directory and .gitignore is lost; refuse with 'not a git worktree' (callcards.py:587-593)
-> T-7229: sampo card suggest --json: json.dumps escapes non-ASCII, so ten 60-character non-ASCII purposes break the 2 KB bound (callcards.py:2312); emit ensure_ascii=False with a byte cap and a test
-> (a follow-up captured on T-5658)
-> T-7230: sampo card suggest counts untracked, non-ignored files, but the request says tracked files (callcards.py:581 via repo_files); decide and test the tracked-only rule for suggest
-> (a follow-up captured on T-5658)
-> T-7328: FIX: guard sweep: a glob or $ in the verb or panel word of other FM_CMD_FLAGS verbs (task, capture, ship, goal) is read as grantable system, not self-authorize (T-5001 review)
-> T-7695: FIX: the state-moving Bash guard refuses the test runner's own command (python3 plugin/tests/run.py test_run_cache, no TMPDIR set in the shell) with 'this command sets TMPDIR and runs Sampo's code', so no sampo run worker can run its tests (T-6678 blocked on it). Repro: the bare command from the lane root, no pipe, no cd. Expected: the runner's own command passes Rule A as its docstring says (state_env_run, plugin/lib/fmguard.py:8617).
-> T-7989: FIX: guard false positive: a background test run whose stdout redirects into the harness scratchpad (/tmp/claude-1000/...) is refused as 'sets TMPDIR and runs Sampo's code' though nothing sets TMPDIR; the guard should read an actual TMPDIR= assignment, not a path under the temp folder
-> T-8036: FIX: guard false positive: during a running land, a builder's 'env -C <lane worktree> git commit …' is refused as a main-checkout commit while 'git -C <lane worktree> commit …' passes; the commit-target reader should take env's -C/--chdir directory as the cwd (T-8029's builder could not commit)
-> T-8182: FIX: the state guard blocks ./plugin/bin/sampo (a Python launcher) as 'a name built at run time': fmguard _state_read (line ~8498, reached from the path-program call at ~8598) walks a non-shell-shebang script's text as shell, so Python like == [...] reads as a computed name (line ~8521). Fix: skip _state_walk when _shebang_interp(head) names a non-shell interpreter, keeping Rule A and _state_code; test in test_guard (StateEnv): ./plugin/bin/sampo next gives no finding, a sh-shebang script setting FOREMAN_STATE still names it. Touches the same function as T-8155: build on top of it. Guard change: adversary review.
 ## Interpretation
 Reading 1 (chosen): one batch lane for the eight FIX members, each with its own criteria and commit, in member order; five guard members share plugin/lib/fmguard.py and three card members share plugin/lib/sampo/callcards.py. Reading 2 (ruled out): one root cause for all guard tickets. Ruled out because the readers are separate functions with separate messages (state_env_run at fmguard.py:9278 with its TMPDIR exclusion at 9314; _state_read at fmguard.py:8747 with its walk at 8795), so one tokenizer fix has no shared root. T-7230 is decided as tracked-only for suggest alone.
 ## Assumptions (confidence)
@@ -163,12 +151,9 @@ Approaches:
 - `callcards.py` suggest: have `repo_files` (or a suggest-specific caller) run `git ls-files`. Before walking, check `git rev-parse --is-inside-work-tree` and exit with "not a git worktree" if it fails. This removes the per-directory 100k cap and the lost `.gitignore` problem, because the walk is gon…
 - `--json` in suggest: switch to `json.dumps(..., ensure_ascii=False)`, encode to UTF-8, and enforce the 2 KB bound on bytes by dropping or shortening purposes until it fits. Test with ten 60-character CJK purposes.
 - Guard Rule A (`state_env_run`, `fmguard.py` ~8617): parse real `TMPDIR=` assignments, either as env-prefix tokens or `env TMPDIR=`. Redirect targets and arguments under `/tmp/claude-1000/` do not count. Test the bare `python3 plugin/tests/run.py test_run_cache` and the background-redirect form. For…
-- T-8036 and T-8182 in the commit-target reader and `_state_read` (~8498/8598): parse `env -C <dir>` and `--chdir` as the cwd, the same as `git -C`. Skip `_state_walk` when `_shebang_interp(head)` is a non-shell interpreter, keeping Rule A and `_state_code`. Rebase on T-8155 and add StateEnv tests in…
-Failure modes:
 - Switching suggest to tracked-only changes which cards are suggested. Existing `callcards` tests or fixtures that create untracked files in a temp dir, which is not a git worktree, will now refuse or return fewer results. Those tests need a `git init` fixture.
 - The byte cap in T-7229 is easy to break at the boundary. Truncating mid-codepoint yields invalid UTF-8, and a cap applied to the string rather than the encoded bytes silently passes the bound. Cutting entries also has to leave valid JSON.
 - Rule A relaxations in `fmguard.py` open bypasses. A narrower `TMPDIR=` parse can miss `export TMPDIR=`, `env -S`, or quoted and expanded forms. Skipping `_state_walk` for non-shell shebangs lets a script with a misleading or absent shebang evade the check. T-8036 also needs `-C` handling for relati…
-- The five guard tickets edit overlapping lines in one very large file that changes often. T-8155 ordering and merge conflicts can silently undo a fix. The gates (`plugin/tests/run.py`, `bench_hooks.py`, `fm replay`) must all run, since a guard change can regress hook latency or replayed decisions.
 ## Dissent
 - [x] rival reading: Likeliest: do all seven as one batch. T-7230 needs a decision first. Tracked-only means `git ls-files` without `--others`, which also settles T-7058, because refusing outside a worktree falls out of the same call. — answered: adopted: one batch lane. T-7230 decided as tracked-only for suggest alone: _listing (callcards.py:591) runs git ls-files --cached --others; suggest takes the --cached list, and check_inputs (callcard…
 - [x] rival reading: Alternative: the guard tickets are one root cause. "Sets TMPDIR" (T-7695, T-7989) and the `_state_read` computed-name false positive (T-8182) are all the guard misreading text instead of parsing an assignment or interpreter. A single tokenizer-level fix might cover them, but T-8182 explicitly says … — answered: rejected: the guard readers are separate. TMPDIR is set in state_env_run (fmguard.py:9278, the TMPDIR exclusion at 9314) and _runner_moves (9563), while T-8182 is in _state_read (fmguard.py:8747, its…
@@ -179,9 +164,7 @@ Failure modes:
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-6668 [FIX L, blocked, 8 steps] Batch: The guard refuses scratch .py drafts th…; Builders hit Claude Code's worktree iso…; A heredoc write of a scratch… — lesson: a new…
-- T-6670 [SECURITY L, blocked, 9 steps] Batch: SECURITY: guard gaps found in T-3600 be…; Ward's pipe-shell check doesn't see a p…; SECURITY: fmguard._fm_sandbo… — lesson: …
 - T-8369 [FIX M, active, 7 steps] Batch: Review findings left on T-6342 after it…; Review findings left on T-5732 after it…; Review findings left on T-63… — lesson: a guar…
-- decision 2026-11-22: T-5547 round 6 converges on two variable classes: a Sampo-specific state variable set in assignment shape anywhere in the command text (quotes, bodi…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_callcards.py, plugin/tests/test_guard.py, plugin/tests/test_guard_writer_index.py, plugin/tests/test_rename_scan.py
 ## Preflight
 Changed in scope since this was planned (2026-11-29): plugin/lib/fmguard.py, plugin/lib/sampo/callcards.py, plugin/tests/test_callcards.py; re-ground the plan against them before editing

@@ -52,7 +52,7 @@ def draw(spec, theme, width, depth):
     from sampo import panelcells
     width = _clamp(width)
     per, pane = panelcells.layout(width)
-    blocks = [[ansi_line(r, depth) for r in rows] for rows in panelcells.grid(spec, width, 0.0, theme=theme, depth=depth)]
+    blocks = [[ansi_line(r, depth) for r in rows] for rows in panelcells.grid(spec, width, None, theme=theme, depth=depth)]
     out = []
     for g in range(0, len(blocks), per):
         if out:
@@ -510,8 +510,9 @@ def _no_doctype(svg_text):
 
 def still(svg_text, t=0.0):
     """The svg at phase t of its loop, its SMIL written into its own attributes (T-5148): the k5 frames (panelcells)."""
+    from sampo import panels
     _no_doctype(svg_text)
-    return panelmotion.frame(svg_text, t)
+    return panelmotion.frame(svg_text, t, panels.kit().LOOP_S)
 
 
 def raster(svg_text, cols, depth, bg):

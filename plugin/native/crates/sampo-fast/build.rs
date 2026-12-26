@@ -12,10 +12,17 @@ const WATCHED: &[&str] = &[
     "lib/sampo/py.py",
     "lib/sampo/hooks.py",
     "lib/sampo/core.py",
+    "lib/sampo/proccpu.py",
     "lib/sampo/kinds.py",
     "lib/sampo/budget.py",
     "lib/sampo/spawn.py",
     "lib/sampo/killsafe.py",
+    "lib/sampo/jobgit.py",
+    "lib/sampo/base/__init__.py",
+    "lib/sampo/base/infra.py",
+    "lib/sampo/base/text.py",
+    "lib/sampo/base/clock.py",
+    "lib/sampo/base/paths.py",
     "lib/fmguard.py",
 ];
 

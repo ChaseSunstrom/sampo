@@ -3,6 +3,8 @@ turns; only a flip reaches it, once; a pass never closes a step (T-0994)."""
 import json
 import os
 import subprocess
+import sys
+import unittest
 
 from test_hooks import HookCase, parse
 
@@ -12,6 +14,162 @@ SYNC = {"FOREMAN_AMBIENT_SYNC": "1"}
 GOOD = "def add(a, b):\n    return a + b\n"
 TEST = "import unittest\nimport calc\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n" \
        "        self.assertEqual(calc.add(1, 2), 3)\n"
+
+
+class AmbientVerdict(unittest.TestCase):
+    def test_an_unconfirmed_first_red_has_no_verdict_even_with_a_missing_footer(self):
+        from sampo import ambient
+        output = ("run.py: unconfirmed failure: test_calc.T (exit 1), confirmation did not finish\n"
+                  "INCOMPLETE (unconfirmed failure)\nrun.py: unconfirmed failure, confirmation did not finish\n")
+        for text in (output, "", None):
+            with self.subTest(text=text):
+                cut = ambient._no_verdict(125, text, 120)
+                self.assertIn("unconfirmed", cut or "")
+                self.assertIn("no verdict", cut)
+        self.assertIsNone(ambient._no_verdict(1, output, 120), "only the reserved exit marks it unconfirmed")
+
+    def test_a_confirmed_failure_line_still_wins_over_exit_125(self):
+        from sampo import ambient
+        for red in ("FAIL: test_calc.T.test_x", "ERROR: test_calc.T.test_x", "  failed class: test_calc.T",
+                    "FAILED (1 classes: test_calc.T)", "FAILED test_calc.py::test_x"):
+            self.assertIsNone(ambient._no_verdict(125, red + "\nINCOMPLETE (unconfirmed failure)", 120), red)
+
+    def test_each_kill_code_is_an_outside_end_with_no_verdict(self):  # T-11666: -2, -9, -15 and 137 are the same external stops
+        from sampo import ambient
+        for code in (-2, -9, -15, 137):
+            with self.subTest(code=code):
+                self.assertTrue(ambient.ended_from_outside(code, ""))
+                self.assertIn("ended from outside (no verdict)", ambient._no_verdict(code, "", 120))
+                red = "FAIL: test_calc.T.test_x\n"
+                self.assertFalse(ambient.ended_from_outside(code, red), "a red line is a red, whatever ended the run")
+                self.assertIsNone(ambient._no_verdict(code, red, 120))
+        self.assertFalse(ambient.ended_from_outside(-11, ""), "a signal exit with no run.py INCOMPLETE line is no outside end")
+
+
+
+class CheckHandoff(unittest.TestCase):
+    """T-4259. No subprocess, sleeps or checkouts. Consume only a live peer's exact successful run."""
+    def setUp(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import ambient
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.p = SimpleNamespace(dir=tmp.name, root=tmp.name, lane=None)
+        self.a = ambient
+        self.cmd, self.tests, self.env = "test command private-argument", ["unit"], {"PATH": "fixture-private"}
+        for name, value in (("env_id", "environment"), ("worktree_tree", "tree"), ("read_meta", {"ambient": True})):
+            patch = mock.patch.object(c, name, return_value=value)
+            self.addCleanup(patch.stop)
+            setattr(self, name, patch.start())
+
+    def offer(self):
+        token = self.a.begin_check(self.p, self.cmd, self.env, tests=self.tests)
+        self.assertTrue(token)
+        return token
+
+    def joins(self, during, **changes):
+        from unittest import mock
+
+        def wait(busy, *args, **kwargs):
+            if not busy():
+                return False
+            during()
+            return True
+
+        with mock.patch.object(c, "wait_while", wait):
+            return self.a._joined(self.p, changes.get("cmd", self.cmd), changes.get("tests", self.tests),
+                                  changes.get("env", self.env), changes.get("tree", "tree"))
+
+    def test_silence_skips_truncation_missing_and_old_passes_do_not_count(self):
+        valid = "Ran 3 tests in 0.1s\n\nOK"
+        for code, out in ((0, ""), (0, "OK"), (0, "collected 3 items\nOK"), (0, "Ran 0 tests in 1s\nOK"),
+                          (0, valid + " (skipped=1)"), (0, valid + "\nINCOMPLETE"), (1, valid), (124, valid)):
+            with self.subTest(output=out, code=code):
+                token = self.offer()
+                self.assertFalse(self.joins(lambda: self.a.end_check(self.p, token, self.cmd, code, out)))
+        token = self.offer()
+        self.a.end_check(self.p, token, self.cmd, 0, valid)
+        self.assertFalse(self.joins(lambda: None), "completed before this join")
+        self.offer()
+        self.assertFalse(self.joins(lambda: None), "missing completion, even with a previous pass")
+        self.assertIsNone(self.a.begin_check(self.p, self.cmd, {"FOREMAN_SKIP_TESTS": "unit"}))
+
+    def test_disabled_idle_ambient_adds_no_snapshot(self):
+        self.read_meta.return_value = {}
+        self.assertIsNone(self.a.begin_check(self.p, self.cmd, self.env, tests=self.tests))
+        self.worktree_tree.assert_not_called()
+        self.env_id.assert_not_called()
+
+    def test_a_snapshot_taken_before_waiting_cannot_advertise_a_different_tree(self):
+        self.worktree_tree.return_value = "after"
+        self.assertIsNone(self.a.begin_check(self.p, self.cmd, self.env, tree="before"))
+        self.env_id.assert_not_called()
+        self.assertTrue(self.a.begin_check(self.p, self.cmd, self.env, tree="after"))
+        self.assertEqual(self.worktree_tree.call_count, 2)
+
+    def test_different_inputs_and_unready_gate_never_wait(self):
+        from unittest import mock
+        def unexpected():
+            self.fail("unrelated or waiting gate must not be joined")
+        with mock.patch.object(c, "gates_live", return_value={"pid": os.getpid(), "root": self.p.root}):
+            self.assertFalse(self.joins(unexpected))  # gate still waiting for ambient
+        self.offer()
+        for changed in ({"cmd": "other"}, {"tests": ["two"]}, {"env": {"PATH": "elsewhere"}}, {"tree": "other"}):
+            self.assertFalse(self.joins(unexpected, **changed))
+        with mock.patch.object(sys, "executable", "/different/python"):
+            self.assertFalse(self.joins(unexpected))
+        with mock.patch.object(c, "proc_ticks", return_value=0):
+            self.assertFalse(self.joins(unexpected))
+        with open(os.path.join(self.a._dir(self.p), "checking.json")) as f:
+            receipt = f.read()
+        self.assertNotIn("private", receipt)
+
+    def test_late_arrivals_and_reused_process_ids_never_begin_waiting(self):
+        from unittest import mock
+        token = self.offer()
+        current = self.a._sharing(self.p, "checking.json")
+        def unexpected():
+            self.fail("no live check to wait for")
+        with mock.patch.object(c, "proc_ticks", return_value=current["ticks"] + 1):
+            self.assertFalse(self.joins(unexpected))
+        self.a.end_check(self.p, token, self.cmd, 0, "Ran 1 test in 0.1s\nOK")
+        self.assertFalse(self.joins(unexpected))
+
+    def test_do_not_follow_links_or_read_oversized_receipts(self):
+        path = os.path.join(self.a._dir(self.p), "checking.json")
+        with open(path, "w") as f:
+            f.write('{"id":"test"}' + ' ' * 2048)
+        self.assertEqual(self.a._sharing(self.p, "checking.json"), {})
+        with open(path, "w") as f:
+            f.write('{"id":"test"}')
+        os.symlink(path, os.path.join(self.a._dir(self.p), "checked.json"))
+        self.assertEqual(self.a._sharing(self.p, "checked.json"), {})
+
+    def test_change_during_wait_or_a_new_owner_forces_a_fresh_run(self):
+        from unittest import mock
+        for change in ("tree", "env", "dirty", "edit-revert", "replaced", "none"):
+            token = self.offer()
+            def finish():
+                if change == "tree":
+                    self.worktree_tree.return_value = "changed"
+                if change == "env":
+                    self.env_id.return_value = "changed"
+                if change == "dirty":
+                    open(os.path.join(self.a._dir(self.p), "dirty"), "w").close()
+                if change == "edit-revert":
+                    with mock.patch.object(c, "read_meta", return_value={}):
+                        self.a.after_edit(self.p, os.path.join(self.p.root, "example"))
+                if change == "replaced":
+                    self.offer()
+                self.a.end_check(self.p, token, self.cmd, 0, "Ran 3 tests in 0.1s\n\nOK")
+            with self.subTest(change=change):
+                self.assertEqual(self.joins(finish), change == "none")
+            self.worktree_tree.return_value = "tree"
+            self.env_id.return_value = "environment"
+            if change == "dirty":
+                os.remove(os.path.join(self.a._dir(self.p), "dirty"))
 
 
 class Ambient(HookCase):
@@ -38,6 +196,23 @@ class Ambient(HookCase):
     def note(self):
         r = parse(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}})) or {}
         return (r.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+
+    def test_an_edit_in_a_lane_starts_no_run_that_would_be_refused(self):  # T-4287
+        from unittest import mock
+        from sampo import ambient
+        self.fm("check", "ambient", "on")
+        lane = os.path.join(self.tmp, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "lane", lane], check=True)
+        self.assertIn("main session's to change", self.fm("check", "ambient", "run", cwd=lane, check=False).stderr)
+        env = {k: v for k, v in os.environ.items() if k not in ("FOREMAN_NO_BACKGROUND", "FOREMAN_AMBIENT_SYNC")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(c, "host_strain", return_value=False), \
+                mock.patch.object(ambient.subprocess, "Popen") as started:
+            inside, main = c.find_project(lane), self.project()
+            self.assertTrue(inside.lane)
+            ambient.after_edit(inside, os.path.join(inside.root, "calc.py"))
+            started.assert_not_called()
+            ambient.after_edit(main, os.path.join(main.root, "calc.py"))
+            self.assertEqual(started.call_count, 1, "the main checkout still runs")
 
     def test_off_by_default(self):
         self.edit("def add(a, b):\n    return a - b\n")
@@ -100,6 +275,35 @@ class Ambient(HookCase):
         with open(os.path.join(self.repo, "nice.txt")) as f:
             self.assertEqual(int(f.read()), min(19, os.nice(0) + c.NICE_LANE), "ran at the lane gates' nice, over ours")
 
+    def test_only_a_prior_green_here_allows_relative_edit_scope(self):
+        from sampo import ambient
+        p = self.project()
+        path = os.path.join(ambient._dir(p), "last.json")
+        edits = ["src/one.py", "src/two.py"]
+        self.assertIsNone(ambient._scope(p, edits))
+        for last in ({"root": p.root, "exit": 1}, {"root": "/other", "exit": 0}, {"exit": 0}, {}):
+            c.write_atomic(path, json.dumps(last))
+            self.assertIsNone(ambient._scope(p, edits))
+        c.write_atomic(path, json.dumps({"root": p.root, "exit": 0}))
+        self.assertEqual(ambient._scope(p, edits), edits)
+        self.assertIsNone(ambient._scope(p, []))
+
+    def test_AmbientEditScopesToLinkedTests(self):  # T-4287: an edit runs its own linked tests, not the lane's set
+        names = os.path.join(self.tmp, "names.txt")
+        self.fm("check", "affected", "python3 -c 'import sys; open(\"%s\", \"w\").write(\" \".join(sys.argv[1:]))' {names}"
+                % names)
+        self.fm("check", "ambient", "on")
+        self.write("other.py", "def twice(x):\n    return 2 * x\n")
+        self.write("test_other.py", "import unittest\nimport other\n\n\nclass T(unittest.TestCase):\n    def test_twice(self):\n"
+                                    "        self.assertEqual(other.twice(2), 4)\n")
+        self.hook("PostToolUse", {"tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "other.py")},
+                                  "tool_response": {}}, env=SYNC, timeout=60)  # an earlier change in the same task
+        self.edit(GOOD + "# touched\n")  # the edit under test: calc.py, linked to test_calc only
+        with open(names) as f:
+            ran = f.read().split()
+        self.assertIn("test_calc", ran)
+        self.assertNotIn("test_other", ran, "an edit's ambient run carries the lane's other tests (T-4287)")
+
     def test_the_ambient_run_asks_for_its_slots_at_the_background_class(self):  # T-5589
         seen = os.path.join(self.tmp, "slot-class")
         self.fm("check", "affected", "python3 -c 'import os; open(\"%s\", \"w\").write(os.environ.get(\"FOREMAN_SLOT_LOW\", \"no\"))' {names}"
@@ -151,11 +355,25 @@ class Ambient(HookCase):
         self.stored(cmd)  # control: a fresh pass is reused
         self.assertTrue(ambient.passed(self.project(), cmd))
 
-    def test_a_close_reuses_the_ambient_pass_for_the_same_command_and_tree(self):
+    def test_a_close_does_not_reuse_an_ambient_pass_from_another_home(self):
+        from unittest import mock
         self.fm("check", "ambient", "on")
         tid = self.focus_task()
         self.edit(GOOD + "# touched\n")
-        r = self.close(tid)
+        self.assertEqual(self.verdict()["exit"], 0)
+        with mock.patch.dict(os.environ, HOME=os.path.join(self.tmp, "otherhome")):
+            r = self.close(tid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIs(self.close_events()[-1]["data"].get("cached"), False)
+
+    def test_a_close_reuses_the_ambient_pass_for_the_same_command_and_tree(self):
+        from unittest import mock
+        self.fm("check", "ambient", "on")
+        tid = self.focus_task()
+        # The hook harness isolates HOME. The control must run the close under that same home.
+        with mock.patch.dict(os.environ, HOME=os.path.join(self.tmp, "nohome")):
+            self.edit(GOOD + "# touched\n")
+            r = self.close(tid)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         last = self.close_events()[-1]["data"]
         self.assertIs(last.get("cached"), True, last)
@@ -179,6 +397,72 @@ class Ambient(HookCase):
         r = self.close(tid)
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIs(self.close_events()[-1]["data"].get("cached"), False)
+
+    def test_a_run_joins_a_live_check_on_its_tree_instead_of_running_again(self):
+        result = self._check_beside_ambient()
+        self.assertEqual(result, (1, 0, 1))
+        self.assertIsNone(self.verdict(), "a join never certifies a close")
+
+    def test_the_join_waits_a_bounded_time_then_goes_ahead(self):
+        self.assertEqual(self._check_beside_ambient(timeout=True), (1, 1, 0))
+
+    def _check_beside_ambient(self, timeout=False):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from unittest import mock
+        import threading
+        from sampo import ambient, cli
+
+        p = self.project()
+        c.update_meta(p, ambient=True)
+        if not timeout:
+            ambient.editverdict.queue(p, os.path.join(p.root, "calc.py"))
+        cmd = "python3 -m unittest -q test_calc"
+        args = SimpleNamespace(evidence=None, timeout=60, json=True)
+        launched, release = threading.Event(), threading.Event()
+        runs, waits = [], []
+        passed = "Ran 3 tests in 0.03s\n\nOK"
+
+        def execute(root, command, limit, **kw):
+            if kw.get("low"):
+                runs.append(kw)
+            else:
+                launched.set()
+                self.assertTrue(release.wait(10))
+            return 0, passed
+
+        def wait(busy, what, who, limit):
+            self.assertEqual(limit, 300)
+            self.assertTrue(busy())
+            waits.append(what)
+            if not timeout:
+                release.set()
+                future.result(10)
+                self.assertFalse(busy())
+            return True
+
+        with ThreadPoolExecutor(1) as pool, \
+                mock.patch.object(cli, "affected", return_value=(cmd, ["test_calc.py"], {"calc.py"})), \
+                mock.patch.object(cli, "guard_stored"), mock.patch.object(cli, "_gate_lines", return_value=[]), \
+                mock.patch.object(cli, "_self_docs_affected", return_value=None), mock.patch.object(cli, "out"), \
+                mock.patch.object(ambient, "_limit", return_value=(30, "")), mock.patch.object(c, "run_command", execute), \
+                mock.patch.object(c, "wait_while", wait), mock.patch.object(c, "log_event") as events:
+            future = pool.submit(cli._check_affected, p, args)
+            try:
+                self.assertTrue(launched.wait(5) or future.result(1))
+                ambient.run(p)
+            finally:
+                release.set()
+                self.assertEqual(future.result(10), 0)
+            if not timeout:
+                self.assertFalse(os.path.exists(ambient.editverdict._mine(p)))
+                self.assertEqual(ambient.editverdict.take(p), ["calc.py"])
+                ambient.editverdict.done(p)
+                self.assertEqual(ambient.editverdict.take(p), [])
+            for kwargs in runs:
+                self.assertTrue(kwargs["niced"])
+            self.assertFalse(os.path.exists(os.path.join(ambient._dir(p), "error.txt")))
+            return len(waits), len(runs), sum(call.args[1] == "ambient_joined" for call in events.call_args_list)
 
     def test_a_full_check_waits_for_an_ambient_run(self):
         # T-1964: a full fm check started while an ambient run was going ran two suites at once
@@ -456,3 +740,182 @@ class Ambient(HookCase):
         self.stored(cmd)
         self.assertTrue(ambient.passed(self.project(), cmd))
         self.assertFalse(ambient.passed(self.project(), "TOKEN=bbb python3 -m unittest -q test_calc"))
+
+    def _run_pid(self):
+        from sampo import ambient
+        return os.path.join(ambient._dir(self.project()), "run.pid")
+
+    def _stub(self, entered):
+        def affected(p_, only=None):  # the run's tests: nothing selected, but the run was entered
+            entered.append(1)
+            return None, [], None
+        return affected
+
+    def test_two_stale_contenders_cannot_both_enter(self):  # T-4881
+        # both read the same stale run.pid; the second contender starts inside the first's window (between its stale
+        # read and its takeover) and must stand down: exactly one run enters
+        import threading
+        from unittest import mock
+        from sampo import ambient, cli
+        p = self.project()
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        with open(self._run_pid(), "w") as f:
+            f.write(f"{dead.pid} {c.proc_ticks(dead.pid)}")
+        entered, threads, fired = [], [], []
+        orig = ambient.running
+
+        def affected(p_, only=None):
+            entered.append(threading.current_thread().name)
+            threading.Event().wait(1)  # a run keeps its claim while its tests run
+            return None, [], None
+
+        def spy(p_):
+            stale = orig(p_)
+            if not fired:
+                fired.append(1)
+                t = threading.Thread(target=ambient.run, args=(p_,), name="contender-b", daemon=True)
+                threads.append(t)
+                t.start()
+                t.join(0.5)
+            return stale
+
+        with mock.patch.object(cli, "affected", side_effect=affected), \
+                mock.patch.object(ambient, "running", side_effect=spy):
+            ambient.run(p)
+            for t in threads:
+                t.join(5)
+        self.assertEqual(len(entered), 1, f"both stale contenders entered: {entered}")
+
+    def test_a_live_owner_is_never_taken_over(self):  # T-4881
+        from unittest import mock
+        from sampo import ambient, cli
+        live = f"{os.getpid()} {c.proc_ticks(os.getpid())}"  # this process: alive, its start time recorded
+        with open(self._run_pid(), "w") as f:
+            f.write(live)
+        entered = []
+        with mock.patch.object(cli, "affected", side_effect=self._stub(entered)):
+            ambient.run(self.project())
+        self.assertEqual(entered, [], "a live run's run.pid was taken over")
+        with open(self._run_pid()) as f:
+            self.assertEqual(f.read(), live)
+
+    def test_an_interrupted_owner_is_recovered(self):  # T-4881
+        from unittest import mock
+        from sampo import ambient, cli
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        with open(self._run_pid(), "w") as f:
+            f.write(f"{dead.pid} {c.proc_ticks(dead.pid)}")
+        entered = []
+        with mock.patch.object(cli, "affected", side_effect=self._stub(entered)):
+            ambient.run(self.project())
+        self.assertEqual(len(entered), 1, "the next run did not recover the dead owner's run.pid")
+        self.assertFalse(os.path.exists(self._run_pid()), "a finished run left its run.pid behind")
+
+    def test_a_killed_claim_holder_frees_the_next_run(self):  # T-4881: the kernel drops a dead owner's lock
+        from unittest import mock
+        from sampo import ambient, cli
+        p = self.project()
+        lock = os.path.join(ambient._dir(p), "run.lock")
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, os, sys, time\n"
+                                   "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR)\n"
+                                   "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(60)",
+                                   lock], stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), b"locked")
+            entered = []
+            with mock.patch.object(cli, "affected", side_effect=self._stub(entered)):
+                ambient.run(p)
+                self.assertEqual(entered, [], "a live claim holder did not stand the run down")
+                holder.kill()
+                holder.wait()
+                ambient.run(p)
+            self.assertEqual(len(entered), 1, "a killed claim holder blocked the next run")
+        finally:
+            holder.kill()
+            holder.wait()
+            holder.stdout.close()
+
+    def test_short_pid_write_never_becomes_a_live_legacy_claim(self):
+        from unittest import mock
+        from sampo import ambient, cli
+        real_write = os.write
+        entered = []
+
+        def short(fd, data):
+            return real_write(fd, data.split()[0])
+
+        with mock.patch.object(cli, "affected", side_effect=self._stub(entered)):
+            with mock.patch.object(ambient.os, "write", side_effect=short):
+                ambient.run(self.project())
+            self.assertFalse(os.path.exists(self._run_pid()))
+            self.assertEqual(entered, [])
+            ambient.run(self.project())
+        self.assertEqual(entered, [1])
+
+    def test_a_failed_pid_write_preserves_a_replacement(self):
+        from unittest import mock
+        from sampo import ambient
+        p, path = self.project(), self._run_pid()
+
+        def replaced(fd, data):
+            os.unlink(path)
+            with open(path, "w") as f:
+                f.write("another owner")
+            raise OSError("interrupted")
+
+        with mock.patch.object(ambient.os, "write", side_effect=replaced):
+            self.assertIsNone(ambient._claim(p, path, "123 456"))
+        with open(path) as f:
+            self.assertEqual(f.read(), "another owner")
+
+    def test_a_killed_real_owner_leaves_a_recoverable_pid_and_lock(self):
+        import select
+        from unittest import mock
+        from sampo import ambient, cli
+        p = self.project()
+        code = """import sys, time
+from types import SimpleNamespace
+from sampo import ambient, cli
+def stop(*args, **kw):
+    print("entered", flush=True)
+    time.sleep(45)
+cli.affected = stop
+ambient.run(SimpleNamespace(dir=sys.argv[1], root=sys.argv[2]))
+"""
+        env = dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(ambient.__file__)))
+        with subprocess.Popen([sys.executable, "-B", "-c", code, p.dir, p.root], env=env,
+                              stdout=subprocess.PIPE) as holder:
+            try:
+                self.assertTrue(select.select([holder.stdout], [], [], 15)[0])
+                self.assertEqual(holder.stdout.readline().strip(), b"entered")
+                self.assertTrue(ambient.running(p))
+                entered = []
+                with mock.patch.object(cli, "affected", side_effect=self._stub(entered)):
+                    ambient.run(p)
+                    self.assertFalse(entered)
+                    holder.kill()
+                    holder.wait(timeout=10)
+                    self.assertFalse(ambient.running(p))
+                    ambient.run(p)
+                self.assertEqual(entered, [1])
+                self.assertFalse(os.path.exists(self._run_pid()))
+            finally:
+                holder.kill()
+
+    def test_cleanup_cannot_remove_a_successor(self):  # T-4881
+        from unittest import mock
+        from sampo import ambient, cli
+        successor = f"{os.getppid()} {c.proc_ticks(os.getppid())}"  # another live process: never this run's token
+
+        def affected(p_, only=None):  # a successor's run.pid replaces this run's while its tests run
+            with open(self._run_pid(), "w") as f:
+                f.write(successor)
+            return None, [], None
+
+        with mock.patch.object(cli, "affected", side_effect=affected):
+            ambient.run(self.project())
+        self.assertTrue(os.path.exists(self._run_pid()), "a finishing run removed its successor's run.pid")
+        with open(self._run_pid()) as f:
+            self.assertEqual(f.read(), successor)

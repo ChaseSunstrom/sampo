@@ -5,12 +5,14 @@ area: tools
 tags: [tmux, terminal, sessions, panes, scripting, remote]
 detect: [file:.tmux.conf, file:tmux.conf, file:.tmuxinator.yml]
 related: [ssh, shell-scripting]
+verified: 2026-12-22
+verified_version: tmux 3.8
 ---
 tmux: persistent terminal sessions, scripted panes, and capturing output from long-running jobs.
 
 ## Verify
 - `tmux ls`: the sessions that exist.
-- `tmux capture-pane -p -t SESSION:0.0 -S -50`: the last 50 lines of a pane, to check what a job printed.
+- `tmux capture-pane -p -t SESSION:0.0 -S -50`: the visible pane and the 50 lines above it, to check what a job printed. Without `-S`, only what is visible.
 - `tmux show-options -g | head`: effective global options.
 - `tmux source-file ~/.tmux.conf`: the config reloads without errors.
 

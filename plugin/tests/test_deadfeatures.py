@@ -25,6 +25,27 @@ class Dead(Base):
     def hit(self, extra=()):
         return d.hit(self.p, self.briefs(), time.time(), extra)
 
+    def test_selfcheck_never_reads_the_archive_without_an_eligible_signal(self):
+        self.feature("file:widget.out", days=2)
+        briefs = self.briefs()
+        with mock.patch.object(c, "load_briefs", side_effect=AssertionError("no eligible feature")):
+            self.assertIsNone(d.hit(self.p, briefs, time.time()))
+
+    def test_selfcheck_shares_one_archive_read_for_daily_limit_and_duplicate_check(self):
+        tid = self.feature("file:widget.out")
+        briefs = self.briefs()
+        with mock.patch.object(c, "load_briefs", wraps=c.load_briefs) as reads:
+            self.assertIn(tid, d.hit(self.p, briefs, time.time()))
+        reads.assert_called_once_with(self.p, include_archive=True)
+
+    def test_todays_filing_stops_the_automatic_check_but_keeps_other_suggestions_visible(self):
+        tid = self.feature("file:widget.out")
+        self.fm("capture", "Wire or retire: T-9999 Other task", "--source", "discovered")
+        briefs = self.briefs()
+        with mock.patch.object(d, "_declared", side_effect=AssertionError("already filed")):
+            self.assertIsNone(d.hit(self.p, briefs, time.time()))
+        self.assertEqual([r["task"] for r in d.dead_rows(self.p, briefs, time.time())], [tid])
+
     def test_a_silent_feature_gets_one_wire_or_retire_capture(self):
         tid = self.feature("file:widget.out")
         hit = self.hit()
@@ -167,3 +188,85 @@ class Dead(Base):
             f.write("x\n")
         self.assertEqual(selfcheck.act(self.p, self.briefs(), time.time(), checks=(selfcheck.dead_feature,),
                                        spawn=spawn, tell=lambda p, text: None), [])
+
+
+class CanaryUse(Base):
+    """A detached session check leaves no Bash row for the drift canary's verb:canary signal (T-14778)."""
+
+    def run_check(self, key, *, absent=False, cli_run=False, marker=""):
+        from types import SimpleNamespace
+        from sampo import cli, eco
+        answers = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+        with (mock.patch.dict(os.environ, FOREMAN_HOME=self.repo, FOREMAN_STATE=c.state_dir(), _SAMPO_CANARY_START=marker),
+              mock.patch.object(eco, "claude_version", return_value="2.1.0"),
+              mock.patch.object(eco, "judge_keys", return_value={"prompt": key}),
+              mock.patch.object(eco, "lens_judge", lambda lens: lambda diff: None if absent else answers[diff]),
+              mock.patch.object(cli, "out") as out):
+            if not cli_run:
+                return eco.canary(if_changed=True, session_start=True)["ran"]
+            self.assertEqual(eco.cmd_canary(SimpleNamespace(if_changed=True)), 0)
+        return out.call_args.args[1]["ran"]
+
+    def test_a_cli_call_cannot_claim_hook_credit_from_the_environment(self):
+        self.assertFalse(self.run_check("first", cli_run=True))
+        self.assertTrue(self.run_check("next", cli_run=True, marker="1"))
+        self.assertFalse(any(e.get("kind") == "judge_canary" for e in c.global_events("")))
+
+    def test_only_completed_session_checks_count_once_in_the_home_project(self):
+        from sampo import outcomes
+        tid = self.done("Check the judges", "FEATURE", "true", "--outcome", "verb:canary")
+        self.age(tid, 9)
+        self.assertFalse(self.run_check("first"))
+        self.assertFalse(self.run_check("first"))
+        self.assertFalse(self.run_check("next", absent=True))
+        self.assertTrue(self.run_check("other", cli_run=True))  # a direct CLI call has its own Bash accounting
+        self.assertIn(tid, d.hit(self.p, c.load_briefs(self.p), time.time()))
+        self.assertTrue(self.run_check("last"))
+        self.assertFalse(self.run_check("last"))
+        self.assertIsNone(d.hit(self.p, c.load_briefs(self.p), time.time()))
+        self.assertEqual({r["task"]: r["status"] for r in outcomes._evaluate(self.p)}[tid], "fired")
+        rows = [e for e in c.global_events("") if e["kind"] == "judge_canary"]
+        self.assertEqual(len(rows), 1)
+        row, = rows
+        self.assertEqual(set(row), {"ts", "kind", "project"})
+        self.assertEqual(outcomes.used_counts(rows, self.p.slug)["verb:canary"], [(None, row["ts"])])
+        self.assertFalse(outcomes.used_counts(rows, "elsewhere"))
+        for e in (dict(row, project="elsewhere"), dict(row, agent_type="sampo:builder"),
+                  dict(row, ts=c.iso(time.time() - 20 * 86400))):
+            self.assertEqual(outcomes._fired(self.p, "verb", "canary", c.iso(time.time() - 9 * 86400),
+                                             [e], self.p.slug), "silent")
+        self.assertEqual(outcomes._fired(self.p, "verb", "canary other", "", rows, self.p.slug), "silent")
+
+    def test_builder_and_worker_starts_still_run_the_check_without_claiming_use(self):
+        from sampo import hooks
+        from types import SimpleNamespace
+        for pl, worker, lane in (({}, "", True), ({"agent_type": "sampo:builder"}, "", False),
+                                 ({"agent_id": "child"}, "", False), ({}, "worker", False),
+                                 ({"transcript_path": "/p/subagents/agent-id.jsonl"}, "", False), ({}, "", False)):
+            with (self.subTest(payload=pl, worker=worker, lane=lane),
+                  mock.patch.dict(os.environ, FOREMAN_WORKER_OF=worker, _SAMPO_CANARY_START="1"),
+                  mock.patch.object(hooks, "subprocess") as sub):
+                hooks._spawn_canary(SimpleNamespace(root=self.repo, lane=lane), pl)
+                sub.Popen.assert_called_once()
+                argv, = sub.Popen.call_args.args
+                kwargs = sub.Popen.call_args.kwargs
+                self.assertTrue(kwargs["start_new_session"])
+                self.assertFalse("_SAMPO_CANARY_START" in kwargs.get("env", os.environ))
+                if pl or worker or lane:
+                    self.assertEqual(argv[1:], ["canary", "--if-changed"])
+                else:
+                    self.assertEqual(argv[1:3], ["-I", "-c"])
+                    self.assertTrue(argv[3].endswith("eco.canary(if_changed=True, session_start=True)"))
+                    self.assertEqual(argv[4:], [os.path.join(c.PLUGIN_ROOT, "lib")])
+
+    def test_a_skipped_or_unrecorded_run_does_not_claim_use_and_reporting_is_optional(self):
+        from sampo import eco
+        self.run_check("first")
+        with mock.patch.object(eco, "JUDGE_BUDGET_S", 0):
+            self.assertFalse(self.run_check("next"))
+        with mock.patch.object(eco, "_judge_mark", side_effect=c.LockTimeout("held")):
+            self.assertTrue(self.run_check("next"))
+        self.assertFalse(any(e.get("kind") == "judge_canary" for e in c.global_events("")))
+        with mock.patch.object(c, "append_line", side_effect=OSError("read-only")):
+            self.assertTrue(self.run_check("next"))
+        self.assertFalse(self.run_check("next"), "an event write failure must not invalidate a judge check")

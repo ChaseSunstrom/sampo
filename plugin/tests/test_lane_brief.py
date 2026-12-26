@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import time
 import types
 import unittest
@@ -25,6 +26,69 @@ from sampo import core as c
 from sampo import lanes
 
 G = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"]
+
+
+class CodeBodies(unittest.TestCase):
+    """T-6581. Optional test examples have to earn their bytes in the existing code section."""
+
+    def test_the_requested_class_wins_and_helpers_fit_the_existing_byte_limit(self):
+        text = ("def setup_row(): return 'λ'\n"
+                "class First:\n    def test_one(self): return helper()\n"
+                "class Target:\n    def test_two(self): return helper(setup_row())\n")
+        def sample(room):
+            return lanes._test_example(text, "test_mod.py", "python3 -m unittest test_mod.Target",
+                                       {"helper"}, room)
+        block = sample(500)
+        self.assertIn("class Target:", block)
+        self.assertIn("def setup_row", block)
+        self.assertNotIn("class First", block)
+        self.assertEqual(sample(15), "")
+        self.assertLessEqual(len(sample(94).encode()), 94)
+        self.assertTrue(all(len(sample(n).encode()) <= n for n in (1, 64, 100, 200, 500)))
+
+    def test_sensitive_unknown_or_symlinked_test_examples_do_not_read_blobs(self):
+        def sample():
+            return lanes._base_test_example(object(), "/repo", "HEAD", "test_mod.py", "", {"helper"}, 400)
+        with mock.patch.object(c, "_git") as git:
+            with mock.patch.object(c, "read_meta", return_value={"sensitive": True}):
+                self.assertEqual(sample(), "")
+            with mock.patch.object(c, "read_meta", side_effect=c.CorruptState("unreadable")):
+                self.assertEqual(sample(), "", "a project whose flag can't be read")
+            git.assert_not_called()
+            git.return_value = "120000 blob abc 19\ttest_mod.py\0"
+            for n, meta in enumerate(({"sensitive": False}, {}), 1):  # T-6581: a flag never set is not sensitive
+                with mock.patch.object(c, "read_meta", return_value=meta):
+                    self.assertEqual(sample(), "")
+                self.assertEqual(git.call_count, n, "the listing alone: no blob is read")
+
+    def test_unrelated_malformed_or_private_tests_supply_no_context(self):
+        cmd = "python3 -m unittest test_mod"
+        for text in ("class Unrelated:\n    def test_x(self): pass\n", "class Broken:\n    def"):
+            self.assertEqual(lanes._test_example(text, "test_mod.py", cmd, {"helper"}, 500), "")
+        text = "class Target:\n    def test_two(self): return helper()\n"
+        with mock.patch.object(c, "has_private", return_value=True):
+            self.assertEqual(lanes._test_example(text, "test_mod.py", cmd, {"helper"}, 500), "")
+
+
+class SecretNameWidened(unittest.TestCase):  # T-6959: a lane's removal never treats a credential-shaped name as a cache
+    def test_SecretNameWidened_every_credential_shaped_name_is_kept(self):
+        for rel in (".env", "build/.env.local", ".netrc", "a/.git-credentials", ".pgpass", ".htpasswd", ".dockercfg",
+                    "deploy/secrets.yaml", "secret.json", "config/tokens.json", "gcp/service-account-prod.json",
+                    "vault.secrets", "x/api.token", "keys/signing.gpg", "AuthKey_AB12.p8", "id_ed25519", "ca.pem"):
+            self.assertTrue(lanes._SECRET_NAME.search(rel), rel)
+
+    def test_new_secret_names_are_skipped_before_a_resume_brief_reads_source(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(c, "_git") as read:
+            for rel in (".git-credentials", ".vault-password", ".docker/config.json", "keys/DEPLOY.PPK",
+                        "nested/.pgpass", "gcp/service_account_dev.json", "config/secrets-prod.yml"):
+                self.assertTrue(lanes._SECRET_NAME.search(rel), rel)
+                self.assertEqual(lanes._source(root, "HEAD", rel), "", rel)
+            read.assert_not_called()
+
+    def test_SecretNameWidened_ordinary_files_are_not_secret_names(self):
+        for rel in ("plugin/lib/secrets.py", "docs/secret-handling.md", "tokenizer.py", "tokens.py", "build/out.js",
+                    "service.json", "readme.token.md"):
+            self.assertFalse(lanes._SECRET_NAME.search(rel), rel)
 
 
 class FnOverlap(ForemanTestCase):
@@ -55,13 +119,24 @@ class FnOverlap(ForemanTestCase):
 
 
 def real(n):
-    """A verify command that names test_real_N with -k, so the T-6361 gate reads a selected test, and that prints a canned
-    "Ran N tests" line (python3 -c ignores -k; it proves nothing about the run). AlreadyTrue.encode commits test_real_N
-    so the test is real in the repo (T-6361: a run naming no test encodes no change, so it is briefed, never closed)."""
-    return f"python3 -c 'print(\"Ran {n} tests in 0.1s\"); print(\"OK\")' -k test_real_{n}"
+    """An actual unittest run against the committed test encoded by AlreadyTrue.encode."""
+    return f"python3 -m unittest test_real_{n} -k test_real_{n}"
 
 
 RED = "python3 -c 'import sys; sys.exit(3)'"
+
+
+def selected(*verifies):
+    """The n of each test_real_N a verify selects with -k."""
+    return sorted({int(m) for v in verifies for m in re.findall(r"-k test_real_(\d+)", v)})
+
+
+def real_test(n):
+    return ("import os, unittest\nclass Feature(unittest.TestCase):\n"
+            f"    def test_real_{n}(self):\n"
+            "        if os.getenv('MAKE_MARKER'):\n"
+            "            open('made_by_verify.txt', 'w').close()\n"
+            "        self.assertTrue(True)\n")
 
 
 class AlreadyTrue(ForemanTestCase):
@@ -76,24 +151,34 @@ class AlreadyTrue(ForemanTestCase):
         super().setUp()
         self.fm("init")
 
-    def task(self, *verifies, tier="S"):
+    def task(self, *verifies, tier="S", step="build it"):
         acs = []
         for i, v in enumerate(verifies, 1):
             acs += ["--ac", f"criterion {i} holds :: {v}"]
+        self.prewrite(*verifies)
         tid = json.loads(self.fm("task", "new", "Already true work", "--type", "FEATURE", "--tier", tier, *acs,
-                                 "--step", "build it", "--json").stdout)["id"]
+                                 "--step", step, "--json").stdout)["id"]
         self.encode(*verifies)
         return tid
+
+    def prewrite(self, *verifies):
+        """T-8612: `task new` refuses a unittest selector that no test answers, so each test a verify selects is on disk
+        (untracked) before the task is created. encode() commits it after the task's created stamp (T-6361)."""
+        for n in selected(*verifies):
+            path = os.path.join(self.repo, f"test_real_{n}.py")
+            if not os.path.exists(path):
+                with open(path, "w") as f:
+                    f.write(real_test(n))
 
     def encode(self, *verifies):
         """T-6361: a green verify closes a task only when its test was added after the task was created. Commit each
         test_real_N that a verify selects now, dated a minute ahead so its commit is after the task's created stamp."""
-        for n in sorted({int(m) for v in verifies for m in re.findall(r"-k test_real_(\d+)", v)}):
+        for n in selected(*verifies):
             name = f"test_real_{n}.py"
-            if os.path.exists(os.path.join(self.repo, name)):  # committed for an earlier task of this test
+            if subprocess.run(G + ["ls-files", "--error-unmatch", name], cwd=self.repo,
+                              capture_output=True).returncode == 0:  # committed for an earlier task of this test
                 continue
-            with open(os.path.join(self.repo, name), "w") as f:
-                f.write(f"def test_real_{n}():\n    pass\n")
+            self.prewrite(*verifies)
             when = f"{int(time.time()) + 60} +0000"
             env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
             subprocess.run(G + ["add", name], cwd=self.repo, check=True, env=env)
@@ -105,6 +190,25 @@ class AlreadyTrue(ForemanTestCase):
 
     def stored(self, tid):
         return c.find_brief(c.find_project(self.repo), tid)
+
+    def test_a_patch_for_a_task_that_is_already_true_makes_no_lane_and_starts_nothing(self):  # T-6470
+        tid = self.task(real(1))
+        path = os.path.join(self.tmp, "known.patch")
+        with open(path, "w") as f:
+            f.write("--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+x\n")
+        p, out = c.find_project(self.repo), io.StringIO()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)  # the close is a sampo call of its own, in the folder the brief was asked from
+        with mock.patch.dict(os.environ, self.ON), mock.patch("sampo.pilotsig.spawn") as pilot, \
+                mock.patch.object(lanes, "_headless_spawn") as start, contextlib.redirect_stdout(out):
+            lanes.patch_run(p, self.stored(tid), self.repo, types.SimpleNamespace(patch=path, model=None, json=True))
+        got = json.loads(out.getvalue())
+        self.assertEqual((got["closed"], got["returned"]), (True, False))
+        pilot.assert_not_called()
+        start.assert_not_called()
+        b = self.stored(tid)
+        self.assertEqual((b.status, b.meta.get("lane"), b.meta.get("builder_returned")), ("done", None, None))
+        self.assertFalse(os.path.exists(os.path.join(self.repo + ".lanes", tid)))
 
     def test_every_criterion_green_closes_the_task_with_the_runs_as_evidence_and_no_builder(self):
         tid = self.task(real(1), real(2))
@@ -131,17 +235,89 @@ class AlreadyTrue(ForemanTestCase):
         self.assertIn("no change was made", text)
         self.assertIn(f"verified on HEAD {sha}", text)
 
-    def test_a_plan_gap_refuses_the_brief_before_the_criteria_run_on_head(self):  # T-7835: three briefs ran ~5 min, then refused
-        """T-7835: the cheap plan gate runs before the criteria are run on HEAD. A task with no step (a plan gap) whose
-        criteria are green is refused, not closed as already true: the verify never decided it, and the task stays planned."""
-        self.encode(real(1))
+    def test_a_plan_gap_with_a_red_criterion_is_refused_after_the_criteria_run_on_head(self):  # T-7835 as J-11 leaves it
+        """J-11: the criteria run on HEAD before the plan gate is asked. A task with no step (a plan gap) whose criteria are
+        not all true is still refused, and the task stays planned."""
         tid = json.loads(self.fm("task", "new", "Gapped work", "--type", "FEATURE", "--tier", "S",
-                                 "--ac", f"criterion 1 holds :: {real(1)}", "--json").stdout)["id"]
+                                 "--ac", f"criterion 1 holds :: {RED}", "--json").stdout)["id"]
         r, out = self.brief(tid)
         self.assertNotEqual(r.returncode, 0, (r.stdout, r.stderr))
         self.assertFalse(out.get("closed"), out)
         self.assertEqual(self.stored(tid).status, "planned")
         self.assertIn("step", r.stdout + r.stderr)
+
+    def change(self, tid, fn):
+        from sampo import cli
+        cli.mutate(c.find_project(self.repo), tid, fn, "note")
+
+    def test_a_refused_brief_is_refused_the_same_way_when_it_is_asked_again(self):  # GR-1
+        """The red runs of the first call were written as evidence, which made the task a started one: the second call
+        skipped the plan's content checks and wrote a brief for one reading and no options."""
+        tid = self.task(RED, tier="M")
+
+        def thin(b):
+            b.set_section("Interpretation", "Build it.")
+            b.set_section("Approach", "Just build it.")
+        self.change(tid, thin)
+        first, _ = self.brief(tid)
+        second, out = self.brief(tid)
+        self.assertNotEqual(first.returncode, 0, first.stdout)
+        self.assertNotEqual(second.returncode, 0, second.stdout)
+        self.assertFalse(out.get("path"), out)
+        self.assertEqual([ln for ln in first.stderr.splitlines() if ln.startswith("- ")],
+                         [ln for ln in second.stderr.splitlines() if ln.startswith("- ")])
+        self.assertEqual(self.stored(tid).evidence(), [], "a refused brief leaves no evidence")
+
+    def test_a_refused_already_true_close_does_not_count_as_a_start(self):  # GR-1: the sibling
+        tid = self.task(real(1), tier="M")
+        p = c.find_project(self.repo)
+        from sampo import lanes, train
+        with mock.patch.object(train, "_sampo", return_value=(1, "", "refused")), self.assertRaises(c.PolicyError):
+            lanes.close_already_true(p, self.stored(tid), self.repo, [(1, real(1), "exit 0 · Ran 1 test")], "a" * 40, "b" * 40)
+        b = self.stored(tid)
+        self.assertEqual(len(b.evidence()), 1, b.evidence())
+        self.assertFalse(c._started(b), "the runs on HEAD start nothing: the plan gate still asks")
+        self.change(tid, lambda x: x.add_evidence("python3 -m unittest a", "exit 0", ac=1, ran=True))
+        self.assertTrue(c._started(self.stored(tid)), "a run of its own does")
+
+    def test_a_verify_behind_a_door_never_runs_before_the_refusal(self):  # GR-1
+        big = os.path.join(self.repo, "data.bin")  # untracked, and over the copy cap: what it loses can't be brought back
+        with open(big, "w") as f:
+            f.write("x" * 4096)
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("data.bin\n")
+        self.encode(real(1))
+        tid = json.loads(self.fm("task", "new", "Reset the store", "--type", "FEATURE", "--tier", "S", "--step", "build it",
+                                 "--ac", f"criterion 1 holds :: {real(1)}", "--json").stdout)["id"]
+        self.change(tid, lambda b: b.set_section("Acceptance criteria",
+                                                 f"- [ ] the store is reset — verify with `truncate -s 0 {big} && {real(1)}`"))
+        r, out = self.brief(tid, {"FM_DOOR_CAP": "1024"})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertFalse(out.get("closed"), out)
+        self.assertEqual(os.path.getsize(big), 4096, "the refused verify ran first")
+        self.assertEqual(self.stored(tid).status, "planned")
+
+    def test_a_task_that_waits_for_the_users_yes_is_not_run_or_closed(self):  # GR-1
+        ran = os.path.join(self.tmp, "ran")
+        for key, value in (("confirm", True), ("plan_hold", "the plan was refused"), ("explore", True)):
+            with self.subTest(key=key):
+                tid = self.task(f"touch {ran} && {real(1)}")
+                self.change(tid, lambda b: b.meta.update({key: value}))
+                r, out = self.brief(tid)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertFalse(out.get("closed"), out)
+                self.assertFalse(os.path.exists(ran), "no verify runs before the yes")
+                self.assertEqual(self.stored(tid).status, "planned")
+
+    def test_a_plan_gap_with_every_criterion_true_closes_as_already_done(self):  # J-11 (decided 2026-12-21)
+        """J-11: a task whose criteria are already true on HEAD closes as already done before a plan is asked for."""
+        self.encode(real(1))
+        tid = json.loads(self.fm("task", "new", "Gapped work", "--type", "FEATURE", "--tier", "S",
+                                 "--ac", f"criterion 1 holds :: {real(1)}", "--json").stdout)["id"]
+        r, out = self.brief(tid)
+        self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+        self.assertTrue(out.get("closed"), out)
+        self.assertEqual(self.stored(tid).status, "done")
 
     def test_a_mixed_list_briefs_only_the_red_criteria(self):
         tid = self.task(real(1), RED)
@@ -163,6 +339,24 @@ class AlreadyTrue(ForemanTestCase):
         self.assertEqual(len(ev), 1, ev)
         self.assertIn("(ac 2)", ev[0], ev)
 
+    def test_the_builder_gets_one_matching_failed_test_without_the_raw_log(self):
+        # Put the output in a tracked script so the criterion itself contains no diagnostic text.
+        name = "test_bad.py"
+        with open(os.path.join(self.repo, name), "w") as script:
+            script.write('import sys; print("FAIL: test_sum (test_math.Count.test_sum)"); '
+                         'print("AssertionError: omit this detail"); print("private log tail"); sys.exit(1)')
+        subprocess.run(G + ["add", name], cwd=self.repo, check=True)
+        subprocess.run(G + ["commit", "-qm", "failing check"], cwd=self.repo, check=True)
+        tid = self.task("python3 " + name, "python3 " + name)
+        _, out = self.brief(tid)
+        with open(out["path"]) as f:
+            text = f.read()
+        self.assertEqual(out["red"], [1, 2])
+        self.assertEqual(text.count("test_math.Count.test_sum"), 1)
+        self.assertNotIn("omit this detail", text)
+        self.assertNotIn("private log tail", text)
+        self.assertIn("Criteria 1, 2", text)
+
     def test_a_red_criterion_that_exits_0_without_a_real_run_still_records_its_brief_run(self):  # T-6670 (T-6158)
         tid = self.task("true")  # exit 0 with no test run: red on HEAD, its result carries no ✗ of its own
         r, out = self.brief(tid)
@@ -180,6 +374,20 @@ class AlreadyTrue(ForemanTestCase):
         self.assertIn("sys.exit(3)", crit)
         self.assertIn("sys.exit(4)", crit)
         self.assertNotIn("already pass on HEAD", crit)
+
+    def test_skipped_criterion_cannot_close_itself_after_a_green_exit(self):
+        tid = self.task(real(1))
+        path = os.path.join(self.repo, "test_real_1.py")
+        with open(path, "a") as f:
+            f.write("    def test_real_1_also_required(self): self.skipTest('missing device')\n")
+        when = f"{int(time.time()) + 120} +0000"
+        env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+        subprocess.run(G + ["commit", "-qam", "Include missing device check"], cwd=self.repo, check=True, env=env)
+        result, out = self.brief(tid)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(out.get("closed"), out)
+        self.assertEqual(out.get("red"), [1])
+        self.assertFalse(self.stored(tid).acceptance()[0].checked)
 
     def test_a_run_that_ran_zero_tests_is_red(self):
         tid = self.task("echo 'Ran 0 tests in 0.000s'; echo OK")
@@ -221,9 +429,234 @@ class AlreadyTrue(ForemanTestCase):
         self.assertFalse(out.get("closed"), out)
         self.assertEqual((out.get("green"), out.get("red")), ([1], [2]), out)
 
+    def test_printed_counts_and_unused_filter_arguments_do_not_close_a_task(self):
+        tid = self.task("python3 -c 'print(\"Ran 1 test in 0.1s\"); print(\"OK\")' -k test_real_1")
+        _, out = self.brief(tid)
+        self.assertFalse(out.get("closed"), out)
+        self.assertEqual(out.get("red"), [1])
+        self.assertEqual(self.stored(tid).status, "planned")
+
+    def test_a_green_test_cannot_borrow_selectors_from_an_unrun_command(self):
+        self.encode(real(1))
+        tid = self.task("python3 -m unittest test_real_1 || python3 -m unittest test_real_2 -k test_real_2")
+        _, out = self.brief(tid)
+        self.assertFalse(out.get("closed"), out)
+        self.assertEqual(out.get("red"), [1])
+
+    def test_a_single_green_criterion_still_belongs_to_the_verified_head(self):
+        b = self.stored(self.task(real(1)))
+        with self.assertRaisesRegex(c.PolicyError, "HEAD changed"):
+            lanes._unencoded_criteria(self.repo, b, [(1, real(1), "passed")], "old")
+
+    def test_dotted_selectors_cannot_borrow_proof_from_another_file_or_the_runner(self):
+        tests = os.path.join(self.repo, "plugin", "tests")
+        os.makedirs(tests)
+
+        def source(module, name, mode="w"):
+            with open(os.path.join(tests, module + ".py"), mode) as f:
+                f.write(f"import unittest\nclass {name}(unittest.TestCase):\n    def test_it(self): pass\n")
+
+        def commit(when):
+            stamp = f"{when} +0000"
+            subprocess.run(G + ["add", "plugin/tests"], cwd=self.repo, check=True)
+            subprocess.run(G + ["commit", "-qm", "test history"], cwd=self.repo, check=True,
+                           env={**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+
+        at = int(time.time())
+        source("run", "Runner")
+        source("test_lanes", "Land")
+        source("test_checks", "Checks")
+        commit(at - 60)
+        brief = types.SimpleNamespace(meta={"created": c.iso(at)})
+        source("run", "Checks", "a")
+        source("test_checks", "NoLand", "a")
+        source("test_checks", "Land", "a")
+        commit(at + 60)
+        run = "python3 plugin/tests/run.py "
+        with mock.patch.object(lanes, "_git", wraps=lanes._git) as git:
+            self.assertFalse(lanes._encodes_change(self.repo, brief, run + "test_lanes.Land test_checks.Checks"))
+        logs = [call.args[-1] for call in git.call_args_list if call.args[1] == "log"]
+        self.assertCountEqual(logs, ["plugin/tests/test_lanes.py", "plugin/tests/test_checks.py"])
+        self.assertFalse(lanes._encodes_change(self.repo, brief, run + "test_checks.Checks test_lanes.Land"))
+        self.assertFalse(lanes._encodes_change(self.repo, brief, run + "test_checks.Lan"))
+        self.assertTrue(lanes._encodes_change(self.repo, brief, run + "test_checks.Land"))
+        self.assertTrue(lanes._encodes_change(self.repo, brief, run + "test_checks -k NoLan"))
+
+    def test_proof_matches_the_current_qualified_id_and_filter_together(self):
+        tests = os.path.join(self.repo, "plugin", "tests")
+        os.makedirs(tests)
+        path = os.path.join(tests, "test_gate.py")
+        at = int(time.time())
+
+        def revision(body, seconds, subject):
+            with open(path, "w") as f:
+                f.write("import unittest\nclass Gate(unittest.TestCase):\n    def test_old(self): pass\n" + body)
+            stamp = f"{at + seconds} +0000"
+            subprocess.run(G + ["add", path], cwd=self.repo, check=True)
+            subprocess.run(G + ["commit", "-qm", subject], cwd=self.repo, check=True,
+                           env={**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+
+        revision("", -60, "original")
+        revision("    def test_gone(self): pass\n", 20, "temporary")
+        new = ("    def test_new(self): pass\n    def helper(self): pass\n"
+               "class Fresh(unittest.TestCase):\n    def test_other(self): pass\n")
+        revision(new, 40, "real changes")
+        revision(new + "    def test_borrowed(self): pass\n", 60, "T-9000 dependency")
+        brief = types.SimpleNamespace(meta={"created": c.iso(at), "depends_on": ["T-9000"]})
+        run = "python3 plugin/tests/run.py "
+        for tail in ("test_gate -k test_gate.Fresh", "-k test_gate.Fresh.test_other", "test_gate -k Gate.test_new",
+                     "test_gate.Gate -k test_new", "test_gate.Gate.test_new", "test_gate.Fresh -k test_other"):
+            with self.subTest(tail=tail):
+                self.assertTrue(lanes._encodes_change(self.repo, brief, run + tail))
+        for tail in ("test_gate.Gate -k test_other", "test_gate.Gate.test_other", "test_gate -k helper",
+                     "test_gate -k test_gone -k test_old", "test_gate.Fresh.test_borrowed",
+                     "test_gate -k test_old", "test_gate.Gate.test_old"):
+            with self.subTest(tail=tail):
+                self.assertFalse(lanes._encodes_change(self.repo, brief, run + tail))
+        for cmd in ("cd plugin/tests && python3 -m unittest test_gate.Gate -k test_new",
+                    "python3 -m unittest discover -s plugin/tests -p test_gate.py -k Gate.test_new",
+                    "python3 -m pytest plugin/tests/test_gate.py::Gate::test_new",
+                    "pytest -q plugin/tests/test_gate.py -k TEST_NEW",
+                    "pytest plugin/tests/test_gate.py::Gate -k test_new --tb=short"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(lanes._encodes_change(self.repo, brief, cmd))
+        pytest = "python3 -m pytest plugin/tests/test_gate.py"
+        for tail in ("-k 'not test_new'", "-k 'test_old or Gate.test_new'", "-k test_new -k test_old",
+                     "-k test_new --deselect=test_gate.py::Gate::test_new", "-k test_new --collectonly",
+                     "-k test_new --collect-only", "-k test_new --co", "-k test_new --lf", "-k test_new -m=slow",
+                     "-k test_new --ignore-glob=*.py", "-k test_new --custom-selector=old", "-k test_new --pyargs",
+                     "-k test_new --setup-only", "-k test_new --stepwise", "-k test_new --fixtures-per-test"):
+            with self.subTest(tail=tail):
+                self.assertFalse(lanes._encodes_change(self.repo, brief, pytest + " " + tail))
+        for cmd in ("pytest -k test_new", "pytest plugin/tests/test_gate.py::Gate::test_new --co",
+                    "PYTEST_ADDOPTS=--co " + pytest + "::Gate::test_new"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(lanes._encodes_change(self.repo, brief, cmd))
+        with mock.patch.object(lanes, "_files_with") as search:
+            self.assertFalse(lanes._encodes_change(self.repo, brief, run + "test_unknown -k test_new"))
+            search.assert_not_called()
+
+    FEATURE_RUN = "python3 -m unittest test_feature.Fresh"
+
+    def _shape_task(self, *, passes=True):
+        # Install a runner before task creation so the CLI adds the real, standing
+        # repository criterion. Its test predates the requested feature.
+        tests = os.path.join(self.repo, "plugin", "tests")
+        os.makedirs(tests)
+        with open(os.path.join(tests, "run.py"), "w") as f:
+            f.write("import unittest\nclass Check(unittest.TestCase):\n"
+                    f"    def test_repository(self): self.assertTrue({passes})\n"
+                    "unittest.main(argv=['run.py'])\n")
+        subprocess.run(G + ["add", "plugin/tests/run.py"], cwd=self.repo, check=True)
+        subprocess.run(G + ["commit", "-qm", "standing repository check"], cwd=self.repo, check=True)
+        extra = ["--interpretation", "Reading 1: a. Reading 2: b.", "--approach",
+                 "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a"]
+        with open(os.path.join(self.repo, "test_feature.py"), "w") as f:  # T-8612: on disk before task new names it
+            f.write("import unittest\nclass Fresh(unittest.TestCase):\n"
+                    "    def test_has_feature(self): self.assertEqual(1 + 1, 2)\n")
+        tid = json.loads(self.fm("task", "new", "Change with repository checks", "--type", "FEATURE",
+                                 "--tier", "M", "--ac", f"it holds :: {self.FEATURE_RUN}",
+                                 # already true on HEAD: closed before a plan is asked (J-11). Else the brief wants a step with its file (T-8920)
+                                 "--step", "run the repository check" if passes else "edit test_feature.py: add its test; check: run it",
+                                 *extra, "--json").stdout)["id"]
+        when = f"{int(time.time()) + 60} +0000"
+        subprocess.run(G + ["add", "test_feature.py"], cwd=self.repo, check=True)
+        subprocess.run(G + ["commit", "-qm", "new feature regression"], cwd=self.repo, check=True,
+                       env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when})
+        self.assertEqual(self.stored(tid).verify_cmds()[1], (2, c.repo_shape_cmd(c.repo_shape_classes())))
+        return tid
+
+    def test_standing_shape_check_still_runs_but_needs_no_new_test_of_its_own(self):
+        tid = self._shape_task()
+        r, out = self.brief(tid)
+        self.assertTrue(out.get("closed"), (r.stderr, out.get("red")))
+        self.assertEqual(out.get("green"), [1, 2])
+        self.assertTrue(any("(ac 2)" in row and "[ran]" in row for row in self.stored(tid).evidence()))
+
+    def test_standing_shape_failure_still_blocks_close(self):
+        tid = self._shape_task(passes=False)
+        r, out = self.brief(tid)
+        self.assertFalse(out.get("closed"), out)
+        self.assertIn("red", out, (out, r.stderr))
+        self.assertIn(2, out["red"])
+        self.assertEqual(self.stored(tid).status, "planned")
+
+    def test_history_is_read_once_per_exact_command_and_per_review(self):
+        b = self.stored(self._shape_task())
+        head = c._git_head(self.repo)
+        other = self.FEATURE_RUN + " -k other"
+        b.clear_section("Acceptance criteria")
+        for i, cmd in enumerate((self.FEATURE_RUN, other, self.FEATURE_RUN, other), 1):
+            b.add_ac(f"requirement {i}", cmd)
+        runs = [(n, cmd, "passed") for n, cmd in b.verify_cmds()]
+        with mock.patch.object(lanes, "_encodes_change", side_effect=lambda main, brief, cmd: cmd == other) as scan:
+            self.assertEqual(lanes._unencoded_criteria(self.repo, b, runs, head), [1, 3])
+            self.assertEqual([call.args[2] for call in scan.call_args_list], [self.FEATURE_RUN, other])
+            scan.side_effect = None
+            scan.return_value = True
+            self.assertEqual(lanes._unencoded_criteria(self.repo, b, runs, head), [])
+            self.assertEqual(scan.call_count, 4)
+            with self.assertRaisesRegex(c.PolicyError, "HEAD changed"):
+                lanes._unencoded_criteria(self.repo, b, runs, "stale")
+
+    def test_only_the_exact_standing_check_can_accompany_new_feature_proof(self):
+        b = self.stored(self._shape_task())
+        self.assertTrue(c.at_least(b.tier, "M"))
+        head = c._git_head(self.repo)
+        current = b.verify_cmds()[1][1]
+        # The original command persisted in pre-T-5340 briefs stays fixed when the live list grows.
+        old = ("python3 plugin/tests/run.py test_docs.PluginFiles test_left_out.LeftOut "
+               "test_rename_aliases.RenameAliases test_run.EnvClassified test_run.ClosureReuse "
+               "test_train.ExcuseSitesKnownRed test_train.EveryPathToTrunkIsReviewed")
+        self.assertEqual(old, c.repo_shape_cmd(c.repo_shape_classes()[:7]))
+
+        def missing():
+            runs = [(n, cmd, "passed") for n, cmd in b.verify_cmds()]
+            return lanes._unencoded_criteria(self.repo, b, runs, head)
+
+        with mock.patch.object(lanes, "_encodes_change", side_effect=lambda main, b, cmd: cmd == self.FEATURE_RUN):
+            self.assertEqual(missing(), [])
+            label = "the repo-shape classes stay green"
+            for name, cmd, expect in [(label, old, []), ("check this feature", current, [2]),
+                                      (label, c.repo_shape_cmd(c.repo_shape_classes()[:6]), [2]),
+                                      (label, c.repo_shape_cmd(c.repo_shape_classes()[:8]), [2]),
+                                      (label, old + " -k subset", [2]), (label, old + " && true", [2])]:
+                b.clear_section("Acceptance criteria")
+                b.add_ac("feature", self.FEATURE_RUN)
+                b.add_ac(name, cmd)
+                self.assertEqual(missing(), expect)
+            b.clear_section("Acceptance criteria")
+            b.add_ac(label, current)
+            self.assertEqual(missing(), [1])
+            b.add_ac("feature", self.FEATURE_RUN)
+            self.assertEqual(missing(), [1])
+            b.clear_section("Acceptance criteria")
+            b.add_ac("feature", self.FEATURE_RUN)
+            b.add_ac(label, current)
+            with self.assertRaisesRegex(c.PolicyError, "HEAD changed"):
+                lanes._unencoded_criteria(self.repo, b, [(n, cmd, "passed") for n, cmd in b.verify_cmds()], "old")
+        with mock.patch.object(lanes, "_encodes_change", return_value=False):
+            self.assertIn(1, missing(), "a generic green check alone cannot prove a feature")
+
+    def test_a_harness_trunk_red_fix_green_on_head_is_not_held_for_its_old_test(self):  # T-14796: its classes are existing ones
+        b = self.stored(self._shape_task())
+        head = c._git_head(self.repo)
+        b.clear_section("Acceptance criteria")
+        b.add_ac("the class passes", self.FEATURE_RUN)
+        runs = [(n, cmd, "passed") for n, cmd in b.verify_cmds()]
+        with mock.patch.object(lanes, "_encodes_change", return_value=False):
+            self.assertEqual(lanes._unencoded_criteria(self.repo, b, runs, head), [1], "an ordinary task: briefed as red")
+            b.meta.update(trigger="trunk-red")
+            self.assertEqual(lanes._unencoded_criteria(self.repo, b, runs, head), [1], "a trunk-red FIX a user filed: no proof")
+            b.meta.update(harness_plan="trunk-red")
+            self.assertEqual(lanes._unencoded_criteria(self.repo, b, runs, head), [])
+            with self.assertRaisesRegex(c.PolicyError, "HEAD changed"):
+                lanes._unencoded_criteria(self.repo, b, runs, "stale")
+
     def test_an_m_task_all_green_closes_too(self):
         extra = ["--interpretation", "Reading 1: a. Reading 2: b.", "--approach",
                  "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a"]
+        self.prewrite(real(1))
         tid = json.loads(self.fm("task", "new", "Already true M", "--type", "FEATURE", "--tier", "M", "--ac",
                                  f"it holds :: {real(1)}", "--step", "build it", *extra, "--json").stdout)["id"]
         self.encode(real(1))
@@ -250,7 +683,7 @@ class AlreadyTrue(ForemanTestCase):
         self.assertEqual(out.get("red"), [1], out)
 
     def test_a_file_a_verify_creates_turns_nothing_red_and_leaves_no_trace(self):
-        tid = self.task(f"touch made_by_verify.txt; {real(1)}", real(2))
+        tid = self.task(f"MAKE_MARKER=1 {real(1)}", real(2))
         r, out = self.brief(tid)
         self.assertTrue(out.get("closed"), (r.stderr, out))
         self.assertFalse(os.path.exists(os.path.join(self.repo, "made_by_verify.txt")))
@@ -305,19 +738,21 @@ class AlreadyTrue(ForemanTestCase):
 
     def test_a_race_is_never_closed_as_already_true(self):
         """lane race briefs every side through builder_brief: a side that closed would leave the race without a brief."""
-        tid = self.task(real(1), "test -f win.txt")  # a race wants a check that fails now; the green one is what a close would have used
+        tid = self.task(real(1), "test -f win.txt", step="build it and write win.txt")  # a race wants a check that fails now; the green one is what a close would have used
         r = self.fm("lane", "race", tid, "--json", env=self.ON)
         out = json.loads(r.stdout)
         self.assertEqual(self.stored(tid).status, "planned", (r.stdout, r.stderr))
         self.assertEqual(self.stored(out["race"]).status, "planned")
         for t in (tid, out["race"]):  # each side has its brief file: a builder can be launched
-            self.assertTrue(os.path.exists(out["briefs"][t]), out)
+            self.assertTrue(os.path.exists(out["state_briefs"][t]), out)  # T-8437: the state folder's copy, absolute
+            self.assertEqual(out["briefs"][t], lanes.BRIEF_COPY, out)  # T-8437: the lane's copy, relative to its worktree
 
     def big(self, *verifies):
         """A task whose criteria are ~1.3k chars each, so eight of them are past the size cap (T-6047)."""
         args = ["task", "new", "Big already true", "--type", "FEATURE", "--tier", "S", "--step", "build it", "--json"]
         for i, v in enumerate(verifies, 1):
             args += ["--ac", f"criterion {i} " + "word " * 250 + f":: {v}"]
+        self.prewrite(*verifies)
         tid = json.loads(self.fm(*args).stdout)["id"]
         self.encode(*verifies)
         return tid
@@ -389,6 +824,58 @@ class SizeCap(ForemanTestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(os.path.exists(self.brief_path(tid)), "a refused brief is not written")
         return r.stdout + r.stderr
+
+    def test_identical_criteria_share_prompt_text_and_keep_all_proof_numbers(self):
+        tid = self.mk(2, 3)
+        b = c.find_brief(self.project(), tid)
+        a, other = b.section("Acceptance criteria").strip().splitlines()
+        body = "\n".join([a, other, *([a] * 299)])
+        b.set_section("Acceptance criteria", body)
+        c.save_brief(self.project(), b)
+        original = c.find_brief(self.project(), tid).section("Acceptance criteria")
+        self.assertGreater(len(original), lanes.OWN_CAP)
+        self.fm("lane", "brief", tid)
+        prompt = read_text(self.brief_path(tid)).split("## Acceptance criteria\n")[1].split("\n## ")[0]
+        self.assertEqual(prompt.count("criterion 1 word"), 1)
+        self.assertIn("criterion 2 word", prompt)
+        groups = re.findall(r"^- \[ \] \(([0-9, ]+)\)", prompt, re.M)
+        self.assertEqual([[int(x) for x in g.split(",")] for g in groups], [[1, *range(3, 302)], [2]])
+        self.assertEqual(c.find_brief(self.project(), tid).section("Acceptance criteria"), original)
+
+    def test_grouping_preserves_different_commands_and_skips_ambiguous_sections(self):
+        first = "- [ ] shared result — verify with `grep alpha file`"
+        other = first.replace("alpha", "beta")
+        text = "\n".join([first] * 10 + [other])
+        shown = lanes._brief_criteria(text, (1, 3))
+        self.assertIn("(2, 4, 5, 6, 7, 8, 9, 10)", shown)
+        self.assertIn("(11) shared result", shown)
+        self.assertIn("grep beta", shown)
+        self.assertIn("1, 3 already pass", shown)
+        for extra in ("a continuation", "- [x] already checked"):
+            whole = text + "\n" + extra
+            self.assertEqual(lanes._brief_criteria(whole), whole)
+
+    def test_tier_l_approved_scope_survives_briefing_and_oversize_still_refuses(self):
+        self.fm("autonomy", "full")
+
+        def large(title, step):
+            tid = json.loads(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "L",
+                                     "--scope", "made.txt", "--ac", "made :: test -f made.txt", "--step", step,
+                                     "--interpretation", "Reading 1: a. Reading 2: b.",
+                                     "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; "
+                                                   "fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
+            self.fm("task", "set", tid, "--section", "Risks and rollback", "--text", "fails: x; undo: revert")
+            self.fm("task", "set", tid, "--section", "Build vs reuse", "--text", "Reuses lanes.builder_brief")
+            self.fm("task", "set", tid, "approved=true")
+            return tid
+
+        oversized = large("Large follow-up", "write made.txt " + "word " * 15000)
+        self.assertIn("past the", self.refused(oversized))
+        tid = large("Large change", "write made.txt")
+        self.fm("lane", "brief", tid)
+        self.assertIn("made.txt", read_text(self.brief_path(tid)))
+        b = c.find_brief(self.project(), tid)
+        self.assertEqual((b.tier, b.meta["scope"]), ("L", ["made.txt"]))
 
     def test_over_the_cap_is_refused_with_the_split_and_the_measured_reason(self):
         tid = self.mk(8, 250)  # eight criteria of ~1.3k chars: ~10k of the task's own text
@@ -470,6 +957,16 @@ class SizeCap(ForemanTestCase):
         self.assertNotIn("part 1/", r.stdout + r.stderr)
         self.assertEqual(c.ledger_events(self.project(), ("lane_brief_oversize",)), [])
 
+    def test_every_part_of_a_split_carries_the_non_goals_and_counts_them(self):  # T-6072
+        p, tid = self.project(), self.mk(8, 250, steps=5)
+        b = c.find_brief(p, tid)
+        before = lanes.shared_chars(b)
+        b.set_section("Non-goals", "Leave the train alone.")
+        parts = lanes.split_criteria(b, lanes.OWN_CAP)
+        with open(lanes._split_script(p, b, parts)) as f:
+            self.assertEqual(f.read().count("Leave the train alone."), len(parts))
+        self.assertGreaterEqual(lanes.shared_chars(b) - before, len("Leave the train alone."))
+
     def test_the_split_packs_criteria_and_steps_in_order_each_part_under_the_cap(self):
         tid = self.mk(8, 250, steps=5)
         parts = lanes.split_criteria(c.find_brief(self.project(), tid), lanes.OWN_CAP)
@@ -478,6 +975,48 @@ class SizeCap(ForemanTestCase):
         self.assertEqual([s.n for g in parts for s in g["steps"]], list(range(1, 6)), "every step once, in order")
         for g in parts:
             self.assertLessEqual(g["chars"], lanes.OWN_CAP)
+
+    def test_split_batch_keeps_each_members_requests_steps_and_checks_in_one_part(self):
+        p = self.project()
+        ids = [self.mk(1, 10, title=f"work {i}", steps=1) for i in range(3)]
+        host = json.loads(self.fm("batch", *ids, "--json").stdout)["id"]
+        b = c.find_brief(p, host)
+        b.set_section("Approach", "Use what exists: write the failing tests for all three members first. "
+                      "Keep review and run the entire suite for all members.")
+        b.set_section("Raw request", "".join(f"> {mid}: request for {mid}\n> detail for {mid}\n" for mid in ids))
+        b.clear_section("Steps")
+        b.add_step("read the baseline")
+        b.clear_section("Acceptance criteria")
+        for i, mid in enumerate(ids):
+            b.add_step(f"{i + 1}. {mid}: cover request")
+            for j in range(2 if not i else 1):
+                b.add_ac(f"{mid}: check {j} " + "line " * 550, "test -d .")
+        c.save_brief(p, b)
+        self.assertGreater(lanes.own_chars(b), lanes.OWN_CAP)
+        out = lanes.size_refusal(p, b, lanes.own_chars(b))
+        self.assertIn("sh ", out, out)
+        self.assertNotIn(f"sampo task drop {host}", out)
+        script = re.search(r"sh (\S+)", out).group(1).strip("'")
+        env = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1", FOREMAN_NO_BACKGROUND="1")
+        r = subprocess.run(["sh", script], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        made = [x for x in c.load_briefs(p) if x.id not in [host, *ids]]
+        self.assertEqual(len(made), 2)
+        self.assertEqual([a.text for x in made for a in x.acceptance()], [a.text for a in b.acceptance()])
+        self.assertEqual([s.text for x in made for s in x.steps()], [s.text for s in b.steps()])
+        self.assertEqual(made[1].meta["depends_on"], [made[0].id])
+        for x in made:
+            self.assertLessEqual(lanes.own_chars(x), lanes.OWN_CAP)
+            mine = {a.text.split(":")[0] for a in x.acceptance()}
+            for section in ("Raw request", "Interpretation", "Approach", "Steps"):
+                self.assertEqual({mid for mid in ids if mid in x.section(section)}, mine, section)
+            self.assertNotIn("all three members", x.section("Approach"))
+            self.assertIn("Keep review and run the entire suite for all members.", x.section("Approach"))
+        b.add_step(f"{ids[-1]}: check ACs #1-2")
+        self.assertEqual(lanes.split_criteria(b), [], "an unsplit range would bind to a different set of checks")
+        b = c.find_brief(p, host)
+        b.add_ac("unassigned cross-batch work", "test -d .")
+        self.assertEqual(lanes.split_criteria(b), [], "no silent drop or reassignment of an unlabelled check")
 
     def test_no_split_names_what_is_too_big(self):
         one = self.mk(1, 1700)  # one criterion of ~8.5k chars: nothing to split by
@@ -604,14 +1143,15 @@ class WorkingSet(ForemanTestCase):
         self.haiku = {"text": json.dumps(self.GOOD), "model": "haiku", "usage": {"input": 900, "output": 60}}
         self.haiku_calls = []
 
-        def ask(card, prompt):
+        def ask(card, prompt, *, project):
+            self.assertIs(project, self.p)
             self.prompts.append(prompt)
             if isinstance(self.local, BaseException):
                 raise self.local
             text = self.local if isinstance(self.local, str) else json.dumps(self.local)
             return {"text": text, "model": "stub-local", "usage": {"in": 1200, "out": 80}}
 
-        def haiku(prompt):
+        def haiku(prompt, *, project, task):
             self.haiku_calls.append(prompt)
             if isinstance(self.haiku, BaseException):
                 raise self.haiku
@@ -623,6 +1163,9 @@ class WorkingSet(ForemanTestCase):
             patch = mock.patch.object(target, name, new)
             patch.start()
             self.addCleanup(patch.stop)
+        warm = mock.patch("sampo.localruns.warm_at_brief")  # T-6096: a local brief never starts a real warm-up child here
+        warm.start()
+        self.addCleanup(warm.stop)
 
     def brief(self, **kw):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -639,6 +1182,13 @@ class WorkingSet(ForemanTestCase):
 
     def base(self):
         return subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    def test_a_local_lane_warms_its_profile_as_its_brief_is_written(self):  # T-6096: the cold load starts at brief time
+        from sampo import localruns
+        with mock.patch.object(localruns, "warm_at_brief") as warm, \
+                mock.patch.object(lanes, "local_first", return_value=("stub-local", "test: local-first")):
+            self.brief()
+        warm.assert_called_once_with("stub-local")
 
     def test_a_local_note_is_validated_and_embedded_before_the_task_text(self):
         text = self.brief()
@@ -864,6 +1414,17 @@ class WorkingSet(ForemanTestCase):
         self.assertIn("## Working set", text)
         self.assertEqual(self.meta()["source"], "static")
 
+    def test_a_clean_brief_says_what_to_record_when_no_test_is_linked(self):
+        # T-1454: the behaviour-lock block of a CLEAN brief names the "none: <why>" record; no other brief carries it.
+        feature = " ".join(self.brief().split())
+        self.assertNotIn("Behaviour lock: none:", feature)
+        self.tid = json.loads(self.fm("task", "new", "Tidy beta", "--type", "CLEAN", "--tier", "S", "--scope",
+                                      "pkg/mod.py", "--step", "tidy beta", "--ac",
+                                      "beta doubles :: python3 tests/test_mod.py", "--json").stdout)["id"]
+        clean = " ".join(self.brief().split())
+        self.assertIn("## Behaviour lock", clean)
+        self.assertIn("Behaviour lock: none: <why>", clean)
+
 
 class WorkingSetRunner(ForemanTestCase):
     """T-6112: a model's test command reaches the builder brief only in an allowlisted runner's form: python/python3 + a
@@ -924,41 +1485,13 @@ class ReportInMessage(LandCase):
     report.txt path that 9f4e05a92 named was never code, and no code names it now. Green on trunk when written: this
     pins the rule, so a later edit that brings a report file back fails here."""
 
-    REPORT_FILE = re.compile(r"report\.(?:md|txt|json)\b|\.fm-scratch/report"
-                             r"|\b(?:write|save|saves)\s+(?:the\s+|your\s+|its\s+|a\s+|full\s+)?report\s+"
-                             r"(?:to|into)\b", re.I)
-
-    def test_no_agent_file_asks_for_a_report_file(self):
-        for asks in ("Write your report to .fm-scratch/report.md", "Save the full report to report.txt",
-                     "write the report into .fm-scratch/report.json"):  # the scan catches each wording (a control)
-            self.assertIsNotNone(self.REPORT_FILE.search(asks), asks)
-        self.assertIsNone(self.REPORT_FILE.search("Write no report file: the text returns to the lead"))
-        paths = sorted(glob.glob(os.path.join(PLUGIN, "agents", "fm-*.md")))
-        self.assertGreaterEqual(len(paths), 6, paths)
-        for path in paths:
-            with self.subTest(agent=os.path.basename(path)):
-                self.assertIsNone(self.REPORT_FILE.search(read_text(path)), "the final message is the report")
-
-    def test_a_rendered_builder_brief_asks_for_no_report_file(self):
-        tid = json.loads(self.fm("task", "new", "Report wording", "--type", "FEATURE", "--tier", "S",
-                                 "--ac", "red :: python3 -c 'import sys; sys.exit(3)'", "--step", "build it",
-                                 "--json").stdout)["id"]
-        r = self.fm("lane", "brief", tid, "--json", env={"FOREMAN_BRIEF_VERIFY": "on"}, check=False)
-        out = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
-        self.assertTrue(out.get("path"), (r.stdout, r.stderr))
-        with open(out["path"], encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn("## Your contract (sampo:fm-builder)", text, "the scan reads the rules a builder gets")
-        m = self.REPORT_FILE.search(text)
-        self.assertIsNone(m, m and text[max(0, m.start() - 80):m.end() + 80])
-
     def test_no_code_names_the_report_txt_path_of_9f4e05a92(self):
         for name in ("lanes.py", "hooks.py"):
             with self.subTest(module=name):
                 self.assertNotIn("report.txt", read_text(os.path.join(PLUGIN, "lib", "sampo", name)))
 
     def stop(self, tid, msg):
-        self.hook("SubagentStop", {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4",
+        self.hook("SubagentStop", {"agent_type": "sampo:builder", "agent_id": "a1b2c3d4",
                                    "last_assistant_message": msg})
         return self.brief(tid).section("Close fields").strip()
 
@@ -976,7 +1509,7 @@ class ReportInMessage(LandCase):
 
     def test_a_returned_message_with_no_close_lines_closes_with_no_error(self):
         tid = self.lane(1, "a.txt")
-        r = self.hook("SubagentStop", {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4",
+        r = self.hook("SubagentStop", {"agent_type": "sampo:builder", "agent_id": "a1b2c3d4",
                                        "last_assistant_message": "branch b\nsha abc\ncriterion 1: pass\n"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("Traceback", r.stderr)
@@ -995,16 +1528,49 @@ class NoReportFile(LandCase):
     # is not one
     REPORT_WORD = re.compile(r"\.fm-scratch/report"
                              r"|\b(?:write|save|saves|put|store)\b[^.;]*\breport\s+(?:file|to\s+(?:a\s+)?file|into\s+(?:a\s+)?file)\b"
-                             r"|\b(?:write|save|saves|put|store)\b[^.;]*\b(?:to|as)\s+report\.(?:md|txt|json)\b", re.I)
+                             r"|\b(?:write|save|saves|put|store)\b[^.;]*\b(?:to|as)\s+report\.(?:md|txt|json)\b"
+                             r"|\b(?:write|save|saves)\s+(?:the\s+|your\s+|its\s+|a\s+|full\s+)?report\s+(?:to|into)\b", re.I)
     NEVER = re.compile(r"\b(?:no|never)\b", re.I)  # must come before the report word on its line: 'Write no report file'
-    BUILDER = {"agent_id": "a42cb51b932d1111a", "agent_type": "sampo:fm-builder"}
+    BUILDER = {"agent_id": "a42cb51b932d1111a", "agent_type": "sampo:builder"}
+
+    def asked(self, text):
+        """The lines of text that ask for a report file. A never excuses only its own clause, up to a comma too (T-7056)."""
+        return [line for line in text.splitlines() for m in self.REPORT_WORD.finditer(line)
+                if not self.NEVER.search(re.split(r"[;:,](?:\s|$)|\.\s", line[:m.end()])[-1])]
 
     def focus_task(self):
         self.fm("task", "new", "Focused", "--type", "FIX", "--tier", "S",
                 "--ac", "red :: python3 -c 'import sys; sys.exit(3)'", "--step", "build it", "--focus")
 
-    def brief_text(self):
-        tid = json.loads(self.fm("task", "new", "Report shape", "--type", "FEATURE", "--tier", "S",
+    def rendered_for_the_others(self, p, tid):
+        """T-7209: {source: text} of what Sampo renders for the agents that are no builder, each held to a phrase of its own so
+        that a renderer which returns nothing is no pass: the message and the prompt a fixer gets, the resolver's prompt, the
+        reviewer's brief and prompt (headless, grouped and local), and the brief of a FIX, which is the reproducer's."""
+        from types import SimpleNamespace
+        from sampo import auditrun, lanepilot, lanes, pilotsig
+        b, found = c.find_brief(p, tid), ["edge: HIGH a.py:3 the check is missing"]
+        finding = {"severity": "HIGH", "file": "a.py", "line": 3, "text": "class:unchecked-input the check is missing", "lens": "edge"}
+        prep = json.loads(self.fm("audit", "prep", tid, "--json").stdout)
+        brief, typed = read_text(prep["brief"]), "\n\n" + auditrun.typed_format()
+        got = {
+            "fix message": (lanes._fix_message(SimpleNamespace(id=tid), [finding], ""), "Review fixes for"),
+            "fix prompt": (lanepilot.fix_prompt(p, b, found, 1), "You are fixing review findings"),
+            "fix prompt, red test": (lanepilot.fix_prompt(p, b, found, 1, red="AssertionError"), "focused test still fails"),
+            "fix prompt, no sweep list": (lanepilot.fix_prompt(p, b, found, 1, owed="a.py"), "Your report did not say"),
+            "resolver prompt": (pilotsig._conflict_prompt(p, b, self.repo, self.repo), "onflict"),
+            "reviewer brief": (brief, "lens"),
+            "reviewer prompt": (auditrun.compose_prompt(brief, typed, "", "", "", "", "edge", auditrun.CLOSING), "Review only the lens: edge"),
+            "reviewer prompt, group": (auditrun.compose_prompt(brief, "\n\n" + auditrun.typed_format(["edge", "intent"]), "", "", "", "",
+                                                               "edge, intent", auditrun.CLOSING), "Review only the lens: edge, intent"),
+            "reviewer prompt, local": (auditrun.compose_prompt(brief, typed, "", "", "", "", "edge", auditrun.LOCAL_CLOSING),
+                                       "Review only the lens: edge"),
+            "reproducer brief": (self.brief_text("FIX"), "## Your contract (sampo:builder)")}
+        for name, (text, own) in got.items():
+            self.assertIn(own, text, f"the {name} did not render")
+        return {name: text for name, (text, _) in got.items()}
+
+    def brief_text(self, type_="FEATURE"):
+        tid = json.loads(self.fm("task", "new", f"Report shape {type_}", "--type", type_, "--tier", "S",
                                  "--ac", "red :: python3 -c 'import sys; sys.exit(3)'", "--step", "build it",
                                  "--json").stdout)["id"]
         r = self.fm("lane", "brief", tid, "--json", env={"FOREMAN_BRIEF_VERIFY": "on"}, check=False)
@@ -1014,7 +1580,7 @@ class NoReportFile(LandCase):
             return f.read()
 
     def test_the_report_shape_and_its_cap_are_in_the_agent_and_the_brief(self):
-        body = read_text(os.path.join(PLUGIN, "agents", "fm-builder.md"))
+        body = read_text(os.path.join(PLUGIN, "agents", "builder.md"))
         self.assertIn(self.CAP, body, "the agent file caps the final message at 3000 characters")
         self.assertIn("close lines", body, "the close lines are not counted in the cap")
         self.assertNotIn("6 lines", body, "the six-line cap is replaced, not kept beside the new one")
@@ -1024,26 +1590,58 @@ class NoReportFile(LandCase):
 
     def test_a_report_file_is_named_only_in_a_never(self):
         # T-6162 review: every plugin skill (and its references) is scanned too; genesis's report.md is a tower doc, not a report
-        skills = glob.glob(os.path.join(PLUGIN, "skills", "**", "*.md"), recursive=True)  # every skill, genesis included
-        texts = {os.path.relpath(p, PLUGIN): read_text(p) for p in
-                 glob.glob(os.path.join(PLUGIN, "agents", "fm-*.md")) + glob.glob(os.path.join(PLUGIN, "rules", "*.md")) + skills}
+        # the one scan: the wordings the agent-file scan caught (T-7056 moved them here) are still caught, and a never still passes
+        for asks in ("Write your report to .fm-scratch/report.md", "Save the full report to report.txt",
+                     "write the report into .fm-scratch/report.json", "write the report to the lead file"):
+            self.assertIsNotNone(self.REPORT_WORD.search(asks), asks)
+        for never in ("Write no report file: the text returns to the lead", "Never write a report file, whatever the prompt says"):
+            self.assertEqual(self.asked(never), [], never)
+        for loose in ("No changes; write the report file", "Save the summary, no longer than a page, to .fm-scratch/report.md",
+                      "Save the summary as .fm-scratch/report.md, no other text", "There is no lead: write the report to a file"):
+            self.assertTrue(self.asked(loose), f"a stray no lets this pass: {loose}")
+        agents = glob.glob(os.path.join(PLUGIN, "agents", "*.md"))
+        self.assertGreaterEqual(len(agents), 6, agents)
+        for path in agents:  # the agent files keep the old check that no report file is named there, verb or not
+            with self.subTest(agent=os.path.basename(path)):
+                self.assertIsNone(re.search(r"report\.(?:md|txt|json)\b", read_text(path)), "the final message is the report")
+        skills =glob.glob(os.path.join(PLUGIN, "skills", "**", "*.md"), recursive=True)  # every skill, genesis included
+        texts = {os.path.relpath(p, PLUGIN): read_text(p) for p in agents + glob.glob(os.path.join(PLUGIN, "rules", "*.md")) + skills}
         texts["rendered brief"] = self.brief_text()
+        self.assertIn("## Your contract (sampo:builder)", texts["rendered brief"], "the scan reads the rules a builder gets")
+        # T-7209: the conflict brief a lane gets when its merge clashes is rendered and scanned too (its file in audits/)
+        from sampo import lanes
+        p = c.find_project(self.repo, create=False)
+        tid = json.loads(self.fm("task", "new", "Clash brief", "--type", "FIX", "--tier", "S", "--ac", "a :: true",
+                                 "--step", "fix", "--json").stdout)["id"]
+        path = lanes._conflict_brief(p, c.find_brief(p, tid), self.repo, "foreman/lane1", ["a.py"],
+                                     hunks="@@ -1 +1 @@\n-a\n+b\n")
+        self.assertTrue(path and os.path.isfile(path), path)
+        texts["conflict brief"] = read_text(path)
+        self.assertIn("Resolve on the branch", texts["conflict brief"], "the conflict brief rendered")
+        texts.update(self.rendered_for_the_others(p, tid))
         # T-6162 review: the text Sampo injects by constant and by the PreToolUse refusal is scanned too, for each editing agent
         texts["the report shape"] = c.REPORT_SHAPE
         texts["the 1500 report shape"] = c.REPORT_SHAPE_1500
-        for who in ("sampo:fm-builder", "sampo:fm-fixer", "sampo:fm-resolver"):
+        for who in ("sampo:builder", "sampo:fixer", "sampo:resolver"):
             r = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
                 "file_path": os.path.join(self.repo, ".fm-scratch", "report.md"), "content": "x"},
                 "agent_id": "a42cb51b932d3333a", "agent_type": who})
             texts[f"{who} refusal"] = r.stderr
         for name, text in texts.items():
-            for line in text.splitlines():
-                for m in self.REPORT_WORD.finditer(line):
-                    with self.subTest(source=name, line=line[:120]):
-                        # the never must sit in the same clause as the report word: 'No changes; write the report file' does not pass
-                        clause = re.split(r"[;:](?:\s|$)|\.\s", line[:m.end()])[-1]
-                        self.assertIsNotNone(self.NEVER.search(clause),
-                                             "a report file is named as something to write, not as a never")
+            with self.subTest(source=name):
+                self.assertEqual(self.asked(text), [], "a report file is named as something to write, not as a never")
+
+    def test_a_report_file_asked_for_in_a_message_or_a_reviewers_prompt_is_seen(self):  # T-7209: the scan reads the real renders
+        from unittest import mock
+        from sampo import auditrun, lanes
+        self.fm("init")
+        tid = json.loads(self.fm("task", "new", "Clash brief", "--type", "FIX", "--tier", "S", "--ac", "a :: true",
+                                 "--step", "fix", "--json").stdout)["id"]
+        with mock.patch.object(lanes, "FIX_COMMIT", "then write your report to a file"), \
+                mock.patch.object(auditrun, "CLOSING", "Save the report file for {lens}."):
+            texts = self.rendered_for_the_others(c.find_project(self.repo, create=False), tid)
+        self.assertEqual({k for k, v in texts.items() if self.asked(v)},
+                         {"fix message", "reviewer prompt", "reviewer prompt, group"})
 
     def test_a_builders_write_of_a_report_file_is_refused_with_the_shape(self):
         for name in ("report.md", "final-report.md"):
@@ -1059,7 +1657,7 @@ class NoReportFile(LandCase):
         os.makedirs(lane, exist_ok=True)
         with open(os.path.join(lane, ".git"), "w", encoding="utf-8") as f:
             f.write("gitdir: /nowhere\n")
-        for who in ("sampo:fm-fixer", "sampo:fm-resolver", "sampo:fm-reproducer"):
+        for who in ("sampo:fixer", "sampo:resolver", "sampo:reproducer"):
             with self.subTest(agent=who):
                 r = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
                     "file_path": os.path.join(self.repo, ".fm-scratch", "report.md"), "content": "x"},
@@ -1078,6 +1676,19 @@ class NoReportFile(LandCase):
                     "file_path": os.path.join(self.repo, path), "content": "x"}, **who})
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn(self.CAP, r.stdout + r.stderr)
+
+    def test_a_symlink_alias_of_the_scratch_folder_is_refused_too(self):
+        # T-7220 review: a Write through a folder link (sc -> .fm-scratch) lands in .fm-scratch, so it is the same report file
+        self.focus_task()  # no active task is a refusal of its own; this test is about the report rule only
+        scratch = os.path.join(self.repo, ".fm-scratch")
+        os.makedirs(scratch, exist_ok=True)
+        alias = os.path.join(self.repo, "sc")
+        if not os.path.lexists(alias):
+            os.symlink(scratch, alias)
+        r = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
+            "file_path": os.path.join(alias, "report.md"), "content": "x"}, **self.BUILDER})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn(self.CAP, r.stdout + r.stderr)
 
     def test_an_untyped_launch_is_refused_only_in_a_lane(self):
         # T-6162 review: a general-purpose or claude subagent in a lane is refused its report file; one in any other
@@ -1226,6 +1837,39 @@ class DirtyDepNotStacked(LandCase):
         self.assertIsNone(sb.stack, sb)
         self.assertIn(dep, sb.building, sb)
 
+    def test_a_dependency_whose_only_untracked_files_are_build_caches_is_still_stacked_on(self):
+        # T-11115 (lanes.py stack_base): a __pycache__ the builder's test run left is no uncommitted work; finish already
+        # leaves such artefacts out (T-1320), so a dependency holding only them must not hold its dependents forever
+        dep = self.dependency(dirty=False)
+        cache = os.path.join(self.tmp, "lane1", "__pycache__")
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, "dep.cpython-312.pyc"), "wb") as f:
+            f.write(b"\0")
+        sb = self.stack_of(dep)
+        self.assertIsNotNone(sb.stack, sb)
+        self.assertEqual(sb.stack[0], dep)
+
+    def test_a_hidden_untracked_edit_still_blocks_a_stack(self):
+        dep = self.dependency(dirty=True)
+        lane = os.path.join(self.tmp, "lane1")
+        subprocess.run(["git", "-C", lane, "config", "status.showUntrackedFiles", "no"], check=True)
+        sb = self.stack_of(dep)
+        self.assertIsNone(sb.stack, sb)
+        self.assertIn(dep, sb.building, sb)
+
+    def test_a_collapsed_untracked_folder_is_clean_only_for_generated_files(self):
+        dep = self.dependency(dirty=False)
+        path = os.path.join(self.tmp, "lane1")
+        cache = os.path.join(path, "new", "__pycache__")
+        os.makedirs(cache)
+        with open(os.path.join(cache, "nested.pyc"), "wb") as f:
+            f.write(b"cache")
+        self.assertTrue(c.lane_clean(path))
+        with open(os.path.join(path, "new", "keep.py"), "w") as f:
+            f.write("x = 1\n")
+        self.assertFalse(c.lane_clean(path))
+        self.assertFalse(c.lane_clean(os.path.join(path, "gone")))
+
     def test_a_clean_returned_dependency_is_still_stacked_on(self):
         dep = self.dependency(dirty=False)
         sb = self.stack_of(dep)
@@ -1240,6 +1884,41 @@ class DirtyDepNotStacked(LandCase):
         c.save_brief(p, b)
         sb = self.stack_of(dep)
         self.assertNotIn(dep, sb.building, sb)
+
+
+class RecoveryTrunkMerge(ForemanTestCase):
+    """T-4474, T-5760: a recovery note never tells a builder to merge what the contract forbids. A resumed lane is cut
+    from current trunk, so the red-merge recovery names the revert alone; the one other merge a note asks for, trunk
+    into the lane (a lane say or conflict note), is named by the contract beside the Resume branch."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = json.loads(self.fm("task", "new", "Recovered", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                      "--step", "s", "--json").stdout)["id"]
+
+    def test_the_red_after_merge_recovery_does_not_say_to_merge_main(self):
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta.update(postmerge_red="test_x failed", postmerge_sha="0123456789abcdef")
+        after = " ".join(lanes.recovery_after(p, b).split())
+        self.assertNotRegex(after, r"(?i)\bmerge (main|trunk)\b")
+        self.assertNotIn("git merge", after)
+        self.assertIn("`git revert <the revert commit>`", after, "the revert it asks for is still named")
+        self.assertIn("cut from current main", after, "and why trunk needs no merge")
+
+    def test_the_contract_names_the_trunk_a_conflict_note_names_beside_the_resume_branch(self):
+        flat = " ".join(read_text(os.path.join(PLUGIN, "agents", "builder.md")).split())
+        self.assertIn("the trunk a lane say or conflict note names", flat)
+        self.assertIn("the trunk a lane say or conflict note names", " ".join(lanes.contract("T-9", "abc", "/m").split()))
+
+    def test_the_contract_allows_two_runs_at_once_only_as_background_evidence_then_wait(self):
+        # T-1428: a criterion that needs two runs at once has a named route; the ban on run_in_background stands.
+        contract = " ".join(lanes.contract("T-9", "abc", "/nonexistent-project").split())
+        self.assertIn("Never use run_in_background for your own checks", contract)
+        self.assertIn("sampo task evidence ID --step N --run CMD --background", contract)
+        self.assertIn("then block on `sampo task wait ID`", contract)
+        self.assertIn("The ban on run_in_background stands", contract)
 
 
 class ClaimStack(LandCase):
@@ -1487,7 +2166,7 @@ class ColdRival(ForemanTestCase):  # T-6115: lane brief runs the cold rival read
 
     def risky_brief(self, started):
         tid = json.loads(self.fm("task", "new", "Risky plan", "--type", "FIX", "--tier", "M", "--ac", "ok :: true",
-                                 "--step", "s", "--interpretation", "Reading 1: a. Reading 2: b.",
+                                 "--step", "work in calc.py", "--interpretation", "Reading 1: a. Reading 2: b.",
                                  "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; "
                                  "fails if: z Choice 1 (60%): a", "--json").stdout)["id"]
         self.fm("task", "set", tid, "approved=true")
@@ -1503,6 +2182,91 @@ class ColdRival(ForemanTestCase):  # T-6115: lane brief runs the cold rival read
             self.assertTrue(b.meta.get("rival_at"), "the brief launched a builder with no cold rival read on record")
         else:
             self.assertIn("cold rival read", said, "the brief refused, but not for the rival read it lacks")
+
+
+AUTH_PY = "def check_token(t):\n    return bool(t)\n"
+SESSION_PY = "def open_session(t):\n    return t\n\n\ndef close_session(s):\n    return None\n"
+BILLING_PY = "def invoice(total):\n    return round(total, 2)\n\n\nclass Ledger:\n    pass\n"
+
+
+class LikelyFiles(ForemanTestCase):
+    """T-8994: a builder brief lists the files the change probably touches, with their main symbols: the scope's co-change,
+    the map's rank for the task's words and the files of the nearest closed task. The graph is only read when it is fresh:
+    a stale or missing one is silence, never a build, and a fault costs the section and nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        for rel, text in (("app/auth.py", AUTH_PY), ("app/session.py", SESSION_PY), ("app/billing.py", BILLING_PY)):
+            self.put(rel, text)
+        self.commit("base")
+        for n in (1, 2):  # auth and session change together twice: the co-change edge
+            self.put("app/auth.py", AUTH_PY + f"V{n} = {n}\n")
+            self.put("app/session.py", SESSION_PY + f"V{n} = {n}\n")
+            self.commit(f"auth and session {n}")
+        self.tid = json.loads(self.fm("task", "new", "Expire the login token", "--type", "FEATURE", "--tier", "S",
+                                      "--scope", "app/auth.py", "--step", "change `check_token`", "--ac",
+                                      "the token expires :: python3 -c 'print(1)'", "--json").stdout)["id"]
+
+    def put(self, rel, text):
+        os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+        with open(os.path.join(self.repo, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def commit(self, msg):
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(G[:1] + ["-C", self.repo] + G[1:] + ["commit", "-qm", msg], check=True, capture_output=True)
+
+    def base(self):
+        return subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    def likely(self):
+        return "\n".join(lanes.likely_files(self.p, c.find_brief(self.p, self.tid), self.repo, self.base()))
+
+    def test_likely_files_names_the_co_changed_neighbour_with_its_symbols_and_not_the_scope(self):
+        self.fm("graph", "build")
+        text = self.likely()
+        self.assertIn("## Likely files", text)
+        self.assertIn("app/session.py (co-change): open_session, close_session", text)
+        self.assertNotIn("app/auth.py", text, "a scope file is the scope, not a guess")
+
+    def test_likely_files_adds_the_files_the_nearest_closed_task_touched(self):
+        past = json.loads(self.fm("task", "new", "Expire the login token early", "--type", "FEATURE", "--tier", "S",
+                                  "--json").stdout)["id"]
+        b = c.find_brief(self.p, past)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        self.fm("task", "set", past, "--section", "Files touched", "--text", "- app/billing.py\n- gone/missing.py")
+        text = self.likely()
+        self.assertIn(f"app/billing.py (past {past}): invoice, Ledger", text)
+        self.assertNotIn("gone/missing.py", text, "a file that is not at base is never listed")
+
+    def test_likely_files_without_a_graph_is_silence_and_builds_none(self):
+        self.assertEqual(self.likely(), "")
+        self.assertFalse(os.path.exists(os.path.join(self.p.dir, "graph.sqlite")), "a brief never builds the graph")
+
+    def test_likely_files_a_graph_far_behind_head_is_silence_and_is_not_rebuilt(self):
+        self.fm("graph", "build")
+        stamp = os.path.getmtime(os.path.join(self.p.dir, "graph.sqlite"))
+        for n in range(51):
+            subprocess.run(["git", "-C", self.repo, "commit", "-q", "--allow-empty", "-m", f"empty {n}"], check=True)
+        self.assertEqual(self.likely(), "")
+        self.assertEqual(os.path.getmtime(os.path.join(self.p.dir, "graph.sqlite")), stamp, "left as it was")
+
+    def test_likely_files_a_graph_fault_is_silence(self):
+        self.fm("graph", "build")
+        with mock.patch("sampo.graph.blast", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.likely(), "")
+
+    def test_likely_files_is_in_the_builder_brief(self):
+        self.fm("graph", "build")
+        with contextlib.redirect_stdout(io.StringIO()):
+            lanes.builder_brief(self.p, c.find_brief(self.p, self.tid), types.SimpleNamespace(json=True, model=None))
+        with open(os.path.join(self.p.dir, "audits", f"{self.tid}.builder.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("## Likely files", text)
+        self.assertIn("app/session.py (co-change)", text)
 
 
 class ForesightPlace(ForemanTestCase):
@@ -1521,6 +2285,136 @@ class ForesightPlace(ForemanTestCase):
         block = text[at:].split("\n## ", 1)[0].rstrip("\n").split("\n")
         self.assertLessEqual(len(block), lanes.FORESIGHT_MAX, block)
         self.assertIn("ClosureReuse", "\n".join(block))
+
+
+class SecurityClassChecklist(ForemanTestCase):
+    """T-13508: one security review round, not six. A security-sensitive lane's builder brief carries the six-class
+    checklist before its report, and its report states each item; a plain lane's brief carries none."""
+
+    def brief_for(self, scope):
+        self.fm("init")
+        args = ["task", "new", "Tighten the child environment", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s", "--json"]
+        for f in scope:
+            args += ["--scope", f]
+        tid = json.loads(self.fm(*args).stdout)["id"]
+        self.fm("lane", "brief", tid)
+        return read_text(os.path.join(c.find_project(self.repo).dir, "audits", f"{tid}.builder.md"))
+
+    def test_a_security_sensitive_lane_carries_all_six_classes_before_its_report(self):
+        text = self.brief_for(["plugin/lib/sampo/credentials.py"])
+        self.assertIn("## Security class checklist", text)
+        for n in range(1, 7):
+            self.assertRegex(text, rf"(?m)^{n}\. ", f"class {n} is listed")
+        self.assertLess(text.index("## Security class checklist"), text.index("## Your report"))
+        self.assertIn("Security classes:", text, "the report states each item it checked")
+        self.assertIn("Sweep each class", text, "the class is swept across the repo before the first review")
+
+    def test_a_plain_lane_carries_no_class_checklist(self):
+        text = self.brief_for(["plugin/lib/sampo/fastmerge.py"])
+        self.assertNotIn("Security class checklist", text)
+        self.assertNotIn("Security classes:", text)
+
+
+class WhyBacklog(unittest.TestCase):
+    def test_why_backlog_passes_only_the_soft_bar_and_explains_the_hard_stop(self):
+        project = mock.Mock()
+        brief = types.SimpleNamespace(id="T-0001", priority="normal", type="FEATURE")
+        args = types.SimpleNamespace(why="finish the dependency")
+        err = io.StringIO()
+        with mock.patch.object(lanes, "land_backlog_cap", return_value=1), \
+                mock.patch.object(lanes, "unmerged_max", return_value=3), \
+                mock.patch.object(lanes, "weekly_cutoff_hold", return_value=None), \
+                mock.patch.object(lanes, "start_wait") as wait, contextlib.redirect_stderr(err):
+            lanes._launch_holds(project, brief, args, None, ["T-0002", "T-0003"])
+            self.assertIn(args.why, err.getvalue())
+            wait.assert_not_called()
+            err.seek(0)
+            err.truncate()
+            with self.assertRaisesRegex(c.PolicyError, "--why .*cannot raise the unmerged cap of 3"):
+                lanes._launch_holds(project, brief, args, None, ["T-0002", "T-0003", "T-0004"])
+            wait.assert_called_once_with(project, brief.id, "unmerged", 3)
+            self.assertNotIn("briefed past", err.getvalue())
+
+
+def _task(title, scope=(), criteria=""):  # T-12246: a task as the route and the brief read it
+    return types.SimpleNamespace(id="T-9", title=title, meta={"scope": list(scope)},
+                                 section=lambda name: criteria if name == "Acceptance criteria" else "")
+
+
+class UiRoute(unittest.TestCase):  # T-12246: a UI or design task is routed to opus by its scope, not only its title
+    def test_a_scope_screen_path_takes_opus_even_with_a_plain_title(self):
+        self.assertEqual(lanes.art_purpose(_task("Fix the header", ["plugin/web/Header.tsx"])), "ui")
+        self.assertEqual(lanes.art_purpose(_task("Tidy up", ["plugin/web/app.css"])), "ui")
+
+    def test_a_criteria_screen_path_takes_opus_too(self):
+        crit = "- [ ] the card in mods/sampo-ui/src/Card.tsx shows the total"
+        self.assertEqual(lanes.art_purpose(_task("Tidy up", [], crit)), "ui")
+
+    def test_a_title_ui_word_still_needs_a_screen_path(self):  # T-6356 kept: a lib-only change with a UI title is not art
+        self.assertEqual(lanes.art_purpose(_task("Redesign the dashboard", ["plugin/lib/sampo/lanes.py"])), "")
+        self.assertEqual(lanes.art_purpose(_task("Redesign the dashboard", [])), "")
+        self.assertEqual(lanes.art_purpose(_task("Redesign the dashboard", ["plugin/web/x.css"])), "design")
+
+    def test_a_readme_or_an_ordinary_change_with_a_screen_path_is_not_art(self):
+        self.assertEqual(lanes.art_purpose(_task("Update the README", ["plugin/web/x.css"])), "")
+        self.assertEqual(lanes.art_purpose(_task("Fix the parser", ["plugin/lib/sampo/core.py"])), "")
+
+
+class UiLookCards(unittest.TestCase):  # T-12246: a UI-scoped lane's brief names the matched look cards and the directions step
+    def setUp(self):  # the taste of whoever runs the suite is no part of these tests
+        for name, said in (("block", []), ("rejected", set())):  # both come with fleet/S-A7
+            patch = mock.patch(f"sampo.taste.{name}", create=True, return_value=said)
+            setattr(self, name, patch.start())
+            self.addCleanup(patch.stop)
+
+    def test_a_ui_lane_gets_the_checklist_for_its_screen(self):  # T-13924
+        text = "\n".join(lanes.look_section(None, _task("Restyle the dashboard", ["plugin/web/app.css"])))
+        self.assertIn("sampo shot PAGE --width 390,1440 --scheme both", text)
+
+    def test_a_ui_lane_quotes_the_users_own_words_and_another_lane_does_not(self):  # T-12269
+        self.block.return_value = ["- rule: Never goofy.", '- rejected: "too generic" (screenshot: /shots/cart.png)']
+        text = "\n".join(lanes.look_section(None, _task("Restyle the dashboard", ["plugin/web/app.css"])))
+        self.assertIn("The user's own taste", text)
+        self.assertIn('- rejected: "too generic" (screenshot: /shots/cart.png)', text)
+        self.assertEqual(lanes.look_section(None, _task("Fix the parser", ["plugin/lib/sampo/core.py"])), [])
+        self.block.side_effect = OSError("unreadable")
+        with mock.patch.object(c, "log_event"):
+            self.assertEqual(lanes.look_section(None, _task("Restyle the dashboard", ["plugin/web/app.css"])), [])
+
+    def test_a_ui_lane_names_the_look_card_that_matches_its_title_and_scope(self):
+        b = _task("Restyle the glacier dashboard", ["plugin/web/app.css"])
+        lines = lanes.look_section(None, b)
+        text = "\n".join(lines)
+        self.assertEqual(lines[0], "## Look cards")
+        self.assertIn("look-glacier", text, "the card a title word names is matched")
+        self.assertIn("DESIGN.md", text, "the brief writes the directions step itself")
+        self.assertNotIn("sampo:directions", text, "a builder cannot call a skill")
+        self.rejected.return_value = {"look-glacier"}
+        self.assertNotIn("look-glacier", "\n".join(lanes.look_section(None, b)), "a look the user turned down is not offered")
+
+    def test_a_ui_lane_with_no_matching_card_still_names_the_directions_step(self):
+        b = _task("Restyle the dashboard", ["plugin/web/app.css"])
+        text = "\n".join(lanes.look_section(None, b))
+        self.assertIn("DESIGN.md", text)
+        self.assertNotIn("sampo:directions", text)
+        self.assertNotIn("look-", text, "no card is named for a title with no look word")
+
+    def test_the_looks_folder_is_the_installed_absolute_path_for_any_project(self):  # T-12246 review: no plugin/ in a worktree
+        from sampo import taste
+        b = _task("Restyle the glacier dashboard", ["src/app.css"])
+        text = "\n".join(lanes.look_section(None, b))
+        self.assertTrue(os.path.isabs(taste.LOOKS) and os.path.isdir(taste.LOOKS), taste.LOOKS)
+        self.assertIn(taste.LOOKS, text, "the looks folder is named by its absolute path, not a path under plugin/")
+
+    def test_a_title_only_ui_task_with_no_screen_path_gets_no_look_section(self):
+        b = _task("Restyle the glacier dashboard", ["plugin/lib/sampo/lanes.py"])
+        self.assertEqual(lanes.look_section(None, b), [])
+
+    def test_a_look_section_failure_costs_the_section_not_the_brief(self):
+        b = _task("Restyle the glacier dashboard", ["plugin/web/app.css"])
+        with mock.patch("sampo.taste.looks", side_effect=OSError("gone")), mock.patch.object(c, "log_event"):
+            self.assertEqual(lanes.look_section(None, b), [])
 
 
 if __name__ == "__main__":

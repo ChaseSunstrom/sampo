@@ -21,8 +21,11 @@ RESP_TTL_S = 7 * 24 * 3600  # an answer older than this is a miss
 MAX_INPUT_BYTES = 8 * 1024 * 1024  # an input file larger than this makes no key (the blob hash would read it whole)
 
 
+CACHE_SUB = "respcache"  # the answers' folder under the state folder
+
+
 def cache_dir():
-    return os.path.join(c.state_dir(), "respcache")
+    return os.path.join(c.state_dir(), CACHE_SUB)
 
 
 def blob_hash(path):
@@ -52,7 +55,7 @@ def key(harness, profile, model, messages, files=(), root=None, extra=None):
 
 
 def _path(k):
-    return os.path.join(cache_dir(), f"{k}.json")
+    return os.path.join(c.state_dir(), CACHE_SUB, f"{k}.json")  # the same file cache_dir() holds, built from the state folder
 
 
 def get(k, now=None):

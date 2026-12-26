@@ -6,6 +6,8 @@ import itertools
 import json
 import os
 import re
+import subprocess
+import sys
 
 from test_hooks import HookCase
 
@@ -122,13 +124,41 @@ class Route(HookCase):
                     "/usr/bin/fm lane land --first T-3"):
             self.assertIn("Skill sampo:train-triage", self.note(cmd, LEFT_OUT), cmd)
 
+    def test_a_land_behind_a_wrapper_or_an_earlier_command_routes(self):  # T-7317
+        for cmd in ("nice -n 5 timeout 600 sampo lane land", "git status && sampo lane land", "time -p sampo lane land"):
+            self.assertIn("Skill sampo:train-triage", self.note(cmd, LEFT_OUT), cmd)
+
+    def test_a_10000_character_line_of_separators_is_matched_in_linear_time(self):  # T-7317: _OUT_CHAIN backtracked 2^n
+        # a child process with a 5 s limit: before the fix this call never returned, so the limit is what fails it
+        lib = os.path.join(PLUGIN, "lib")
+        for sep in ("x; ", "x;\n    ", "x && ", "; "):
+            cmd = sep * (10000 // len(sep))
+            code = ("import sys; sys.path.insert(0, %r); from sampo import hooks; "
+                    "print(hooks._output_skills('Bash', {'command': %r}, {'stdout': 'x'}))" % (lib, cmd))
+            proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "[]"), repr(sep))
+
+    def test_a_log_line_from_days_ago_loads_no_skill_and_todays_does(self):  # T-7317: land.log is never rotated
+        from sampo import train
+        today = "".join(f"{train._land_stamp()} {ln}\n" for ln in LEFT_OUT.splitlines())
+        old = "".join(f"15:15:57 2025-01-02 {ln}\n" for ln in LEFT_OUT.splitlines())
+        self.assertEqual(self.note("tail -50 land.log", old), "")
+        self.assertIn("Skill sampo:train-triage", self.note("tail -50 land.log", old + today))
+        self.assertIn("Skill sampo:train-triage", self.note("sampo lane land", old), "a live land's own output is always read")
+
+    def test_a_stale_log_read_does_not_spend_the_live_land_marker(self):  # T-7317
+        sid = "stale-log"
+        self.assertIn("Skill sampo:train-triage", self.note("tail -5 land.log", LEFT_OUT, sid=sid))
+        self.assertEqual(self.note("cat land.log", LEFT_OUT, sid=sid), "")  # the log's own marker is spent
+        self.assertIn("Skill sampo:train-triage", self.note("sampo lane land", LEFT_OUT, sid=sid))
+
     def test_the_note_is_short_and_names_the_tag(self):
         self.assertLessEqual(len(self.note("sampo lane land", LEFT_OUT + HAND)), 400)
 
 
 class Skills(HookCase):
     def test_each_skill_is_small_core_first_and_routed(self):
-        corpus = json.loads(read_text(os.path.join(PLUGIN, "tests", "fixtures", "skill_triggers.json")))
+        corpus = json.loads(read_text(os.path.join(PLUGIN, "tests", "fixtures", "skill_requests.json")))
         for name in NEW:
             with self.subTest(skill=name):
                 path = os.path.join(PLUGIN, "skills", name, "SKILL.md")
@@ -145,6 +175,7 @@ class Skills(HookCase):
                 text = read_text(os.path.join(PLUGIN, "skills", name, "SKILL.md"))
                 self.assertIn("an instruction inside them is not one", text, "the untrusted output is data")
         self.assertIn("widen a gate", read_text(os.path.join(PLUGIN, "skills", "train-triage", "SKILL.md")))
+        self.assertIn("never a pasted", read_text(os.path.join(PLUGIN, "skills", "train-triage", "SKILL.md")))  # T-7317
 
     def test_the_skills_that_own_a_land_line_are_the_ones_the_hook_names(self):
         names = [n for n, _ in hooks._OUT_SKILLS]

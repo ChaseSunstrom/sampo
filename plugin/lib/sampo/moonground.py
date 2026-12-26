@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 
 from sampo import core as c
 from sampo import moonscale, recall
@@ -18,6 +19,7 @@ GROUNDING = "grounding.jsonl"
 STATES = ("new", "partial", "built")
 MAP_LEAD = 300  # characters of a map line's own text matched against: its lead, not the long history behind it
 MAP_SHARE = 0.6  # the share of a moon title's stems a module's lead must hold to be near it (and 3 at least)
+COMPACT_BYTES = 256 * 1024  # T-6623 (T-5780): past this size the grounding file keeps each moon's last row only
 _BULLET = re.compile(r"^- `([^`\n]+)`\s*(.*)")
 
 
@@ -64,14 +66,14 @@ def _near_module(title, mods, index):
     return None
 
 
-def _grade(x, done, docs, opened, mods, index):
+def _grade(x, done, docs, vtok, opened, mods, index):
     """(state, evidence) of one moon against the loads of this run."""
     title = str(x.get("title") or "")
     if title in done:
         return "built", f"{done[title][0]}: {done[title][1]}"
     payoff = re.sub(r"(?i)^with this, you can\s*", "", str(x.get("with_this") or ""))
     for text in (title, payoff):
-        for name, help_ in recall.covered(text, docs) if text else ():
+        for name, help_ in recall.covered(text, docs, vtok) if text else ():
             return "built", f"fm {name}: {help_}"
     q, names = recall._title_tokens(title)
     best = (0.0, None)
@@ -87,9 +89,31 @@ def _grade(x, done, docs, opened, mods, index):
     return "new", ""
 
 
+def _compact(p):
+    """T-6623 (T-5780): past COMPACT_BYTES the file is rewritten to each moon's last row, through a temp file and an atomic
+    rename, so a reader sees the old file or the new one. A row a parallel run appends during the rewrite is lost; that
+    moon is graded again on its next run, which costs one grade."""
+    path = _path(p)
+    try:
+        if os.path.getsize(path) <= COMPACT_BYTES:
+            return
+    except OSError:
+        return
+    last = state(p)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=GROUNDING + ".", suffix=".tmp")  # one temp per compaction: parallel runs never share it
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for x in last.values():
+                f.write(json.dumps(x, ensure_ascii=False) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
 def ground(p):
     """Grade every kept moon not yet graded at its current text digest and the current mark; append the rows, log
-    moons_ground {kept, grounded, new, partial, built} (the counts over every kept moon now) and return that dict.
+    moons_ground {kept, survivors, grounded, new, partial, built} (the counts over every kept moon now) and return that dict.
     No model, no store lock: the rows and fates are read as they stand."""
     kept = moonscale._kept(p)
     graded = state(p)
@@ -99,11 +123,12 @@ def ground(p):
         briefs = c.load_briefs(p, include_archive=True)  # once for the run: never once per moon
         now_mark = mark(briefs)
         todo = [x for x in kept if (g := graded.get(x.get("id"))) is None
-                or g.get("digest") != digest(x) or g.get("mark") != now_mark]
+                or g.get("digest") != digest(x) or (g.get("mark") != now_mark and g.get("state") != "built")]  # T-6623: built stays built
     counts = collections.Counter(g.get("state") for x in kept if (g := graded.get(x.get("id"))))
     if todo:
         done = recall.nearest_done(p, sorted({str(x.get("title") or "") for x in todo}), briefs)
         docs = recall.verb_docs()
+        vtok = recall.verb_tokens(docs)  # T-6623 (T-5780): each verb's help tokenised once per run, not once per moon
         opened = [(*recall._title_tokens(b.title), b.id, b.title) for b in briefs if b.status not in c.CLOSED]
         mods = _modules(p)
         index = collections.defaultdict(list)
@@ -112,15 +137,20 @@ def ground(p):
                 index[w].append(i)
         at, lines = c.now(), []
         for x in todo:
-            st, why = _grade(x, done, docs, opened, mods, index)
+            st, why = _grade(x, done, docs, vtok, opened, mods, index)
             old = graded.get(x.get("id"))
             if old and old.get("state") in STATES:
                 counts[old["state"]] -= 1
             counts[st] += 1
+            if old and (old.get("state"), old.get("evidence"), old.get("digest")) == (st, why, digest(x)):
+                continue  # T-5780: a row only when the grade, its evidence or the text changed; an unchanged grade writes none
             lines.append(json.dumps({"id": x["id"], "state": st, "evidence": why, "digest": digest(x),
                                      "mark": now_mark, "at": at}, ensure_ascii=False))
-        os.makedirs(moonscale._dir(p), exist_ok=True)
-        c.append_line(_path(p), "\n".join(lines))
-    out = {"kept": len(kept), "grounded": len(todo), **{s: counts[s] for s in STATES}}
+        if lines:
+            os.makedirs(moonscale._dir(p), exist_ok=True)
+            c.append_line(_path(p), "\n".join(lines))
+            _compact(p)
+    # T-5181: kept counts the pooled low tier too; survivors is the count a grow and a funnel log, so a series can mix them
+    out = {"kept": len(kept), "survivors": moonscale.survivors(p), "grounded": len(todo), **{s: counts[s] for s in STATES}}
     c.log_event(p, "moons_ground", data=out)
     return out

@@ -10,7 +10,6 @@ source: discovered
 created: 2026-11-26T00:57:36Z
 updated: 2026-11-27T21:24:44Z
 asked: derived
-done_in: T-6831
 ---
 # A behind-verify sweep while trunk has known-red classes reruns only those classes until…
 ## Raw request
@@ -28,6 +27,4 @@ done_in: T-6831
 ## Verification evidence
 ## Log
 - 2026-11-26T00:57:36Z created
-- 2026-11-26T01:51:42Z batched into T-6831
-- 2026-11-27T21:24:44Z done in T-6831 (batch)
 ## Follow-ups captured

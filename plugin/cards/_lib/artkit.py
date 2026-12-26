@@ -4,12 +4,10 @@ STEM-light.svg, coloured only from the design tokens (panelkit's styles: bg, pan
 
 gen.py: art_main(draw) checks the call's slots against the card's own card.json and writes the pair; draw(slots, T)
 returns (body, defs, the keyframe names used, desc). Everything is drawn inside a clip to the 640x400 frame, so nothing paints past the viewBox.
-Motion is CSS from the `motion` slot (a duration from an enum, or none); works judges the still frame only.
+Motion is CSS from the `motion` slot (a duration from an enum, or none).
 
-check.py: art_check() runs the source gates the card jail can judge itself, then renders both files through
-sampo.works (the headless browser of `sampo works check`). Unrendered is never green: no browser on the box, or the
-callcards jail (no socket, no read of Sampo's library), exits 1 with `environment: missing a render: not rendered`,
-which callcards reports as status environment, not as the card's failure."""
+check.py: art_check() runs the source gates in the jail. With post works, the parent renders the staged pair
+before applying. Standalone checks render directly. A missing browser is always an environment failure."""
 import hashlib
 import json
 import math
@@ -449,8 +447,7 @@ def _works():
 
 
 def unrendered(paths, why):
-    fail("environment: missing a render: these cards cannot deliver output inside the card jail yet (the pair is "
-         f"discarded, nothing is applied); not rendered, {' and '.join(paths)}: {why}")
+    fail(f"environment: missing a render: not rendered, {' and '.join(paths)}: {why}")
 
 
 def art_check():
@@ -469,6 +466,8 @@ def art_check():
         bad = source_problems(data)
         if bad:
             fail(f"{p}: " + "; ".join(bad))
+    if inp.get("post") == "works" and _card(os.path.dirname(os.path.abspath(sys.argv[0]))).get("post") == "works":
+        return  # T-5142: only the parent has a browser. Its post check must pass before either file lands.
     works, shot, why = _works()
     if works is None:
         unrendered(paths, why)

@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/motion.md "View Transition page morph".
+     A tile and the detail panel share one view-transition-name for the length of the change, so the browser
+     morphs the swatch from the tile's box to the panel's box. Browsers without document.startViewTransition, and
+     visitors who ask for reduced motion, get the same state change with no animation. Focus moves with the view. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>View Transition page morph</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#eef1ea, #14181a);
+    --ink: light-dark(#1c2320, #e8eee9);
+    --muted: light-dark(#4f5b55, #9fada5);
+    --panel: light-dark(#fbfcf7, #1c2224);
+    --line: light-dark(#cdd6ca, #313b3d);
+    --accent: light-dark(#1d6b57, #6fd1b2);
+    --ease: cubic-bezier(.3, .8, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 36rem; margin: 0 auto; padding: 1.25rem 1rem 2rem; }
+  h1 { font-size: clamp(1.4rem, 6vw, 2.2rem); line-height: 1.1; margin: 0 0 .4rem; }
+  .lede { color: var(--muted); margin: 0 0 1rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); gap: .75rem; padding: 0; margin: 0; list-style: none; }
+  .tile { display: block; width: 100%; padding: .5rem; border: 1px solid var(--line); border-radius: 16px; background: var(--panel);
+          color: inherit; font: inherit; text-align: left; cursor: pointer; transition: transform .2s var(--ease); }
+  .tile:hover { transform: translateY(-3px); }
+  .tile:focus-visible, .back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .swatch { display: block; height: 4.2rem; border-radius: 10px; background: linear-gradient(135deg, hsl(var(--h) 70% 62%), hsl(calc(var(--h) + 40) 65% 42%)); }
+  .tile span.name { display: block; margin-top: .4rem; font-weight: 600; font-size: .9rem; }
+  .detail { padding: .75rem; border: 1px solid var(--line); border-radius: 6px 24px 6px 24px; background: var(--panel); }
+  .detail .swatch { height: 7rem; border-radius: 12px; }
+  .detail h2 { margin: .75rem 0 .25rem; font-size: 1.25rem; }
+  .detail h2:focus { outline: none; }
+  .detail p { margin: 0 0 .75rem; color: var(--muted); }
+  .back { padding: .45rem .9rem; border: 1px solid var(--accent); border-radius: 999px; background: transparent; color: var(--accent);
+          font: inherit; font-weight: 600; cursor: pointer; transition: background-color .2s var(--ease), color .2s var(--ease); }
+  .back:hover { background: var(--accent); color: var(--bg); }
+  [hidden] { display: none; }
+
+  /* The shared name lives on exactly one element at a time: the tile going out, then the panel's swatch. */
+  .is-morphing { view-transition-name: morph; }
+  ::view-transition-group(morph) { animation-duration: .45s; animation-timing-function: var(--ease); }
+  ::view-transition-old(morph), ::view-transition-new(morph) { height: 100%; object-fit: cover; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tile, .back { transition: none; }
+    .tile:hover { transform: none; }
+    ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>View Transition page morph</h1>
+  <p class="lede" id="lede">Pick a tile. Its swatch grows into the page.</p>
+  <ul class="grid" id="grid">
+    <li><button class="tile" type="button" data-title="Dune glass" data-text="Warm sand fused to a pane that keeps the light."><span class="swatch" style="--h: 28"></span><span class="name">Dune glass</span></button></li>
+    <li><button class="tile" type="button" data-title="Tide pool" data-text="A shallow green held still between two rocks."><span class="swatch" style="--h: 165"></span><span class="name">Tide pool</span></button></li>
+    <li><button class="tile" type="button" data-title="Dusk ledger" data-text="Ink-blue columns, one gold line under the total."><span class="swatch" style="--h: 222"></span><span class="name">Dusk ledger</span></button></li>
+  </ul>
+  <section class="detail" id="detail" hidden aria-labelledby="detail-title">
+    <span class="swatch" id="detail-swatch"></span>
+    <h2 id="detail-title" tabindex="-1"></h2>
+    <p id="detail-text"></p>
+    <button class="back" id="back" type="button">Back to the tiles</button>
+  </section>
+</main>
+<script>
+const grid = document.getElementById("grid"), detail = document.getElementById("detail");
+const swatch = document.getElementById("detail-swatch"), title = document.getElementById("detail-title");
+const text = document.getElementById("detail-text"), lede = document.getElementById("lede");
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+let from = null;  // the tile that opened the panel, so Back lands where the visitor came from
+
+// One place changes state; the transition (when there is one) wraps it. Same result with or without it.
+function change(update) {
+  if (!document.startViewTransition || reduce.matches) { update(); return; }
+  document.startViewTransition(update);
+}
+function open(tile) {
+  from = tile;
+  tile.querySelector(".swatch").classList.add("is-morphing");  // the old state carries the name
+  change(() => {
+    tile.querySelector(".swatch").classList.remove("is-morphing");
+    swatch.style.cssText = tile.querySelector(".swatch").getAttribute("style");
+    swatch.classList.add("is-morphing");  // the new state carries it, in the panel
+    title.textContent = tile.dataset.title; text.textContent = tile.dataset.text;
+    grid.hidden = true; lede.hidden = true; detail.hidden = false;
+    title.focus();
+  });
+}
+function close() {
+  if (!from) return;
+  const tile = from;
+  swatch.classList.add("is-morphing");
+  change(() => {
+    swatch.classList.remove("is-morphing");
+    tile.querySelector(".swatch").classList.add("is-morphing");
+    detail.hidden = true; grid.hidden = false; lede.hidden = false;
+    tile.focus();
+  });
+  // The name is dropped once the morph is over, so a later tile click starts clean.
+  const drop = () => tile.querySelector(".swatch").classList.remove("is-morphing");
+  document.startViewTransition && !reduce.matches ? setTimeout(drop, 600) : drop();
+  from = null;
+}
+grid.addEventListener("click", e => { const t = e.target.closest(".tile"); if (t) open(t); });
+document.getElementById("back").addEventListener("click", close);
+addEventListener("keydown", e => { if (e.key === "Escape" && !detail.hidden) close(); });
+</script>
+</body>
+</html>

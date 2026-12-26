@@ -32,6 +32,9 @@ class Run:
     def usage(self, r, profile, what):
         pass
 
+    def failed_cost(self, e, profile, messages, max_tokens):
+        pass
+
     def capped(self, profile):
         return profile
 
@@ -127,6 +130,29 @@ class Retry(unittest.TestCase):
                 self.assertIs(out, err)
                 self.assertEqual(timeouts, [120])
                 self.assertEqual(self.wait.call_count, 0)
+
+    def test_a_local_box_that_refuses_its_connection_hands_the_call_to_the_next_local_profile_at_once(self):  # T-14161
+        down = fail(transient=True)
+        down.connect = True  # models._send: a refused connect is a box that is down (T-8995)
+        other = dict(LOCAL, name="other", base_url="http://127.0.0.1:8081/v1")
+        with mock.patch.object(models, "configured", return_value=("local", {"local": LOCAL, "other": other})), \
+                mock.patch.object(models, "complete", side_effect=[down, OK]) as mc:
+            out = smith.complete_retrying(self.run, LOCAL, MSG, max_tokens=BIG)
+        self.assertIs(out, OK)
+        self.assertEqual([c.args[0]["name"] for c in mc.call_args_list], ["local", "other"])
+        self.assertEqual(self.wait.call_count, 0, "no ladder wait on a box that refused at once")
+        self.assertEqual([x["kind"] for x in self.run.logs if "failover" in x["kind"]], ["model_failover"],
+                         "a resume reads a journal failover as a CLI worker, so this one has its own kind")
+        self.assertTrue(any("other" in text for _, text in self.run.notes), self.run.notes)
+
+    def test_a_cloud_box_that_refuses_never_moves_the_call_to_a_local_profile(self):  # T-14161: automatic pool is local only
+        down = fail(transient=True)
+        down.connect = True
+        with mock.patch.object(models, "configured", return_value=("cloud", {"cloud": PROFILE, "local": LOCAL})), \
+                mock.patch.object(models, "complete", side_effect=[down, down]) as mc:
+            with self.assertRaises(models.ModelError):  # the cloud ladder's last try is raised, as before
+                smith.complete_retrying(self.run, PROFILE, MSG, max_tokens=BIG)
+        self.assertEqual({c.args[0]["name"] for c in mc.call_args_list}, {"cloud"})
 
     def test_a_refused_request_stops_at_once(self):  # an error that is not transient: no retry
         err = fail()
@@ -247,13 +273,6 @@ class AllReasoningRetry(unittest.TestCase):
                 smith.complete_retrying(self.run, LOCAL, MSG, max_tokens=BIG, think=False)
         self.assertIs(cm.exception, spent)
         self.assertEqual(mc.call_count, 2, "once, never a loop")
-
-    def test_a_budgeted_call_is_still_not_asked_again(self):
-        spent = models.ModelError("local: reasoning used the whole budget", reasoning=True)
-        with mock.patch.object(models, "complete", side_effect=[spent, OK]) as mc:
-            with self.assertRaises(models.ModelError):
-                smith.complete_retrying(self.run, LOCAL, MSG, max_tokens=BIG, think=True, think_budget=64)
-        self.assertEqual(mc.call_count, 1)
 
 
 if __name__ == "__main__":

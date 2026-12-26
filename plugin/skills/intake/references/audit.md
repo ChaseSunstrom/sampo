@@ -7,11 +7,11 @@ what counts as correct. `sampo task done` refuses until the tier's audits are re
 | Tier | Required (recorded after the last step evidence and the last file edit) |
 |---|---|
 | S | `self`: run the checklist below yourself, all five lenses, in the main thread |
-| M | `intent` + one of `adversary` / `edge` / `operator` / `maintainer` (pick the riskiest), via `sampo:fm-reviewer` |
-| L | all five: `intent`, `adversary`, `edge`, `operator`, `maintainer`, in one `sampo:fm-reviewer` pass |
+| M | `intent` + one of `adversary` / `edge` / `operator` / `maintainer` (pick the riskiest), via `sampo:reviewer` |
+| L | all five: `intent`, `adversary`, `edge`, `operator`, `maintainer`, in one `sampo:reviewer` pass |
 | XL, HUGE, GIANT | the same five as L (T-4220: a big task is reviewed like L) |
 
-**Review depth (T-5841).** What `sampo audit prep` and `sampo audit run` put in the brief, and the reviewer model, follow the diff's process tier, not the table above; the table is what the close gate requires. Models advise, proof decides: depth never gates a close.
+**Review depth (T-5841).** What `sampo audit prep` and `sampo audit run` put in the brief, and the reviewer model, follow the diff's process tier, not the table above; the table is the claimed tier's groups, which the close gate requires only at process tier normal or risky. T-5715: a trivial change (docs or prose only) owes the self audit alone, a small one a single combined group for a claimed M; a sensitive change keeps the adversary lens at every tier; a stamped process tier is only ever raised. Models advise, proof decides: depth never gates a close.
 
 | Depth | Lenses in the brief | Reviewer model |
 |---|---|---|
@@ -20,6 +20,8 @@ what counts as correct. `sampo task done` refuses until the tier's audits are re
 | risky, or a protected path (guard, hook, secret, auth, exec, land) or a SECURITY task | all five | sonnet |
 
 A light lane whose deterministic checks are clean (an empty pre-audit, a green linked test per code file, at most 80 changed lines) keeps `adversary` alone in `audit prep` (T-10461); adversary runs at every depth. A file a finding on a light lane named floors its next review at normal. `SAMPO_REVIEW_DEPTH=full` reviews every change with all five lenses on sonnet (the header then reads "review depth full"). `--lens` and `--model` override the map.
+
+A conflict-resolution task ("Resolve merge conflict T-N ...") shares its host's lane (`lane_branch` foreman/T-N): `sampo audit prep` and the lane pilot review only its own change, the newest merge commit naming it against the merge tree of that commit's parents, with every commit after it, never the host's whole branch; with no such commit, a merge of something the trunk lacks, or a merge after it, the lane is read whole as before.
 
 `design` is advisory, never required: `sampo audit prep` adds it at any tier when the diff touches UI (markup, styles, components, the foreman-ui pane's hooks, TUI screens; not tests), and `sampo audit run` runs it only then, so a backend diff costs nothing extra. Record it like any lens: `sampo task audit ID design …`.
 
@@ -36,15 +38,15 @@ For each finding, name every sibling instance: grep the pattern repo-wide and li
 ## Protocol
 1. **Freeze the change.** All steps done with evidence, tests green (`sampo check`). `sampo audit prep ID` saves the diff since the task was focused (untracked files included) and prints step 2's briefs, each with this project's past findings for its lens (so save reviews as `<task>-<lens>`).
 2. **Build the review brief** from the templates below (`sampo audit prep ID` does this): one section per lens, each with its prompt and context slice and nothing else. Leave out your plan, rationale and conversation; the point is a fresh view.
-3. **Run** it as one `sampo:fm-reviewer` subagent (read-only) whose prompt just points at the brief file `sampo audit prep` wrote (`audits/ID.review.md`); it reads the diff once and reports per lens. Save the reply with `sampo research add ID-review --from-agent <its output file>`. For a big or risky L change, `sampo audit prep ID --split` writes up to three briefs (adversary+edge, intent+operator, maintainer): run one reviewer per brief in parallel, each with a fresh context, and save each reply. When a finding is disputed or costly to fix, `sampo second debate ID --review <saved review>` writes a rebuttal brief: a second reviewer confirms or refutes each finding from the code, and only CONFIRMED findings count. `sampo audit prep` also names installed review skills that fit a lens (e.g. a security-review skill for adversary); one run on the diff counts as that lens: `sampo task audit ID <lens> "/skill" "<result>"`.
+3. **Run** it as one `sampo:reviewer` subagent (read-only) whose prompt just points at the brief file `sampo audit prep` wrote (`audits/ID.review.md`); it reads the diff once and reports per lens. Save the reply with `sampo research add ID-review --from-agent <its output file>`. For a big or risky L change, `sampo audit prep ID --split` writes up to three briefs (adversary+edge, intent+operator, maintainer): run one reviewer per brief in parallel, each with a fresh context, and save each reply. When a finding is disputed or costly to fix, `sampo second debate ID --review <saved review>` writes a rebuttal brief: a second reviewer confirms or refutes each finding from the code, and only CONFIRMED findings count. `sampo audit prep` also names installed review skills that fit a lens (e.g. a security-review skill for adversary); one run on the diff counts as that lens: `sampo task audit ID <lens> "/skill" "<result>"`.
 4. **Verify every finding yourself**: reproduce it (run the input, read the line, write the failing test). Auditors can be wrong; unverified findings are neither fixed nor dismissed silently.
 5. **Resolve**: real finding in scope → fix it test-first (regression test), re-run the full suite. Real but out of scope → `sampo capture --source discovered`. False positive → say why in one line.
-6. **Record** each lens: `sampo task audit ID <lens> "<how: agent/lens/diff>" "<N findings: F fixed (tests), C captured (ids), X false positive>"`. A reviewer's saved report needs no re-typing: `sampo task audit ID --from-review FILE` records one audit per `## lens:` section (how = its "What I tried", result = its findings or clean) and prints each row; a report with no lens section is refused.
+6. **Record** each lens: `sampo task audit ID <lens> "<how: agent/lens/diff>" "<N findings: F fixed (tests), C captured (ids), X false positive>"`. A reviewer's saved report needs no re-typing: `sampo task audit ID --from-review FILE` records one audit per `## lens:` section (how = its "What I tried", result = its findings or clean) and prints each row; a report with no lens section is refused. A finding may be `- SEV — where — issue`, `- SEV path:line: issue`, `- SEV: issue` or `SEV: issue`; `*SEV*` emphasis and a nonzero count (`- CRITICAL: 1`) also parse as findings; a severity bullet that parses as none, or a "changes needed" verdict with no finding named, keeps its lens out and quotes the line (T-8232).
 7. If a fix changed code after an audit, re-run that lens (sampo rejects audits older than the last edit).
 
 8. **Implicit decisions** (T-0637): every lens also lists the defaults the change took without saying so — a library, a name, a schema or file format, a behaviour at the edges — one line each, so a default the user would have chosen differently is visible; real ones go in the brief's Log or `sampo decide`.
 
-## Lens templates (paste into the fm-reviewer brief)
+## Lens templates (paste into the reviewer brief)
 
 **intent** — context: the user's raw request(s) verbatim, the acceptance criteria, the diff. Nothing else.
 > You are checking whether this change does what the user asked. Read the request as the user meant it, not as the implementer interpreted it. Report: anything asked for that is missing or only partly done; anything done that the user didn't ask for and wouldn't expect; acceptance criteria that don't actually capture the request, or that check an internal state instead of the observable the user will see; places where the user would be surprised by the result (defaults, naming, behaviour changes).

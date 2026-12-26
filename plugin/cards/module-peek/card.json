@@ -1,0 +1,21 @@
+{
+  "name": "module-peek",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Peek at a named Python definition or constant by ast, with no import and no run: its kind, line span, signature, decorators and first doc line for a def or class; for a constant, its literal value (repr) or its source text when it is not a literal; how many times the file reads its name; and optionally its whole source. A dotted name is exact (Class.attr); a bare name matches its member of any class and the module. A missing name names the nearest. A module with side effects is read, never executed. Names are the module's and its classes' own (a def's locals and names inside if or try blocks are not read; the reply says none found).",
+  "examples": ["the literal value of the module constant PRICES in shop.py, read by ast", "the signature and first doc line of the Python def Item.cents, read by ast", "kind and line span of the Python def total in app.py",
+               "peek at the module constant LEVELS in app.py, its literal value by ast", "what does the def total take in app.py, read by ast with no import", "peek at the class Store in store.py, its body too"],
+  "inputs": {"type": "object", "required": ["path", "name"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.pyi?", "description": "the Python file, relative to the worktree"},
+    "name": {"type": "string", "maxLength": 200, "pattern": "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*",
+             "description": "the name: a function, class, method (Class.method), or module or class constant (a bare name matches every member of that name)"},
+    "body": {"type": "boolean", "description": "also the whole source of each match, up to 200 lines"}
+  }},
+  "files": ["$path"],
+  "instead": "sampo card call module-peek --inputs '{\"path\": \"PATH\", \"name\": \"NAME\"}'",
+  "hand_patterns": [
+    "\\bpython3?\\b[^|;&\\n]{0,200}-[A-Za-z]{0,8}c\\b[^|;&\\n]{0,200}\\bimport\\b",
+    "\\bpython3?\\b[^|;&\\n]{0,200}-[A-Za-z]{0,8}c\\b[^|;&\\n]{0,200}\\b(?:getsource|__doc__|__signature__)\\b"
+  ]
+}

@@ -1,0 +1,26 @@
+# Strangler plan: ${legacy} to ${replacement}
+
+Replace ${legacy} with ${replacement} one slice at a time, behind a facade, so every step can be turned back.
+
+## Dry run
+
+Read only. Lists the callers of the legacy component so the slices can be sized, and changes nothing:
+
+    grep -rn '${legacy}' --include='*.py' --include='*.js' --include='*.ts' . | head -n 50
+
+## Steps
+
+1. Put a facade in front of ${legacy}: every caller goes through one entry point that still calls the legacy code.
+2. Cut the callers into slices, smallest first. Each slice is one route or one caller group.
+3. For each slice: send it to ${replacement} behind a flag, compare the two outputs on the same inputs, then move the flag to on for all traffic.
+4. Keep the legacy path for the slice until it has run clean for a full release cycle.
+5. When every slice is on ${replacement}, delete the legacy code and the flags in one change.
+
+## Verify
+
+- Each slice has a test that runs the same inputs through both paths and asserts equal outputs.
+- The dry-run grep count for ${legacy} falls after each slice and reaches zero before step 5.
+
+## Rollback
+
+Turn the slice's flag off: traffic returns to ${legacy} at once, with no deploy. Do not delete the legacy code until step 5 is done.

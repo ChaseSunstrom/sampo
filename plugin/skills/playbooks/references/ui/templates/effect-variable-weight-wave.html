@@ -1,0 +1,88 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/motion.md "Variable-font weight wave".
+     Each letter of one display line takes its weight from a travelling wave (or from the pointer's x), written as one
+     custom property that drives font-variation-settings "wght". A face without a wght axis still steps through its
+     real weights through font-weight, so the page degrades to a coarser wave, never to a broken one.
+     In a product, ship a variable face of your own with @font-face and font-weight: 100 900. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Variable-font weight wave</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f0e8, #14161b);
+    --ink: light-dark(#1c1f24, #efebe3);
+    --muted: light-dark(#585c65, #a3a7b0);
+    --line: light-dark(#d8d1c3, #343843);
+    --accent: light-dark(#8a3b12, #ffb079);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 44rem; margin: 0 auto; padding: 1.25rem 1rem; }
+  h1 { margin: 0 0 .25rem; font-size: 1rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .wave { margin: 1rem 0; padding: .5rem 0; border-block: 1px solid var(--line); text-align: center; touch-action: pan-y;
+          font: 500 clamp(2.2rem, 13vw, 5.6rem)/1.05 "Bahnschrift", "Avenir Next", "Segoe UI Variable Display", "Nunito Sans", system-ui, sans-serif;
+          contain: layout paint; }
+  .ch { display: inline-block; white-space: pre; font-weight: var(--w, 500); font-variation-settings: "wght" var(--w, 500); }
+  .word { white-space: nowrap; }  /* a word breaks between words, never between its letters (each letter is inline-block) */
+  .note { margin: 0; color: var(--muted); font-size: .9rem; }
+  .note b { color: var(--accent); }
+  @media (prefers-reduced-motion: reduce) { .wave { cursor: default; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Variable-font weight wave</h1>
+  <p class="wave" id="wave" aria-label="Breathe in, breathe out"><span aria-hidden="true" id="letters">Breathe in, breathe out</span></p>
+  <p class="note">Each letter's <b>wght</b> follows a wave. Move the pointer across the line to steer it. With reduced motion the line holds one fixed, graded weight.</p>
+</main>
+<script>
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const holder = document.getElementById("letters"), wave = document.getElementById("wave");
+const text = holder.textContent; holder.textContent = "";
+const spans = [];  // one span per character, in order; each word's letters sit in a nowrap span so a line never breaks inside one
+for (const part of text.split(/( +)/).filter(Boolean)) {
+  const box = part[0] === " " ? holder : Object.assign(document.createElement("span"), { className: "word" });
+  for (const ch of part) { const s = Object.assign(document.createElement("span"), { className: "ch", textContent: ch }); box.append(s); spans.push(s); }
+  if (box !== holder) holder.append(box);
+}
+const n = spans.length, shown = new Int16Array(n).fill(-1);  // last weight written per letter: unchanged letters cost nothing
+let raf = 0, visible = !document.hidden, onscreen = true, centre = 0.5, aim = 0.5, pointer = false;
+
+function paint(weightAt) {
+  for (let i = 0; i < n; i++) {
+    const w = Math.round(weightAt(i) / 20) * 20;  // steps of 20: fewer writes, no visible stair
+    if (w !== shown[i]) { shown[i] = w; spans[i].style.setProperty("--w", w); }
+  }
+}
+// Still frame: weights graded from light to heavy across the line. Reduced motion lands here and stays.
+const still = i => 300 + 500 * (i / (n - 1));
+let t = 0;  // seconds; read by wavy, so the loop makes no closure per frame
+const wavy = i => {
+  const bump = Math.exp(-Math.pow((i / (n - 1) - centre) * 5, 2));  // a hill of weight under the pointer or the drift
+  return 260 + 300 * (0.5 + 0.5 * Math.sin(t * 2.2 - i * 0.55)) + 260 * bump;
+};
+function frame(now) {
+  raf = 0;
+  centre += (aim - centre) * 0.12;
+  t = now / 1000;
+  paint(wavy);
+  if (!pointer) aim = 0.5 + 0.4 * Math.sin(t * 0.45);
+  wake();
+}
+function wake() { if (!raf && visible && onscreen && !reduce.matches) raf = requestAnimationFrame(frame); }
+function sleep() { cancelAnimationFrame(raf); raf = 0; }
+function settle() { sleep(); paint(still); }
+
+new IntersectionObserver(entries => { onscreen = entries.at(-1).isIntersecting; onscreen ? wake() : sleep(); }).observe(wave);
+document.addEventListener("visibilitychange", () => { visible = !document.hidden; visible ? wake() : sleep(); });
+reduce.addEventListener("change", () => { if (reduce.matches) settle(); else wake(); });
+wave.addEventListener("pointermove", e => { if (reduce.matches) return; const r = wave.getBoundingClientRect(); aim = (e.clientX - r.left) / r.width; pointer = true; });
+wave.addEventListener("pointerleave", () => { pointer = false; });
+if (reduce.matches) settle(); else wake();
+</script>
+</body>
+</html>

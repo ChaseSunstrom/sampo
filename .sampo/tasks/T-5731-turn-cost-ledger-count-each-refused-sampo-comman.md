@@ -252,7 +252,6 @@ Reading 1: every wasted lead turn is counted by cause (a refused Sampo command, 
 - 2026-11-27T13:57:08Z lane removed: ~/.claude/foreman/.claude/worktrees/agent-a365c6a253d0685fe
 - 2026-11-27T13:57:17Z blocked: fm run: no progress in its lane (exit 0)
 - 2026-11-27T13:58:30Z unblocked: blocked review: capacity is never a block (the reason read as capacity only, 95%)
-- 2026-11-27T14:05:50Z blocked: merged at 12:33 (5a1bed710); only its close is left, refused on the self-docs gap the lead fixes after the current land; never rebuild it (T-7369)
 - 2026-11-27T14:34:57Z land: close refused: T-5731 not finished, nothing ran: 1 thing missing; self docs: MASTER.md doesn't mention the skill safe-rename; MASTER.md doesn't mention the skill train-triage @ eabdfa43afd2 - 30f8c0b4a3d3
 ## Follow-ups captured
 - [x] FIX: Pilot reports 'tip moved during review (lane was at fd06a90738be, now fd06a90738be)' for T-5731 on 2026-11-25 08:28: the same sha both sides, so the moved check compares something other than the tip (a ref vs a sha, or a stale read) and vo… (f-cad6cfdb folded) — whole text: audits/T-5731.finding-cad6cfdb.md

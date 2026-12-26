@@ -106,11 +106,12 @@ class Fits(HookCase):
         from sampo import night
         briefs = c.load_briefs(self.p)
         c.update_meta(self.p, created=ago(10))
-        self.assertEqual(fits.due(self.p, briefs, time.time()), ["doctor", "usage", "repeats"],
+        self.assertEqual(fits.due(self.p, briefs, time.time()), ["doctor"],
                          "doctor never ran in 10 days; tidy has nothing stale and no age")
-        c.update_meta(self.p, doctor_at=c.now(), last_tidy=c.now())
-        self.assertEqual([(n, a) for n, a, _ in night.jobs(self.p) if n.startswith("fits ")],
-                         [("fits usage", ["usage"]), ("fits repeats", ["repeats"])])
+        c.update_meta(self.p, doctor_at=c.now(), last_tidy=ago(10))
+        self.assertEqual([(n, a) for n, a, _ in night.jobs(self.p) if n.startswith("fits ")], [("fits tidy", ["tidy"])])
+        self.assertEqual([n for n, a, _ in night.jobs(self.p) if a[:2] == ["repeats", "--all-projects"]], ["repeats"],
+                         "T-15123: one job reads the repeats, not a second one that files nothing")
         self.assertTrue(all("--apply" not in v for v in fits.READ_ONLY))
         sessions = os.path.join(c.state_dir(), "sessions")  # usage known and low
         os.makedirs(sessions, exist_ok=True)
@@ -118,10 +119,11 @@ class Fits(HookCase):
             json.dump({"rate_limits": {"seven_day": {"used_percentage": 10}}}, f)
         res = json.loads(self.fm("night", "--only", "fits", "--max-usd", "0.05", "--json").stdout)
         ran = {r["name"]: r for r in res["ran"]}
-        self.assertEqual(sorted(ran), ["fits repeats", "fits usage"])
-        self.assertRegex(ran["fits usage"]["tail"], r"^\d+ lines?: Last 30 day\(s\) in ")
+        self.assertEqual(sorted(ran), ["fits tidy"])
+        self.assertEqual(ran["fits tidy"]["exit"], 0, ran)
+        self.assertTrue(ran["fits tidy"]["tail"])
         night_ev = [e for e in c.ledger_tail(self.p, 100) if e.get("event") == "night"][-1]
-        self.assertEqual(sorted(r["name"] for r in night_ev["data"]["ran"]), ["fits repeats", "fits usage"])
+        self.assertEqual([r["name"] for r in night_ev["data"]["ran"]], ["fits tidy"])
 
     def test_usage_counts_unused_features_with_no_probe_yet(self):
         got = self.fm_json("usage")

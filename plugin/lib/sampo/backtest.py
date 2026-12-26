@@ -4,27 +4,19 @@ import re
 
 from sampo import replay
 
-HAND_CMD_MAX = 2000  # the characters of a by-hand command a hand pattern reads (the hook's cut, examgrade.CMD_MAX)
-
 
 def _hand(name, card):
-    """T-5612: a calling card's hand patterns (its "hand_patterns" list of regexes, the by-hand Bash runs it would
-    replace; not "hand", T-5616's {calls, tokens} receipt), compiled, or UsageError naming what's
-    missing. A stopgap: once T-5604's shared callcards.hand_patterns (with load-time validation) lands, it replaces
-    this check and the loader's."""
+    """T-5612: a calling card's hand patterns (its "hand_patterns" list of regexes, the by-hand Bash runs it would replace),
+    compiled by callcards.hand_patterns with the loader's checks, or UsageError naming what's missing."""
+    from sampo import callcards
     from sampo import cli
-    pats = card.get("hand_patterns")
-    if not isinstance(pats, list) or not pats:
+    try:
+        pats = callcards.hand_patterns(card)
+    except ValueError as e:
+        raise cli.UsageError(f"card {name}: {e}")
+    if not pats:
         raise cli.UsageError(f'card {name} has no hand patterns: add "hand_patterns": [regex, ...] to its card.json')
-    out = []
-    for p in pats:
-        if not isinstance(p, str):
-            raise cli.UsageError(f'card {name}: "hand_patterns" are strings (regexes), not {p!r}')
-        try:
-            out.append(re.compile(p))
-        except re.error as e:
-            raise cli.UsageError(f'card {name}: "hand_patterns" entry {p!r} is not a regex: {e}')
-    return out
+    return pats
 
 
 def cmd_backtest(args):
@@ -48,18 +40,22 @@ def cmd_backtest(args):
         hit, what = (lambda ev: bool(rx.search(ev["text"]))), f"card {args.card}"
     else:
         # the cards `sampo card list` shows from this repo, so a name here is one the lead can call
-        card = callcards.cards(callcards._root(args))[0].get(args.card)
+        found, broken = callcards.cards(callcards._root(args), explain_names=True)
+        card = found.get(args.card)
+        if card is None and args.card in broken:  # a card that fails its load says why (its hand patterns, say)
+            raise cli.UsageError(f"card {args.card} is refused at load: {broken[args.card]}")
         if card is None:
             raise cli.UsageError(f"no card named {args.card!r} (fm lib list, or sampo card list for calling cards)")
         pats = _hand(args.card, card)
         # the hook's gate: a Bash call's command line only (a description or other input never matches), cut at
-        # HAND_CMD_MAX; the same words in a Read or an Edit are not a by-hand run
-        hit = lambda ev: ev.get("tool") == "Bash" and any(  # noqa: E731
-            p.search(ev["command"][:HAND_CMD_MAX]) for p in pats)
+        # callcards.HAND_CHARS; the same words in a Read or an Edit are not a by-hand run
+        hit = lambda ev: ev["matched"]  # noqa: E731
         what = f"card {args.card}"
     n = fires = errored = result_bytes = 0
     scanned, fired = set(), set()
-    for ev in replay.events(args.days):  # one pass: a long log is never held whole
+    events = (replay.events(args.days, hand_match=lambda cmd: callcards.hand_matches(pats, cmd))
+              if card is not None else replay.events(args.days))
+    for ev in events:
         n += 1
         scanned.add(ev["session"])
         if not hit(ev):
@@ -67,7 +63,8 @@ def cmd_backtest(args):
         fires += 1
         fired.add(ev["session"])
         errored += bool(ev["errored"])
-        result_bytes += len(ev["result"].encode("utf-8", "replace"))
+        if card is not None:
+            result_bytes += ev["result_bytes"]
     d = {"fires": fires, "sessions": len(fired), "errored": errored, "calls": n, "scanned_sessions": len(scanned)}
     if card is not None:  # gross: every matching call's output, errored or not, no once-per-session limit
         d["result_bytes"] = result_bytes

@@ -70,6 +70,7 @@ class Limits(unittest.TestCase):
 @unittest.skipUnless(sys.platform.startswith("linux"), "RLIMIT_DATA bounds mmap and /proc/self/oom_score_adj exist on Linux")
 class MemCap(unittest.TestCase):
     """The real run.py in a scratch repo, with toy classes."""
+    RUNS_TEST_RUNNER = True
 
     def setUp(self):
         top = os.path.realpath(tempfile.mkdtemp())

@@ -23,7 +23,6 @@ unproven: [meaning]
 ---
 # Sampo run is broken both ways on the real queue (484 tasks): --parallel 2 logged one…
 ## Raw request
-> FIX: sampo run is broken both ways on the real queue (484 tasks): --parallel 2 logged one line (T-5378) and sat 33 min in a futex wait with no child session; --parallel 6 burned 3+ min of CPU picking a batch and started nothing. Profile the pick (cProfile under SIGINT), fix the hot spot and the wait, add a stall watchdog (no child and no log line for N min: name the wait, recover, move on), and a test on a 500-task queue.
 ## Interpretation
 Reading 1 (taken): the CPU burn is the lane pool beside serve picking nothing for a head no lane can take (unscoped/L/user-held), returning, and cmd_run calling it again for the same head forever. Reading 2 (ruled out by profile): _batch itself is slow; one call is 0.2 s.
 ## Assumptions (confidence)

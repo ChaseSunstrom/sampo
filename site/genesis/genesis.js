@@ -133,7 +133,7 @@
   function say(s) {
     var t = String(s == null ? "" : s);
     if (t === "foreman") return "sampo";  // the exam's arm id
-    t = t.replace(/\bfm\sgenesis\b/g, "sampo rune");  // genesis is the old name of sampo rune (T-4842)
+    t = t.replace(/\b(?:fm|sampo)\s+genesis\b/g, "sampo rune");  // genesis is the old name of sampo rune (T-4842)
     return t.replace(/\bfm(?=[a-z]+\.)/g, "").replace(/\bfm(?= [a-z])/g, "sampo").replace(/\bForeman\b/g, "Sampo");
   }
   /* the moons: one per catalogue row; the tier counted, the cold reviewer's wild score, the stage */
@@ -432,9 +432,9 @@
   }
 
   /* T-3047: every kept moon (D.moons_scale.catalogue names the file beside genesis.json), fetched once the section nears the
-     screen, then searched, filtered by grid, tier and family and paged 50 at a time. textContent only */
+     screen, then searched, filtered by grid, tier, grounding and family and paged 50 at a time. textContent only */
   function moonsCatalogue() {
-    var S = D.moons_scale, C = S && S.catalogue, box = $("moons-all"), q = $("cat-q"), gridSel = $("cat-grid"), tierSel = $("cat-tier"),
+    var S = D.moons_scale, C = S && S.catalogue, box = $("moons-all"), q = $("cat-q"), gridSel = $("cat-grid"), tierSel = $("cat-tier"), groundSel = $("cat-ground"),
       fam = $("cat-fam"), body = $("cat-rows"), status = $("cat-status"), prev = $("cat-prev"), next = $("cat-next"), pageEl = $("cat-page"), ui = $("cat-ui"),
       head = $("cat-label"), retry = $("cat-retry"), PER = 50, TIMEOUT = 20000, idx = null, cache = {}, seq = 0, shown = 0, page = 0, timer = null, started = false;
     if (!S) { box.hidden = true; return; }
@@ -457,6 +457,7 @@
         card = mk(body, "article", "mc w" + wi); top = mk(card, "div", "mc-top");
         mk(top, "b", "mc-id", String(r.id));
         mk(top, "span", "chip mtier mtier-" + String(r.tier || "none").replace(/[^\w-]/g, ""), String(r.tier || "?"));
+        if (r.ground) mk(top, "span", "gchip g-" + String(r.ground).replace(/[^\w-]/g, ""), String(r.ground));  // T-5182: new, partial or built
         d = mk(top, "span", "dots"); d.setAttribute("role", "img"); d.setAttribute("aria-label", wi ? "wildness " + wi + " of 5" : "wildness unscored");
         for (k = 1; k <= 5; k++) mk(d, "i", k <= wi ? "on" : "");
         mk(top, "span", "gtag", String(r.grid || "user"));
@@ -465,8 +466,8 @@
           b.setAttribute("title", "Show only this family");
           if (r.lead) { b = mk(top, "span", "lead"); b.setAttribute("title", "the family's lead"); b.setAttribute("aria-label", "family lead"); }
         }
-        if (r.drawn) {
-          b = mk(top, "button", "mid", String(r.drawn)); b.type = "button"; b.setAttribute("data-moon", String(r.drawn));
+        if (r.drawn) {  // T-5182: a drawn moon's block is a badge
+          b = mk(top, "button", "mid badge", String(r.drawn)); b.type = "button"; b.setAttribute("data-moon", String(r.drawn));
         } else mk(top, "span", "drawn", r.drawn === "" ? "no kill test" : "queued");
         mk(card, "h4", "mc-title", String(r.title || ""));
         if (r.today) mk(card, "p", "mc-line", String(r.today));
@@ -501,7 +502,7 @@
        the shards the tier filter leaves are read (once) and filtered here */
     function refresh(scroll) {
       var s = q.value.toLowerCase().trim(), g = gridSel.value, t = tierSel.value, f = fam.value.trim().toLowerCase(), exact = /^f-\d+$/.test(f),
-        plain = !s && !g && !f, my = ++seq, start = 0, count = idx.total, from, end, k0, files = [], k;
+        gr = groundSel.value, plain = !s && !g && !f && !gr, my = ++seq, start = 0, count = idx.total, from, end, k0, files = [], k;
       retry.hidden = true; status.textContent = "Loading the kept moons…";
       if (plain) {
         if (t) { count = idx.tiers[t] || 0; for (k in idx.tiers) { if (k === t) break; start += idx.tiers[k]; } }
@@ -514,7 +515,7 @@
         if (plain) render(all.slice(from - k0 * idx.per, from - k0 * idx.per + (end - from)), count, t ? null : idx.families);
         else {
           view = all.filter(function (r) {
-            return (!g || (r.grid || "user") === g) && (!t || r.tier === t) && (!s || r._h.indexOf(s) >= 0)
+            return (!g || (r.grid || "user") === g) && (!t || r.tier === t) && (!gr || r.ground === gr) && (!s || r._h.indexOf(s) >= 0)
               && (!f || (exact ? String(r.family).toLowerCase() === f : String(r.family).toLowerCase().indexOf(f) >= 0));
           });
           view.forEach(function (r) { if (r.family && !fams[r.family]) { fams[r.family] = 1; nf++; } });
@@ -541,7 +542,7 @@
       var t = e.target && e.target.closest ? e.target.closest("button.fam") : null;
       if (t && idx) { fam.value = t.getAttribute("data-fam") || ""; apply(); }
     });
-    gridSel.addEventListener("change", apply); tierSel.addEventListener("change", apply);
+    gridSel.addEventListener("change", apply); tierSel.addEventListener("change", apply); groundSel.addEventListener("change", apply);
     prev.addEventListener("click", function () { if (idx && page > 0) { page--; refresh(true); } });
     next.addEventListener("click", function () { if (idx && (page + 1) * PER < shown) { page++; refresh(true); } });
     if (typeof IntersectionObserver === "function") {
@@ -1721,11 +1722,15 @@
     drawCity();
   }
   /* T-5337: one ring for each level of the stack (level 1 is the genesis; level k tunes the setup live at k-1): its last round and
-     last choice, or "not enough signal". Nothing is drawn without levels; entries are read defensively, as text, at most 8 */
+     last choice, or "not enough signal". Nothing is drawn without levels; entries are read defensively, as text, up to the 16 supported levels */
   function kRings(L) {
     if (!Array.isArray(L)) return null;
-    var rows = L.filter(function (x) { return x && typeof x === "object" && !Array.isArray(x) && kint(x.level) >= 2; })
-      .sort(function (a, b) { return kint(a.level) - kint(b.level); }).slice(0, 8);
+    var seen = new Set(), rows = [];
+    for (var i = 0; i < L.length && rows.length < 16; i++) {
+      var x = L[i], level = x && typeof x === "object" && !Array.isArray(x) && kint(x.level);
+      if (level >= 1 && level <= 16 && !seen.has(level)) { rows.push(x); seen.add(level); }
+    }
+    rows.sort(function (a, b) { return kint(a.level) - kint(b.level); });
     if (!rows.length) return null;
     var ol = kel("ol", "krings");
     rows.forEach(function (x) {

@@ -136,6 +136,17 @@ class Trace(ForemanTestCase):
 
 
 class Glance(ForemanTestCase):
+    def test_glance_meters_a_project_but_never_appends_outside_it(self):
+        from sampo import proccpu
+        self.fm("init")
+        self.fm("glance")
+        samples = list(proccpu.rows())
+        rows = [row for row in samples if row.get("kind") == "verb_cpu" and row.get("verb") == "glance"]
+        self.assertEqual(len(rows), 1)
+        self.assertGreater(rows[0]["cpu"], 0)
+        self.fm("glance", cwd=self.tmp)
+        self.assertEqual(list(proccpu.rows()), samples)
+
     def test_one_json_line_with_bar_fields(self):
         self.fm("init")
         tid = first(self.fm("task", "new", "Fix\u2028the login", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
@@ -176,8 +187,10 @@ class Glance(ForemanTestCase):
         self.assertEqual(json.loads(p.stdout)["class"], "error")
 
     def test_outside_a_project_one_line_and_nothing_created(self):
-        tree = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(self.tmp)  # noqa: E731
+        # the harness's own marker (helpers.mark_harness, written by every fm call beside its home) is not fm's output
+        tree = lambda: sorted((d, sorted(f for f in fs if f != ".sampo-test-harness")) for d, _, fs in os.walk(self.tmp)  # noqa: E731
                               if not d.startswith(self.repo))  # git's own background maintenance writes there
+        self.mark_harness()  # T-5378: fm() marks the home, whose parent is self.tmp: set the harness's marker before the snapshot
         before = tree()
         p = self.fm("glance", cwd=self.tmp)
         self.assertEqual(len(p.stdout.splitlines()), 1)

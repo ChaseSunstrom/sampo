@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -122,6 +123,68 @@ def fake_model(profile, messages, tools=None, **kw):
     return call("done", summary="made hello.txt")
 
 
+class BenchTableExamAndTokens(ForemanTestCase):
+    def test_one_quality_score_per_harness_and_different_tokens_per_task(self):
+        tasks = os.path.join(self.tmp, "tasks")
+        make_tasks(tasks)
+        out = os.path.join(self.tmp, "results")
+        grades = [(True, ""), (False, ""), (True, ""), (True, "")]
+        # Only the four requested task runs. No Docker, second grading pass or extra model for the score.
+        with mock.patch.object(benchtb, "_check_room"), mock.patch.object(dockershim, "unavailable", return_value=None), \
+                mock.patch.object(dockershim, "build"), mock.patch.object(dockershim, "rmi"), \
+                mock.patch.object(dockershim, "Container"), mock.patch.object(models, "gate_here"), \
+                mock.patch.object(models, "resolve", return_value={"name": "fake", "kind": "openai", "tools": True}), \
+                mock.patch.object(benchtb, "grade", side_effect=grades) as grade, \
+                mock.patch.object(models, "complete", side_effect=[
+                    dict(call("done"), usage={"in": i, "out": 5}, tool_calls=[], text="done") if i % 2 else
+                    dict(call("done"), usage={"in": i, "out": 5}) for i in (1, 2, 3, 4)]) as model:
+            res = benchtb.run_bench("fake", tasks, out, only=["hello", "v2"])
+        self.assertEqual((model.call_count, grade.call_count), (4, 4))
+        self.assertEqual(res["quality"], {"bare": 1, "sampo": 0.5})
+        self.assertTrue(all("quality" not in task for task in res["tasks"]))
+        text = benchtb.table(res)
+        self.assertIn("bare 2/2 (14 tok)  sampo 1/2 (16 tok)  delta -1", text)
+        self.assertIn("hello: bare pass 6 tok  sampo fail 7 tok", text)
+        self.assertIn("v2: bare pass 8 tok  sampo pass 9 tok", text)
+
+    def test_stopped_pair_keeps_one_observation_without_scoring_the_missing_arm(self):
+        tasks, out = os.path.join(self.tmp, "tasks"), os.path.join(self.tmp, "results")
+        make_tasks(tasks)
+        row = dict(id="hello", passed=True, tokens=7, harness="bare")
+        with mock.patch.object(benchtb, "_check_room"), mock.patch.object(dockershim, "unavailable", return_value=None), \
+                mock.patch.object(models, "resolve", return_value={"name": "fake"}), \
+                mock.patch.object(benchtb, "run_task", side_effect=[row, benchtb.Stop("disk")]) as run:
+            res = benchtb.run_bench("fake", tasks, out, only=["hello"], harnesses=("bare", "bare", "sampo"))
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(res["stopped"], "disk")
+        self.assertEqual(res["harnesses"], ["bare", "sampo"])
+        self.assertEqual(res["quality"], {"bare": 1, "sampo": None})
+        self.assertEqual(res["tokens"], {"bare": 7, "sampo": None})
+        self.assertNotIn("delta", benchtb.table(res))
+        with open(os.path.join(out, "results.json"), encoding="utf-8") as file:
+            self.assertEqual(json.load(file), res)
+
+    def test_unknown_tokens_do_not_become_zero_or_a_partial_total(self):
+        for use in (None, {"in": 7}, {"in": -1, "out": 7}, {"in": 0, "out": 0}, {"in": True, "out": 7}):
+            self.assertIsNone(benchtb._tokens({}, use))
+        usage = {"in": 5, "out": 7, "cache_read": 10, "cache_write": 2, "cache_write_1h": 2}
+        self.assertEqual(benchtb._tokens({"kind": "anthropic"}, usage), 24)
+        self.assertEqual(benchtb._tokens({"kind": "openai"}, usage), 12)
+        task = dict(id="partial", category="", instruction="hello", context="", agent_sec=30, workdir="/app")
+        with mock.patch.object(benchtb, "_check_room"), mock.patch.object(dockershim, "build"), \
+                mock.patch.object(dockershim, "rmi"), mock.patch.object(dockershim, "Container") as box, \
+                mock.patch.object(benchtb, "grade", return_value=(False, "")), \
+                mock.patch.object(models, "complete", side_effect=[call("run", cmd="true"), {"usage": {}}]):
+            box.return_value.__enter__.return_value.exec.return_value = (0, "")
+            row = benchtb.run_task({"tools": True}, task, self.tmp, harness="bare")
+        self.assertIsNone(row["tokens"])
+        old = {"passed": {"bare": 0, "sampo": 0}, "n": 1, "harnesses": ["bare", "sampo"]}
+        self.assertEqual(benchtb.table(old), "bare 0/1  sampo 0/1  delta +0")
+        text = benchtb.table(dict(old, quality={"bare": 0, "sampo": None}, tasks=[row]))
+        self.assertIn("bare fail ? tok  sampo missing", text)
+        self.assertNotIn("delta", text)
+
+
 class Tbench(ForemanTestCase):
     def setUp(self):
         super().setUp()
@@ -140,7 +203,7 @@ class Tbench(ForemanTestCase):
         os.environ["FAKE_DOCKER_DIR"] = self.fake
         os.environ["SAMPO_BENCH_MIN_FREE_GB"] = "0"
         models.complete = fake_model
-        models.resolve = lambda name=None: {"name": name or "fake", "kind": "openai", "model": "fake", "tools": True,
+        models.resolve = lambda name=None, *, purpose=None: {"name": name or "fake", "kind": "openai", "model": "fake", "tools": True,
                                             "context": 8192}
 
     def tearDown(self):
@@ -171,6 +234,8 @@ class Tbench(ForemanTestCase):
             with open(os.path.join(self.out, f"hello.{h}.jsonl")) as f:
                 self.assertTrue(by["hello", h]["passed"], f.read())
             self.assertEqual(by["hello", h]["ended"], "done")
+            self.assertEqual(by["hello", h]["tokens"], 16)
+            self.assertEqual(by["stuck", h]["tokens"], 8)
             self.assertFalse(by["stuck", h]["passed"])
             self.assertEqual(by["stuck", h]["ended"], "agent_timeout")
         self.assertEqual(res["passed"], {"bare": 1, "sampo": 1})
@@ -182,7 +247,12 @@ class Tbench(ForemanTestCase):
                 self.assertEqual((events[0]["event"], events[0]["harness"]), ("start", h))
                 self.assertTrue(any(e["event"] == "action" for e in events))
         with open(os.path.join(self.out, "results.json")) as f:
-            self.assertEqual(json.load(f)["passed"], {"bare": 1, "sampo": 1})
+            saved = json.load(f)
+        self.assertEqual(saved["passed"], {"bare": 1, "sampo": 1})
+        self.assertEqual(saved["quality"], {"bare": 0.5, "sampo": 0.5})
+        self.assertEqual(saved["tasks"], res["tasks"])
+        self.assertEqual(saved["tokens"], {"bare": 24, "sampo": 24})
+        self.assertIn("hello: bare pass 16 tok  sampo pass 16 tok", benchtb.table(saved))
         # every container and image was Sampo's own and is gone after use
         log = self.log()
         names = [x[x.index("--name") + 1] for x in log if x[0] == "run"]

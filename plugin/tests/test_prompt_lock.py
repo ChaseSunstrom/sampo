@@ -36,7 +36,7 @@ class PromptLock(ForemanTestCase):
         """Runs fn in the repo; returns (name, lock held) for each brief load and state build, and what fn printed."""
         seen, printed = [], io.StringIO()
         with contextlib.ExitStack() as st:
-            for name in ("load_briefs", "state_dict", "worktree_tree"):
+            for name in ("load_briefs", "state_dict", "prompt_state", "worktree_tree"):
                 real = getattr(c, name)
                 st.enter_context(mock.patch.object(c, name, lambda *a, _r=real, _n=name, **kw: (
                     seen.append((_n, self.locked())), _r(*a, **kw))[1]))
@@ -52,7 +52,12 @@ class PromptLock(ForemanTestCase):
     def test_hooks_read_the_state_with_the_lock_free(self):
         for event, payload in (("SessionStart", {"source": "startup"}), ("UserPromptSubmit", {"prompt": "continue"})):
             seen, printed = self.run_hook(event, **payload)
-            self.assertIn("state_dict", {n for n, _ in seen}, event)
+            names = [n for n, _ in seen]
+            if event == "UserPromptSubmit":
+                self.assertEqual(names.count("prompt_state"), 1)
+                self.assertNotIn("state_dict", names)  # a focused prompt need not rank the full queue
+            else:
+                self.assertIn("state_dict", names)
             self.assertEqual([x for x in seen if x[1]], [], event)
             self.assertIn("T-0001", printed, event)
 
@@ -66,7 +71,9 @@ class PromptLock(ForemanTestCase):
         self.assertEqual([x for x in seen if x[1]], [])
         os.remove(os.path.join(self.repo, "a.py"))  # a /rewind to before the proof
         seen, printed = self.run_hook("UserPromptSubmit", prompt="continue")
-        self.assertEqual([x for x in seen if x[1]], [])
+        # T-3617: the one prompt about to drop a proof reads the files once more under the lock, and nothing else there
+        self.assertEqual([x for x in seen if x[1]], [("worktree_tree", True)])
+        self.assertLess(seen.index(("worktree_tree", False)), seen.index(("worktree_tree", True)))
         self.assertIn("T-0001 step(s) 1", printed)
         self.assertIn("1. [ ] do it", self.fm("task", "show", "T-0001").stdout)
 

@@ -7,7 +7,7 @@ description: Use whenever you optimize or improve performance, or something is s
 
 No tuning without a number. A PERF task's criterion states the metric and the target. No brief yet → `/sampo:intake` first.
 
-The full procedure, with the playbook paths, is in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps the steps.
+Read `references/procedure.md` before starting. To resume after a compaction, re-read only your step's `##` section (`grep -n '^## '`).
 
 1. **Baseline**: run the workload several times, record the noise band, save the command as evidence.
 2. **Find where the time goes** before guessing: profile, biggest frame first.

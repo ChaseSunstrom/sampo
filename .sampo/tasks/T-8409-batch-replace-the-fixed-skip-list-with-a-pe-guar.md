@@ -11,30 +11,13 @@ created: 2026-11-29T23:27:42Z
 updated: 2026-12-01T05:50:19Z
 asked: derived
 batch: [T-7276, T-7452, T-7453, T-7454, T-7691, T-7733, T-7747, T-7809]
-inferred_deps: [T-6626, T-7678]
-inferred_why: T-6626: named in its request; T-7678: named in its request
+inferred_deps: [T-6626]
 planned_by: run-plan
 rival_at: 2026-12-01T05:33:44Z
 rival_split: true
 ---
 # Batch: - Replace the fixed skip list with a pe…; Guard: a briefed session's from-import …; Guard: with no Landlock or c…
 ## Raw request
-> T-7276: - Replace the fixed skip list with a per-directory cap (the real defect class)
-> (noticed by an agent; research T-7188-review)
-> T-7452: Guard: a briefed session's from-import writer (from os import remove) aimed at a computed path is judged only by scope; the level-2 refusal applies only with no task focused (found by the T-6626 audit, pre-existing design)
-> (a follow-up captured on T-6626)
-> T-7453: Guard: with no Landlock or confinement, unconfined sessions skip _CONFINED_WRITE_API, so os.symlink, os.makedirs and os.chmod into the state folder pass (fmguard.py:7184-7186; pre-existing, found by the T-6626 audit)
-> (a follow-up captured on T-6626)
-> T-7454: - Unconfined sessions skip the `_CONFINED_WRITE_API` list (fmguard.py:7184-7186), so `os.symlink`, `os.makedirs` and `os.chmod` into the state folder pass. This predates the diff; it needs its own ta…
-> (noticed by an agent; research T-6626-review)
-> T-7691: - The tests.md skip/xfail flagged WEAKENED? needs a look
-> (noticed by an agent; research T-7678-review)
-> T-7733: - Add tests for a Glob denial with a pattern, a `permission_denials: true` envelope, and a non-embedded state file inside the lane
-> (noticed by an agent; research T-7730-review)
-> T-7747: - The false "a busy lock leaves the brief as it was" comment
-> (noticed by an agent; research T-7740-review)
-> T-7809: - One constant for the manual and runner recovery caps
-> (noticed by an agent; research T-7797-review)
 ## Interpretation
 Eight small follow-ups from review notes. Guard: (a) T-7452: a briefed session's from-import writer (from os import remove) aimed at a computed state path is judged only by scope; the level-2 refusal applies only with no task focused (plugin/lib/fmguard.py:7447, the ctx.unbriefed gate on _computed_path_write). The from-import is resolved through the existing alias map (fmguard.py:5831) so it reaches the same judgement as the attribute form. (b) T-7453 and T-7454 are one defect: unconfined sessions skip _CONFINED_WRITE_API (fmguard.py:7449, the getattr(ctx, confine) early-exit; the list is defined at 3808), so os.symlink, os.makedirs and os.chmod into the state folder pass. Audit and recovery: (c) T-7691: the tests.md skip and xfail WEAKENED? flag needs a look (cli.py:10123-10156). (d) T-7733: no test for a Glob denial with a pattern, a permission_denials envelope, or a non-embedded state file inside the lane (test_lanepilot_fix). (e) T-7809: the manual and runner recovery caps are two numbers; make one constant (lanes.py RECOVERIES_MAX 1661 and serve.py resume cap). Smaller: (f) T-7276: a fixed skip list (plugin/lib/sampo/dataproof.py SKIP_DIRS, line 20, read at line 43) should become a per-directory cap. (g) T-7747: a comment says a busy lock leaves the brief as it was, which is false; fix the comment. Reading 1 (chosen): one batch, one gate run, one review; the guard pair is one fix. Reading 2 (ruled out): leave (b) for a separate guard task; ruled out because (a) and (b) share the same write-API list and one review should cover both.
 ## Assumptions (confidence)

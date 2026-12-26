@@ -61,7 +61,6 @@
 **Answer.** The biggest gap is that reviewers judge without running anything. Their prompt allows only Read, Grep and Glob (`auditrun.py:66`), so most MEDIUM findings are unverified. The affected-test selection also misses repo-wide scans, and the caller lookup only covers names the brief writes. The cheapest high-value fix is to derive the affected set from the code, not from brief text and hand-kept lists. Paths below are relative to the Sampo plugin checkout.
 
 **Findings**
-- Reviewers cannot run code. Their prompt says "Use only Read, Grep and Glob" (`lib/sampo/auditrun.py:66`). T-7730 says "I could not execute anything" and marks three MEDIUM claims "Unverified" (`research/T-7730-review.md:9-10`). About 70 matching "unverified / not run / no shell" lines appear across 23 T-7xxx reviews (grep count, medium confidence).
 - MEDIUM and above block a lane (`core.py:5283`). The fix loop is capped at one round by default (`lanepilot.py:810`, `MAX_FIX_ROUNDS = 1`), which conflicts with the "up to 2" in the brief. Verify which one is live (medium).
 - Builder's self-review exists (`cli.py:9983`, `cli.py:10389`). T-5724 cut the five-line lens pass to Non-goals, and T-6371 is captured as its follow-up (`tasks/T-6371…md:18-23`) (high).
 - Affected set misses scans. Lane-level selection keeps a hard-coded `_RETURN_SHAPE` (`lanes.py:8240`), and `RULE_TESTS` (`cli.py:9120`) and `REPO_SHAPE` (`core.py:8800`) are separate lists. T-6593 records repeated cases where the lane's affected set "didn't include the scan" (`tasks/T-6593…md:22-26`) (high).
@@ -78,13 +77,11 @@
 
 3. **Pre-merge speculative check.** Today: only the repo-shape classes are run on the lane's merge with trunk (`lanes.py:8245-8262`). Change: merge trunk into a scratch worktree (reuse `lane_preview.py`), run the lane's own classes plus the affected classes of trunk's last train, and block on red. Effect: est. one combined red caught before the train per 5 merges (estimate). Effort M–L. Risk: runtime; run it in the background and gate only on the affected set. Checked: T-6103, T-7297 (done), T-3268 (done), T-6673 (planned).
 
-4. **Lens false-positive ledger.** Today: no per-lens or per-class precision. Change: record each finding's fate (upheld, declined, fixed) and drop or demote a lens whose MEDIUM upheld rate is under about a third. Effect: fewer LOW scope nits (T-7730 has three) that cost fix rounds. Effort S–M. Risk: a lens that goes quiet; keep a floor per lens. Checked: T-3276 (`fmobjections`), T-8028 (judge of declines).
 
 5. **Builder self-check that is mechanical.** Today: a prompt-only lens pass that the reviewer prints as missing (`cli.py:9983`). Change: `sampo lane check` before commit runs the deterministic parts: callers of changed defs, sibling greps, "new test fails without the change" (red-first check), and the scan tests. It refuses only on those. Effect: est. fewer fix rounds on the mechanical findings. Effort M. Risk: slows the builder; keep it under a minute. Checked: T-5724 (done), T-5972 (done), T-6371 (captured), T-3276.
 
 6. **Flake quarantine.** Today: `flakes.json` only records (`core.py:8866`). Change: a class that is red then green on the same tree with the same command is quarantined to one owned task. Train blames it only if it fails twice in isolation. Effect: fewer reruns and wrong blame. Effort M. Risk: hiding a real race; keep it on a timer and count quarantine age. Checked: T-4676, T-5588, T-5762, T-5107.
 
-7. **Close fields derived in the lane.** Today: the land fills nothing; hand closes wait. Change: the builder's lane drafts the docs line, the CHANGELOG line (from the commit subject, as `lanes.py` already does) and the regression-test line from the diff, then runs a close dry run before return. Effect: est. most of the ~20 hand closes per land (estimate). Effort S–M. Checked: T-7422 (captured), T-7329 (dropped, though its criteria are ticked), T-6137, T-7044.
 
 8. **Plan lint for callers and scans.** Today: spec misses callers (`lanes.py:6549`). Change: a signature-changing step must list its callers and the scan tests in its plan, or the plan gate refuses. Effort S. Checked: T-5682 (callers lines), T-6607.
 
@@ -104,12 +101,9 @@
 - Full text of most tasks; I read status lines and the key sections.
 
 **Noticed:**
-- T-7329 is marked dropped while its criteria are ticked; find out why.
 - The shape-test lists are triplicated (`cli.py:9120`, `core.py:8800`, `lanes.py:8240`).
 - `MAX_FIX_ROUNDS` (1) disagrees with the brief's two-round description.
-- Reviewer nits such as "no plan step names it" (`research/T-7730-review.md:6`) are scope observations, not defects.
 
-**Answer**: The guard is a speed bump by its own header (fmguard.py:5-6), so the biggest removable risk is headless sessions that rely on the hook alone. Most of the obvious ideas already have tasks, so the gap is mainly enforcement that does not depend on the hook, plus one lane state machine with heartbeats. Do first: extend the active T-6237 (bypass) and T-5860 (confinement) rather than filing new tasks, since the hook is the only control under bypass.
 
 **Findings**
 - bypassPermissions is bounded only by the hook, and a later hook timeout is fail-open: pilotsig.py:1051-1055, high.
@@ -118,7 +112,6 @@
 - Stale index.lock is removed by age alone: recover.log:19-21, high.
 - Self-change gate holds on guard cases: recover.log:49-50, medium (inferred from one log).
 - Only logged steers are wrapped as untrusted (cli.py:10321-10325). Resolver free text, including "**Noticed:**", reaches the lead verbatim (pilot.log:1), medium.
-- Already tracked: T-4857 and T-6766 (guard evasions), T-6237 (active), T-5860 (active), T-5372 (consent audit, planned), T-6630 (job sandbox, planned), T-7419 (stuck-lane classifier, captured), T-7047 (circuit breakers, blocked), T-8150 (journal prune, captured), T-6859 (watchdog, done).
 
 **Risks / surprises**
 - Status was read from frontmatter only. I did not read the bodies, so "already covered" is unverified for each.
@@ -142,7 +135,6 @@ The biggest lever is the pool's file-level hold. A queued task whose files overl
 **Findings**
 
 1. **Stack file-overlapping tasks on the unlanded lane tip.** Today `_batch` holds any task whose footprint overlaps unlanded lanes' files (`serve.py:861-925`, `_hits`/`_passed_hit` at `:771-827`). Stacking only applies to `depends_on` (T-5725). Change: hold only on a real conflict, detected by a test merge. Effect: unknown; method is to replay `land.log` queue reasons and count held tasks that would merge cleanly. Effort M. Risk: a stacked lane is invalidated when its base lands; the "a lane starts from one base" refusal (`lanes.py:7342-7355`) must be handled. Confidence: medium. Existing: T-5725, T-7048, T-8029, T-5934.
-2. **Remove the hand close at land time.** `close_landed` closes merged tasks (`train.py:5686-5711`), but refusals are logged "left for a hand close" (`:5707`). Change: typed refusal verdicts with automatic retry. Effect: removes the hand-close backlog; estimate from the brief's "~20 per land" figure, not checked. Effort S–M. Risk: a retry closes a task wrongly; contain with a re-verify before close. Confidence: medium. Existing: T-4596, T-6187, T-7329, T-7900.
 3. **Remove the "changes-needed / waiting for builder" dead state.** `lanepilot.py:418, :2420` and `lanes.py:8563` (`_review_hold`) and `:8595` (`_pilot_says_changes`) hold a lane until the builder commits. Change: the land side re-spawns or resumes the builder when the review asks for changes. Effort M. Risk: duplicate builder runs; contain with a per-lane lock. Confidence: medium. Existing: T-7110, T-7421, T-5889.
 4. **Symbol-level or hunk-level leases** instead of file leases (`lanes.py:6665` `lane_fn_overlap`; H1 in `brainstorm-catalogue-20261122.md:364-412`). Effort M–L. Risk: missed overlaps; contain by keeping the file lease as fallback. Confidence: medium. Existing: T-3321, T-3285, T-5513, T-8101.
 5. **Speculative or stacked trains** (M2, catalogue `:364-412`; T-5934 is planned and urgent). Effort L. Risk: bisect cost and red trunk; contain with a single gate. Confidence: low–medium on the effect.

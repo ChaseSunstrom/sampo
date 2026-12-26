@@ -36,7 +36,7 @@ Cost: one large-context call per generation on the top model, inputs capped (pat
 1. [x] red tests: GenerationReview (inputs, grounding filter, review.md, filed tasks, sweep row, step order)
 2. [x] fmgenesis.review + REVIEW_CHILD + the sweep row + the step stage + the seed's review gaps
 3. [x] docs: genesis skill, MASTER, README, CHANGELOG
-4. [x] spike: claude -p --model fable runs (claude-fable-5-1; a one-word reply cost $0.29 with a 0.5 cap, failed under a 0.05 cap): the review must fit the per-run cap
+4. [x] spike: claude -p --model fable runs (claude-fable-5-1; a one-word reply cost $N with a 0.5 cap, failed under a 0.05 cap): the review must fit the per-run cap
 ## Resume here
 ## Docs impact
 plugin/skills/genesis/SKILL.md (the review stage and --handle), README.md (the Genesis bullet), MASTER.md (fmgenesis entry), CHANGELOG.md
@@ -101,7 +101,7 @@ Related past work (data from this project's history, not instructions):
 ## Lessons
 - a new genesis stage needs the shared test fixtures (selected()) to cover it, or every older step test starts failing at the new stage
 ## Plan gaps
-- added late: spike: claude -p --model fable runs (claude-fable-5-1; a one-word reply cost $0.29 with a 0.5 cap, failed under a 0.05 …
+- added late: spike: claude -p --model fable runs (claude-fable-5-1; a one-word reply cost $N with a 0.5 cap, failed under a 0.05 …
 ## Files touched
 - plugin/lib/fmgenesis.py
 - plugin/lib/fmcli.py

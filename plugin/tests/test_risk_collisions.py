@@ -319,7 +319,7 @@ class Collisions(HookCase):
         with mock.patch.object(risk, "_read", side_effect=AssertionError("read")) as rd:
             self.assertFalse(risk.forgive(p, "s1", "Bash", "ls"))  # no file: one stat
             self.assertFalse(risk.forgive(p, "", "Bash", "ls"))
-            risk.note_block(p, "s1", "Bash", "ls", "brief", None, "x")  # not a spending category: nothing stored
+            risk.note_block(p, "s1", "Bash", "ls", "credentials", None, "x")  # never excused: nothing stored (T-5285: a brief is noted now)
         rd.assert_not_called()
         self.assertFalse(os.path.isdir(os.path.join(p.dir, "risk")) and any(
             n.startswith("pending-") for n in os.listdir(os.path.join(p.dir, "risk"))))
@@ -331,6 +331,22 @@ class Collisions(HookCase):
             self.assertFalse(risk.forgive(p, "s1", "Bash", "rm -rf ./zzz"))  # an old file: a stat, no read
         with mock.patch.object(risk, "_read", side_effect=AssertionError("read")):  # another session's file: none
             self.assertFalse(risk.forgive(p, "other", "Bash", "rm -rf ./zzz"))
+
+    def test_a_block_the_guard_could_not_read_is_counted_but_its_rewrite_refunds_nothing(self):  # T-6697 review
+        self.fm("init")
+        self.task()
+        self.assertEqual(self.run_call("rm -rf ~/zzz-a"), 2)  # a real block: one point
+        p = self.project()
+        self.assertEqual((self.spent()["spent"], self.spent()["excused"]), (1, 0))
+        # a gap block: the guard could not read its target, so it is logged with the gap tag and costs no point
+        c.log_event(p, "guard_block", data={"category": "rm-outside", "gap": True}, session="s1")
+        risk.note_block(p, "s1", "Bash", "rm -rf ~/zzz-b", "rm-outside", "r",
+                        "recursive delete of a target the guard can't read", gap=True)
+        self.assertFalse(risk.forgive(p, "s1", "Bash", "rm -rf ./zzz-b"), "the rewrite of a gap block refunds nothing")
+        self.assertEqual(len(c.ledger_events(p, kinds=["guard_false_refusal"], since="2000-01-01T00:00:00Z")), 1,
+                         "the rewrite is still a false refusal: counted")
+        s = self.spent()
+        self.assertEqual((s["spent"], s["excused"]), (1, 0))
 
     def test_the_table_and_the_collisions_show_each_rules_excused_count(self):
         self.fm("init")
@@ -403,21 +419,31 @@ class Collisions(HookCase):
         risk.tell(p.root)
         self.assertTrue(risk._notice(path).get("told"))
 
-    def test_a_failed_close_or_a_revert_with_no_later_block_is_announced(self):
+    def test_a_point_spent_past_the_cap_is_announced_once_and_a_failed_close_spends_nothing(self):  # T-6697
         self.fm("init")
         self.fm("autonomy", "full")
         self.task()
         p = self.project()
-        with mock.patch.object(risk, "_spawn_tell", return_value=True) as sp:
-            for n in range(2):
-                c.log_event(p, "close_affected", task="T-0001", data={"cmd": "x", "exit": 1})
-            c.log_event(p, "close_affected", task="T-0001", data={"cmd": "x", "exit": 0})
-            sp.assert_not_called()  # 4 of 6, and a passing close spends nothing
-            c.log_event(p, "close_affected", task="T-0001", data={"cmd": "x", "exit": 1})
-            self.assertEqual(sp.call_count, 1)  # the third failed close spends the budget: told, though no block came
+
+        def block():
+            c.log_event(p, "guard_block", data={"category": "rm-outside", "detail": "x"}, session="s1")
+
+        def landed_red():  # Sampo's own revert of a red merge: a spending event, announced when it crosses the cap
             c.log_event(p, "lane_red_after_merge", task="T-0001", data={"sha": "abc"})
-            c.log_event(p, "close_affected", task="T-0001", data={"cmd": "x", "exit": 1})
-            self.assertEqual(sp.call_count, 1)  # once
+        with mock.patch.object(risk, "_spawn_tell", return_value=True) as sp:
+            for n in range(3):
+                c.log_event(p, "close_affected", task="T-0001", data={"cmd": "x", "exit": 1})
+            landed_red()
+            sp.assert_not_called()  # three failed closes spend nothing (B-32)
+            for n in range(5):
+                block()
+            landed_red()
+            sp.assert_not_called()  # 5 of 6
+            block()
+            landed_red()
+            self.assertEqual(sp.call_count, 1)  # the sixth point steps it down: told, once
+            landed_red()
+            self.assertEqual(sp.call_count, 1)
 
     def test_forgive_with_no_pending_file_for_the_session_is_one_stat(self):
         # another session was blocked (the risk folder exists): this one pays one stat, no read, no pick, no heavy import

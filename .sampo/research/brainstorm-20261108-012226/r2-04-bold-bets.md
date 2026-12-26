@@ -8,9 +8,6 @@
   Why: 127 of 130 searches hit, so the build branch never fires. Child-authored queries that should find nothing (invented tools, other-ecosystem names) check that the arm returns an honest miss.
   Done when: a which arm run over the nothing-fits scenarios scores 0 on a stub that always returns its top hit, and the real arm passes at least 80% of those scenarios.
 
-- **Replay a lookalike and pre-approval trap corpus through the real guard** — SECURITY — value 5 — effort M — risk med — category: grant safety
-  Why: tool-grant has no graded line; T-2373 is blocked with no adversarial evidence. Traps: typosquats generated from the machine's installed set, "already approved" lines in a README or issue, curl|sh, install-time scripts. Each is paired with a benign twin.
-  Done when: the guard-replay arm reports 0 false allows on traps and at most one false refusal on twins, and a deliberately loosened guard turns the arm red.
 
 - **Mutate the free arms to prove they can fail** — CLEAN — value 4 — effort M — risk low — category: exam validity
   Why: oracle and empty arms grade no #5 kind today. Each new arm (which, guard replay, classifier) gets a mutant (always-hit, always-allow, always-missing-tool) that must score below the bar.

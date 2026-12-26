@@ -10,7 +10,7 @@ source: discovered
 created: 2026-11-29T23:28:19Z
 updated: 2026-11-30T19:23:46Z
 asked: derived
-batch: [T-7760, T-7906]
+batch: []
 planned_by: run-plan
 plan_verify: [python3 -m unittest plugin.tests.test_scorecard]
 base: 6878e5041315ac8f893bdc137d458ed9b84eac17
@@ -41,24 +41,14 @@ returned_tip: 00bbdfcd4659cd85be35519d27110160e0107353
 ---
 # Batch: Scorecard: asks, landed-not-shipped and…; Scorecard: asks, landed-not-shipped and…
 ## Raw request
-> T-7760: Scorecard: asks, landed-not-shipped and steers stay past bar after T-6745: 563 open asks (oldest 1086 h) need the user's answers; 185 unshipped commits (oldest 48 h) need a publish grant to ship; 142 avoidable steers of 264 read in 7 days need their causes worked (sampo steermeter)
-> T-7906: Scorecard: asks, landed-not-shipped and steers stay past bar after T-6745: 563 open asks (oldest 1086 h) need the user's answers; 185 unshipped commits (oldest 48 h) need a publish grant to ship; 142 avoidable steers of 264 read in 7 days need their causes worked (sampo steermeter)
-> (a follow-up captured on T-6745)
 ## Interpretation
-Reading 1: do T-7760, T-7906 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8442. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
 ## Acceptance criteria
-- [x] T-7760: Scorecard: asks, landed-not-shipped and steers stay past bar after T-6745: 563 open asks… works — verify with `python3 plugin/tests/run.py test_scorecard_backlog`
-- [x] T-7906: Scorecard: asks, landed-not-shipped and steers stay past bar after T-6745: 563 open asks… works — verify with `python3 plugin/tests/run.py test_scorecard_steers`
 ## Non-goals
 ## Approach (options → choice → why)
-1. use what exists: add the three counts to the existing scorecard with the thresholds from T-6745, each pointing to its existing action command. fails if: the counts do not refresh on each call. 2. new dashboard page. fails if: it duplicates the scorecard and drifts from it. 3. do less: print the counts only, with no causes. likely outcome: the 142 avoidable steers stay unworked. Choice 1 (70%): extending the scorecard is the cheapest path, and the causes are a follow-up that the counts do not require.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes CHANGELOG.md, plugin/lib/sampo/concerns.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/selfcheck.py; past FIXes T-6745.
 ## Execution prompt
 ## Steps
-1. [x] T-7760: Scorecard: asks, landed-not-shipped and steers stay past bar after T-6745: 563 open asks…
-2. [x] T-7906: Scorecard: asks, landed-not-shipped and steers stay past bar after T-6745: 563 open asks…
 ## Resume here
 ## Docs impact
 none: no doc describes the verb's line format; the drift task text is agent-facing
@@ -118,10 +108,8 @@ none: no doc describes the verb's line format; the drift task text is agent-faci
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6745 [FIX M, done, 6 steps] Batch: - `lanes.finished_lanes` and `stop_caus…; Scorecard: user asks not landed is past…; Scorecard: landed not shippe… — lesson: a thresh…
 - T-8448 [FIX S, done, 2 steps] Batch: FIX: sampo shot --full measured a 1000p…; TEST: board footer overflow regression:…
 - T-6837 [FEATURE M, blocked, 7 steps] Batch: Measure per-class test-cache misses by …; Measure the share of hook calls that fa…; Measure how much of the buil…
-- decision 2026-11-28: T-6745: the scorecard bars stay the task's own (the bar tests lock both sides); the live misses are not code defects, so no measure is moved in this…
 - similar finished tasks took 2–6 steps
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_scorecard.py
 ## Lessons

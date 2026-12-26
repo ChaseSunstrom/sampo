@@ -109,6 +109,23 @@ class KalevalaFleet(ForemanTestCase):
         self.assertEqual(seen, ["held"])
         self.assertEqual([x for x in self.clones["b"].list() if x["key"].startswith("tower:")], [])
 
+    def test_another_session_on_this_machine_fences_a_live_tower(self):  # T-3320
+        import time
+        from sampo import kalevala
+        p = self.project()
+        rows = [{"name": kalevala.tower_rows(p)[0]["name"]}]
+        n = rows[0]["name"]
+        self.assertEqual(self.clones["a"].take(f"tower:{n}")["result"], "taken")
+        keep, fenced = kalevala._theirs(p, self.clones["b"], rows)  # b, another session here, is fenced out
+        self.assertEqual(keep, [])
+        self.assertEqual([(f["tower"], f["status"]) for f in fenced], [(n, "held")])
+        keep, fenced = kalevala._theirs(p, self.clones["a"], rows)  # a holds it, and sees no fence
+        self.assertEqual((keep, fenced), (rows, []))
+        # an expired claim fences nobody
+        self.assertEqual(self.clones["a"].take("tower:ghost", now=time.time() - 10 * 86400)["result"], "taken")
+        keep, fenced = kalevala._theirs(p, self.clones["b"], [{"name": "ghost"}])
+        self.assertEqual((keep, fenced), ([{"name": "ghost"}], []))
+
     def test_fleet_mode_needs_the_env_var(self):
         from sampo import kalevala
         os.environ.pop("FOREMAN_CLAIMS_REMOTE", None)

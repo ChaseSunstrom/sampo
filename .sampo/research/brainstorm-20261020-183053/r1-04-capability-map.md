@@ -18,7 +18,7 @@
 
 - **Live Gantt and token sparklines that scroll** — FEATURE — value 4 — effort M — risk low — category: charts
   Why: the steer ("looked like crap with all the text") already moved the TUI to a Gantt and token columns. Make them live: bars grow in real time, per-turn token cost shows as braille sparklines, and the cost-cap burn rate is a gauge that warms from green to amber to red as the dollar cap nears.
-  Done when: a fake-model run with a $1 cap shows the gauge color change at 50% and 90%, asserted in a render test.
+  Done when: a fake-model run with a $N cap shows the gauge color change at 50% and 90%, asserted in a render test.
 
 - **Command palette with fuzzy search (Ctrl-P)** — FEATURE — value 4 — effort M — risk low — category: navigation
   Why: T-0796 names the palette. The earlier TUI request wanted "customizable, extendable", and a palette gives keybindings, themes, views and plugin actions one discoverable entry point.

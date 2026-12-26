@@ -61,7 +61,7 @@ class LabelFit(unittest.TestCase):
         data = {"tiles": [{"label": x, "state": "ok"} for x in labels]}
         root = draw("tiles", data, *MIN)
         tips = [g.find(SVG + "title").text for g in root.iter(SVG + "g") if g.find(SVG + "title") is not None]
-        self.assertEqual(sorted(tips), sorted(labels), "every tile carries its whole name")
+        self.assertEqual(sorted(t.partition(": ")[0] for t in tips), sorted(labels), "every tile carries its whole name")
         shown = [e.text for e in root.iter(SVG + "text") if e.get("text-anchor") == "middle" and e.text != "ok"]  # not the state
         self.assertLess(len(shown), len(labels), "a minimum-size grid of 36 drops some labels, as decided")
         for t in shown:

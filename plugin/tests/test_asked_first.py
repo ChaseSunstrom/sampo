@@ -123,6 +123,46 @@ class Verbs(ForemanTestCase):
         self.assertIn("Derived (2)", text)
         self.assertTrue(text.splitlines()[0].startswith(f"1. {asked}"), "the ask is the first row")
 
+    def test_limited_queue_still_orders_and_replans_every_task(self):
+        from pathlib import Path
+        import json
+        first = self.plan("A prerequisite")
+        self.plan("A user request", asked="verbatim", depends_on=[first])
+        last = self.plan("Tail outside the report", depends_on=["T-987654"])
+        self.plan("Waiting for review", status="blocked")
+        full = self.fm_json("queue")
+        short = self.fm_json("queue", "--limit", "1")
+        self.assertEqual(short["order"], full["order"][:1])
+        self.assertEqual(short["total"], len(full["order"]))
+        self.assertNotIn("total", full)
+        for key in ("blocked", "split", "cycles", "dangling"):
+            self.assertEqual(short[key], full[key])
+        brief = self.fm("queue", "--limit", "1", "--replan").stdout
+        self.assertTrue(brief.startswith("1. " + first))
+        self.assertNotIn("Tail outside", brief)
+        self.assertIn("2 more", brief)
+        self.assertIn("sampo queue", brief)
+        self.assertIn(last + "→T-987654", brief)
+        self.assertIn("Asked by you (1)", brief)
+        rows = (Path(self.p.dir) / "ledger.jsonl").read_text().splitlines()
+        last_replan = next(row for row in map(json.loads, reversed(rows)) if row["event"] == "replan")
+        self.assertEqual(last_replan["data"]["order"], [x["id"] for x in full["order"]])
+        self.assertIn("Tail outside", self.fm("queue").stdout)
+
+    def test_limited_queue_rejects_nonpositive_and_never_limits_the_approval_preview(self):
+        for extra in [("0",), ("-2",), ("1", "--preview")]:
+            res = self.fm("queue", "--limit", *extra, check=False)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("--limit", res.stderr)
+
+    def test_lead_reports_request_only_the_rows_they_show(self):
+        from pathlib import Path
+        skills = Path(__file__).resolve().parents[1] / "skills"
+        for name, limit in (("status", 8), ("next", 10)):
+            text = (skills / name / "SKILL.md").read_text()
+            self.assertIn(f"sampo queue --limit {limit}", text)
+            self.assertNotIn("`sampo queue`", text)
+
     def test_queue_verb_says_nothing_extra_when_empty(self):
         self.assertNotIn("Asked by you", self.fm("queue").stdout)
 

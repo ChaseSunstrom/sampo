@@ -38,9 +38,7 @@ verified: strong
 ---
 # Builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files'…
 ## Raw request
-> FIX: builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files' (path, lines, defs) tuples, so hot_path_files str()s each tuple and the Speed section dumps every hot-path scope file into one line (T-8155 brief 949 KB, T-7964 3 MB, 15 briefs over 500 KB in 3 days); pass the paths, and cap any brief line and the brief size hard (lanes.py ~5372 only warns)
 ## Interpretation
-Reading 1 (chosen): lanes.speed_brief(files) (lanes.py ~4237) is called at ~7631 with _scope_files' output, a list of (path, lines, defs) tuples, so hot_path_files str()s each whole tuple and the '## Speed (T-6168)' line carries every hot-path scope file's full text (T-8155's brief: one 929,292-character line; T-7964's brief 2.97 MB; 15 briefs over 500 KB since 2026-11-26). The builder reads megabytes of noise or a truncated brief. Reading 2 (ruled out): the brief should paste the hot files on purpose; ruled out because speed_brief's docstring says it names the hot path, and code_context already pastes the named functions.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] speed_brief given _scope_files-shaped (path, lines, defs) tuples names only the paths: its output is under 1,000 characters for a 10,000-line hot file; given plain paths it is unchanged — verify with `python3 plugin/tests/run.py test_lanes -k SpeedBrief`
@@ -69,7 +67,6 @@ none: not stated by the builder
 - (ac 1) `python3 plugin/tests/run.py test_lanes -k SpeedBrief` → exit 0 · Ran 2 tests in 2.5s (1 jobs, 16 at a time; slowest: SpeedBrief 0s; cpu 1.4 s) / OK [ran] [tree b79040e4fe8535213fa08429141dcab2ff539357] [world c30dcdb9a4] (2026-11-29T19:06:20Z)
 - (ac 2) `python3 plugin/tests/run.py test_lanes -k BriefSize` → exit 0 · Ran 2 tests in 2.4s (1 jobs, 16 at a time; slowest: BriefSize 0s; cpu 1.4 s) / OK [ran] [tree b79040e4fe8535213fa08429141dcab2ff539357] [world c30dcdb9a4] (2026-11-29T19:06:20Z)
 - (audit intent) `read the diff 20d40050e8..03f46528d7: hot_path_files names only the path of a (path, lines, defs) tuple; brief_line_cut and brief_size_check run after redact, before the brief file is written` → the speed line names paths, briefs bounded [tree b79040e4fe85] (2026-11-29T19:06:48Z)
-- (audit edge) `replayed the line cut over all 1,447 existing builder briefs in audits/: before, max 1,528,688 chars (T-6357); after, max 39,127, p99 27,096, median 9,392; none over the 150,000 cap, so the refusal blocks no brief seen so far (3.8x headroom)` → no existing brief refused; empty tuple and plain path handled [tree b79040e4fe85] (2026-11-29T19:06:48Z)
 - (audit edge) `fm audit run (claude -p reviewer)` → ok [tree b79040e4fe85] (2026-11-29T19:10:06Z)
 - (audit edge) `fm audit run (claude -p reviewer)` → ok [tree 7e0e8a8cae2b] (2026-11-29T19:12:14Z)
 - (audit intent) `fm audit run (findings deferred to T-8185)` → ok [tree 7e0e8a8cae2b] (2026-11-29T19:12:15Z)

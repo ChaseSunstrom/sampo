@@ -1,9 +1,13 @@
 """T-1068: lanes claim the files and symbols they will change up front; an overlapping claim is refused naming the
 holder and its task."""
-# map-links: plugin/agents/fm-builder.md
+# map-links: plugin/agents/builder.md
 import json
 import os
+import re
 import subprocess
+import time
+import unittest
+from unittest import mock
 
 from helpers import read_text
 from test_bus import Base, linked_lane
@@ -12,6 +16,124 @@ from sampo import core as c
 
 A = {"CLAUDE_CODE_SESSION_ID": "sess-a"}
 B = {"CLAUDE_CODE_SESSION_ID": "sess-b"}
+
+
+def builder_tag(rel):
+    """T-7912: a focus move drops the lead's own takes under the task it leaves, so a lease that must outlive a refocus
+    is a builder's, tagged as a lane's (BUILDER_TAGS), as a lane's scope and edits are."""
+    from sampo import bus
+    data = bus._leases()
+    for v in data.values():
+        if v["file"] == rel:
+            v["by"] = "lane"
+    bus._write_leases(data)
+
+
+class LeaseLiveness(unittest.TestCase):
+    """T-8458. Owner continuity after a term, safe takeover and protection of an exact lock inode."""
+
+    def setUp(self):
+        from sampo import bus
+        self.bus = bus
+        self.snap = {"claude_pid": 4123, "claude_start": "87654"}
+        for patch in (mock.patch.object(bus, "_snapshot", return_value=self.snap),
+                      mock.patch.object(bus, "host_id", return_value="fixture-host"),
+                      mock.patch.object(bus, "_boot", return_value="fixture-boot"),
+                      mock.patch.object(c, "proc_ticks", return_value=87654)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_explicit_lease_survives_a_long_running_holder_but_not_pid_reuse_or_a_reboot(self):
+        import tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.bus, "_dir", return_value=folder), \
+                mock.patch.object(self.bus.time, "time", return_value=1000) as now:
+            leases, project = {}, SimpleNamespace(slug="fixture")
+            for name, tag in (("explicit", "take"), ("activity", "edit")):
+                self.bus._claim(leases, project, "owner", "T-1", name, "*", 50, by=tag)
+            self.bus._write_leases(leases)
+            now.return_value = 2000
+            self.assertEqual(self.bus._lease_remaining(next(iter(self.bus._leases().values()))), "holder still active")
+            self.assertEqual([row["file"] for row in self.bus._leases().values()], ["explicit"])
+            with mock.patch.object(c, "proc_ticks", return_value=99999):
+                self.assertEqual(self.bus._leases(), {})
+            with mock.patch.object(self.bus, "_boot", return_value="another-boot"):
+                self.assertEqual(self.bus._leases(), {})
+            with mock.patch.object(c, "proc_ticks", return_value=0), mock.patch.object(c, "_alive", return_value=False):
+                self.assertEqual(self.bus._leases(), {})
+
+    def test_a_scope_lease_outlasts_its_term_while_its_builder_session_lives(self):  # T-6737: as a lane take does
+        import tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.bus, "_dir", return_value=folder), \
+                mock.patch.object(self.bus.time, "time", return_value=1000) as now:
+            leases, project = {}, SimpleNamespace(slug="fixture")
+            self.bus._claim(leases, project, "owner", "T-1", "scoped", "*", 50, by="scope")
+            self.bus._write_leases(leases)
+            now.return_value = 2000
+            self.assertEqual([row["file"] for row in self.bus._leases().values()], ["scoped"])
+            with mock.patch.object(c, "proc_ticks", return_value=99999):
+                self.assertEqual(self.bus._leases(), {}, "a builder session that is gone frees its scope")
+
+    def test_unknown_ticks_preserve_a_live_pid_and_no_legacy_session_is_attributed_to_the_caller(self):
+        holder = self.bus.session_holder("owner")
+        with mock.patch.object(c, "proc_ticks", return_value=0), mock.patch.object(c, "_alive", return_value=True), \
+                mock.patch.object(c, "_zombie", return_value=False):
+            self.assertTrue(self.bus.holder_live(holder))
+        self.snap.clear()
+        self.assertIsNone(self.bus.session_holder("owner"))
+
+    def test_fleet_claim_checks_the_recorded_owner_after_slack_without_publishing_its_pid_or_host(self):
+        from types import SimpleNamespace
+        from sampo import claims
+        client = object.__new__(claims.Claims)
+        client.me, client.parts = {"id": "me", "named": False}, {}
+        client.clone, client.host, client.session, client.slug = "one", "h", "owner", "fixture"
+        client.remote = "fixture-remote"
+        client._git = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout="abc"))
+        client._commit("T-1", 10000)
+        body = json.loads(client._git.call_args.args[-1])
+        self.assertIn("holder", body)
+        self.assertFalse({"pid", "start", "boot"} & body.keys())
+        self.assertNotIn("fixture-host", json.dumps(body))
+        late = 10000 + claims.TTL + claims.SLACK + 1
+        client.clone, client.session = "two", "another"
+        client._remote_refs = mock.Mock(return_value={client.ref("T-1"): "abc"})
+        client._body = mock.Mock(return_value=body)
+        client._push = mock.Mock(return_value="ok")
+        self.assertFalse(client.list(now=late)[0]["expired"])
+        self.assertEqual(client.take("T-1", now=late)["result"], "held")
+        client._push.assert_not_called()
+        with mock.patch.object(self.bus, "host_id", return_value="different-host"):
+            self.assertTrue(claims.expired(body, late))
+        with mock.patch.object(c, "proc_ticks", return_value=87655):
+            self.assertFalse(claims.expired(body, late - 1))
+            self.assertTrue(client.list(now=late)[0]["expired"])
+            self.assertEqual(client.take("T-1", now=late)["result"], "taken")
+            client._push.assert_called_once_with([(client.ref("T-1"), "abc", "abc")])
+
+    def test_old_index_lock_open_under_an_alias_is_retained_and_unreadable_probes_never_allow_removal(self):
+        import tempfile
+        from pathlib import Path
+        from sampo import recover
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp, "index.lock")
+            lock.touch()
+            fd = Path(tmp, "987", "fd")
+            fd.mkdir(parents=True)
+            os.link(lock, fd / "4")
+            st = lock.stat()
+            Path(tmp, "self").mkdir()
+            with mock.patch("sampo.lanes.PROC", tmp):
+                self.assertTrue(recover._index_open(lock, st, [(987, "/", "git")]))
+                with mock.patch.object(os, "scandir", side_effect=PermissionError):
+                    self.assertIsNone(recover._index_open(lock, st, [(987, "/", "git")]))
+            rep = {"left": [], "locks": []}
+            with mock.patch("sampo.lanes.git_pids", return_value=[]), mock.patch.object(recover, "_index_open", return_value=None):
+                self.assertFalse(recover._clear_old_index(str(lock), {str(lock): (tmp, st)}, rep))
+            self.assertTrue(lock.exists())
+            self.assertEqual(rep["locks"], [])
+            self.assertTrue(rep["left"])
 
 
 class Claims(Base):
@@ -33,10 +155,18 @@ class Claims(Base):
         self.assertIn("overlaps", r.stdout + r.stderr)
         self.assertIn("a.py::f", self.fm("lease", "list").stdout)
 
+    def test_a_refused_take_is_logged_with_the_target_and_its_holder(self):  # T-14585
+        self.fm("lease", "take", "a.py", env=A)
+        self.assertNotEqual(self.fm("lease", "take", "a.py::f", env=B, check=False).returncode, 0)
+        events = c.ledger_events(self.project(), kinds=["lease_take_refused"])
+        self.assertEqual([e["data"]["what"] for e in events], ["a.py::f"])
+        self.assertTrue(events[0]["data"]["holder"])
+
     def test_a_bare_drop_keeps_another_tasks_leases_in_the_same_session(self):
         # T-1216: builder lanes share the main session's id; a builder's bare drop released the main thread's leases
         self.fm("task", "new", "One", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus", env=A)
         self.fm("lease", "take", "a.py", env=A)
+        builder_tag("a.py")  # a lane's lease: the focus move keeps it
         self.fm("task", "new", "Two", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus", env=A)
         self.fm("lease", "take", "b.py", env=A)
         self.assertIn("Dropped 1 lease(s)", self.fm("lease", "drop", env=A).stdout)
@@ -49,6 +179,7 @@ class Claims(Base):
         one = self.fm_json("task", "new", "One", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s",
                            "--focus", env=A)["id"]
         self.fm("lease", "take", "a.py", env=A)
+        builder_tag("a.py")  # a lane's lease: the focus move keeps it
         two = self.fm_json("task", "new", "Two", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s",
                            "--focus", env=A)["id"]
         self.fm("lease", "take", "b.py", env=A)
@@ -67,6 +198,7 @@ class Claims(Base):
         # T-1416: a builder lane's `fm lease drop plugin/lib/fmcode.py` freed two other lanes' leases on that file
         self.fm("task", "new", "One", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus", env=A)
         self.fm("lease", "take", "a.py::f", env=A)
+        builder_tag("a.py")  # a lane's lease: the focus move keeps it
         self.fm("task", "new", "Two", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus", env=A)
         self.fm("lease", "take", "a.py::g", env=A)
         self.assertIn("Dropped 1 lease(s)", self.fm("lease", "drop", "a.py", env=A).stdout)
@@ -80,6 +212,7 @@ class Claims(Base):
                            env=A)["id"]
         self.fm("focus", one, env=A)
         self.fm("lease", "take", "a.py", env=A)
+        builder_tag("a.py")  # a lane's lease: the focus move keeps it
         self.fm("task", "new", "Two", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus", env=A)
         r = self.fm("lease", "take", "a.py", env=A, check=False)
         self.assertNotEqual(r.returncode, 0, "another task's lease isn't mine because the session is")
@@ -134,7 +267,15 @@ class Claims(Base):
         self.fm("lease", "take", "a.py::f", env=A)
         self.fm("lease", "drop", "a.py::f", env=A)
         self.assertEqual(self.fm("lease", "take", "a.py::f", env=B).returncode, 0)
-        self.fm("lease", "take", "c.py", "--minutes", "-1", env=A)
+        self.fm("lease", "take", "c.py", "--minutes", "1", env=A)
+        self.assertNotEqual(self.fm("lease", "take", "c.py", env=B, check=False).returncode, 0, "held")
+        path = os.path.join(self.home, "state", "bus", "leases.json")
+        with open(path) as f:
+            rows = json.load(f)
+        for lease in rows.values():  # T-13907 takes no --minutes under zero: the lease's own time runs out instead
+            lease["until"] = time.time() - 1
+        with open(path, "w") as f:
+            json.dump(rows, f)
         self.assertEqual(self.fm("lease", "take", "c.py", env=B).returncode, 0, "expired")
 
     def test_a_bare_drop_releases_every_lease_this_session_holds(self):
@@ -169,7 +310,7 @@ class Claims(Base):
         path = json.loads(self.fm("lane", "brief", tid, "--json").stdout)["path"]
         with open(path) as f:
             self.assertNotIn("sampo lane start", f.read())  # T-6158: Sampo starts the lane at the builder's first call
-        agent = read_text(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "agents", "fm-builder.md"))
+        agent = read_text(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "agents", "builder.md"))
         self.assertRegex(agent, r"first edit of one of its symbols takes that symbol's lease")  # T-2855, T-6158: the edit takes the lease, no verb
         out = self.fm("lease", "list").stdout
         self.assertIn("x.py::*", out)
@@ -373,3 +514,40 @@ class LeaseDropScope(Base):  # T-4208, T-4244, T-4475: a bare drop frees only th
         c.save_brief(self.project(), b)
         self.assertIn("Dropped 1 lease(s)", self.fm("lease", "drop", env=A, cwd=lane).stdout)
         self.assertEqual(bus._leases(), {}, "the lane's own closed task's lease is its to free")
+
+
+class ShallowClaim(unittest.TestCase):  # T-14052: a shallow clone takes no claim; a full clone is not refused
+    def test_a_shallow_clone_is_refused_and_a_full_clone_is_not(self):
+        import tempfile
+        from sampo import claims
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, FOREMAN_STATE=d):
+            src, shallow, full = (os.path.join(d, n) for n in ("src", "shallow", "full"))
+            env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                       GIT_COMMITTER_EMAIL="t@t")
+            subprocess.run(["git", "init", "-q", src], check=True, env=env)
+            for i in range(2):
+                subprocess.run(["git", "-C", src, "commit", "-q", "--allow-empty", "-m", f"c{i}"], check=True, env=env)
+            subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + src, shallow], check=True, env=env)
+            subprocess.run(["git", "clone", "-q", src, full], check=True, env=env)
+            self.assertEqual(claims.Claims(shallow).take("T-1")["result"], "refused")
+            holder = claims.Claims(full, session="full")
+            self.assertEqual(holder.take("T-1")["result"], "taken")
+            # T-9295: the full clone's claim named the slug, so the shallow clone shares it and sees who holds what
+            late = claims.Claims(shallow, session="shallow")
+            self.assertEqual((late.slug, late.unshared), (holder.slug, ""))
+            self.assertEqual(late.take("T-1")["result"], "held")
+            self.assertEqual(late.take("T-2")["result"], "taken")
+            # a second slug under the same address is none: never a claim under the wrong one
+            subprocess.run(["git", "-C", src, "update-ref", f"{holder._identity()}/{'0' * 16}", "HEAD"], check=True, env=env)
+            self.assertEqual(claims.Claims(shallow, session="shallow").take("T-3")["result"], "refused")
+
+    def test_one_address_is_one_identity_however_it_is_written(self):  # T-9295
+        from sampo import claims
+        client = object.__new__(claims.Claims)
+        seen = {}
+        for url in ("git@Example.com:team/app.git", "ssh://git@example.com/team/app", "https://example.com/team/app.git/",
+                    "https://user@example.com:8443/team/app", "https://example.com/team/other", "/srv/app.git", "file:///srv/app"):
+            with mock.patch.object(client, "_git", return_value=subprocess.CompletedProcess([], 0, url + "\n", ""), create=True):
+                seen[url] = client._identity()
+        self.assertEqual([len(set(list(seen.values())[:4])), len(set(seen.values()))], [1, 3])
+        self.assertTrue(all(re.fullmatch(r"refs/sampo-id/[0-9a-f]{32}", v) for v in seen.values()))

@@ -87,7 +87,9 @@ class ExampleRuns(SampoTestCase):
         """The stand-in for the local model: each ask answers the next reply; returns the prompts it was asked."""
         asked, it = [], iter(replies)
 
-        def ask(card, prompt):
+        def ask(card, prompt, *, budget, pinned):
+            self.assertGreaterEqual(budget, 1)
+            self.assertIsNone(pinned)
             asked.append(prompt)
             return {"text": json.dumps(next(it)), "model": "stand-in", "usage": {"in": 1, "out": 1}}
         p = mock.patch.object(callcards, "_ask", side_effect=ask)
@@ -198,7 +200,7 @@ class Routing(unittest.TestCase):
         # the real router: sampo which's rank over the plugin's own skills (its loader and word scorer), not a home-made one
         from sampo import which
         found = {"skills": which.skills(os.path.join(PLUGIN, "skills"))}
-        corpus = json.loads(read_text(os.path.join(os.path.dirname(__file__), "fixtures", "skill_triggers.json")))
+        corpus = json.loads(read_text(os.path.join(os.path.dirname(__file__), "fixtures", "skill_requests.json")))
         requests = corpus.get("small-model-brief", [])
         self.assertGreaterEqual(len(requests), 3)
         for req in requests:

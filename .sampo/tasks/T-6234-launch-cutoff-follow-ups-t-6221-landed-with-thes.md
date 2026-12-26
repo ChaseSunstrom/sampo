@@ -38,7 +38,6 @@ batched_in: T-8306
 - 2026-11-27T12:28:38Z planning pass: scope plugin/lib/sampo/lanes.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/flowreport.py, plugin/tests/test_lane_flow.py
 - 2026-11-29T23:25:38Z batched into T-8306
 ## Follow-ups captured
-- [ ] FIX: FIX: sampo audit prep wrote a diff for T-6846 (audits/T-6846.src.diff) with core.py and lanes.py hunks the task never touched: its base is not the task's starting commit, so the reviewer reads unrelated code and the pre-audit warnings (rem… (f-8b7e1b70 discovered) — whole text: audits/T-6234.finding-8b7e1b70.md
 - [ ] FIX: lanes.py _restamp_return (around 6833) re-points returned_tip on any amend of the lane tip, so commits a builder made after its return but before a trailer amend count as returned and the lane finishes at once (T-7510 review lead, not repr… (f-0991c49b discovered) — whole text: audits/T-6234.finding-0991c49b.md
 - [ ] FIX: a dead session's file lease blocks other lanes for its whole 20 min term (pilot.log notes T-5906 on lanes.py); free leases whose holder process is gone. (f-8942f1cb discovered)
 - [ ] FIX: FIX: lane removal treats a non-source file under a committed-.gitignore build/ (build/notes.md, dist/style.css) as cache and deletes it; decide whether ignored text is work (lanes.py _SOURCE_NAME, _cache_name) (f-0ae6ce96 discovered)
@@ -57,7 +56,6 @@ batched_in: T-8306
 - [ ] FIX: a failed Popen for the checklist pass stamps tried before spawning, so the next pass waits an hour (lanes.py checklist_spawn); stamp after a successful start (f-35585e9c discovered)
 - [ ] FIX: six reds on the base, unrelated to T-8364 (each fails alone with lanes.py reverted): test_lane_train Train.test_map_union_follow_up, Train.test_live_land_shape_base_red..., Train.test_map_rewrite_on_both_sides..., Covered.test_a_green_owne… (f-4f8c9dee discovered) — whole text: audits/T-6234.finding-4f8c9dee.md
 - [ ] FIX: lanes.py:8021 comment says builders run on Sonnet; the default is Haiku (T-5532) (f-9183cab9 discovered)
-- [ ] FIX: FIX: T-6670 review: _lane_tree's fail-closed branch on a git status error (lanes.py:8371) has no test (f-2266f664 followup)
 - [ ] FIX: FIX: test_core is red on trunk: SampoEnvNames (lanes.py:9446 reads SAMPO_CPU_GATE without its FOREMAN_ twin) and LazyPatterns (fmguard.py:5273, 5276, 5375 compile a module-level pattern); found while closing T-8424 (f-1dbba90c discovered)
 - [ ] FIX: six reds on the base unrelated to T-8364 (each fails alone with lanes.py reverted): test_lane_train Train.test_map_union_follow_up, test_live_land_shape_base_red, test_map_rewrite_on_both_sides, Covered.test_a_green_owner_probe; see audits… (f-a77f9ea7 discovered) — whole text: audits/T-6234.finding-a77f9ea7.md
 - [ ] FIX: sampo task prove ID --hunks without --run crashes with TypeError (args.run None into run_command, cli.py task_prove_hunks ~3955); refuse with a usage error naming --run (f-0a464fe1 discovered)

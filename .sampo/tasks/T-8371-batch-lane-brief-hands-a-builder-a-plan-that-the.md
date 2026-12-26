@@ -11,19 +11,10 @@ created: 2026-11-29T23:26:56Z
 updated: 2026-12-01T03:27:56Z
 asked: derived
 batch: [T-7001, T-7118, T-7844, T-7876, T-8105, T-8106, T-8138, T-8190]
-inferred_deps: [T-6357, T-6707]
-inferred_why: T-6357: named in its request; T-6707: named in its request
+inferred_deps: [T-6707]
 ---
 # Batch: Lane brief hands a builder a plan that …; The Edit hook finds a lane's task by br…; The door classifier marks a …
 ## Raw request
-> T-7001: lane brief hands a builder a plan that focus then refuses: T-6707 was briefed (sampo lane brief passed) but the builder's sampo focus refused it for a one-way door on step 5 (missing cold rival read + Undo line), wasting a builder launch. lane brief must run the same plan_gaps focus runs (cli._focus_refusal) and refuse first
-> T-7118: FIX: the Edit hook finds a lane's task by branch name, so an fm-resolver in its own worktree branch (resolve/T-ID) is refused every edit ('no active task in lane'); a resolver branch should map to the lane's task, or resolvers can never resolve a conflict (seen on T-7053, 2026-11-26)
-> T-7844: FIX: the door classifier marks a plan step one-way when its text only names a home config path (a step that writes to a temp dir was refused at lane start for a missing Undo line)
-> T-7876: FIX: lane resume and lane recover refuse runner-started lanes with no builder meta, and lane brief refuses L tasks, so a stuck L lane has no verb that restarts it. Allow L in brief/resume and rebuild the meta from the task.
-> T-8105: FIX: lane brief, resume and recover refuse in a circle for a blocked lane with no recorded builder process (T-6357: brief says resume first, resume says builder not known stopped (no process recorded), recover says no lane to recover, brief starts a builder); a lane whose worktree no process uses and whose builder has no recorded process should resume without --force
-> T-8106: FIX: a lane whose worktree vanished (Claude Code deletes an Agent builder's clean worktree when it stops, e.g. after git merge --abort) shows [missing] while its task stays active; recover refuses (no lane to recover (active)) and only lane rm + lane brief works: recover should rebuild the brief from the kept branch
-> T-8138: FIX: fm lane fixes ID refuses a lane with no builder agent on record and points at fm lane resume, which refuses a capped lane too: a dead-end loop. fixes should print the findings brief for a new fm-fixer (adopt branch foreman/ID) when no builder is on record
-> T-8190: FIX: a fixer or resolver launched in a fresh worktree on a lane-held task fails at its first edit (no active task; focus refused because the builder's lane holds it). The agent should see that at its first step and return the fm lane recover / fm lane fixes line in one call, instead of reading for 20 calls (70k tokens, no edit, 2026-11-29); the launch line should also refuse while a lane pilot holds the lane
 ## Interpretation
 Reading 1: do T-7001, T-7118, T-7844, T-7876, T-8105, T-8106, T-8138, T-8190 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8371. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)

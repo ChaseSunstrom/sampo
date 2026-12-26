@@ -161,7 +161,6 @@ Reading 1: do T-4552, T-4797, T-4972, T-5350, T-5351, T-5393, T-5395, T-5417 as 
 ## Approach (options → choice → why)
 1. use what exists: the hook already tries to decode stdin with 'replace' (line 159) but falls back to sys.stdin.read(), which is strict UTF-8 and crashes on byte 0xed. Read sys.stdin.buffer and decode with 'replace' on every path; likely outcome: all eight replays exit without a decode error. 2. do less: patch only the hook file that crashes for the four named seeds and leave the other hooks alone; fails if: T-5351, T-5393, T-5395 or T-5417 still crash on the same byte from a sibling hook. 3. do more: replace stdin reading in every hook with one shared helper; fails if: the helper changes output for valid UTF-8 input or breaks an existing hook test. Choice 1 (80%): the crash comes from one fallback line, so the narrow fix covers all hooks that share it, and the replays confirm it. Test names for criteria 5-8 are placeholders to confirm against plugin/tests.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [x] T-4552: Spar:153836127649 PostToolUse: UnicodeDecodeError: 'utf-8' codec can't decode byte 0xed…

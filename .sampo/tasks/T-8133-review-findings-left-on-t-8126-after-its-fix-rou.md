@@ -11,7 +11,6 @@ created: 2026-11-29T18:07:04Z
 updated: 2026-11-29T23:28:30Z
 asked: derived
 deferred_from: T-8126
-batched_in: T-8451
 ---
 # Review findings left on T-8126 after its fix rounds
 ## Raw request
@@ -31,5 +30,4 @@ batched_in: T-8451
 ## Verification evidence
 ## Log
 - 2026-11-29T18:07:04Z created
-- 2026-11-29T23:28:30Z batched into T-8451
 ## Follow-ups captured

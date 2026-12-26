@@ -31,6 +31,112 @@ class GuardMine(ForemanTestCase):
                     {"type": "tool_result", "tool_use_id": f"t{i}", "content": result, "is_error": err}]}}) + "\n")
         return {"CLAUDE_CONFIG_DIR": cfg}
 
+    def read_mine(self, env, limit=500):
+        from unittest import mock
+        from sampo import claude, replay
+
+        def verdicts(pairs):
+            return {replay._key(cmd, cwd): "fixture" for cmd, cwd in pairs}
+
+        with mock.patch.object(claude, "config_dir", return_value=env["CLAUDE_CONFIG_DIR"]), \
+                mock.patch.object(replay, "MINE_CAP", limit), mock.patch.object(replay, "verdicts", side_effect=verdicts) as check:
+            rows = replay.mine(root=self.repo)
+        return rows, list(check.call_args.args[0])
+
+    def transcript(self, env, name):
+        from pathlib import Path
+        return next(Path(env["CLAUDE_CONFIG_DIR"], "projects").glob("*/" + name + ".jsonl"))
+
+    def test_replayed_tool_rows_count_once_and_actual_retries_keep_their_own_labels(self):
+        call = ("echo sample", REFUSAL.format(p="/fixture"), True)
+        env = self.seed("sample", [call, call])
+        path = self.transcript(env, "sample")
+        lines = path.read_text().splitlines(True)
+        path.write_text("".join(lines[:2] * 2 + lines[2:]))
+        rows, checks = self.read_mine(env)
+        self.assertEqual([r["label"] for r in rows], ["retried-unchanged", "abandoned"])
+        self.assertEqual(checks, [("echo sample", self.repo)])
+        self.assertTrue(all(r["today"] == "fixture" for r in rows))
+
+    def test_copied_messages_do_not_hide_a_distinct_session_with_the_same_command(self):
+        call = ("echo sample", REFUSAL.format(p="/fixture"), True)
+        env = self.seed("sample", [call])
+        first = self.transcript(env, "sample")
+        original = "".join(json.dumps({**json.loads(line), "sessionId": "one"}) + "\n"
+                           for line in first.read_text().splitlines())
+        first.write_text(original)
+        first.with_name("copy.jsonl").write_text(original)
+        first.with_name("other.jsonl").write_text(original.replace('"one"', '"two"'))
+        rows, checks = self.read_mine(env)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(checks), 1)
+
+    def test_old_or_repeated_results_do_not_spend_the_current_window_limit(self):
+        msg = REFUSAL.format(p="/fixture")
+        env = self.seed("dated", [("echo old", msg, True), ("echo first", msg, True), ("echo second", msg, True)])
+        path = self.transcript(env, "dated")
+        lines = path.read_text().splitlines(True)
+        lines[0] = json.dumps({**json.loads(lines[0]), "timestamp": "2001-01-01T01:00:00Z"}) + "\n"
+        path.write_text("".join(lines[:4] + lines[3:]))
+        rows, _ = self.read_mine(env, limit=2)
+        self.assertEqual([r["command"] for r in rows], ["echo first", "echo second"])
+
+    def test_repeating_a_call_73_times_is_counted_but_only_checked_once(self):
+        call = ("echo sample", REFUSAL.format(p="/fixture"), True)
+        env = self.seed("many", [call] * 73)
+        path = self.transcript(env, "many")
+        text = path.read_text()
+        path.write_text(text + text)
+        rows, checks = self.read_mine(env)
+        self.assertEqual(len(rows), 73)
+        self.assertEqual(sum(r["label"] == "retried-unchanged" for r in rows), 72)
+        self.assertEqual(len(checks), 1)
+
+    def test_diagnostic_rows_redact_display_fields_before_clipping_and_check_the_original(self):
+        command = "echo report-contact@sample.invalid"
+        msg = REFUSAL.format(p="/fixture").ljust(590) + "long-contact@sample.invalid"
+        env = self.seed("session-contact@sample.invalid", [(command, msg, True)])
+        rows, checks = self.read_mine(env)
+        self.assertEqual(checks, [(command, self.repo)])
+        self.assertEqual(len(rows), 1)
+        self.assertLessEqual(len(rows[0]["message"]), 600)
+        for private in ("report-contact", "long-contact", "session-contact", "_raw"):
+            self.assertNotIn(private, json.dumps(rows))
+
+    def test_a_command_is_judged_once_and_what_the_time_does_not_allow_waits_for_the_next_run(self):  # T-12932
+        from unittest import mock
+        from sampo import replay
+        path, cmds = os.path.join(self.tmp, "guard-mine.json"), [("make a", self.repo), ("make secret-b", self.repo)]
+        keys = [replay._key(*x) for x in cmds]
+
+        def verdicts(pairs):
+            return {replay._key(*x): "error: ValueError" if "secret" in x[0] else "allow" for x in pairs}
+
+        with mock.patch.object(replay, "verdicts", side_effect=verdicts) as check:
+            self.assertEqual(replay.judge_within(0, path)(cmds), {}, "no time: nothing judged, nothing invented")
+            self.assertFalse(os.path.exists(path))
+            self.assertEqual(replay.judge_within(60, path)(cmds), {keys[0]: "allow", keys[1]: "error: ValueError"})
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(replay.judge_within(0, path)(cmds), {keys[0]: "allow"}, "the verdict is kept, the error is not")
+            with open(path) as f:
+                self.assertNotIn("make", f.read())
+            with mock.patch.object(replay, "_code_stamp", return_value="another guard"):
+                self.assertEqual(replay.judge_within(0, path)(cmds), {}, "a changed guard judges anew")
+
+    def test_the_report_counts_the_refusals_it_had_no_time_to_judge(self):  # T-12932
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import claude, replay
+        env = self.seed("retry", [("rm x", REFUSAL.format(p="x"), True)])
+        said = []
+        with mock.patch.object(claude, "config_dir", return_value=env["CLAUDE_CONFIG_DIR"]), \
+                mock.patch.object(replay, "MINE_JUDGE_S", 0), mock.patch.object(replay.c, "state_dir", return_value=self.tmp), \
+                mock.patch.object(os, "getcwd", return_value=self.repo):
+            replay.cmd_mine(SimpleNamespace(days=1), SimpleNamespace(out=lambda a, doc, text: said.append((doc, text))))
+        doc, text = said[0]
+        self.assertEqual((doc["unjudged"], doc["refusals"][0]["today"]), (1, replay.UNJUDGED))
+        self.assertIn("1 not judged by today's guard yet", text)
+
     def test_each_refusal_is_labelled_from_what_the_session_did_next(self):
         bad = f"echo x > {self.home}/state/a.json"
         msg = REFUSAL.format(p=f"{self.home}/state/a.json")

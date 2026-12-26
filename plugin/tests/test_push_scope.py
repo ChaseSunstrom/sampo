@@ -2,6 +2,8 @@
 workflow could not be pushed, the session moved it to a local branch and went on, and the user heard about it only in
 passing. release.scope_line names the refusal as a 'needs you' line with the one login command; any other refusal stays
 the plain git error."""
+import shutil
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -16,14 +18,23 @@ GITHUB_SCOPE = (" ! [remote rejected] HEAD -> main (refusing to allow a Personal
 GITHUB_SCOPE_OLD = "refusing to allow an OAuth App to create or update workflow `ci.yml` without `workflow` scope"
 
 
+def project(case):
+    """A stub project with a state folder of its own: the ship stage keeps the day's risk count there."""
+    d = tempfile.mkdtemp()
+    case.addCleanup(shutil.rmtree, d, ignore_errors=True)
+    return types.SimpleNamespace(root=".", dir=d, slug="x")
+
+
 class PushRefused(unittest.TestCase):
-    """T-4521: _push_main itself raises the 'needs you' line for a missing scope and records the refused push."""
+    """T-4521: _push_main itself raises the 'needs you' line for a missing scope and records the refused push. read_meta
+    gives a project with no stage rules: _push_main asks the ship stage first, and that reads the project's meta."""
 
     def refuse(self, tid):
-        p = types.SimpleNamespace(root=".", dir=".", slug="x")
-        brief = types.SimpleNamespace(meta={}, append_log=lambda text: None)
+        p = project(self)
+        brief = types.SimpleNamespace(id="T-1", meta={}, append_log=lambda text: None)
         with mock.patch.object(release, "_spend"), \
                 mock.patch.object(release, "_git", side_effect=Exception(GITHUB_SCOPE)), \
+                mock.patch.object(release.c, "read_meta", return_value={}), \
                 mock.patch.object(release, "_push_landed", return_value=False), \
                 mock.patch.object(release.c, "lock"), \
                 mock.patch.object(release.c, "find_brief", return_value=brief), \
@@ -45,18 +56,34 @@ class PushRefused(unittest.TestCase):
         self.assertTrue(text.startswith("needs you:"), text)
 
 
+class ShipHold(unittest.TestCase):
+    """T-10554: the project's ship stage holds the push, before the grant is spent and before git runs."""
+
+    def test_a_ship_stage_that_is_off_refuses_the_push_before_anything_is_spent(self):
+        p = project(self)
+        with mock.patch.object(release.c, "read_meta", return_value={"stages": {"ship": {"mode": "off"}}}), \
+                mock.patch.object(release.c, "find_brief", return_value=None), \
+                mock.patch.object(release, "_spend") as spend, mock.patch.object(release, "_git") as git:
+            with self.assertRaises((cli.UsageError, c.PolicyError)) as got:
+                release._push_main(p, release.c.STANDING_SHIP, "abc", "origin", "me")
+        self.assertIn("the ship stage is off", str(got.exception))
+        spend.assert_not_called()
+        git.assert_not_called()
+
+
 class PushHeld(unittest.TestCase):
     """T-6756: a refused push is an open concern in the meta until a push lands: it is written there on refusal and
     cleared by the push that lands, so the 'needs you' line is held on every surface, not raised once."""
 
     def test_a_refused_push_is_held_in_the_meta_with_its_sha_and_need(self):
-        p = types.SimpleNamespace(root=".", dir=".", slug="x")
+        p = project(self)
         with mock.patch.object(release, "_spend"), \
                 mock.patch.object(release, "_git", side_effect=Exception(GITHUB_SCOPE)), \
+                mock.patch.object(release.c, "read_meta", return_value={}), \
                 mock.patch.object(release, "_push_landed", return_value=False), \
                 mock.patch.object(release.c, "lock"), \
                 mock.patch.object(release.c, "find_brief", return_value=types.SimpleNamespace(
-                    meta={}, append_log=lambda text: None)), \
+                    id="T-1", meta={}, append_log=lambda text: None)), \
                 mock.patch.object(release.c, "save_brief"), \
                 mock.patch.object(release.c, "log_event"), \
                 mock.patch.object(release.c, "update_meta") as upd:
@@ -66,7 +93,7 @@ class PushHeld(unittest.TestCase):
         self.assertIn("workflow scope", upd.call_args.kwargs["push_refused"]["need"])
 
     def test_a_push_that_lands_clears_the_held_refusal(self):
-        p = types.SimpleNamespace(root=".", dir=".", slug="x")
+        p = project(self)
         with mock.patch.object(release, "_spend"), \
                 mock.patch.object(release, "_git", return_value=None), \
                 mock.patch.object(release.c, "read_meta", return_value={"push_refused": {"sha": "abc"}}), \
@@ -77,7 +104,7 @@ class PushHeld(unittest.TestCase):
 
     def test_a_push_of_an_unrelated_commit_keeps_the_held_refusal(self):
         """T-6756 review: a push that lands some other sha does not close the refusal held for abc."""
-        p = types.SimpleNamespace(root=".", dir=".", slug="x")
+        p = project(self)
         with mock.patch.object(release, "_spend"), \
                 mock.patch.object(release, "_git", return_value=None), \
                 mock.patch.object(release.c, "read_meta", return_value={"push_refused": {"sha": "abc"}}), \
@@ -87,7 +114,7 @@ class PushHeld(unittest.TestCase):
         upd.assert_not_called()
 
     def test_a_push_of_a_later_commit_built_on_the_refused_sha_closes_it(self):
-        p = types.SimpleNamespace(root=".", dir=".", slug="x")
+        p = project(self)
         with mock.patch.object(release, "_spend"), \
                 mock.patch.object(release, "_git", return_value=None), \
                 mock.patch.object(release.c, "read_meta", return_value={"push_refused": {"sha": "abc"}}), \
@@ -98,13 +125,14 @@ class PushHeld(unittest.TestCase):
 
     def test_a_held_record_that_cannot_be_written_still_raises_the_line(self):
         """T-6756 review: a busy ledger must not hide the needs-you line behind a lock timeout."""
-        p = types.SimpleNamespace(root=".", dir=".", slug="x")
+        p = project(self)
         with mock.patch.object(release, "_spend"), \
                 mock.patch.object(release, "_git", side_effect=Exception(GITHUB_SCOPE)), \
+                mock.patch.object(release.c, "read_meta", return_value={}), \
                 mock.patch.object(release, "_push_landed", return_value=False), \
                 mock.patch.object(release.c, "lock"), \
                 mock.patch.object(release.c, "find_brief", return_value=types.SimpleNamespace(
-                    meta={}, append_log=lambda text: None)), \
+                    id="T-1", meta={}, append_log=lambda text: None)), \
                 mock.patch.object(release.c, "save_brief"), \
                 mock.patch.object(release.c, "log_event"), \
                 mock.patch.object(release.c, "update_meta", side_effect=release.c.LockTimeout("busy")):

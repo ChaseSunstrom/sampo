@@ -39,8 +39,10 @@ REAL_TASKS = _real_tasks()
 GAPS = {
     "SessionStart": ("no Claude Code session to open: Smith builds each prompt from the task itself", "T-10346"),
     "SessionEnd": ("no session marker to release: the run's lane and claim are freed by task finish or block", "T-10346"),
-    "UserPromptSubmit": ("the request Smith is given is not run through the intake, 'never X' veto and concern "
-                         "import the prompt hook does", "T-10654"),
+    "UserPromptSubmit": ("the request Smith is given is not run through the intake; a recorded 'never X' it names is "
+                         "shown to the planner (T-10654), never stored", "T-10346"),
+    "Interrupt": ("Claude Code holds its session until the next prompt. Smith unwinds an interrupted run in cmd_code.",
+                  "T-10346"),
     "Stop": ("Smith ends a run itself: the task's evidence and finish gates stand where the Stop hold would", "T-10346"),
     "TaskCompleted": ("a step closes through fm task evidence, the same evidence check the hook asks for", "T-10346"),
     "PreCompact": ("Smith cuts its own window (test_code_window); there is no Claude context to compact", "T-10346"),
@@ -51,6 +53,8 @@ GAPS = {
     "MessageDisplay": ("Smith redacts its own events before they print (Run.emit), T-4366", "T-4366"),
     "Notification": ("a Claude Code terminal bell; Smith has no attention request to show", "T-10346"),
     "PermissionRequest": ("Smith has no permission dialog: an ask from the guard is a refusal", "T-10346"),
+    "PreSkillShellCommand": ("Claude Code fires it when a skill or command loads with an injected !` shell command; "
+                             "Smith has no skill-loading point, and its guard runs on the loop's own tool calls", "T-10346"),
 }
 
 # The verbs a Smith run depends on. route "harness": Smith's own fm call (a string the source holds); "run": the
@@ -183,10 +187,12 @@ class FleetRun(SmithFleet):
         self.go({"FOREMAN_CLAIMS_REMOTE": self.url})
         self.assertEqual(self.task()["status"], "done")
         moves = [(r[0], r[1] == ZERO, r[2] == ZERO) for r in self.pushed() if r[0].endswith("/claim/T-0001")]
-        self.assertEqual(len(moves), 2, self.pushed())
+        self.assertGreaterEqual(len(moves), 2, self.pushed())
         ref = moves[0][0]
         self.assertRegex(ref, r"^refs/sampo/[0-9a-f]+/claim/T-0001$")
-        self.assertEqual(moves, [(ref, True, False), (ref, False, True)], "taken at task new, then deleted at the close")
+        # between the two the holder may renew its own claim: a run in a lane focuses the task again at its start
+        self.assertEqual(moves, [(ref, True, False), *[(ref, False, False)] * (len(moves) - 2), (ref, False, True)],
+                         "taken once at task new, then deleted at the close")
         self.assertNotIn("/claim/", self.refs(), "the claim is gone from the remote after the close")
 
     def test_another_machine_holding_the_claim_refuses_the_edit_and_names_the_holder(self):
@@ -249,6 +255,115 @@ class FleetOff(SmithFleet):
             self.assertIsNotNone(kalevala._claims(p))
             self.fm("sensitive", "on")
             self.assertIsNone(kalevala._claims(p))
+
+
+class RequestVetoes(CodeCase):  # T-10654: a recorded "never X" that a fm code request names reaches the planner
+    def test_a_matching_request_shows_the_no_and_the_planner_sees_it_an_unrelated_one_does_not(self):
+        from sampo import smith
+        p = c.find_project(self.repo)
+        c.add_veto(p, "never push to main")
+        stored = c.vetoes(p)
+
+        class Run:  # the parts of smith.Run that the request's veto check and the planner's note read
+            context, vetoes = "", None
+
+            def __init__(self, request, root):
+                self.request, self.root, self.shown = request, root, []
+
+            def emit(self, event, text, **kw):
+                self.shown.append(text)
+
+            def fence(self, text):
+                return f"<<{text}>>"
+        hit = Run("push the fix to main now", self.repo)
+        hits = smith._request_vetoes(p, hit)
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(any("never push to main" in s for s in hit.shown), hit.shown)
+        hit.vetoes = hits
+        self.assertIn("never push to main", smith._context_note(hit))
+        miss = Run("fix the add function in calc.py", self.repo)
+        self.assertEqual(smith._request_vetoes(p, miss), [])
+        self.assertEqual(miss.shown, [])
+        self.assertNotIn("Recorded noes", smith._context_note(miss))
+        self.assertEqual(c.vetoes(p), stored, "a request stores no new veto")
+
+    def test_a_code_run_sends_the_no_to_the_planner_and_marks_the_plan_the_request_names(self):  # the command itself
+        from sampo import concerns
+        self.fm("init")
+        p = c.find_project(self.repo)
+        c.add_veto(p, "never push to main")
+        with open(os.path.join(self.repo, "PLAN.md"), "w") as f:
+            f.write("# Plan\n\n## Phase 0: add\nadd adds\n\n## Phase 1: sub\nsub subtracts\n")
+        f = self.serve("openai", plan())
+        r = self.code("push the calc fix to main as PLAN.md says", "--model", "fake", "--dry-plan")
+        self.assertIn("a recorded no matches this request: never push to main", r.stdout + r.stderr)
+        self.assertIn("never push to main", f.said(0), "the planner's own prompt carries the user's no")
+        with open(os.path.join(p.dir, concerns.PLANS)) as fh:
+            self.assertEqual([x["doc"] for x in json.load(fh)["plans"]], ["PLAN.md"])
+
+
+class PromptWording(unittest.TestCase):  # T-12666: no prompt asks the model for its thinking, a context dump or a transcript
+    ASKS = re.compile(r"your thinking|chain[ -]of[ -]thought|full transcript|context dump|dump (?:the|your) context|"
+                      r"show your (?:reasoning|work)", re.I)
+
+    def test_no_prompt_in_the_library_agents_or_skills_asks_for_thinking_or_a_dump(self):
+        found = []
+        for folder, ext in ((os.path.join(PLUGIN, "lib", "sampo"), ".py"), (os.path.join(PLUGIN, "agents"), ".md"),
+                            (os.path.join(PLUGIN, "skills"), ".md")):
+            for dirpath, _, names in os.walk(folder):
+                for name in names:
+                    if name.endswith(ext):
+                        path = os.path.join(dirpath, name)
+                        with open(path, encoding="utf-8", errors="replace") as f:
+                            found += [f"{os.path.relpath(path, PLUGIN)}: {m.group(0)!r}" for m in self.ASKS.finditer(f.read())]
+        self.assertEqual(found, [], "a prompt asks for thinking or a dump; ask for a short record of the next step instead")
+
+
+class SmallStepOneReading(unittest.TestCase):  # T-13972: one context reading for both fits, a runner's record said when lost
+    def test_a_runner_whose_record_cannot_be_written_is_said_once_and_the_run_goes_on(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from sampo import smith
+        err = io.StringIO()
+        with mock.patch.object(c, "write_atomic", side_effect=OSError(28, "No space left on device")), \
+                contextlib.redirect_stderr(err):
+            smith._register(os.getpid())  # alive, so its missing record is a loss worth a line
+        self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
+        self.assertIn("not on record", err.getvalue())
+
+    def test_the_fits_read_one_context_size_for_a_model(self):
+        from sampo import models
+        self.assertEqual(models.context_size({"served": 4096, "context": 8192}), 4096)
+        self.assertEqual(models.context_size({"context": 8192}), 8192)
+        self.assertEqual(models.context_size({}), 0)
+        self.assertLessEqual(models.fit_output({"served": 4096}, [{"role": "user", "content": "x"}], None, 10 ** 6), 4096)
+
+    def test_smith_and_models_cut_a_prompt_to_one_window(self):  # T-13972: one arithmetic, read by both
+        from unittest import mock
+        import types
+        from sampo import models, smith
+        local = {"kind": "openai", "name": "l", "base_url": "http://127.0.0.1:1/v1", "context": 4096}
+        self.assertEqual(models.prompt_window(local, 8000), (4096, 3072), "the reserve is a quarter of the context at most")
+        self.assertEqual(models.prompt_window(local, 100, [{"a": "b" * 396}])[1], 4096 - 100 - models.tool_tokens([{"a": "b" * 396}]))
+        self.assertEqual(models.prompt_window(dict(local, base_url="https://api.example.com"), 100), (0, 0))
+        long = [{"role": "user", "content": "## Log\n" + "word " * 4000 + "\n## Steps\nkeep"}]
+        run = types.SimpleNamespace(root="", fence=lambda t: t, emit=lambda *a, **k: None)
+        with mock.patch.object(models, "prompt_window", return_value=(0, 0)) as window:
+            self.assertIs(models.clamp(local, long, 100), long)
+            self.assertIs(smith.fit(run, local, long), long)
+        self.assertEqual(window.call_count, 2)
+        self.assertLessEqual(models.prompt_tokens(models.clamp(local, long, 100)), models.prompt_window(local, 100)[1])
+
+    def test_the_small_step_verb_is_named_in_the_intake_procedure(self):
+        with open(os.path.join(PLUGIN, "skills", "intake", "references", "delegate.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("sampo code --task ID", text)
+        step = next(x for x in text.splitlines() if x.startswith("1. `sampo lane brief ID`"))
+        self.assertIn("sampo code --task ID", step, "T-10806: the lane-brief step names it where a session decides who builds")
+        with open(os.path.join(PLUGIN, "data", "features.json"), encoding="utf-8") as f:
+            feature = json.load(f)["features"]["smith"]  # the row for sampo code (Smith)
+        self.assertNotIn("name `sampo code`", feature.get("action", ""), "that open action is done: the procedure names the verb")
 
 
 if __name__ == "__main__":

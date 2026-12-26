@@ -1,6 +1,7 @@
 # Machine-specific; never committed (see BUILD_PROMPT.md §2.11)
 state/
 research/models/bench.jsonl
+research/models/steward.json
 models.json
 local-models-off
 tui.projects/
@@ -16,6 +17,7 @@ mods/*/tsconfig.json
 /skill-index.json
 _site/
 .fm-scratch/
+/docs/RECOVERY_INVENTORY.tsv
 plugin/native/sampo-fast
 plugin/native/target/
 plugin/native/sampo-fast.sha256

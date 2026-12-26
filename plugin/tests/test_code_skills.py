@@ -307,6 +307,24 @@ class Listing(Skills):
         self.assertNotIn("ESCAPED-BODY", self.load("openrepo:escape"))
         self.assertNotIn("AGENT-BODY", self.load("openrepo:agent-one"))
 
+    def test_index_failure_does_not_hide_the_other_skill_catalog(self):
+        self.plant_plugin("acme", {"hello": ("Greets.", "HELLO-BODY", {})})
+        self.plant_source("openrepo", "open", {"fine": ("Fine skill.", "FINE-BODY")})
+        for broken, available, body, absent in (
+                ("source_skills", "acme:hello", "HELLO-BODY", "openrepo:fine"),
+                ("plugin_skills", "openrepo:fine", "FINE-BODY", "acme:hello")):
+            with self.subTest(broken=broken), mock.patch("sampo.lib." + broken, side_effect=ValueError("raw index")) as bad:
+                run = self.run_obj()
+                with mock.patch.object(run, "emit") as emit:
+                    note = run.skills_note({"tools": True, "context": 4000})
+                    self.assertIn(available, note)
+                    self.assertNotIn(absent, note)
+                    self.assertNotIn(body, note)
+                    self.assertIn(body, self.load(available, run=run))
+                    bad.assert_called_once()
+                    self.assertTrue(emit.called)
+                    self.assertNotIn("raw index", str(emit.call_args_list))
+
     def test_the_listing_stays_within_five_percent_of_the_models_context(self):
         many = {f"skill-{n:03d}": (f"Does job number {n} for projects that need job {n} done well.", f"B{n}\n") for n in range(120)}
         self.plant_source("big", "open", many)
@@ -347,6 +365,32 @@ class Listing(Skills):
         write(os.path.join(self.cc, "settings.json"), json.dumps({"enabledPlugins": {"acme@market": True}}))
         note = self.run_obj().skills_note({"tools": True, "context": 32000})
         self.assertNotIn("bad name", note)
+
+    def test_the_exact_skill_requested_beats_word_overlap_under_a_small_budget(self):
+        many = {f"job-{i}": ("Refactor the graph renderer for layout changes.", "IRRELEVANT") for i in range(40)}
+        many["ui"] = ("View styles.", "DESIGN-BODY")
+        many["uix"] = ("View styles.", "OTHER-BODY")
+        self.plant_source("zen", "open", many)
+        for tools in (True, False):
+            run = self.run_obj()
+            run.request = "Use zen:ui. Refactor the graph renderer for layout changes."
+            for ctx in (2048, 4096, 8192):
+                note = run.skills_note({"tools": tools, "context": ctx})
+                self.assertIn("zen:ui:", note)
+                self.assertNotIn("DESIGN-BODY", note)
+                self.assertLessEqual(len(note), ctx // 20 * 4)
+
+    def test_even_the_fallback_stays_inside_the_skill_listing_budget(self):
+        self.plant_source("big", "open", {"skill-one": ("Does a job.", "ONE-BODY")})
+        for tools in (True, False):
+            run = self.run_obj()
+            for ctx in (400, 512, 1024, 2000, 18, 128):
+                note = run.skills_note({"tools": tools, "context": ctx})
+                self.assertLessEqual(len(note), ctx // 20 * 4, (tools, ctx, len(note)))
+                if ctx == 400:
+                    self.assertIn("exact name", note)
+                    self.assertIn("data", note)
+            self.assertIn("ONE-BODY", self.load("big:skill-one", run=run))
 
     def test_the_skills_of_the_request_come_first_when_the_budget_cuts(self):
         many = {f"filler-{n:03d}": (f"Unrelated filler job {n} for other things entirely.", "F\n") for n in range(80)}

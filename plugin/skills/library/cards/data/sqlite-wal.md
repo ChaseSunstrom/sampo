@@ -5,6 +5,8 @@ area: data
 tags: [sqlite, wal, concurrency, pragma, busy-timeout, durability]
 detect: []
 related: [sqlite, sql-migrations]
+verified: 2026-12-22
+verified_version: sqlite 3.54.1
 ---
 SQLite in WAL mode: one writer with many readers, correct pragmas, and checkpoint and busy-lock failure modes.
 

@@ -1,0 +1,11 @@
+[
+  {"name": "writes a restart runbook for a unit with the dependency check first",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/api-restart.md", "service": "api.service"}, "expect": "applied"},
+  {"name": "known-bad input: a unit name with a shell metacharacter is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/api-restart.md", "service": "api;reboot"}, "expect": "bad_input"},
+  {"name": "known-bad input: a unit name that starts with a dash is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/api-restart.md", "service": "-api.service"}, "expect": "bad_input"}
+]

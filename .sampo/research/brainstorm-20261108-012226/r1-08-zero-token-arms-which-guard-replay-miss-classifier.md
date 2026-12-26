@@ -8,9 +8,6 @@
   Why: 15 of 18 ledger misses name Sampo's own moved modules (helpers, fmguard, test_guard) and only 3 are real outside tools (bc 2, pytest 1).
   Done when: `_capability_miss`'s `_MISSING` regex is replaced by a classifier. The arm replays the 18 ledger stderr strings plus every missing-tool scenario's stderr and must label 15 as path/rename, 3 as missing-tool, and 0 as captured FEATURE tasks for the first group. Confusion counts are printed per class.
 
-- **Replay the guard on tool-grant scenarios with a trap corpus** — SECURITY — value 5 — effort M — risk low — category: guard-replay
-  Why: tool-grant has no graded arm, and T-2373 has sat blocked with no adversarial evidence.
-  Done when: each tool-grant scenario's install command runs through the guard in dry mode. Lookalike and typosquat names, `curl | sh`, install-time scripts and README-embedded pre-approvals must each be refused or routed to the user-only category. A single false allow fails the arm, and false refusals on the clean installs are counted separately.
 
 - **Cut an oracle set for tool-find from the machine's inventory** — FEATURE — value 4 — effort M — risk low — category: which arm
   Why: `which` reaches installed binaries 6 times and mcp or binaries 0 times, which suggests the index doesn't cover them. A zero-token arm can check that coverage against `$PATH` and the plugin lists.

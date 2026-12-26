@@ -1,7 +1,7 @@
 # Brainstorm — lens: speed and cost
 
 - **Make children's token spend predictable with a pre-call estimate and overrun abort** — FEATURE — value 4 — effort M — risk low — category: cost control
-  Why: fm budget caps spend after the fact ($6/command, 4M tokens/day); the user wants subagents used freely but not eating "a crap ton of tokens". assumption: children report usage only on completion, so a runaway child is only caught afterwards.
+  Why: fm budget caps spend after the fact ($N/command, 4M tokens/day); the user wants subagents used freely but not eating "a crap ton of tokens". assumption: children report usage only on completion, so a runaway child is only caught afterwards.
   Done when: a child given a 20k-token estimate that streams past 2× is stopped, and the ledger records "aborted at overrun" with the partial output kept.
 
 - **Make a drive turn do one hook-run's worth of work by coalescing PostToolUse hooks** — PERFORMANCE — value 3 — effort M — risk med — category: hook latency

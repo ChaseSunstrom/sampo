@@ -12,7 +12,6 @@ updated: 2026-11-29T03:09:15Z
 asked: derived
 base: 1ae5ee9fa44122a67d93157c084b70c147a81489
 base_tree: 1a93bd215ca845a98aa9f8b577d60dc203b0637c
-done_in: T-7801
 ---
 # Guard refuses the test runner in every edited lane or builder worktree (fmguard._same_runner wants the whole plugin byte-identical, and any __pycache__ fails it), so builders can't run their tests
 ## Raw request
@@ -35,6 +34,5 @@ done_in: T-7801
 - 2026-11-29T03:01:56Z created
 - 2026-11-29T03:03:21Z set priority=urgent
 - 2026-11-29T03:06:00Z lane: ~/.claude/foreman.lanes/T-7838 on foreman/T-7838
-- 2026-11-29T03:09:13Z done in T-7801: duplicate: T-7801 (peer lane, accepted at 1f092fa4c2) replaces _same_runner with _plain_runner, which judges run.py's own text; that holds in 74 of 75 lanes where a run.py identity check would not (lane run.py files differ from the installed one)
 - 2026-11-29T03:09:15Z lane removed: ~/.claude/foreman.lanes/T-7838
 ## Follow-ups captured

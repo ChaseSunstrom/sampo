@@ -1,0 +1,40 @@
+{"model": "qwen3.5:4b", "preview": {"arms": ["gap", "compact"], "cases": ["citations", "board", "runner", "rotation"], "digest": "955adeb94b317d3d8253c574ac3cc9f8534035898fc21b9a2ad11ece516bdaca", "max_calls": 9, "model": "qwen3.5:4b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "d8b0f5e9760c"}}
+{"call": 1, "case": "control", "model": "qwen3.5:4b", "output": 55, "prompt": 142, "seconds": 2.466, "stage": "control", "stop": "stop", "tokens": 197, "usage_complete": true}
+{"case": "control", "model": "qwen3.5:4b", "passed": true}
+{"call": 2, "case": "citations", "model": "qwen3.5:4b", "output": 84, "prompt": 596, "seconds": 0.577, "stage": "gap", "stop": "stop", "tokens": 877, "usage_complete": true}
+{"call": 3, "case": "citations", "model": "qwen3.5:4b", "output": 440, "prompt": 262, "seconds": 2.592, "stage": "compact", "stop": "stop", "tokens": 1579, "usage_complete": true}
+{"call": 4, "case": "board", "model": "qwen3.5:4b", "output": 8, "prompt": 140, "seconds": 0.095, "stage": "compact", "stop": "stop", "tokens": 1727, "usage_complete": true}
+{"call": 5, "case": "board", "model": "qwen3.5:4b", "output": 8, "prompt": 392, "seconds": 0.12, "stage": "gap", "stop": "stop", "tokens": 2127, "usage_complete": true}
+{"call": 6, "case": "runner", "model": "qwen3.5:4b", "output": 24, "prompt": 451, "seconds": 0.213, "stage": "gap", "stop": "stop", "tokens": 2602, "usage_complete": true}
+{"call": 7, "case": "runner", "model": "qwen3.5:4b", "output": 37, "prompt": 263, "seconds": 0.271, "stage": "compact", "stop": "stop", "tokens": 2902, "usage_complete": true}
+{"call": 8, "case": "rotation", "model": "qwen3.5:4b", "output": 19, "prompt": 480, "seconds": 0.184, "stage": "compact", "stop": "stop", "tokens": 3401, "usage_complete": true}
+{"call": 9, "case": "rotation", "model": "qwen3.5:4b", "output": 16, "prompt": 686, "seconds": 0.191, "stage": "gap", "stop": "stop", "tokens": 4103, "usage_complete": true}
+{"accepted": true, "arm": "gap", "case": "citations", "model": "qwen3.5:4b", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}}
+{"accepted": true, "arm": "compact", "case": "citations", "model": "qwen3.5:4b", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}}
+{"accepted": false, "arm": "compact", "case": "board", "model": "qwen3.5:4b", "passed": false}
+{"accepted": false, "arm": "gap", "case": "board", "model": "qwen3.5:4b", "passed": false}
+{"accepted": true, "arm": "gap", "case": "runner", "model": "qwen3.5:4b", "passed": false, "result": {"errors": ["intended", "adjacent"], "failed": [], "passed": [], "ran": 2, "skipped": 0}}
+{"accepted": true, "arm": "compact", "case": "runner", "model": "qwen3.5:4b", "passed": false, "result": {"errors": ["intended", "adjacent"], "failed": [], "passed": [], "ran": 2, "skipped": 0}}
+{"accepted": true, "arm": "compact", "case": "rotation", "model": "qwen3.5:4b", "passed": true, "result": {"errors": [], "failed": [], "passed": ["intended", "adjacent"], "ran": 2, "skipped": 0}}
+{"accepted": true, "arm": "gap", "case": "rotation", "model": "qwen3.5:4b", "passed": false, "result": {"errors": [], "failed": ["intended", "adjacent"], "passed": [], "ran": 2, "skipped": 0}}
+{"complete": true, "model": "qwen3.5:4b", "tokens": 4103}
+{"model": "qwen3.5:9b", "preview": {"arms": ["gap", "compact"], "cases": ["citations", "board", "runner", "rotation"], "digest": "eb1b78c42453de33a4c3dd5ae992cbbd3eaa361d1f4885a4054c67078135d750", "max_calls": 9, "model": "qwen3.5:9b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "56671c2ab938"}}
+{"call": 1, "case": "control", "model": "qwen3.5:9b", "output": 53, "prompt": 142, "seconds": 3.049, "stage": "control", "stop": "stop", "tokens": 195, "usage_complete": true}
+{"case": "control", "model": "qwen3.5:9b", "passed": true}
+{"call": 2, "case": "citations", "model": "qwen3.5:9b", "output": 98, "prompt": 596, "seconds": 0.978, "stage": "gap", "stop": "stop", "tokens": 889, "usage_complete": true}
+{"call": 3, "case": "citations", "model": "qwen3.5:9b", "output": 87, "prompt": 262, "seconds": 0.842, "stage": "compact", "stop": "stop", "tokens": 1238, "usage_complete": true}
+{"call": 4, "case": "board", "model": "qwen3.5:9b", "output": 8, "prompt": 140, "seconds": 0.13, "stage": "compact", "stop": "stop", "tokens": 1386, "usage_complete": true}
+{"call": 5, "case": "board", "model": "qwen3.5:9b", "output": 6, "prompt": 392, "seconds": 0.153, "stage": "gap", "stop": "stop", "tokens": 1784, "usage_complete": true}
+{"call": 6, "case": "runner", "model": "qwen3.5:9b", "output": 62, "prompt": 451, "seconds": 0.634, "stage": "gap", "stop": "stop", "tokens": 2297, "usage_complete": true}
+{"call": 7, "case": "runner", "model": "qwen3.5:9b", "output": 59, "prompt": 263, "seconds": 0.584, "stage": "compact", "stop": "stop", "tokens": 2619, "usage_complete": true}
+{"call": 8, "case": "rotation", "model": "qwen3.5:9b", "output": 19, "prompt": 480, "seconds": 0.276, "stage": "compact", "stop": "stop", "tokens": 3118, "usage_complete": true}
+{"call": 9, "case": "rotation", "model": "qwen3.5:9b", "output": 30, "prompt": 686, "seconds": 0.411, "stage": "gap", "stop": "stop", "tokens": 3834, "usage_complete": true}
+{"accepted": true, "arm": "gap", "case": "citations", "model": "qwen3.5:9b", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}}
+{"accepted": true, "arm": "compact", "case": "citations", "model": "qwen3.5:9b", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}}
+{"accepted": false, "arm": "compact", "case": "board", "model": "qwen3.5:9b", "passed": false}
+{"accepted": true, "arm": "gap", "case": "board", "model": "qwen3.5:9b", "passed": false, "result": {"errors": ["intended", "adjacent"], "failed": [], "passed": [], "ran": 2, "skipped": 0}}
+{"accepted": true, "arm": "gap", "case": "runner", "model": "qwen3.5:9b", "passed": true, "result": {"errors": [], "failed": [], "passed": ["intended", "adjacent"], "ran": 2, "skipped": 0}}
+{"accepted": true, "arm": "compact", "case": "runner", "model": "qwen3.5:9b", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}}
+{"accepted": true, "arm": "compact", "case": "rotation", "model": "qwen3.5:9b", "passed": true, "result": {"errors": [], "failed": [], "passed": ["intended", "adjacent"], "ran": 2, "skipped": 0}}
+{"accepted": false, "arm": "gap", "case": "rotation", "model": "qwen3.5:9b", "passed": false}
+{"complete": true, "model": "qwen3.5:9b", "tokens": 3834}

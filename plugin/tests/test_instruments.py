@@ -193,6 +193,160 @@ class Data(Case):
         self.assertNotIn("q" * 20, out)
 
 
+class Sql(Case):
+    """T-5628: `fm data FILE --sql SELECT` answers one read-only query over a csv, jsonl or sqlite file."""
+
+    def csv(self, rows):
+        path = os.path.join(self.tmp, "x.csv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("id,amount\n" + "".join(f"{i},{i * 10}\n" for i in range(1, rows + 1)))
+        return path
+
+    def test_sql_answers_a_count_on_a_csv(self):
+        out = self.tool("data", self.csv(120), "--sql", "select count(*) from x")
+        self.assertEqual(out.splitlines()[-1], "120", out)
+
+    def test_sql_a_bom_prefixed_csv_names_its_first_column_id_as_fm_data_does(self):
+        path = os.path.join(self.tmp, "excel.csv")
+        with open(path, "w", encoding="utf-8-sig") as f:  # Excel writes a byte order mark before the header
+            f.write("id,amount\n1,10\n")
+        self.assertEqual(self.tool("data", path, "--sql", "select id from excel").splitlines()[-1], "1")  # the table is the file's name
+
+    def test_sql_refuses_a_write_with_the_authorizer_message_and_leaves_the_file(self):
+        path = self.csv(3)
+        before = read_text(path)
+        r = self.fm("data", path, "--sql", "drop table x", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("only a read-only SELECT runs", r.stdout + r.stderr)
+        self.assertIn("not authorized", r.stdout + r.stderr)
+        self.assertEqual(read_text(path), before)
+
+    def test_sql_a_word_inside_a_string_is_not_a_vacuum_statement(self):  # T-8128 review: the check reads SQL words only
+        path = self.csv(3)
+        out = self.tool("data", path, "--sql", "select count(*) from x where 'vacuum' = 'vacuum'")
+        self.assertEqual(out.splitlines()[-1], "3", out)
+
+    def test_sql_a_csv_with_a_repeated_header_name_loads_with_suffixed_columns(self):  # T-8128 review: id,id
+        path = os.path.join(self.tmp, "dup.csv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("id,id\n1,2\n")
+        self.assertEqual(self.tool("data", path, "--sql", "select id_2 from dup").splitlines()[-1], "2")
+
+    def test_sql_a_csv_field_over_the_csv_limit_is_a_usage_error_not_a_traceback(self):
+        path = os.path.join(self.tmp, "big.csv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("id,note\n1," + "x" * 140000 + "\n")  # csv.Error: a field over 131072 characters
+        r = self.fm("data", path, "--sql", "select count(*) from x", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertIn("can't read", r.stdout + r.stderr)
+
+    def test_sql_a_jsonl_line_holding_a_bare_value_is_a_row_not_a_traceback(self):
+        path = os.path.join(self.tmp, "bare.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"a": 1}\n42\n')  # fm data shows the bare 42 as a value; --sql must read it the same way
+        r = self.fm("data", path, "--sql", "select count(*) from bare", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertIn("2", r.stdout)
+
+    def test_sql_a_csv_blank_line_is_no_record(self):  # T-6815 review: a blank line made an all-NULL row
+        path = os.path.join(self.tmp, "blank.csv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("id,a\n1,2\n\n3,4\n")
+        r = self.fm("data", path, "--sql", "select count(*) from blank", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "2", r.stdout)  # the file has 2 records: 1,2 and 3,4
+
+    def test_sql_a_csv_whose_first_line_is_blank_takes_the_next_line_as_its_header(self):
+        path = os.path.join(self.tmp, "lead.csv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\nid,a\n1,2\n")
+        r = self.fm("data", path, "--sql", "select id from lead", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "1", r.stdout)
+
+    def test_sql_a_jsonl_with_a_bom_counts_every_record(self):  # T-6815 review: the BOM made line one unreadable
+        path = os.path.join(self.tmp, "bom.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('﻿{"a": 1}\n{"a": 2}\n')
+        r = self.fm("data", path, "--sql", "select count(*) from bom", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "2", r.stdout)
+
+    def test_sql_a_jsonl_integer_beyond_64_bits_is_kept_as_text_not_a_traceback(self):
+        path = os.path.join(self.tmp, "bigid.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"id": 12345678901234567890}\n{"id": 2}\n')
+        r = self.fm("data", path, "--sql", "select count(*) from bigid", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "2", r.stdout)
+
+    def test_sql_a_corrupt_database_says_it_cannot_be_read_not_that_the_select_was_refused(self):
+        path = os.path.join(self.tmp, "corrupt.db")
+        with open(path, "wb") as f:
+            f.write(b"this is not a sqlite database " * 100)
+        r = self.fm("data", path, "--sql", "select count(*) from t", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("can't read", r.stdout + r.stderr)
+        self.assertNotIn("refused", r.stdout + r.stderr)
+
+    def test_sql_reads_a_jsonl_and_a_sqlite_file(self):
+        jl = os.path.join(self.tmp, "events.jsonl")
+        with open(jl, "w", encoding="utf-8") as f:
+            f.write('{"id": 1, "user": {"beta": true}}\n{"id": 2}\n')
+        self.assertEqual(self.tool("data", jl, "--sql", "select count(*) from events").splitlines()[-1], "2")
+        db = os.path.join(self.tmp, "shop.db")
+        with sqlite3.connect(db) as con:
+            con.execute("CREATE TABLE orders (id INTEGER, amount REAL)")
+            con.executemany("INSERT INTO orders VALUES (?, ?)", [(1, 2.5), (2, 4.0)])
+        con.close()
+        self.assertEqual(self.tool("data", db, "--sql", "select sum(amount) from orders").splitlines()[-1], "6.5")
+
+    def test_sql_refuses_vacuum_into_a_file_and_writes_nothing(self):  # T-8128 review: the authorizer never sees VACUUM
+        db = os.path.join(self.tmp, "shop.db")
+        with sqlite3.connect(db) as con:
+            con.execute("CREATE TABLE orders (id INTEGER)")
+        con.close()
+        for n, sql in enumerate((f"VACUUM INTO '{{}}'", f"/* x */ vacuum into '{{}}'"), 1):  # a comment can't hide it
+            victim = os.path.join(self.tmp, f"victim{n}.db")
+            r = self.fm("data", db, "--sql", sql.format(victim), check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse(os.path.exists(victim))
+
+    def test_dataproof_not_a_read_refuses_vacuum_and_passes_a_select(self):  # T-8128 review: the read-only gate
+        from sampo import dataproof
+        self.assertTrue(dataproof.not_a_read("VACUUM INTO 'x.db'"))
+        self.assertFalse(dataproof.not_a_read("select 1"))
+        self.assertTrue(dataproof.not_a_read("/* leading */" * 64 + "drop table x"))
+        self.assertFalse(dataproof.not_a_read("/* leading */ -- next\n SELECT 1"))
+
+    def test_sql_with_write_is_refused_by_the_connection_authorizer_and_empty_sql_does_not_fall_back(self):
+        path = self.csv(2)
+        before = read_text(path)
+        r = self.fm("data", path, "--sql", "WITH y AS (SELECT 1) DELETE FROM x", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not authorized", r.stdout + r.stderr)
+        self.assertNotEqual(self.fm("data", path, "--sql", "", check=False).returncode, 0)
+        self.assertEqual(read_text(path), before)
+
+    def test_sql_cap_limits_structured_rows_too_and_treats_uri_punctuation_as_part_of_a_filename(self):
+        db = os.path.join(self.tmp, "shop?.db")
+        with sqlite3.connect(db) as con:
+            con.execute("create table events (id integer)")
+            con.executemany("insert into events values (?)", [(n,) for n in range(43)])
+        con.close()
+        got = self.fm_json("data", db, "--sql", "select id from events order by id")
+        self.assertEqual(got, {"columns": ["id"], "rows": [[n] for n in range(40)], "total": 43})
+
+    def test_sql_cap_cuts_at_40_rows_and_says_how_many_more(self):
+        r = self.fm("data", self.csv(61), "--sql", "select id from x order by cast(id as integer)")
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[1:41], [str(i) for i in range(1, 41)], r.stdout)
+        self.assertEqual(lines[-1], "(21 more rows)", r.stdout)
+
+
 class Trace(Case):
     def setUp(self):
         super().setUp()

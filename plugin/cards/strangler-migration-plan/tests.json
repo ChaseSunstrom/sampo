@@ -1,0 +1,8 @@
+[
+  {"name": "writes a plan naming the legacy and the replacement",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/migrations/billing.md", "legacy": "billing_legacy", "replacement": "billing_v2"}, "expect": "applied"},
+  {"name": "known-bad input: a legacy name with a space is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/migrations/billing.md", "legacy": "billing legacy", "replacement": "billing_v2"}, "expect": "bad_input"}
+]

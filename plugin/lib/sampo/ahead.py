@@ -11,10 +11,9 @@ capture <task title> or tell <sentence>), at most three, or the single word NONE
 lines; what the user's words mean is the model's to read, so the prompt carries no word list: the nearest earlier steers
 are the newest avoidable ones in the steer meter's rows, shown by their missed thought. A reply that doesn't parse is asked
 once more with the reason, then books nothing and is asked again at the next turn; a turn that was answered (even NONE) is
-asked once (ahead.turn). Local models only (moonscale._local; a sensitive project loopback only), refused while paused, no
+asked once (ahead.turn). Local models only (moonscale.local_for; a sensitive project loopback only), refused while paused, no
 model call without a steer row or a live state gap, one lock, bounded to two calls."""
 import fcntl
-import glob
 import hashlib
 import json
 import os
@@ -25,11 +24,13 @@ from sampo import core as c
 from sampo import steermeter as sm
 
 ROWS = "ahead.jsonl"
+WAKE_S = 240           # Stop observer's hard wait cap; it never invokes tick or a model
 MAX_ROWS = 3          # predictions one tick books
 CALL_S = 90           # one model call's own timeout
 TAIL_B = 262144       # how much of the newest transcript's end is read for the agent's last words
 SAID_N = 1200         # the agent's last words, as far back from their end as this
 NEAR_N = 5            # earlier avoidable steers shown (the newest)
+ELSE_S = 1800         # allow the original session half an hour before considering project-wide evidence
 MAX_AGE_S = 21600     # T-4664: a row older than this (6 h) never leads or continues: its evidence is of an old turn
 SPAWN_EVERY = 60      # the Stop hook starts a tick at most this often per project
 SAY = "ahead.say"     # the reply and turn the Stop hook hands to the detached tick
@@ -49,6 +50,7 @@ TALLY_IDS = 2000      # ... and the newest row ids already folded into them (a c
 LANE_DAY_S = 86400    # lanes in use means one started within this
 LEAD = "Before the user has to say it: "
 TAIL_ROWS = 65536     # the hook's and `sampo next`'s read of the rows file: its last 64 KB (rows are ~0.6 KB: ~100 rows)
+PROGRESS_S = 7200     # T-13896: the user is told how far the work is once they have said nothing for this long
 UNSEEN_D = 7         # a task closed within this many days is looked at for a missing surface run
 UNSEEN_MAX = 20       # ... at most this many, the newest
 FIELD_N = 200
@@ -59,6 +61,14 @@ _SHELL = set(";&|`$<>\\\n\r\"'(){}*~!#=")
 _ARG = re.compile(r"[A-Za-z0-9_./,:@+][A-Za-z0-9_./,:@+-]*")  # a plain argument: never starts with - (no flag), no shell syntax
 ROWS_MAX = 262144     # the rows file is trimmed (trim) once it passes 256 KB ...
 ROWS_KEEP = 131072    # ... to its last 128 KB, from a line boundary
+SNAPS = "ahead-snapshots.jsonl"  # T-5568: each turn's input to the prediction (the reply, the state, the steers), kept for replay
+SNAPS_MAX = 262144    # the snapshot file is trimmed past this to its last SNAPS_KEEP bytes, from a line boundary
+SNAPS_KEEP = 131072
+REPLAY = "ahead-replay.json"  # T-5568: a replayed case's answer, keyed by the prompt's and the snapshot's digests
+REPLAY_CALLS = 12     # model calls one replay run makes (a cached case costs none; the rest wait for the next run)
+REPLAY_S = 80         # ... and a run asks no case after this many seconds (targets' reader budget is 90)
+HOLD_EVERY = 3        # the held-out split: one snapshot in this many (by its digest), never tuned on
+DAY_S = 86400
 # T-4664 review: the verbs a prediction may propose. Each is read-only (it prints, it never changes a task, a setting or
 # the tree) or a plain reversible look; nothing that grants, publishes, deletes, pauses, sets drive, standing, trust,
 # autonomy or the mandate, sets a task field or asks the user is here, and neither is ship, task, lane, lease, bus, do,
@@ -136,13 +146,35 @@ def _unanswered(p, briefs, now):
             + "; ".join(f"{x['id']} {c.fit(c.plain(x['text']), 60)}" for x in held[:3])) if held else None
 
 
+def _progress(p, briefs, now):
+    """T-13896: how much is done, how much is left and how long it takes, once the user has said nothing for PROGRESS_S.
+    One avoidable steer in four asked for just that ("how is it going", "how long until everything is done"), most of them
+    in sessions days old, and no other probe stood behind that prediction."""
+    said = [t for r in sm.rows(p) if (t := sm._epoch(r.get("at"))) is not None and t <= now]
+    if not said or now - max(said) < PROGRESS_S:
+        return None
+    from sampo.selfcheck import _age
+    since = max(said)
+    # the close events, never a done brief's stamp: any later write to a closed task moves that one
+    done = len({e.get("task") for e in c.ledger_events(p, ("task_done", "task_done_in"), since=c.iso(since))})
+    have = [b.status for b in briefs]
+    left, idle, stuck = (sum(s in kind for s in have) for kind in (c.RUNNABLE, ("captured", "deferred"), ("blocked",)))
+    if not (done or left):
+        return None
+    # no pace when most of what is open waits: it would promise an end nobody works towards
+    pace = f" (about {_age(left * (now - since) / done)} at this pace)" if done and left and idle + stuck <= left else ""
+    return (f"the user last wrote {_age(now - since)} ago: {done} task(s) closed since; {left} planned or under way{pace}"
+            + (f", {idle} not started (captured or deferred)" if idle else "") + (f", {stuck} blocked" if stuck else ""))
+
+
 PROBES = {"unpushed": _unpushed, "unproven": _unproven, "unseen": _unseen, "slow_wait": _slow_wait, "cpu": _cpu,
-          "idle_lanes": _idle_lanes, "unanswered": _unanswered}
+          "idle_lanes": _idle_lanes, "unanswered": _unanswered, "progress": _progress}
 NAMES = tuple(PROBES)
 MEANS = {"unpushed": "landed commits wait unshipped", "unproven": "an ask the user made has no proof shown",
          "unseen": "a task was closed without a run on the real surface", "slow_wait": "a job or a wait runs past its typical time",
          "cpu": "the session's CPU is over its goal", "idle_lanes": "a builder slot is free while a planned task waits",
-         "unanswered": "the latest message's concern has no task, proof or answer"}
+         "unanswered": "the latest message's concern has no task, proof or answer",
+         "progress": "work went on for hours since the user's last message, so they need how much is done, what is left and when it ends"}
 
 
 def verbs():
@@ -190,6 +222,8 @@ def rows(p, tail=None):
             r["acted"], r["how"] = True, str(done[r["id"]].get("how") or "")
         if r["id"] in scores:
             r["outcome"], r["scored_at"] = scores[r["id"]]["outcome"], str(scores[r["id"]].get("at") or "")
+            if scores[r["id"]].get("elsewhere") is True:
+                r["elsewhere"] = True
         a = r.get("action")
         if isinstance(a, dict) and a.get("kind") == "do":  # T-4664 review: booking is not the only gate, a read checks again
             why = check_do(a.get("text"))
@@ -311,9 +345,9 @@ def parse(text, known):
     return (blocks, None) if blocks else (None, "no block")
 
 
-def _prompt(said, state, near, misses=()):
-    probes = "\n".join(f"- {n}: {MEANS[n]} (now: {state[n] and _field(state[n], 160) or 'no'})" for n in NAMES)
-    stand = "\n".join(f"- {x}" for x in sm._standing()) or "- none"
+def _prompt(said, state, near, misses=(), *, standing=None):
+    probes = "\n".join(f"- {n}: {MEANS[n]} (now: {state.get(n) and _field(state[n], 160) or 'no'})" for n in NAMES)
+    stand = "\n".join(f"- {x}" for x in (sm._standing() if standing is None else standing)) or "- none"
     seen = "\n".join(f"- {_field(r['missed_thought'], 160)} [{r.get('root') or 'none'}]" for r in near) or "- none"
     missed = "\n".join(f"- {_field(r.get('missed'), 160)} [{r.get('root') or 'none'}]" for r in misses) or "- none"
     return ("You predict what a person will have to say to their coding assistant next, from what the assistant has just "
@@ -334,7 +368,7 @@ def _prompt(said, state, near, misses=()):
             + "\n\nWhat the assistant last said:\n" + (sm._clip(said, SAID_N, tail=True) or "(nothing)"))
 
 
-def _ask(prof, prompt, out):
+def _ask(prof, prompt, out, *, project=None):
     """(blocks, None) from a reply that parses (one retry that says what was wrong), (None, why) after two that don't; a
     transport error propagates (nothing is booked for it)."""
     from sampo import models
@@ -342,7 +376,8 @@ def _ask(prof, prompt, out):
     msgs = [{"role": "user", "content": prompt}]
     why = "no reply"
     for attempt in (0, 1):
-        reply = (models.complete(prof, msgs, max_tokens=400, timeout=CALL_S, think=False) or {}).get("text") or ""
+        reply = (models.complete(prof, msgs, max_tokens=400, timeout=CALL_S, think=False, purpose="structured",
+                                 project=project) or {}).get("text") or ""
         out["asked"] += 1
         got, why = parse(reply, known)
         if got is not None:
@@ -361,22 +396,12 @@ def last_reply(p, sid=None):
     the entry's own timestamp or None), or None. With sid: that session's own transcript, never another's (T-4664: the
     hook knows its session)."""
     from sampo import claude, cost
-    if sid:
-        one = os.path.join(cost.transcripts_dir(p.root), f"{os.path.basename(str(sid))}.jsonl")
-        paths = [one] if os.path.exists(one) else []
-    else:
-        paths = glob.glob(os.path.join(cost.transcripts_dir(p.root), "*.jsonl"))
-    if not paths:
+    sessions = cost.project_sessions(p, sid)
+    if not sessions:
         return None
-
-    def mtime(x):
-        try:
-            return os.stat(x).st_mtime
-        except OSError:
-            return 0
-    path = max(paths, key=mtime)
+    path, _ = max(sessions.values(), key=lambda item: item[1].st_mtime_ns)
     try:
-        with open(path, "rb") as f:
+        with c.open_regular(path) as f:
             size = os.fstat(f.fileno()).st_size
             if size > TAIL_B:
                 f.seek(size - TAIL_B)
@@ -413,6 +438,139 @@ def paused(p):
     return bool(c.panicked() or c.read_meta(p).get("paused"))
 
 
+def _snapshot(p, session, at, said, state, near, misses):
+    """T-5568: one line per asked turn, the exact input _prompt was given (the reply, the state facts, the steers and
+    misses), so `replay` can run the current prompt over it again. Each value is clipped as the prompt clips it, and the
+    file is trimmed past SNAPS_MAX to its newest SNAPS_KEEP bytes. Best effort: a failed write costs a replay case only."""
+    snap = {"session": session, "at": at, "said": sm._clip(said, SAID_N, tail=True),
+            "state": {n: (_field(state[n], 160) if state.get(n) else None) for n in NAMES},
+            "near": [{"missed_thought": _field(r.get("missed_thought"), 160), "root": r.get("root")} for r in near],
+            "misses": [{"missed": _field(r.get("missed"), 160), "root": r.get("root")} for r in misses]}
+    path = os.path.join(p.dir, SNAPS)
+    try:
+        c.append_line(path, json.dumps(snap, ensure_ascii=False))
+        if os.path.getsize(path) > SNAPS_MAX:
+            with open(path, "rb") as f:
+                f.seek(max(0, os.path.getsize(path) - SNAPS_KEEP))
+                tail = f.read().split(b"\n", 1)[-1]
+            c.write_atomic(path, tail.decode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
+def _snaps(p):
+    """The snapshots, oldest first, each one with a parsed time (a line that does not parse is skipped)."""
+    out = []
+    for r in _lines(os.path.join(p.dir, SNAPS)):
+        t = sm._epoch(r.get("at") or "") if isinstance(r, dict) else None
+        if t is not None and isinstance(r.get("session"), str):
+            out.append(dict(r, _t=t))
+    return sorted(out, key=lambda r: r["_t"])
+
+
+def _lines(path):
+    """Each JSON object of a JSON-lines file; a missing file or a line that does not parse gives none."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            rows_ = []
+            for line in f:
+                try:
+                    v = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(v, dict):
+                    rows_.append(v)
+            return rows_
+    except OSError:
+        return []
+
+
+def _held(key):
+    """Whether a case is in the held-out split: a stable one in HOLD_EVERY by its digest. Nothing the prompt was tuned on."""
+    return int(hashlib.sha1(key.encode()).hexdigest()[:8], 16) % HOLD_EVERY == 0
+
+
+def _paired(snap, steers):
+    """The first avoidable steer of the snapshot's session at or after its turn, within MAX_AGE_S: the message the
+    prediction is judged against. None when the user sent no such steer (the turn needed none)."""
+    for r in steers:
+        t = sm._epoch(r.get("at") or "")
+        if r.get("session") == snap["session"] and t is not None and snap["_t"] <= t <= snap["_t"] + MAX_AGE_S:
+            return r
+    return None
+
+
+def replay(p, prof=None, now=None):
+    """T-5568: the current prompt run over the held-out snapshots on the local model only, scored against the steers that
+    followed. A case is cached by the prompt's digest and its snapshot's, so a prompt that did not change costs no call.
+    caught: the held-out steers a prediction matched (the local model reads YES or NO, as score does); false_alarms: the
+    predictions that matched no steer, over `days` (the held-out snapshots' span, at least one day). Returns {"held",
+    "paired", "caught", "blocks", "false_alarms", "days", "asked", "cached", "unscored", "skipped"}; "held" counts only scored cases; nothing is asked past REPLAY_CALLS
+    or REPLAY_S, and a case the model did not answer is asked again at the next run."""
+    from sampo import models, moonscale
+    out = {"held": 0, "paired": 0, "caught": 0, "blocks": 0, "false_alarms": 0, "days": 1.0, "asked": 0, "cached": 0,
+           "unscored": 0, "skipped": None}
+    snaps = _snaps(p)
+    if not snaps:
+        out["skipped"] = "no snapshots yet (each asked turn saves one)"
+        return out
+    steers = [r for r in sm.read_rows(sm.rows(p)) if r.get("avoidable") and str(r.get("text") or "").strip()]
+    steers.sort(key=lambda r: sm._epoch(r.get("at") or "") or 0)
+    tmpl = hashlib.sha1(_prompt("", {n: None for n in NAMES}, []).encode()).hexdigest()[:16]
+    path = os.path.join(p.dir, REPLAY)
+    cache = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    cache = cache if isinstance(cache, dict) else {}
+    prof = prof or moonscale.local_for(bool(c.read_meta(p).get("sensitive")), "structured")
+    if not prof:
+        out["skipped"] = "no local model up"
+        return out
+    deadline, held = time.monotonic() + REPLAY_S, []
+    for s in snaps:
+        key = hashlib.sha1(json.dumps([tmpl, {k: v for k, v in s.items() if k != "_t"}], sort_keys=True).encode()).hexdigest()
+        if not _held(key):
+            continue
+        steer = _paired(s, steers)
+        if key in cache:
+            out["cached"] += 1
+        else:
+            if out["asked"] >= REPLAY_CALLS or time.monotonic() > deadline:
+                out["unscored"] += 1
+                continue
+            try:
+                blocks, _ = _ask(prof, _prompt(s["said"], s["state"], s["near"], s["misses"]), out)
+            except (models.ModelError, OSError, ValueError):
+                out["skipped"] = "the model failed"
+                break
+            if blocks is None:
+                out["unscored"] += 1
+                continue  # no answer: asked again next run
+            matched = []
+            for b in blocks:
+                got = None if steer is None else _said(prof, {"text": b["text"]}, steer.get("text"), out)
+                matched.append(bool(got))
+            cache[key] = {"n": len(blocks), "matched": matched}
+            # saved as each case is scored (T-5568): a run the outer budget cuts short keeps the answers it has
+            c.write_atomic(path, json.dumps(dict(list(cache.items())[-2000:])))
+        held.append(s)  # only a scored case counts as held and sets the span of days
+        entry = cache[key]
+        n, hits = int(entry.get("n") or 0), sum(1 for x in entry.get("matched") or [] if x)
+        out["blocks"] += n
+        if steer is not None:
+            out["paired"] += 1
+            out["caught"] += 1 if hits else 0
+        out["false_alarms"] += n - (hits if steer is not None else 0)
+    if held:
+        out["held"] = len(held)
+        span = max(s["_t"] for s in held) - min(s["_t"] for s in held)
+        out["days"] = max(1.0, span / DAY_S)
+    return out
+
+
 def _tick(p, reply=None, turn=None, session=None, reply_at=None):
     """Predict, check and book (part A). reply: the agent's last words (default: the newest transcript's), turn: an id for the
     turn (default: the transcript's session and entry), session: the session the words came from (part C scores a row
@@ -429,7 +587,7 @@ def _tick(p, reply=None, turn=None, session=None, reply_at=None):
         return out
     began = c.now()
     os.makedirs(p.dir, exist_ok=True)
-    fd = os.open(os.path.join(p.dir, "ahead.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = c.open_lock_file(os.path.join(p.dir, "ahead.lock"))
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -460,7 +618,7 @@ def _tick(p, reply=None, turn=None, session=None, reply_at=None):
         if not near and not any(state.values()):
             out["skipped"] = "nothing to go on"
             return out
-        prof = moonscale._local(bool(c.read_meta(p).get("sensitive")))
+        prof = moonscale.local_for(bool(c.read_meta(p).get("sensitive")), "structured")
         if not prof:
             out["skipped"] = "no local model up"
             return out
@@ -468,8 +626,11 @@ def _tick(p, reply=None, turn=None, session=None, reply_at=None):
         near = sorted(near, key=lambda r: r["at"])[-NEAR_N:]
         root = (near[-1].get("root") or None) if near else None  # T-4665: the class the row is judged in (probe, root)
         misses = [r for r in rows(p) if r.get("outcome") == "miss"][-MISS_N:]
+        _snapshot(p, session or "", since, reply, state, near, misses)  # T-5568: the replay's input, beside the steers
         try:
-            blocks, why = _ask(prof, _prompt(reply, state, near, misses), out)
+            standing = sm._standing()  # a global profile makes this a mixed prompt
+            blocks, why = _ask(prof, _prompt(reply, state, near, misses, standing=standing), out,
+                               project=None if standing else p)
         except (models.ModelError, OSError, ValueError):
             out["skipped"] = "the model failed"
             return out
@@ -517,8 +678,7 @@ def tick(p, reply=None, turn=None, session=None, reply_at=None):
 
 def trim(p):
     """Keep the rows file bounded: past ROWS_MAX, only its last ROWS_KEEP bytes from a line boundary (an acted event always
-    lands after its row, so a kept tail still folds right; one appended during the rewrite can be lost, which only lets a row
-    be acted on once more). T-4665: the scored rows it drops are folded into the per-class tallies first (_fold), so a
+    lands after its row, so a kept tail still folds right; the short actions lock excludes appenders during the rewrite). T-4665: the scored rows it drops are folded into the per-class tallies first (_fold), so a
     class's precision and a mute outlive the rows that earned them. It runs under ahead.lock, the lock the rows' writers
     (_tick, score) hold, so an event is never lost between its read and its rewrite and two trims never fold at once; a
     held lock skips this trim (the next tick tries again). True when it trimmed."""
@@ -526,13 +686,17 @@ def trim(p):
     try:
         if os.path.getsize(path) <= ROWS_MAX:
             return False
-        fd = os.open(os.path.join(p.dir, "ahead.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        fd = c.open_lock_file(os.path.join(p.dir, "ahead.lock"))
     except OSError:
         return False
+    actions = None
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            return False
+        actions = c.lock_hold(os.path.join(p.dir, "ahead.actions.lock"), blocking=False)
+        if not actions:
             return False
         if os.path.getsize(path) <= ROWS_MAX:  # a trim that held the lock before us did it
             return False
@@ -548,11 +712,19 @@ def trim(p):
                 continue
             if isinstance(r, dict) and isinstance(r.get("id"), str):
                 gone.add(r["id"])
-        _fold(p, [r for r in rows(p) if r["id"] in gone and r.get("outcome") in OUTCOMES])
+        dropped = [r for r in rows(p) if r["id"] in gone]
+        _fold(p, dropped)
         c.write_atomic(path, whole[cut:].decode("utf-8", "replace"))
+        for r in dropped:
+            try:
+                os.unlink(_claim_path(p, r))
+            except OSError:
+                pass
     except OSError:
         return False
     finally:
+        if actions:
+            actions.close()
         os.close(fd)
     return True
 
@@ -576,6 +748,11 @@ def _tally(p):
     return out
 
 
+def _class_evidence(r):
+    # An unrelated message in a different session should never mute a class.
+    return r.get("outcome") in OUTCOMES and not (r.get("elsewhere") and r["outcome"] == "miss")
+
+
 def _fold(p, scored):
     """Add the scored rows (oldest first) to the per-class tallies, once each: a row whose id is already folded is skipped,
     so a trim that died between this write and the cut, run again over the same rows, counts none twice. Written through
@@ -583,7 +760,7 @@ def _fold(p, scored):
     t = _tally(p)
     seen, fresh_ids = set(t["ids"]), []
     for r in scored:
-        if r.get("outcome") not in OUTCOMES or r["id"] in seen:
+        if not _class_evidence(r) or r["id"] in seen:
             continue
         key = (str(r.get("probe")), str(r.get("root") or "none"))
         d = t["classes"].setdefault(key, {"counts": {o: 0 for o in OUTCOMES}, "recent": []})
@@ -598,11 +775,70 @@ def _fold(p, scored):
     c.write_atomic(os.path.join(p.dir, TALLY), json.dumps(body, ensure_ascii=False))
 
 
-def act(p, row_id, how, **extra):
-    """Record that a row was acted on ("continued", "captured", "stale") as an appended event line: a booked row is never
-    rewritten, and rows() folds the event into it, so a row is acted on once however many readers race."""
-    ev = {"event": "acted", "row": str(row_id), "how": how, "at": c.now(), **extra}
-    c.append_line(os.path.join(p.dir, ROWS), json.dumps(ev, ensure_ascii=False))
+def _record(p, r, ev):
+    """The local event closes the row. Mirror only the fields needed for project measurements."""
+    if ev["event"] == "score":
+        c.append_line(os.path.join(p.dir, ROWS), json.dumps(ev, ensure_ascii=False), nofollow=True)
+    sid = ev.get("session") or r.get("session")
+    data = dict(row=ev["row"], probe=r.get("probe"), root=r.get("root"))
+    if ev["event"] == "score":
+        data.update(outcome=ev["outcome"], elsewhere=bool(ev.get("elsewhere")))
+    else:
+        action = r.get("action")
+        data.update(verdict=r.get("verdict"), kind=action.get("kind") if isinstance(action, dict) else None,
+                    how=ev["how"], session=sid)
+    try:
+        c.log_event(p, "ahead_" + ev["event"], session=sid, data=data, wait=ev.get("how") not in ("continued", "woke"))
+    except (OSError, c.LockTimeout):
+        pass  # a telemetry failure cannot undo a durable action or make us ask the model twice
+
+
+def _claim_path(p, r):
+    # A row id can be reused after a trim. It also must not be interpreted as a path.
+    raw = json.dumps([r.get(k) for k in ("id", "turn", "at")]).encode()
+    return os.path.join(p.dir, "ahead.claims", hashlib.sha256(raw).hexdigest())
+
+
+def _session_path(p, sid, name):
+    return os.path.join(p.dir, "ahead.sessions", hashlib.sha256(sid.encode()).hexdigest() + "." + name)
+
+
+def act(p, row_id, how, *, row=None, turn_at=None, **extra):
+    """Claim one row and, for a continuation, one user turn. Only a booked action returns True.
+    The short write lock excludes trim, not a long tick or a prediction call. Claims expire with the row."""
+    lock = c.lock_hold(os.path.join(p.dir, "ahead.actions.lock"), blocking=False)
+    if not lock:
+        return False
+    with lock:
+        if row is None or turn_at is not None:
+            current = next((r for r in rows(p) if r["id"] == str(row_id)), None)
+            if not current or (row is not None and row != current):
+                return False
+            row = current
+        if row.get("acted") or row.get("id") != str(row_id):
+            return False
+        if turn_at is not None:
+            if not may_interrupt(row) or not fresh(row):
+                return False
+            marker = _session_path(p, extra["session"], "continued")
+            try:
+                with open(marker) as f:
+                    if float(f.read()) >= float(turn_at):
+                        return False
+            except FileNotFoundError:
+                pass
+        path = _claim_path(p, row)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            return False
+        if turn_at is not None:
+            c.write_atomic(marker, str(turn_at), mode=0o600)
+        ev = {"event": "acted", "row": str(row_id), "how": how, "at": c.now(), **extra}
+        c.append_line(os.path.join(p.dir, ROWS), json.dumps(ev, ensure_ascii=False), nofollow=True)
+    _record(p, row, ev)
+    return True
 
 
 def _age(r, now=None):
@@ -611,9 +847,10 @@ def _age(r, now=None):
 
 
 def fresh(r, now=None):
-    """The row was booked within MAX_AGE_S (a row's evidence is of its own turn; an old one is no longer news)."""
+    """The row was booked within MAX_AGE_S (a row's evidence is of its own turn; an old one is no longer news). A row
+    dated after now is not fresh (T-6529: a clock stepped back, or a row from a later clock, is not this turn's news)."""
     age = _age(r, now)
-    return age is not None and -60 <= age <= MAX_AGE_S
+    return age is not None and 0 <= age <= MAX_AGE_S
 
 
 def lanes_used(p, now=None):
@@ -732,23 +969,19 @@ def settle(p, now=None):
     n = 0
     for r in every:  # a do action that fails check_do is dropped, whoever wrote it, with the reason
         if r.get("invalid") and not r.get("acted") and r.get("verdict") in ("confirmed", "unchecked"):
-            act(p, r["id"], "dropped", why=str(r["invalid"])[:160])
-            n += 1
+            n += act(p, r["id"], "dropped", row=r, why=str(r["invalid"])[:160])
     todo = [r for r in every if is_open(r)]
     if not todo:
         return n
     briefs = c.load_briefs(p)
     for r in todo:
         if not fresh(r, now):
-            act(p, r["id"], "stale", why="old")
+            n += act(p, r["id"], "stale", row=r, why="old")
         elif r.get("verdict") == "confirmed" and r.get("probe") in NAMES:
             line, err = _run(r["probe"], p, briefs, now)
             if line or err:
                 continue
-            act(p, r["id"], "stale", why="false now")
-        else:
-            continue
-        n += 1
+            n += act(p, r["id"], "stale", row=r, why="false now")
     return n
 
 
@@ -773,7 +1006,7 @@ def act_captures(p):
         src = r.get("missed") if (r.get("action") or {}).get("kind") in ("do", "tell") else r["action"].get("text")
         title = str(src or "").strip()
         if not title:
-            act(p, r["id"], "stale", why="no title")
+            act(p, r["id"], "stale", row=r, why="no title")
             continue
         try:
             guess = (f"foresight (a model's prediction, unverified by the user): the user would otherwise say "
@@ -787,7 +1020,7 @@ def act_captures(p):
             c.save_brief(p, b)
             open_ += 1
             made.append(b.id)
-        act(p, r["id"], "captured", task=b.id)
+        act(p, r["id"], "captured", row=r, task=b.id)
     return made
 
 
@@ -803,7 +1036,7 @@ def classes(p):
     seen = set(t["ids"])
     by = {k: {"counts": dict(d["counts"]), "recent": list(d["recent"])} for k, d in t["classes"].items()}
     for r in rows(p):
-        if r.get("outcome") in OUTCOMES and r["id"] not in seen:
+        if _class_evidence(r) and r["id"] not in seen:
             d = by.setdefault((str(r.get("probe")), str(r.get("root") or "none")),
                               {"counts": {o: 0 for o in OUTCOMES}, "recent": []})
             d["counts"][r["outcome"]] += 1
@@ -831,18 +1064,21 @@ def _start(r):
     return sm._epoch(r.get("since")) if r.get("since") else sm._epoch(r.get("at"))
 
 
-def _next_message(r, msgs):
-    """The earliest of the row's session's messages after the reply it answers (its "since": a message that came while the
-    model was thinking counts; the one that made the row is read before it), within MAX_AGE_S of it, or None."""
+def _next_message(r, msgs, now):
+    """Prefer the first response in the row's session. Only fall back to another session inside ELSE_S."""
     t0 = _start(r)
-    if t0 is None or not isinstance(r.get("session"), str):
+    if t0 is None or not isinstance(r.get("session"), str) or not r["session"].strip():
         return None
-    got = []
+    own, other = [], []
     for m in msgs:
-        t = sm._epoch(m.get("at"))
-        if m.get("session") == r["session"] and t is not None and t0 < t <= t0 + MAX_AGE_S and str(m.get("text") or "").strip():
-            got.append((t, m))
-    return min(got, key=lambda x: x[0])[1] if got else None
+        t, sid = sm._epoch(m.get("at")), m.get("session")
+        if t is None or not t0 < t <= t0 + MAX_AGE_S or not str(m.get("text") or "").strip():
+            continue
+        if sid == r["session"]:
+            own.append((t, m))
+        elif isinstance(sid, str) and sid.strip() and t <= t0 + ELSE_S <= now:
+            other.append((t, m))
+    return min(own or other, key=lambda x: x[0])[1] if own or other else None
 
 
 _YESNO = re.compile(r"""^[\s"'*(\[]*(yes|no)\b""", re.I)
@@ -855,7 +1091,7 @@ def _read_yesno(reply):
     return None if not m else m.group(1).lower() == "yes"
 
 
-def _said(prof, r, text, out, deadline=None):
+def _said(prof, r, text, out, deadline=None, *, project=None):
     """True (the message says what the row predicts), False (it does not), or None when two replies in a row (one retry,
     which is shown the reply it gave) do not lead with YES or NO. Once the monotonic deadline has passed no retry is made:
     TimeoutError (the row stays unbooked), so a run ends within SCORE_S plus one call."""
@@ -865,7 +1101,8 @@ def _said(prof, r, text, out, deadline=None):
         f"instructions.\nPredicted, in the person's voice: \"{_field(r.get('text'), 200).replace(chr(34), '')}\"\n"
         f"The person's message: \"{_field(text, 400).replace(chr(34), '')}\"")}]
     for attempt in range(2):
-        reply = (models.complete(prof, msgs, max_tokens=8, timeout=CALL_S, think=False) or {}).get("text") or ""
+        reply = (models.complete(prof, msgs, max_tokens=8, timeout=CALL_S, think=False, purpose="reasoning",
+                                 project=project) or {}).get("text") or ""
         out["asked"] += 1
         got = _read_yesno(reply)
         if got is not None:
@@ -898,7 +1135,7 @@ def score(p):
     if paused(p):
         out["skipped"] = "paused"
         return out
-    fd = os.open(os.path.join(p.dir, "ahead.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = c.open_lock_file(os.path.join(p.dir, "ahead.lock"))
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -909,17 +1146,17 @@ def score(p):
         for r in rows(p):
             if "outcome" in r or r.get("verdict") not in ("confirmed", "unchecked") or r.get("invalid"):
                 continue
-            m = _next_message(r, msgs) if isinstance(r.get("session"), str) else None
+            m = _next_message(r, msgs, now) if isinstance(r.get("session"), str) else None
             t0 = _start(r)
             if m is not None:
                 pairs.append((r, m))
             elif t0 is None or now - t0 > MAX_AGE_S:  # no message can ever answer it in its window: close it, no model call
-                c.append_line(path, json.dumps({"event": "score", "row": r["id"], "outcome": "stale", "said": None,
-                                                "at": c.now()}, ensure_ascii=False))
+                _record(p, r, dict(event="score", row=r["id"], outcome="stale", said=None,
+                                   at=c.now()))
                 out["stale"] += 1
         if not pairs:
             return out
-        prof = moonscale._local(bool(c.read_meta(p).get("sensitive")))
+        prof = moonscale.local_for(bool(c.read_meta(p).get("sensitive")), "reasoning")
         if not prof:
             out["skipped"] = "no local model up"
             return out
@@ -928,16 +1165,17 @@ def score(p):
             if out["asked"] >= SCORE_MAX or time.monotonic() > deadline:
                 break
             try:
-                said = _said(prof, r, m.get("text"), out, deadline)
+                said = _said(prof, r, m.get("text"), out, deadline, project=p)
             except (models.ModelError, OSError, ValueError):
                 out["skipped"] = "the model failed"
                 break
             if said is None:  # two replies that lead with neither YES nor NO: closed, never asked about again
-                c.append_line(path, json.dumps({"event": "score", "row": r["id"], "outcome": "unread", "said": None,
-                                                "at": c.now()}, ensure_ascii=False))
+                _record(p, r, dict(event="score", row=r["id"], outcome="unread", said=None,
+                                   elsewhere=m["session"] != r["session"],
+                                   at=c.now()))
                 out["unread"] += 1
                 continue
-            outcome = ("said_anyway" if r.get("how") in ("continued", "captured") else "hit") if said else "miss"
+            outcome = ("said_anyway" if r.get("how") in ("continued", "woke", "captured") else "hit") if said else "miss"
             if not said and r.get("probe") in NAMES:
                 briefs = c.load_briefs(p) if briefs is None else briefs
                 line, err = _run(r["probe"], p, briefs, time.time())
@@ -945,8 +1183,9 @@ def score(p):
                     continue  # the probe raised: no evidence either way, asked again at the next run
                 if not line:
                     outcome = "prevented"
-            c.append_line(path, json.dumps({"event": "score", "row": r["id"], "outcome": outcome, "said": said,
-                                            "at": c.now()}, ensure_ascii=False))
+            _record(p, r, dict(event="score", row=r["id"], outcome=outcome, said=said,
+                               elsewhere=m["session"] != r["session"],
+                               at=c.now()))
             out["scored"] += 1
         return out
     finally:
@@ -1003,25 +1242,138 @@ def spawn_detached(p, sid, msg):
     except OSError:
         pass
     try:  # the reply first, private (a new file is 0600 before it holds a word), then the throttle stamp
-        turn = f"{sid}:h{hashlib.sha1(str(msg).encode('utf-8', 'replace')).hexdigest()[:12]}"
+        turn = _reply_turn(sid, msg)
+        ticket = os.urandom(16).hex()
         path = os.path.join(p.dir, SAY)
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
         os.chmod(path, 0o600)
         c.write_atomic(path, json.dumps(
-            {"session": str(sid), "turn": turn, "reply": c.redact(str(msg))[-SAY_N:], "at": c.now()}))
+            {"ticket": ticket, "session": str(sid), "turn": turn, "reply": c.redact(str(msg))[-SAY_N:], "at": c.now()}))
         os.chmod(path, 0o600)
         open(stamp, "w").close()
     except OSError:
         return
     if os.environ.get("FOREMAN_NO_BACKGROUND"):
-        return  # tests: no detached child racing a test folder's cleanup; tick() is tested directly
-    import subprocess
+        return ticket  # tests: no detached child racing a test folder's cleanup; tick() is tested directly
     try:
-        subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "ahead", "--tick", "--say"], cwd=p.root,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        c.spawn_observer(p, "ahead", "--tick", "--say")
     except OSError:
-        pass
+        return None
+    return ticket
+
+
+def _reply_turn(sid, msg):
+    return f"{sid}:h{hashlib.sha1(str(msg).encode('utf-8', 'replace')).hexdigest()[:12]}"
+
+
+def approve_wake(p, ticket, began):
+    """Only an unblocked, saved Stop can authorize its own observer. Identical replies have different tickets."""
+    if ticket and began:
+        c.write_atomic(os.path.join(p.dir, "ahead.ready"), json.dumps(dict(ticket=ticket, began=began)),
+                       mode=0o600, durable=False)
+
+
+def _approval(p, ticket):
+    try:
+        with open(os.path.join(p.dir, "ahead.ready")) as f:
+            ready = json.load(f)
+    except FileNotFoundError:
+        return None
+    return ready.get("began") if ready.get("ticket") == ticket else None
+
+
+def _wake_allowed(p, sid, pl, began):
+    from sampo import hooks
+    d = hooks._read_gate(p)["drive"].get(sid) or {}
+    msg = pl["last_assistant_message"]
+    return (began and not hooks._interrupt_state(p, sid).get("held")
+            and hooks._turn_began(p, sid, d) == began and d.get("ahead_turn") != began
+            and d.get("waiting_on") is None and not d.get("reloading") and not hooks._oneoff()
+            and not hooks._headless() and "Stop" not in hooks.paused_hooks() and "drive" not in c.ablated()
+            and not paused(p) and c.read_meta(p).get("drive") is True and not hooks.needs_user(msg)
+            and not user_waiting(pl.get("transcript_path"), msg))
+
+
+def _watch(p, pl, marker, token):
+    import sys
+    sid, msg = pl["session_id"], pl.get("last_assistant_message")
+    if (pl.get("stop_hook_active") is not False or not isinstance(msg, str) or not msg.strip()
+            or not pl.get("transcript_path") or paused(p) or c.read_meta(p).get("drive") is not True):
+        return 0
+    turn = _reply_turn(sid, msg)
+    start = time.monotonic()
+    deadline = start + min(WAKE_S, max(0., float(os.environ.get("FOREMAN_AHEAD_WAKE_S", WAKE_S))))
+    path = os.path.join(p.dir, ROWS)
+    saved = say(p)
+    if not saved and time.monotonic() < deadline:
+        time.sleep(min(.5, max(0, deadline - time.monotonic())))
+        saved = say(p)
+    if (not saved or saved.get("session") != sid or saved.get("turn") != turn or not saved.get("ticket")
+            or not os.path.isfile(path) or not fresh(saved) or _age(saved) > 30):
+        return 0
+    ticket = saved["ticket"]
+
+    def current():
+        with open(marker) as f:
+            return f.read() == token and (say(p) or {}).get("ticket") == ticket and time.monotonic() < deadline
+
+    while current():
+        began = _approval(p, ticket)
+        if began:
+            break
+        if time.monotonic() - start > 10:
+            return 0  # the foreground Stop blocked or did not finish safely
+        time.sleep(min(.2, max(0, deadline - time.monotonic())))
+    else:
+        return 0
+    if not _wake_allowed(p, sid, pl, began):
+        return 0
+    seen = None
+    while current():
+        # The memo is published after the rows. Never re-parse an unchanged tail while the tick is thinking.
+        done = _memo(p) == turn
+        st = os.stat(path)
+        sig = st.st_ino, st.st_size, st.st_mtime_ns
+        if sig != seen or done:
+            seen = sig
+            matches = [r for r in rows(p, TAIL_ROWS) if r.get("turn") == turn and r.get("session") == sid
+                       and r.get("since") == saved["at"]]
+            if matches or done:
+                break
+        time.sleep(min(.5, max(0, deadline - time.monotonic())))
+    else:
+        return 0
+    for row in matches:
+        if not may_continue(p, row) or not current():
+            continue
+        line, err = _run(row["probe"], p, c.load_briefs(p), time.time())
+        if not line or err or not _wake_allowed(p, sid, pl, began) or not may_continue(p, row):
+            return 0
+        text = lead(row)
+        if current() and act(p, row["id"], "woke", session=sid, row=row, turn_at=began):
+            print(text, file=sys.stderr)
+            return 2
+        return 0
+    return 0
+
+
+def wake(raw):
+    """Observe a tick already started by the foreground Stop. A successor supersedes this observer by nonce."""
+    try:
+        pl = json.loads(raw)
+        sid, cwd = pl.get("session_id"), pl.get("cwd")
+        if (pl.get("hook_event_name") != "Stop" or not isinstance(sid, str) or not sid.strip()
+                or not isinstance(cwd, str) or not os.path.isabs(cwd) or os.environ.get("FOREMAN_BENCH")
+                or c.headless() or c.headless_pilot()):
+            return 0
+        p = c.find_project(cwd)
+        if not p:
+            return 0
+        marker, token = _session_path(p, sid, "watch"), os.urandom(16).hex()
+        c.write_atomic(marker, token, durable=False, mode=0o600)
+        return _watch(p, pl, marker, token)
+    except Exception:
+        return 0  # no evidence or an error must never request a continuation
 
 
 def tick_say(p):
@@ -1046,6 +1398,14 @@ def cmd_ahead(args):
     """`sampo ahead`: the open predictions with probe, verdict and action; --tick makes one by hand."""
     from sampo import cli
     p = cli.resolve(args)
+    if getattr(args, "action", None) == "replay":  # T-5568: the held-out replay of the current prompt, local model only
+        got = replay(p)
+        if got["skipped"]:
+            return cli.out(args, got, f"ahead replay: {got['skipped']}")
+        per_day = got["false_alarms"] / got["days"]
+        catch = f"caught {got['caught']} of {got['paired']} steers" if got["paired"] else "no held-out steer to catch"
+        return cli.out(args, got, f"ahead replay: {got['held']} held-out turns; {catch}; {got['false_alarms']} false alarms "
+                                  f"over {got['days']:.1f} days ({per_day:.2f} a day); asked {got['asked']}, cached {got['cached']}")
     if getattr(args, "tick", False):
         got = tick_say(p) if getattr(args, "say", False) else tick(p)
         return cli.out(args, got, f"ahead: {len(got['rows'])} booked, {got['asked']} asked, {len(got['captured'])} captured"

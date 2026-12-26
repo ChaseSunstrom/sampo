@@ -1,0 +1,233 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/scene-3d.md "Ink cursor trail (WebGL)".
+     Raw WebGL2 in one file, no network fetch, with the survival clauses of templates/scene.html (numbered in the comments).
+     Two RGBA8 textures swap each frame: the stamp pass reads the old one, fades it by a fixed step, and writes a soft capsule
+     from the last pointer position to the new one; the show pass thresholds the stored density into ink with a grained edge.
+     A fade of at least one 8-bit step per frame makes every stroke finish disappearing. Reduced motion draws one still signature. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ink cursor trail (WebGL)</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --scene-paper: #efe9dc;  /* the canvas edges equal the page, so there is no seam */
+    --scene-ink: #1c2230;
+    --scene-edge: #7d4a2f;
+    --scene-text: #1c1f25;
+    --scene-muted: #565b65;
+    --scene-focus: #a3391c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --scene-paper: #14161c; --scene-ink: #f0e6d2; --scene-edge: #d49a63; --scene-text: #ecebe5; --scene-muted: #a2a7b0; --scene-focus: #ff9468; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--scene-paper); color: var(--scene-text); font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 64rem; margin: 0 auto; padding: .75rem 1rem 1rem; }
+  h1 { margin: 0 0 .5rem; font-size: clamp(1.1rem, 4.5vw, 1.9rem); line-height: 1.15; }
+  /* Poster first: the box has its size before any script, so the scene causes no layout shift. */
+  .scene { position: relative; margin: 0; }
+  .scene .stage { position: relative; height: clamp(9rem, calc(100svh - 7rem), 30rem); border-radius: 18px; overflow: hidden; }
+  .scene svg, .scene canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .scene canvas { opacity: 0; touch-action: pan-y; pointer-events: none; }
+  .scene[data-state="live"] canvas { opacity: 1; pointer-events: auto; transition: opacity 400ms ease-out; }
+  .scene canvas:focus-visible { outline: 2px solid var(--scene-focus); outline-offset: -3px; }
+  figcaption { margin-top: .4rem; color: var(--scene-muted); font-size: .85rem; }
+  @media (prefers-reduced-motion: reduce) { .scene[data-state="live"] canvas { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ink cursor trail (WebGL)</h1>
+  <figure class="scene" data-state="poster">
+    <div class="stage">
+      <!-- Poster: one inked stroke on the paper, drawn with the same tokens. -->
+      <svg viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <rect width="160" height="100" style="fill:var(--scene-paper)"/>
+        <path d="M18 66 C38 24 62 24 78 52 S120 84 142 30" fill="none" style="stroke:var(--scene-ink)" stroke-width="5" stroke-linecap="round"/>
+        <path d="M18 66 C38 24 62 24 78 52 S120 84 142 30" fill="none" style="stroke:var(--scene-edge)" stroke-opacity=".5" stroke-width="8" stroke-linecap="round" stroke-dasharray="1 14"/>
+      </svg>
+      <canvas role="img" aria-label="A paper surface that takes ink from the pointer and lets it fade" aria-describedby="ink-twin"></canvas>
+    </div>
+    <figcaption id="ink-twin">A sheet of paper where the pointer leaves a dark ink line with a rough edge that dries away in a few seconds; with the pointer still, a loop draws by itself.</figcaption>
+  </figure>
+</main>
+<script type="module">
+// ---- Shaders. GLSL ES 3.00. Both passes draw one full-screen triangle; the ink density lives in the red channel. ----
+const FULL_VS = `#version 300 es
+out vec2 vUv;
+void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); vUv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+const HASH = `float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }`;
+const STAMP_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uPrev;
+uniform vec2 uRes, uA, uB;  // target size in px; segment ends in uv
+uniform float uR, uFade, uGain;
+out vec4 outColor;
+float seg(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0); return length(pa - ba * h); }
+void main() {
+  float old = max(texture(uPrev, vUv).r - uFade, 0.0);
+  float d = seg(vUv * uRes, uA * uRes, uB * uRes);
+  float add = (1.0 - smoothstep(uR * 0.35, uR, d)) * uGain;
+  outColor = vec4(vec3(max(old, add)), 1.0);
+}`;
+const SHOW_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uInk;
+uniform vec3 uPaper, uInkCol, uEdge;  // display (sRGB) values straight from the CSS tokens
+out vec4 outColor;
+${HASH}
+void main() {
+  float d = texture(uInk, vUv).r;
+  float rough = (hash(floor(gl_FragCoord.xy * 0.5)) - 0.5) * 0.14;  // paper tooth: a ragged edge, not a clean blur
+  float body = smoothstep(0.34, 0.42, d + rough);
+  float halo = smoothstep(0.12, 0.34, d + rough) - body;
+  vec3 c = mix(uPaper, uInkCol, body);
+  c = mix(c, uEdge, halo * 0.5);
+  outColor = vec4(c + (hash(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);  // dither: no 8-bit banding
+}`;
+
+// ---- The scene. Returns dispose(): cancels the loop, removes listeners, frees GPU resources, releases the context. ----
+function mountScene(fig) {
+  const canvas = fig.querySelector("canvas"), label = canvas.getAttribute("aria-label"), setState = s => { fig.dataset.state = s; };
+  const off = new AbortController(), on = (target, type, fn) => target.addEventListener(type, fn, { signal: off.signal });
+  // Survival 1: no WebGL2 (or only a software renderer) -> the poster and the text twin stay, nothing throws.
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: true });
+  if (!gl) return () => {};
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  let res = null, raf = 0, last = 0, stopped = false, visible = !document.hidden, onscreen = true, palette;
+  let w = 1, h = 1, cur = 0, clock = 0, idle = 99;
+  let px = 0.5, py = 0.5, qx = 0.5, qy = 0.5, moved = false;  // pointer target (p), where the last stroke ended (q), and whether p changed
+  const tex = [null, null], fbo = [null, null];
+
+  // Survival 8: any failure ends at the poster, logged once.
+  const fail = err => { if (stopped) return; stopped = true; cancelAnimationFrame(raf); console.error("ink: showing the poster", err);
+    canvas.removeAttribute("tabindex"); canvas.setAttribute("aria-label", label); setState("failed"); };
+
+  function program(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s); gl.deleteShader(s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name] = gl.getUniformLocation(p, name); }
+    return { p, u };
+  }
+  function targets() {  // two density textures, made again whenever the canvas size changes
+    for (let i = 0; i < 2; i++) {
+      gl.deleteTexture(tex[i]); gl.deleteFramebuffer(fbo[i]);
+      tex[i] = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex[i]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      fbo[i] = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo[i]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex[i], 0);
+      gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); cur = 0;
+  }
+  // Every GPU resource made here; a restored context runs it again (survival 3).
+  function init() { res = { stamp: program(FULL_VS, STAMP_FS), show: program(FULL_VS, SHOW_FS) }; targets(); }
+  function free() {
+    if (!res || gl.isContextLost()) return;
+    gl.deleteProgram(res.stamp.p); gl.deleteProgram(res.show.p);
+    for (let i = 0; i < 2; i++) { gl.deleteTexture(tex[i]); gl.deleteFramebuffer(fbo[i]); tex[i] = fbo[i] = null; }
+    res = null;
+  }
+  // Palette from the CSS tokens: a 1x1 2D canvas resolves any CSS colour to sRGB bytes.
+  const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const cssColour = name => { probe.fillStyle = "#808080"; probe.fillStyle = getComputedStyle(fig).getPropertyValue(name).trim() || "#808080";
+    probe.clearRect(0, 0, 1, 1); probe.fillRect(0, 0, 1, 1); return [...probe.getImageData(0, 0, 1, 1).data.slice(0, 3)].map(v => v / 255); };
+  const readPalette = () => { palette = Object.fromEntries(["paper", "ink", "edge"].map(k => [k, cssColour(`--scene-${k}`)])); };
+
+  // One stamp pass: fade the old density and add a capsule from a to b (uv). Reads one texture, writes the other.
+  function stamp(ax, ay, bx, by, fade, gain) {
+    const s = res.stamp;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo[1 - cur]); gl.viewport(0, 0, w, h);
+    gl.useProgram(s.p); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex[cur]);
+    gl.uniform1i(s.u.uPrev, 0); gl.uniform2f(s.u.uRes, w, h); gl.uniform2f(s.u.uA, ax, ay); gl.uniform2f(s.u.uB, bx, by);
+    gl.uniform1f(s.u.uR, 0.028 * h); gl.uniform1f(s.u.uFade, fade); gl.uniform1f(s.u.uGain, gain);
+    gl.drawArrays(gl.TRIANGLES, 0, 3); cur = 1 - cur;
+  }
+  function show() {
+    const s = res.show;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(s.p); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex[cur]);
+    gl.uniform1i(s.u.uInk, 0); gl.uniform3fv(s.u.uPaper, palette.paper); gl.uniform3fv(s.u.uInkCol, palette.ink); gl.uniform3fv(s.u.uEdge, palette.edge);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  // Reduced motion: one composed, still signature stroke; no fade, no loop, no input.
+  function still() {
+    targets(); let ax = 0.14, ay = 0.5;
+    for (let i = 1; i <= 48; i++) { const t = i / 48, bx = 0.14 + 0.72 * t, by = 0.5 + 0.26 * Math.sin(t * 7) * (1 - 0.4 * t); stamp(ax, ay, bx, by, 0, 1); ax = bx; ay = by; }
+    qx = ax; qy = ay;
+  }
+  // Draw now; the first good frame fades the canvas in over the poster (survival 2).
+  function render() {
+    if (stopped || !res || gl.isContextLost()) return;
+    try { show(); } catch (err) { return fail(err); }
+    if (fig.dataset.state === "live") return;
+    setState("live"); canvas.tabIndex = 0; canvas.setAttribute("aria-label", `${label}. Arrow keys draw, Escape clears.`);  // survival 7
+  }
+  function frame(now) {
+    raf = 0;
+    const dt = Math.min((now - (last || now)) / 1000, 0.1); last = now; clock += dt; idle += dt;
+    let bx = qx, by = qy, gain = 0;
+    if (moved) { bx = px; by = py; gain = 1; moved = false; idle = 0; }
+    else if (idle > 2.5) { bx = 0.5 + 0.34 * Math.sin(clock * 0.9 + 0.4); by = 0.5 + 0.26 * Math.sin(clock * 1.3); gain = 1; }  // nobody is drawing: a loop does
+    try { stamp(qx, qy, bx, by, Math.max(1.6 / 255, dt * 0.3), gain); } catch (err) { return fail(err); }
+    qx = bx; qy = by; render(); wake();
+  }
+  // Survival 9: no frames offscreen, in a hidden tab, or under reduced motion.
+  function wake() { if (!raf && !stopped && visible && onscreen && res && !reduce.matches && !gl.isContextLost()) raf = requestAnimationFrame(frame); }
+  function sleep() { cancelAnimationFrame(raf); raf = 0; last = 0; }
+
+  // Budget: DPR capped at 2 (1.5 on touch screens); resize redraws in the same callback, so no black frame.
+  const ro = new ResizeObserver(() => {
+    const dpr = Math.min(window.devicePixelRatio || 1, matchMedia("(pointer: coarse)").matches ? 1.5 : 2);
+    w = canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr)); h = canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (!res) return;
+    targets(); if (reduce.matches) still(); render();
+  });
+  const io = new IntersectionObserver(entries => { onscreen = entries.at(-1).isIntersecting; onscreen ? wake() : sleep(); });  // oldest first
+  on(document, "visibilitychange", () => { visible = !document.hidden; visible ? wake() : sleep(); });
+  on(reduce, "change", () => { if (!res) return; if (reduce.matches) { sleep(); still(); render(); } else { targets(); wake(); } });
+  on(matchMedia("(prefers-color-scheme: dark)"), "change", () => { readPalette(); render(); });
+  // Survival 3: preventDefault or the browser never restores; the poster covers the gap.
+  on(canvas, "webglcontextlost", e => { e.preventDefault(); sleep(); res = null; setState("lost"); });
+  on(canvas, "webglcontextrestored", () => { try { init(); if (reduce.matches) still(); } catch (err) { return fail(err); } render(); wake(); });
+  // Input: the pointer draws; arrow keys move a brush; Escape clears. Tab is never caught, so focus never traps.
+  on(canvas, "pointermove", e => {
+    if (reduce.matches) return;
+    const r = canvas.getBoundingClientRect(); px = (e.clientX - r.left) / r.width; py = 1 - (e.clientY - r.top) / r.height; moved = true; wake();
+  });
+  const KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+  on(canvas, "keydown", e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || reduce.matches) return;
+    if (e.key === "Escape") { e.preventDefault(); targets(); render(); return; }
+    const k = KEYS[e.key]; if (!k) return; e.preventDefault();
+    px = Math.min(1, Math.max(0, qx + k[0] * 0.05)); py = Math.min(1, Math.max(0, qy + k[1] * 0.05)); moved = true; wake();
+  });
+
+  try { readPalette(); init(); } catch (err) { fail(err); }
+  ro.observe(canvas); io.observe(canvas); if (reduce.matches && res) { still(); render(); } wake();
+  return () => {
+    off.abort(); ro.disconnect(); io.disconnect(); sleep(); stopped = true; free();
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    canvas.removeAttribute("tabindex"); canvas.setAttribute("aria-label", label); setState("poster");
+  };
+}
+
+// One scene, one context per page.
+window.disposeScene = mountScene(document.querySelector(".scene"));
+</script>
+</body>
+</html>

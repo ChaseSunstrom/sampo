@@ -8,7 +8,6 @@ Ideas (7 lenses): research/brainstorm-20261130-001228/ideas.md and ideas.json.
 - T-8671 Batch: lifecycle reasons = T-8639, T-8070, T-3518, T-8666 every blocked write carries a reason
 - T-8672 Batch: escapes caught in the lane = T-8636, T-8612, T-8637, T-8638, T-8665 scanner registry, T-8667 edge and sibling report
 - Small: T-8668 stale captures triaged, T-8669 lead cost charged to the lane served; T-8674 one commit per finding (inbox)
-- Skipped: identical repeated reads (12 of 10,662), pilot-exception routing (T-8176, T-6204, T-7740), lead tool-output caps (T-8357), auto-revert (T-3454, T-7665)
 
 
 ## What the ledger mines found (2026-11-22 to 11-29, measured, cite these)
@@ -57,7 +56,7 @@ T-8604 review severity contract (LOW findings are 65% of all findings) · T-8619
 - Every role counts: the lead session (turns, cache reads per turn, re-reads, long outputs pasted back), builders, fixers, reviewers, scouts, research, card writers. Ideas must say which role's turns or tokens drop and by how much, and how quality rises at the same time (fewer rounds, fewer escapes), not traded against it.
 
 ### Lead and subagent economy (sampo cost, transcripts, 8 days, measured)
-- The lead is 71% of priced spend: USD 3,988 of USD 5,614 over 531 landed lanes (builder 16.7%, reviewer 10.1%, other 2.1%, fixer USD 1.30). Sampo runs at 3.75x plain Claude Code per lane (builder alone 1.53x) against the 0.1x goal: the 10x line is USD 0.093 per lane, 37.5 times under today.
+- The lead is 71% of priced spend: USD N of USD N over 531 landed lanes (builder 16.7%, reviewer 10.1%, other 2.1%, fixer USD N). Sampo runs at 3.75x plain Claude Code per lane (builder alone 1.53x) against the 0.1x goal: the 10x line is USD N per lane, 37.5 times under today.
 - The tail: p50 USD 3.48, p90 USD 25.69, p99 USD 64.32 per lane; 136 lanes over USD 10 hold 79%; the top 20 hold 34%, almost all lead share (T-3843 USD 487, T-2981 USD 270). Cause: cost.py per_lane charges each lead reply to every lane open at the time, so long-lived lanes soak up lead turns; the lead's turns are the cost, not the builders'.
 - Lead turns: 3,360 in the last 24 h at a median 110k cache read each. 19,273 of this session's 20,934 turns were started by a tool result (one tool call = one full re-read of 130k of context), 366 by an agent finishing, 145 by a monitor event, 191 by the user.
 - Wasted lead turns: 1,868 refused commands in 323 sessions (top: "T-5731 is a builder's task" refusals), 1,186 guard refusals (Write confine) in 285 sessions, 368 retried commands, 146 workaround scripts.
@@ -103,7 +102,6 @@ Columns: value 1-5 (for the lane's measured spend or time), effort S/M/L, risk, 
 | C14 | lane start, ready wait, parking | 12 | 5 | L | med | med | build | D, S01, S08 | T-8639, T-4123, T-3518, T-8070. Ready wait 36.8% of task hours (pack) |
 | C15 | brief quality, one-shot rate, builder report | 18 | 4 | M | low | med | build | E | No open done-when lint task found (0 slug hits). One-shot 34.6%, 234 of 676 (pack) |
 | C16 | escape-proof tests and mutation | 17 | 4 | M | low | med | build (escape part only) | E | T-4250. 163 escapes; about 208 of 307 WHY-NOT-CAUGHT lines have no covering test (pack). Mutation part skipped: no pack number |
-| C17 | lessons, playbooks, steers, rules | 7 | 3 | S | low | low | build | S06 | T-7722, T-8640, T-3409. Lesson injection default unverified (recall.py:979, playbooks.py:1030) |
 | C18 | docs and CHANGELOG generation | 2 | 2 | S | low | high | skip, covered | - | T-8076, T-6539 already own the CHANGELOG drafter. Docs findings are in S07 |
 | C19 | gates that refuse legit work, verify selection | 2 | 3 | M | med | low | skip | - | 4,730 gate refusals; 64 tasks hold 72% (about 3,406). Per-task triage is a data note |
 | C20 | operator board and visibility | 11 | 2 | M | low | low | skip | - | No pack number for it |
@@ -185,12 +183,6 @@ FIX: commit each accepted finding separately (S05)
   Quality: each fix bisects and reverts alone.
 DONE-WHEN: a fixer with three accepted findings leaves three commits :: python3 plugin/tests/run.py test_lanepilot_fix
 
-FIX: lesson injection default, verify first (S06)
-  Canary: recall.py:979 lessons(p) and playbooks.py:1030 lesson(p, root, rng). Default-on is not yet confirmed.
-  Role and drop: builder and lead. Not measured.
-  Quality: the lessons that match the brief reach the brief.
-  Overlaps: T-7722, T-8640, T-3409.
-DONE-WHEN: a fresh builder brief contains the lesson lines the precedent recipe picks :: python3 plugin/tests/run.py test_recall test_playbook_use
 
 FIX: docs and CHANGELOG findings run at close, not round 2+ (S07)
   Role and drop: reviewer and fixer. 2,964 of 17,344 round-2+ findings (17.1%).
@@ -302,7 +294,6 @@ Steer: "And not just small fixes, some but not all, huge batch tasks, etc. Compl
 | Lead tokens per landed lane ratchet | overlap | T-5585, T-5947, T-5952 |
 | Refuse a wake with a pending runner action | skip | 145 of 20,934 lead turns came from monitors |
 | Decision log instead of conversation | skip | the harness owns the context |
-| Batch exception cards every N minutes | skip | T-6770 done |
 | Zero-lead night control | overlap | T-6046, T-6387 |
 | Learned decision table from 20,934 turns | skip | T-6815 digest cards serve the readable part |
 | Peer-to-peer footprint arbiter | skip | no measured clash class |

@@ -25,7 +25,7 @@ Two earlier questions my lens can answer:
   Done when: killing a goal mid-way prints an unfinished list that matches the ledger row for row.
 
 - **Reconcile the unspoken "who can raise this cap"** — FEATURE — value 3 — effort S — risk low — category: blockers
-  Why: a steer says to wait out limits and ask once if only the user can raise a cap. The dollar budget (this child shows $0/$100) is such a cap. Assumption: caps stop work silently today.
+  Why: a steer says to wait out limits and ask once if only the user can raise a cap. The dollar budget (this child shows $N/$N) is such a cap. Assumption: caps stop work silently today.
   Done when: hitting a spend cap writes one `fm ask` naming the cap, its current value, who can change it, and the rows still runnable without it.
 
 - **Weight rows by the user's attention** — FEATURE — value 3 — effort M — risk med — category: prioritisation

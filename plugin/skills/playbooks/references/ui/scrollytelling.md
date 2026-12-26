@@ -65,6 +65,22 @@ the top by a link, can sit above the middle band and never trigger.
 - [ ] Under reduced motion no `transform` transition runs and every state still appears.
 - [ ] At 360 px the graphic is at most half the viewport and the step text keeps its contrast.
 
+## Effect cards
+
+Runnable files written for Sampo; the site's Effects page runs them. Neither takes over the wheel: the page scrolls as the reader scrolls it.
+
+### Effect: Horizontal sections pinned to scroll
+Technique: a tall section holds a sticky stage, and the section's share of vertical progress, read from one rect on a passive scroll listener, becomes one number that slides a track of full-width panels sideways by transform.
+Template: `references/ui/templates/effect-horizontal-pinned.html`
+Budget: transform only, one rect read and one custom property written per scroll event, no loop; panel links and keyboard focus scroll the page to the panel's share of the pinned height.
+Fallback: with no script, and under reduced motion, the section is a plain snap strip with `overflow-x: auto` and the page never pins.
+
+### Effect: Sticky stack card deck
+Technique: each card is `position: sticky` with a top that steps down per card, so later cards ride up over earlier ones in pure CSS; a passive scroll listener only adds depth, as one number per card that shrinks and dims a card as it is covered.
+Template: `references/ui/templates/effect-sticky-stack.html`
+Budget: transform and filter driven by one custom property per card, all rects read before any write, sticky tops measured once per resize, no loop.
+Fallback: without script the cards still pile at full size; reduced motion drops the depth and keeps the pile.
+
 ## Library cards
 
 `sampo lib show animation` (compositor-only motion, reduced motion), `sampo lib show d3`, `sampo lib show svg-canvas`,

@@ -1,0 +1,224 @@
+[
+ {
+  "name": "tallies rows by a field and filters them with where",
+  "files": {
+   "events.jsonl": "{\"id\": 1, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n{\"id\": 2, \"status\": \"fail\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 3, \"status\": \"ok\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 4, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n"
+  },
+  "inputs": {
+   "path": "events.jsonl",
+   "group_by": "status"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"rows\": 4",
+   "\"matched\": 4",
+   "\"table\": [{\"value\": \"ok\", \"count\": 3}, {\"value\": \"fail\", \"count\": 1}]"
+  ]
+ },
+ {
+  "name": "group_by with where counts only the kept rows, nested field",
+  "files": {
+   "events.jsonl": "{\"id\": 1, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n{\"id\": 2, \"status\": \"fail\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 3, \"status\": \"ok\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 4, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n"
+  },
+  "inputs": {
+   "path": "events.jsonl",
+   "group_by": "user.role",
+   "where": "status=ok"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"matched\": 3",
+   "\"table\": [{\"value\": \"admin\", \"count\": 2}, {\"value\": \"dev\", \"count\": 1}]"
+  ]
+ },
+ {
+  "name": "tail prints the last N rows projected to the fields asked",
+  "files": {
+   "log.jsonl": "{\"n\": 1, \"msg\": \"m1\", \"x\": {\"y\": 10}}\n{\"n\": 2, \"msg\": \"m2\", \"x\": {\"y\": 20}}\n{\"n\": 3, \"msg\": \"m3\", \"x\": {\"y\": 30}}\n{\"n\": 4, \"msg\": \"m4\", \"x\": 0}\n{\"n\": 5, \"msg\": \"m5\", \"x\": {\"y\": 50}}\n"
+  },
+  "inputs": {
+   "path": "log.jsonl",
+   "tail": 2,
+   "fields": "n,x.y"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"rows_out\": [{\"n\": 4, \"x.y\": \"(missing)\"}, {\"n\": 5, \"x.y\": 50}]",
+   "\"from\": \"tail\""
+  ],
+  "facts_lacks": [
+   "\"msg\""
+  ]
+ },
+ {
+  "name": "a malformed line and a blank line are skipped and counted, not fatal",
+  "files": {
+   "m.jsonl": "{\"id\": 1}\n{\"id\": 2,\n\n{\"id\": 3}\n"
+  },
+  "inputs": {
+   "path": "m.jsonl",
+   "tail": 5
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"rows\": 2",
+   "\"bad_count\": 1",
+   "\"bad_lines\": [2]",
+   "\"rows_out\": [{\"id\": 1}, {\"id\": 3}]"
+  ]
+ },
+ {
+  "name": "a json file's top-level array is its rows, read by dotted path",
+  "files": {
+   "people.json": "[{\"a\": {\"b\": 1}}, {\"a\": {\"b\": 2}}]\n"
+  },
+  "inputs": {
+   "path": "people.json",
+   "fields": "a.b",
+   "tail": 1
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"rows_out\": [{\"a.b\": 2}]",
+   "\"rows\": 2"
+  ]
+ },
+ {
+  "name": "a missing field counts as (missing) in the table",
+  "files": {
+   "kinds.jsonl": "{\"kind\": \"a\"}\n{\"x\": 1}\n{\"kind\": \"a\"}\n"
+  },
+  "inputs": {
+   "path": "kinds.jsonl",
+   "group_by": "kind"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"table\": [{\"value\": \"a\", \"count\": 2}, {\"value\": \"(missing)\", \"count\": 1}]"
+  ]
+ },
+ {
+  "name": "cap: more groups than the table holds are cut and counted as other",
+  "files": {
+   "big.jsonl": "{\"k\": \"v00\"}\n{\"k\": \"v01\"}\n{\"k\": \"v02\"}\n{\"k\": \"v03\"}\n{\"k\": \"v04\"}\n{\"k\": \"v05\"}\n{\"k\": \"v06\"}\n{\"k\": \"v07\"}\n{\"k\": \"v08\"}\n{\"k\": \"v09\"}\n{\"k\": \"v10\"}\n{\"k\": \"v11\"}\n{\"k\": \"v12\"}\n{\"k\": \"v13\"}\n{\"k\": \"v14\"}\n{\"k\": \"v15\"}\n{\"k\": \"v16\"}\n{\"k\": \"v17\"}\n{\"k\": \"v18\"}\n{\"k\": \"v19\"}\n{\"k\": \"v20\"}\n{\"k\": \"v21\"}\n{\"k\": \"v22\"}\n{\"k\": \"v23\"}\n{\"k\": \"v24\"}\n{\"k\": \"v25\"}\n{\"k\": \"v26\"}\n{\"k\": \"v27\"}\n{\"k\": \"v28\"}\n{\"k\": \"v29\"}\n{\"k\": \"v30\"}\n{\"k\": \"v31\"}\n{\"k\": \"v32\"}\n{\"k\": \"v33\"}\n{\"k\": \"v34\"}\n{\"k\": \"v35\"}\n{\"k\": \"v36\"}\n{\"k\": \"v37\"}\n{\"k\": \"v38\"}\n{\"k\": \"v39\"}\n{\"k\": \"v40\"}\n{\"k\": \"v41\"}\n{\"k\": \"v42\"}\n{\"k\": \"v43\"}\n{\"k\": \"v44\"}\n{\"k\": \"v45\"}\n{\"k\": \"v46\"}\n{\"k\": \"v47\"}\n{\"k\": \"v48\"}\n{\"k\": \"v49\"}\n{\"k\": \"v50\"}\n{\"k\": \"v51\"}\n{\"k\": \"v52\"}\n{\"k\": \"v53\"}\n{\"k\": \"v54\"}\n{\"k\": \"v55\"}\n{\"k\": \"v56\"}\n{\"k\": \"v57\"}\n{\"k\": \"v58\"}\n{\"k\": \"v59\"}\n{\"k\": \"v60\"}\n"
+  },
+  "inputs": {
+   "path": "big.jsonl",
+   "group_by": "k"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"groups\": 61",
+   "\"other\": 11"
+  ],
+  "facts_lacks": [
+   "\"v60\""
+  ]
+ },
+ {
+  "name": "cap: at most 60 rows print, and truncated says more matched",
+  "files": {
+   "big.jsonl": "{\"k\": \"v00\"}\n{\"k\": \"v01\"}\n{\"k\": \"v02\"}\n{\"k\": \"v03\"}\n{\"k\": \"v04\"}\n{\"k\": \"v05\"}\n{\"k\": \"v06\"}\n{\"k\": \"v07\"}\n{\"k\": \"v08\"}\n{\"k\": \"v09\"}\n{\"k\": \"v10\"}\n{\"k\": \"v11\"}\n{\"k\": \"v12\"}\n{\"k\": \"v13\"}\n{\"k\": \"v14\"}\n{\"k\": \"v15\"}\n{\"k\": \"v16\"}\n{\"k\": \"v17\"}\n{\"k\": \"v18\"}\n{\"k\": \"v19\"}\n{\"k\": \"v20\"}\n{\"k\": \"v21\"}\n{\"k\": \"v22\"}\n{\"k\": \"v23\"}\n{\"k\": \"v24\"}\n{\"k\": \"v25\"}\n{\"k\": \"v26\"}\n{\"k\": \"v27\"}\n{\"k\": \"v28\"}\n{\"k\": \"v29\"}\n{\"k\": \"v30\"}\n{\"k\": \"v31\"}\n{\"k\": \"v32\"}\n{\"k\": \"v33\"}\n{\"k\": \"v34\"}\n{\"k\": \"v35\"}\n{\"k\": \"v36\"}\n{\"k\": \"v37\"}\n{\"k\": \"v38\"}\n{\"k\": \"v39\"}\n{\"k\": \"v40\"}\n{\"k\": \"v41\"}\n{\"k\": \"v42\"}\n{\"k\": \"v43\"}\n{\"k\": \"v44\"}\n{\"k\": \"v45\"}\n{\"k\": \"v46\"}\n{\"k\": \"v47\"}\n{\"k\": \"v48\"}\n{\"k\": \"v49\"}\n{\"k\": \"v50\"}\n{\"k\": \"v51\"}\n{\"k\": \"v52\"}\n{\"k\": \"v53\"}\n{\"k\": \"v54\"}\n{\"k\": \"v55\"}\n{\"k\": \"v56\"}\n{\"k\": \"v57\"}\n{\"k\": \"v58\"}\n{\"k\": \"v59\"}\n{\"k\": \"v60\"}\n"
+  },
+  "inputs": {
+   "path": "big.jsonl",
+   "limit": 100
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"shown\": 60",
+   "\"truncated\": true"
+  ]
+ },
+ {
+  "name": "known-bad input: group_by and tail together are refused",
+  "files": {
+   "events.jsonl": "{\"id\": 1, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n{\"id\": 2, \"status\": \"fail\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 3, \"status\": \"ok\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 4, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n"
+  },
+  "inputs": {
+   "path": "events.jsonl",
+   "group_by": "status",
+   "tail": 2
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "choose one"
+  ]
+ },
+ {
+  "name": "known-bad input: where without an equals sign is refused",
+  "files": {
+   "events.jsonl": "{\"id\": 1, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n{\"id\": 2, \"status\": \"fail\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 3, \"status\": \"ok\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 4, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n"
+  },
+  "inputs": {
+   "path": "events.jsonl",
+   "where": "status ok"
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "dotted.field=value"
+  ]
+ },
+ {
+  "name": "known-bad input: a path that is not json is refused before it runs",
+  "files": {
+   "a.txt": "x\n"
+  },
+  "inputs": {
+   "path": "a.txt",
+   "group_by": "x"
+  },
+  "expect": "bad_input"
+ },
+ {
+  "name": "known-bad input: a .json file that is not valid JSON is refused",
+  "files": {
+   "bad.json": "{ nope\n"
+  },
+  "inputs": {
+   "path": "bad.json",
+   "group_by": "a"
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "isn't valid JSON"
+  ]
+ },
+ {
+  "name": "plausible but wrong: the table reports the wrong count for ok",
+  "files": {
+   "events.jsonl": "{\"id\": 1, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n{\"id\": 2, \"status\": \"fail\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 3, \"status\": \"ok\", \"user\": {\"role\": \"dev\"}}\n{\"id\": 4, \"status\": \"ok\", \"user\": {\"role\": \"admin\"}}\n"
+  },
+  "inputs": {
+   "path": "events.jsonl",
+   "group_by": "status"
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "ok"
+  ],
+  "inject_facts": {
+   "path": "events.jsonl",
+   "format": "jsonl",
+   "where": null,
+   "mode": "tally",
+   "by": "status",
+   "rows": 4,
+   "matched": 4,
+   "bad_count": 0,
+   "bad_lines": [],
+   "groups": 2,
+   "other": 0,
+   "table": [
+    {
+     "value": "ok",
+     "count": 2
+    },
+    {
+     "value": "fail",
+     "count": 2
+    }
+   ]
+  }
+ }
+]

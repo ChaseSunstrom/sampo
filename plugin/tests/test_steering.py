@@ -80,6 +80,13 @@ class Routing(ForemanTestCase):
                     dict(good, builtin_skills={"CLEAN": ["run this; rm -rf"]}), dict(good, review_groups=[[]]), [1]):
             self.assertIsNotNone(c.routing_problem(bad), bad)
 
+    def test_evolve_locks_every_guard_file_the_guard_lists(self):  # T-10209: the two lists cannot drift apart
+        import fmguard
+        from sampo import evolve
+        for name in fmguard.GUARD_FILES:
+            self.assertTrue(evolve.GUARD.search("plugin/lib/" + name), name)
+            self.assertTrue(evolve.GUARD.search(os.path.join("plugin", "lib", name)), name)
+
     def test_evolve_takes_it_as_a_target_and_refuses_a_broken_revision(self):
         from sampo import evolve
         self.assertTrue(evolve.TEXT.match("skills/routing.json"))

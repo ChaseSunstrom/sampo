@@ -11,21 +11,11 @@ created: 2026-11-29T23:25:34Z
 updated: 2026-12-03T07:11:49Z
 asked: derived
 batch: [T-6203, T-7331, T-7436, T-8060]
-inferred_deps: [T-5860, T-5881]
-inferred_why: T-5860: named in its request; T-5881: named in its request
+inferred_deps: [T-5881]
 ---
 # Batch: T-6194 follow-ups: review() reviewer ch…; lanes._record_refused swallows LockTime…; U3 observable: under a short…
 ## Raw request
-> T-6203: T-6194 follow-ups: review() reviewer children and replay.py's env lack PYTHONDONTWRITEBYTECODE (they can still plant __pycache__); the fixer-answer redaction slice (20000 chars) can miss a secret straddling the cut; _clear_scratch_repos' tracked-file refusal branch has no test
-> (a follow-up captured on T-6194)
-> T-7331: lanes._record_refused swallows LockTimeout/OSError, so a refused start with no record is classed busy and held, not blocked (serve.py:944, T-7244 review edge lens); and c.redact keeps control characters, so text that is only redacted can still carry terminal escapes: sweep callers that print redacted git stderr
-> (a follow-up captured on T-7190)
-> T-7436: U3 observable: under a short hook budget the refusal and plan gate still print and only the optional card note is skipped (T-5881 has the speed criterion only; found by the T-6003 review)
-> (a follow-up captured on T-6003)
-> T-8060: headless push refusal is a prefix deny list only: the guard's git check (fmguard _check_git) refuses tag, force and default-branch pushes, not a plain lane-branch push, so a headless run can push a non-default branch through a spelling the deny list misses (/usr/bin/git, env, git --no-pager, git -c k=v)
-> (a follow-up captured on T-5860)
 ## Interpretation
-Reading 1 (chosen): four open follow-ups (T-6203 from T-6194, T-7331 from T-7190, T-7436 from T-6003, T-8060 from T-5860) planned as one batch: one plan, one red-first test set written together, each member keeps its own criterion, closed done in T-8303. Reading 2: each member as its own task; ruled out, four plans and four gate runs for small edits that overlap in the same few modules. Reading 3: fix only the members still open on trunk; the T-6203 review-children part is already on trunk (ideas.child_env sets PYTHONDONTWRITEBYTECODE and test_child_launch.py:211 pins it), so only its replay, redaction and tracked-file test parts remain and the plan covers just those.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] T-6203 done: replay mutant runs get PYTHONDONTWRITEBYTECODE=1; a secret straddling the 20000-character fixer-answer cut is redacted; the tracked-file refusal branch of _clear_scratch_repos has a test that keeps the file — verify with `python3 plugin/tests/run.py test_replay.Replay test_lanepilot.FixAnswerKept test_lanepilot.ClearNested`
@@ -51,4 +41,3 @@ T-8060 narrows the guard for confined callers: a confined session that legitimat
 - 2026-11-29T23:25:34Z created
 - 2026-12-01T03:48:02Z set scope=['plugin/lib/sampo/replay.py', 'plugin/lib/sampo/lanepilot.py', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/hooks.py', 'plugin/lib/fmguard.py', 'plugin/tests/test_replay.py', 'plugin/tests/test_lanepilot.py', 'plugin/tests/test_lanes.py', 'plugin/tests/test_hooks.py', 'plugin/tests/test_guard_git.py']
 ## Follow-ups captured
-- [ ] FEATURE: T-7852 follow-up, LOW maintainer: plugin/lib/sampo/hooks.py:6867-6900 and plugin/lib/fmguard.py hot guard path changed (facts texts list, per-command _param_sets and _py_load_set calls in _state_walk) with no NUMBERS line; record a before/… (f-81e51897 discovered) — whole text: audits/T-8303.finding-81e51897.md

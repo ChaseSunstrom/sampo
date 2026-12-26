@@ -9,7 +9,7 @@ import subprocess
 import time
 
 from helpers import ForemanTestCase
-from sampo import bisecthunk
+from sampo import bisecthunk, killsafe
 
 GOOD_CALC = "def f():\n    return 1\n\n\ndef g():\n    return 1\n"
 BAD_CALC = "def f():\n    return 2\n\n\ndef g():\n    return 1\n"  # f: the culprit hunk; same size as the good line
@@ -57,6 +57,64 @@ class Hunks(ForemanTestCase):
     def bisect(self, check, *extra):
         return self.fm("bisect", "--run", check, "--good", self.good, *extra)
 
+    def checker(self):
+        from pathlib import Path
+        from sampo import callcards
+        if not callcards.confinement()[0]:
+            self.skipTest("card predicates require confinement")
+        cards = Path(self.tmp, "cards")
+        d = cards / "calc-check"
+        d.mkdir(parents=True)
+        schema = {"type": "object", "required": ["path", "expected"],
+                  "properties": {"path": {"type": "string", "format": "path"}, "expected": {"type": "integer"}}}
+        (d / "card.json").write_text(json.dumps(dict(name=d.name, kind="py", purpose="Read a constant",
+                                                    examples=["check calc"], inputs=schema, files=["$path"],
+                                                    read=True, deterministic=True)))
+        (d / "gen.py").write_text('import json, sys\np = json.load(sys.stdin)["inputs"]["path"]\n'
+                                  'print(open(p).read().split("return ")[1].splitlines()[0])\n')
+        (d / "check.py").write_text('import json, sys\nr = json.load(sys.stdin)\n'
+                                    'sys.exit(r["facts"] != r["inputs"]["expected"])\n')
+        return {"SAMPO_CALLCARDS": str(cards)}
+
+    def test_card_predicate_finds_the_same_commit_and_hunk_without_touching_the_worktree(self):
+        env = self.checker()
+        before = git(self.repo, "worktree", "list"), git(self.repo, "status", "--porcelain")
+        args = ["bisect", "--card", "calc-check", "path=calc.py", "expected=1", "--good", self.good, "--hunks", "--json"]
+        by_card = json.loads(self.fm(*args, env=env).stdout)
+        self.assertEqual(by_card["sha"], self.bad)
+        self.assertEqual(by_card, json.loads(self.bisect(F_ONLY, "--hunks", "--json").stdout))
+        self.assertEqual(before, (git(self.repo, "worktree", "list"), git(self.repo, "status", "--porcelain")))
+
+    def test_card_predicate_rejects_invalid_requests_and_inconclusive_checks(self):
+        env = self.checker()
+        args = ["bisect", "--good", self.good, "--json", "--card", "calc-check", "path=calc.py", "expected=1"]
+        for extra in (["--run", F_ONLY], ["missing-equals"], ["expected=2"]):
+            self.assertNotEqual(self.fm(*args, *extra, env=env, check=False).returncode, 0)
+        for expected in ("expected=0", "expected=2"):
+            self.assertIsNone(json.loads(self.fm(*args[:-1], expected, env=env).stdout)["sha"])
+        self.write("calc.py", "invalid\n")
+        self.commit("generator cannot decide")
+        fail = self.fm(*args, env=env, check=False)
+        self.assertNotEqual(fail.returncode, 0)
+        self.assertIn("generator_failed", fail.stderr)
+        self.assertEqual(git(self.repo, "worktree", "list").count("\n"), 1)
+
+    def test_card_predicate_pins_the_checker_and_refuses_writers(self):
+        from pathlib import Path
+        from unittest import mock
+        from sampo import cli
+        env = self.checker()
+        folder = Path(env["SAMPO_CALLCARDS"], "calc-check")
+        with mock.patch.dict(os.environ, env):
+            predicate = bisecthunk.card_predicate(self.repo, folder.name, ["path=calc.py", "expected=1"])
+            (folder / "check.py").write_text("raise SystemExit(0)\n")
+            with self.assertRaisesRegex(cli.UsageError, "changed"):
+                predicate(self.repo, 3)
+            path = folder / "card.json"
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), read=False)))
+            with self.assertRaisesRegex(cli.UsageError, "read-only"):
+                bisecthunk.card_predicate(self.repo, folder.name, [])
+
     def test_the_hunk_whose_revert_passes_is_named(self):
         res = json.loads(self.bisect(F_ONLY, "--hunks", "--json").stdout)
         self.assertEqual(res["sha"], self.bad)
@@ -98,10 +156,12 @@ class Hunks(ForemanTestCase):
         self.assertEqual(state(), before)
 
     def test_a_check_that_forks_loses_its_children_at_the_deadline(self):
-        bisecthunk._passes("sleep 57.3 & wait", self.repo, 1)
+        note = os.path.join(self.tmp, "child")
+        bisecthunk._passes(f"sleep 57.3 & echo $! > '{note}'; wait", self.repo, 1)
+        child = int(read(note))  # its own pid: no other run's sleep is taken for it, and a node's image has no ps
         deadline = time.time() + 2
         while time.time() < deadline:
-            if "sleep 57.3" not in subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout:
+            if not killsafe.alive(child):
                 return
             time.sleep(0.1)
         self.fail("the check's background sleep outlived its deadline")
@@ -109,6 +169,36 @@ class Hunks(ForemanTestCase):
     def test_a_timed_out_run_reports_no_result(self):
         rc, _ = bisecthunk.run_group(["sh", "-c", "sleep 30"], self.repo, 0.5)
         self.assertIsNone(rc)
+
+    def test_T_7460_a_setsid_child_of_a_timed_out_check_is_killed_too(self):
+        # a child in its own session is in no group of the run's: the tree walk while the check is still alive reaches it
+        pidfile = os.path.join(self.repo, "setsid-child.pid")
+        rc, _ = bisecthunk.run_group(["sh", "-c", f"setsid sleep 120 & echo $! > {pidfile}; sleep 120"], self.repo, 1.5)
+        self.assertIsNone(rc)
+        with open(pidfile) as f:
+            pid = int(f.read().strip())
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    if f.read().rsplit(")", 1)[-1].split()[0] == "Z":  # a zombie is dead: init has not reaped it yet
+                        return
+            except OSError:
+                return
+            time.sleep(0.1)
+        self.fail(f"the setsid child {pid} of the timed-out check outlived it")
+
+    def test_a_hunk_is_never_put_back_through_a_link(self):
+        """T-15131: the bad commit makes calc.py a link to a file outside the repository."""
+        outside = os.path.join(self.tmp, "outside.py")
+        with open(outside, "w") as f:
+            f.write(BAD_CALC)
+        os.remove(os.path.join(self.repo, "calc.py"))
+        os.symlink(outside, os.path.join(self.repo, "calc.py"))
+        res = bisecthunk.culprit_hunks(self.repo, self.commit("link"), F_ONLY, 5)
+        self.assertEqual(read(outside), BAD_CALC)
+        self.assertEqual((res["hunks"], res["unreverted"]), ([], res["tested"]), res)
+        self.assertIn("or the file is a link", bisecthunk.report(res))
 
     def test_a_check_that_also_fails_at_the_parent_names_nothing(self):
         res = bisecthunk.culprit_hunks(self.repo, self.bad, "false", 1)

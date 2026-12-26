@@ -26,7 +26,7 @@ import bench_hooks  # noqa: E402
 
 BARE = "bare python"  # the key of the same-run baseline (a bare interpreter start)
 BARE_ARGV = [sys.executable, "-c", "pass"]
-SCRATCH_DROP = ("FOREMAN_PROJECT", "FOREMAN_STATE", "FOREMAN_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
+SCRATCH_DROP = bench_hooks.SCRATCH_DROP
 SECOND_RUNS = 9  # the second window, for the rows over their promise in the first
 
 # argv follows `fm` in the scratch project bench_hooks builds (T-0001 is focused there). Each max_ratio is ~2x the worst
@@ -42,7 +42,21 @@ PROMISES = {
     "sampo status": {"argv": ["status"], "max_ratio": 20},
     "sampo task list": {"argv": ["task", "list"], "max_ratio": 15},
     "sampo queue": {"argv": ["queue"], "max_ratio": 15},
+    # T-5110: the rest of cpu_budget.json's hot_verbs (a hot verb with no row fails test_verb_budgets, naming it)
+    "sampo task set": {"argv": ["task", "set", "T-0001", "priority=normal"], "max_ratio": 14},
+    "sampo task evidence": {"argv": ["task", "evidence", "T-0001", "--step", "1", "--run", "true"], "max_ratio": 15},
+    "sampo lane list": {"argv": ["lane", "list"], "max_ratio": 18},
+    "sampo lease take": {"argv": ["lease", "take", "src/build.sh"], "max_ratio": 12},
+    "sampo outline": {"argv": ["outline", "src/mod.py"], "max_ratio": 11},
+    "sampo sym": {"argv": ["sym", "src/mod.py:work"], "max_ratio": 12},
 }
+
+
+def missing_hot_verbs(hot, promises=None):
+    """T-5110: the hot verbs (cpu_budget.json hot_verbs, each a list of argv words) that no promise row covers: a row
+    covers a verb when its argv starts with the verb's words. Each is returned as the words a person types."""
+    argvs = [p["argv"] for p in (PROMISES if promises is None else promises).values()]
+    return [" ".join(v) for v in hot if not any(a[:len(v)] == list(v) for a in argvs)]
 # path -> the bench_hooks fixture it times; "Stop" takes bench_hooks' default budget, "MessageDisplay" its own
 HOOK_PROMISES = {"hook default": "Stop", "hook MessageDisplay": "MessageDisplay"}
 HOOK_BUDGETS = ("default", "MessageDisplay")  # keys of bench_hooks.BUDGET_MS the hook promises read
@@ -76,21 +90,23 @@ def scratch_project(tmp):
     """The scratch project the verbs run in. Its setup runs scrubbed too, so the developer's project is never touched."""
     with scrubbed_environ(tmp):
         repo, env = bench_hooks._scratch_project(tmp)
+    with open(os.path.join(repo, "src", "mod.py"), "w") as f:  # T-5110: what `sampo outline` and `sampo sym` read
+        f.write("def work(n):\n    return n + 1\n\n\nclass Box:\n    def open(self):\n        return work(1)\n")
     return repo, scratch_env(env, tmp)
 
 
-def run_cpu(argv, cwd, env, timeout=120):
+def run_cpu(argv, cwd, env, timeout=120, *, payload=None):
     """Run argv to the end; return (the child's CPU ms, CompletedProcess). RUSAGE_CHILDREN counts only the children this
     process has waited for, so a detached writer that outlives the call is not charged to the verb."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, input=payload)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     return (after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000, p
 
 
 RUNNER_MIN, RUNNER_MAX = 1.0, 3.0  # the runner factor's bounds: never tighter than the dev box, never more than 3x slack
 CALIB_N = 2_000_000  # the calibration loop: pure python, the same work every run
-CALIB_REF_MS = 80.0  # the loop's CPU ms on the dev box (an estimate: measure it on the dev box and set it here)
+CALIB_REF_MS = 80.0  # ponytail: the loop's CPU ms on the dev box is an unmeasured estimate; set SAMPO_CALIB_REF_MS to the measured value
 
 
 def calibrate_ms(loops=3):
@@ -109,12 +125,19 @@ def calibrate_ms(loops=3):
 def runner_factor(env, calib=None):
     """T-4137: how much slower this box is than the dev box, from the calibration loop, bounded to [1, 3]. Off CI it is 1:
     the budget stays the promise. On a hosted runner the hook budgets scale by it, so runner noise does not fail them, and
-    a real regression of more than 3x the budget still fails there. The loop is looked up at call time (T-9302): a default
-    bound at import would ignore a replaced calibrate_ms."""
-    if not env.get("GITHUB_ACTIONS"):
+    a real regression of more than 3x the budget still fails there. Only GITHUB_ACTIONS exactly "true" counts as a hosted
+    runner (T-7370): a developer's shell that sets any other value keeps the promise. The loop is looked up at call time
+    (T-9302): a default bound at import would ignore a replaced calibrate_ms."""
+    if env.get("GITHUB_ACTIONS") != "true":
         return 1.0
     calib = calibrate_ms if calib is None else calib
-    return min(RUNNER_MAX, max(RUNNER_MIN, calib() / CALIB_REF_MS))
+    try:  # the measured reference loop, read here so a dev box can set it without a code edit
+        ref = float(env.get("SAMPO_CALIB_REF_MS") or CALIB_REF_MS)
+    except ValueError:
+        ref = CALIB_REF_MS
+    if ref <= 0:  # a zero or negative value would divide by zero: keep the estimate
+        ref = CALIB_REF_MS
+    return min(RUNNER_MAX, max(RUNNER_MIN, calib() / ref))
 
 
 def check(promises, runs, timer):

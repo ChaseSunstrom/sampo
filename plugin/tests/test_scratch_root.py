@@ -47,6 +47,59 @@ class Scratch(SampoTestCase):
     def mode(self, path):
         return stat.S_IMODE(os.stat(path).st_mode)
 
+    def test_hourly_cleanup_requires_an_old_dead_unlocked_verifier_of_this_project(self):
+        old = int(time.time()) - 7 * 3600
+
+        def fixture(repo, prefix="sampo-train-", pid=987654321, made=old):
+            path = c.scratch_tree(prefix, repo)
+            lock, _ = c._SCRATCH.pop(path)
+            with lock:
+                lock.seek(0)
+                lock.truncate()
+                lock.write(f"{pid} {made}\n")
+            os.utime(path, (made, made))
+            return path
+
+        stale = fixture(self.proj, "fm-verify-")
+        young = fixture(self.proj, made=int(time.time()))
+        active = fixture(self.proj, pid=os.getpid())
+        other = fixture(self.tmp)
+        held = fixture(self.proj)
+        unrelated = fixture(self.proj, "other-")
+        missing = fixture(self.proj)
+        os.unlink(missing + ".lock")
+        linked = fixture(self.proj)
+        os.unlink(linked + ".lock")
+        os.symlink(other + ".lock", linked + ".lock")
+        with c.lock_hold(held + ".lock"):
+            self.assertEqual(c.scratch_hourly(self.proj), 1)
+            self.assertEqual(c.scratch_hourly(self.proj), 0)
+        self.assertFalse(os.path.lexists(stale))
+        self.assertFalse(os.path.lexists(stale + ".lock"))
+        for kept in (young, active, other, held, unrelated, missing, linked):
+            self.assertTrue(os.path.isdir(kept), kept)
+        with c.lock_hold(held + ".lock"):
+            more = [fixture(self.proj) for _ in range(5)]
+            self.assertEqual(c.scratch_hourly(self.proj), 4)
+            self.assertEqual(sum(os.path.exists(path) for path in more), 1)
+            self.assertEqual(c.scratch_hourly(self.proj), 1)
+
+    def test_hourly_cleanup_reclaims_the_sibling_prefixes_the_tick_used_to_skip(self):  # T-14627
+        old = int(time.time()) - 7 * 3600
+        made = []
+        for prefix in ("fm-hunks-", "sampo-fast-", "fm-selfgate-", "sampo-brief-", "sampo-bigclose-"):
+            path = c.scratch_tree(prefix, self.proj)
+            lock, _ = c._SCRATCH.pop(path)
+            with lock:
+                lock.seek(0)
+                lock.truncate()
+                lock.write(f"987654321 {old}\n")
+            os.utime(path, (old, old))
+            made.append(path)
+        self.assertEqual(c.scratch_hourly(self.proj), 4)
+        self.assertEqual(c.scratch_hourly(self.proj), 1)
+        self.assertFalse(any(os.path.lexists(path) for path in made))
+
     def spawn(self, script):
         env = dict(os.environ, TMPDIR=self.base)  # the child's temp root is this test's
         p = subprocess.Popen([sys.executable, "-c", script, LIB, getattr(self, "spawn_repo", self.proj)],
@@ -366,6 +419,29 @@ class Scratch(SampoTestCase):
         self.assertIs(said["root_exists"], True)
         shutil.rmtree(self.root)  # the whole folder went: a cleanup of the root itself
         self.assertIs(c.scratch_loss(tree)["root_exists"], False)
+
+    def test_scratch_root_named_tmp_trusts_nothing_under_tmp(self):
+        # T-6224: a FOREMAN_SCRATCH_ROOT naming the temp root (or the filesystem root) would make every file in it trusted
+        import fmguard
+        plain = os.path.join(self.base, "builder-notes.txt")
+        open(plain, "w").close()
+        for named in (self.base, os.path.abspath(os.sep)):
+            with self.subTest(named=named), mock.patch.dict(os.environ, {"FOREMAN_SCRATCH_ROOT": named}):
+                self.assertFalse(fmguard._trusted_tree(plain, None))
+                self.assertFalse(fmguard._trusted_tree(os.path.join(self.base, "sub", "x.py"), None))
+
+    def test_guard_and_core_share_the_root_constants(self):
+        # T-6224: the guard's trusted names are core's: a default root, a fallback root and a fork folder named with core's
+        # constants are trusted by the guard, and a look-alike without the dash is not
+        import fmguard
+        with mock.patch.dict(os.environ) as env:
+            env.pop("FOREMAN_SCRATCH_ROOT", None)
+            default = os.path.join(c.scratch_default(), "sampo-train-x", "f.py")
+            fallback = os.path.join(self.base, c.SCRATCH_FALLBACK_PREFIX % os.getuid() + "k", "f.py")
+            fork = os.path.join(self.base, c.SCRATCH_FORK_PREFIX + "7-x", "f.py")
+            for p in (default, fallback, fork):
+                self.assertTrue(fmguard._trusted_tree(p, None), p)
+            self.assertFalse(fmguard._trusted_tree(os.path.join(self.base, "fmfork", "f.py"), None))
 
 
 class InTheTrain(TrainCase):

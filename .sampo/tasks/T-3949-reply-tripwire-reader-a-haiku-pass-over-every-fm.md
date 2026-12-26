@@ -94,11 +94,7 @@ LESSON: A model-judged signal ships with its own scorecard: log the flag on the 
 NUMBERS: none: the A/B measurement needs 100 live returns; the verb `sampo tripwire ab` is what produces it
 DOCS: MASTER.md (fmtripwire bullet), docs/map/files-lib-4.md (fmtripwire entry), sampo tripwire help text
 ## Measurements
-After 100+ returns (T-6770, 2026-11-27), `sampo tripwire ab`:
 
-- flagged: n=947, reopened 137 (14%)
-- not flagged: n=3588, reopened 351 (10%)
-- 664 returns on still-open tasks not counted
 
 Gap 4.7 points, z ≈ 4.1 (two-proportion, by hand). Advisory and correlational: flags may cluster on harder tasks. The 20-flag Sonnet re-read is a follow-up capture.
 ## Lessons

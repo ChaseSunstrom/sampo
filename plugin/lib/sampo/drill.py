@@ -16,7 +16,6 @@ import tempfile
 import time
 
 from sampo import core as c
-from sampo import killsafe
 
 KINDS = ("torn ledger", "torn journal", "stale lock", "broken lane", "corrupt state", "unreadable",
          "dropped class")
@@ -65,7 +64,9 @@ class Day:
     def __init__(self):
         self.home = tempfile.mkdtemp(prefix="fm-drill-")
         h = self.home
-        self.env = c.sandbox_env(os.environ, drop=("FOREMAN_", "GIT_"), FOREMAN_HOME=f"{h}/home",
+        # The day's task evidence runs inside the caller's slot. Dropping it makes a land wait on itself.
+        self.env = c.sandbox_env(os.environ, keep=("SAMPO_SLOT", "FOREMAN_SLOT"), drop=("FOREMAN_", "SAMPO_", "GIT_"),
+                                 FOREMAN_HOME=f"{h}/home",
                                  XDG_STATE_HOME=f"{h}/xdg", HOME=f"{h}/h", GIT_CONFIG_GLOBAL=f"{h}/gitconfig",
                                  FOREMAN_NO_BACKGROUND="1", FOREMAN_NO_LINK="1", FOREMAN_INHIBITED="1",
                                  FOREMAN_DOCTOR_BENCH="0", GIT_AUTHOR_NAME="drill", GIT_AUTHOR_EMAIL="drill@localhost",
@@ -199,8 +200,11 @@ def _verdict(day, f, found, ledger):
         return "found", f"fm fsck: {mine[0]['detail']}"
     if k == "unreadable" and f.get("skipped"):
         return "skipped", "running as root, which reads any file"
-    if k == "torn ledger" and (ledger.get("broken") or ledger.get("gaps") or ledger.get("damaged")):
-        return "found", "fm verify-ledger: " + str(ledger.get("broken") or "unchained or damaged lines")
+    if k == "torn ledger" and (ledger.get("broken") or ledger.get("gaps") or ledger.get("damaged") or ledger.get("unproven")):
+        # T-14400: an unproven short cut (exit 3) is a named warning the drill finds, not a clean ledger
+        detail = ledger.get("broken") or ("unproven cut(s) named by fm verify-ledger" if ledger.get("unproven")
+                                          else "unchained or damaged lines")
+        return "found", "fm verify-ledger: " + str(detail)
     try:
         if k in ("torn ledger", "torn journal"):
             with open(path, encoding="utf-8", errors="replace") as fh:
@@ -363,9 +367,17 @@ def no_lead_active():
     return "1" in (os.environ.get(NO_LEAD_ENV), os.environ.get("FOREMAN_NO_LEAD"))
 
 
+_HEX_ID = re.compile(r"\b[0-9a-f]{12,64}\b")  # a state id, a commit or a tree: the same gap whatever hash it names (T-7505)
+_ABS_PATH = re.compile(r"(?<!\S)/\S*")  # an absolute path token (a lane, a tmp file): the same gap in another folder
+
+
 def _norm_reason(reason):
-    """One line, ids and numbers masked: the same gap on another task or another night reads the same."""
-    norm = re.sub(r"\d+", "N", re.sub(r"\bT-\d+\b", "T-N", reason or ""))
+    """One line, ids, hashes, paths and numbers masked: the same gap on another task, hash, folder or night reads the same."""
+    norm = _HEX_ID.sub("HEX", _ABS_PATH.sub("PATH", reason or ""))
+    norm = re.sub(r"\bT-\d+\b", "T-N", norm)
+    norm = re.sub(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,}\b", "HEX", norm)  # a random token has both
+    norm = re.sub(r"\S*tmp\S*", "TMP", norm)
+    norm = re.sub(r"\d+", "N", norm)
     return " ".join(norm.split())
 
 
@@ -381,7 +393,7 @@ def record_stop(p, point, reason, task=None):
     its key, if the gap returns)."""
     from sampo import eco
     full = c.redact(c.plain(reason or "no reason given"))
-    base = _stop_key(point, full)
+    base = _stop_key(point, next((x for x in full.splitlines() if x.strip()), ""))  # T-7504: the stage and the first line
     line = c.fit(" ".join(full.split()), 300)  # one line, defanged: it goes into a task body a model reads
     shown = c.defang(line)
     seen = [x for x in c.load_briefs(p, include_archive=True)
@@ -399,10 +411,6 @@ def record_stop(p, point, reason, task=None):
     c.log_event(p, "no_lead_stop", task=task or (b.id if b else None),
                 data={"point": point, "reason": line, "filed": b.id if b else None, "new": new})
     return {"point": point, "reason": line, "new": new, "task": b.id if b else None}
-
-
-def _stops_logged(p):
-    return len(c.ledger_events(p, kinds=("no_lead_stop",)))
 
 
 def pending_lands(p):
@@ -438,18 +446,41 @@ def status_line(p):
 
 
 def ready_s(p, skip=()):
-    """The first unblocked S task the queue would run next (what sampo run would take), or None. skip: ids to pass over."""
+    """The first unblocked S task the queue would run next (what sampo run would take), or None. skip: ids to pass over.
+    T-7504: a task with a no-lead stop still open is passed over too, so a stuck one stops taking a session every night."""
     briefs = c.load_briefs(p)
     by_id = {b.id: b for b in briefs}
     meta = c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
-    return next((b for b in c.order_queue(briefs)[0] if b.tier == "S" and b.status in c.RUNNABLE and b.id not in skip
-                 and not c.open_deps(b, by_id) and not c.waits_on_user(b, pending, autonomy)), None)  # T-8848
+    open_stop = {b.id for b in briefs if b.meta.get("source") == NO_LEAD_SOURCE and b.status not in c.CLOSED}
+    stuck = {e.get("task") for e in c.ledger_events(p, kinds=("no_lead_stop",))
+             if (e.get("data") or {}).get("filed") in open_stop}
+    skip = set(skip) | stuck
+    return next((b for b in c.work_queue(briefs) if b.tier == "S" and b.status in c.RUNNABLE and b.id not in skip
+                 and not c.open_deps(b, by_id) and not c.waits_on_user(b, pending, autonomy, p.root)),
+                None)  # T-8848
 
 
 def _stage_cmd(argv):
     from sampo import serve
     return [sys.executable, serve.FM_BIN, *argv]
+
+
+def _stage_stopped(proc, descendants):
+    """Drain the leader and confirm the original descendants exited within one cleanup allowance.
+    Closing the pipes can precede exit. Never signal a PID again after the tree has separated."""
+    until = time.monotonic() + 10
+    try:
+        proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        return False
+    for pid, ticks in descendants.items():
+        while c.same_process(pid, ticks):
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.02, remaining))
+    return True
 
 
 def _run_stage(p, deadline):
@@ -465,18 +496,18 @@ def _run_stage(p, deadline):
         try:
             so, se = proc.communicate(timeout=left)
         except subprocess.TimeoutExpired:
-            try:
-                killsafe.killpg(proc.pid, signal.SIGKILL)  # T-5900: the helper, a real Popen's group only
-            except OSError:
-                pass
-            try:
-                proc.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
-                pass
-            return 124, f"{stage} ran out of the drill's {NO_LEAD_TOTAL_S // 60} minutes and was killed"
+            # T-7460: the stage's whole tree, not only its group: a process it started with setsid (its own session) is
+            # still the stage's and outlived the deadline before. kill_tree walks /proc while the parents live (T-4417)
+            descendants = {}
+            c.kill_tree(proc.pid, signal.SIGKILL, descendants=descendants)
+            outcome = "was killed" if _stage_stopped(proc, descendants) else "cleanup could not be confirmed"
+            return 124, f"{stage} ran out of the drill's {NO_LEAD_TOTAL_S // 60} minutes and {outcome}"
         lines = [x for x in (se + "\n" + so).splitlines() if x.strip()]
         return proc.returncode, " / ".join(lines[-2:])
     return run
+
+
+BUSY_RUN = "another fm run is already working"  # T-7503: the refusal of a run that overlaps another (serve.py)
 
 
 def no_lead(p, runner=None, task=None, dry=False):
@@ -509,18 +540,26 @@ def no_lead(p, runner=None, task=None, dry=False):
         out["note"] = f"would run {tid} with {NO_LEAD_ENV}=1"
         return out
     runner = runner or _run_stage(p, time.monotonic() + NO_LEAD_TOTAL_S)
-    env, own, base = {NO_LEAD_ENV: "1"}, [0], _stops_logged(p)
+    env, own, started, skipped = {NO_LEAD_ENV: "1"}, [0], c.now(), []  # skipped: stages refused by a run already working (T-7503, T-7504)
 
     def stop(point, reason):
         own[0] += 1
         out["stops"].append(record_stop(p, point, reason, tid))
 
-    def child_stops():  # the stops the stages' own processes recorded (a block, an ask): ours are the others
-        return _stops_logged(p) - base - own[0]
+    def logged():
+        return len(c.ledger_events(p, kinds=("no_lead_stop",), since=started, task=tid))
+
+    before = logged()  # a ledger time is a whole second: an earlier run's stop in this one is not a child's
+
+    def child_stops():  # the stops this task's stages recorded since this run began (a block, an ask): ours are the others
+        return logged() - before - own[0]
 
     def stage(name, argv):
         rc, tail = runner(name, argv, env)
         out["stages"].append({"stage": name, "rc": rc})
+        if rc and BUSY_RUN in (tail or ""):  # T-7503: a live run holds the queue: a skip with a note, not a stop; the next run takes it
+            skipped.append(name)
+            return rc
         if rc and not child_stops():  # a child that recorded its own stop already said why: one gap, one task
             stop(name, tail or f"{name} exited {rc}")
         return rc
@@ -531,15 +570,23 @@ def no_lead(p, runner=None, task=None, dry=False):
     def open_(x):
         return bool(x and x.status not in c.CLOSED)
 
+    def left_for_run():  # T-7504: another run holds the queue: this task is its to take, and no stop is filed
+        out.update(note=f"{tid} left for the run already working (another fm run is already working)")
+        return out
+
     stage("run", ["run", "--task", tid, "--max", "1", "--wait", "0"])
+    if skipped:
+        return left_for_run()
     b = now()
     if open_(b) and b.meta.get("lane") and b.status != "blocked" and not out["stops"] and not child_stops():
-        if not stage("accept", ["lane", "accept", tid]):  # a lane awaits the review and the land
+        if not stage("accept", ["lane", "accept", tid, "--unattended"]):  # a lane awaits the review and the land
             b = now()
             if open_(b):  # the land is queued, not done: neither a success nor yet a stop
                 c.log_event(p, "no_lead_land", task=tid, data={"status": b.status})
                 out.update(ok=False, note=f"landed, close unverified: {tid} is {b.status}; the next drill run checks it")
                 return out
+        if skipped:
+            return left_for_run()
         b = now()
     if open_(b) and b.status != "blocked" and not out["stops"] and not child_stops():
         stop("close", f"{tid} is {b.status} after the run: nothing closed it without a lead's sampo task finish or "
@@ -569,7 +616,9 @@ def cmd_drill(args):
             raise cli.UsageError(f"no task {args.task} in {p.slug}")
         r = no_lead(p, task=getattr(args, "task", None), dry=getattr(args, "dry_run", False))
         cli.out(args, r, render_no_lead(r))
-        return 0  # a stop is a finding, filed; the drill itself worked
+        # a stop is a finding, filed: the drill itself worked (0). An explicit task it cannot run is refused (T-7506; T-7504's
+        # "a stop is not ok" exit is replaced by this one, see the report)
+        return 1 if getattr(args, "task", None) and not r["task"] and not r["stops"] else 0
     if getattr(args, "restore", None) is not None:  # T-2652
         try:
             r = restore(args.restore or None)

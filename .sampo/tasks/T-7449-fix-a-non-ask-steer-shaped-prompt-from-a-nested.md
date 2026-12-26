@@ -12,7 +12,6 @@ updated: 2026-11-29T23:27:55Z
 asked: derived
 inferred_deps: [T-4845]
 inferred_why: T-4845: named in its request
-batched_in: T-8421
 ---
 # FIX: a non-ask steer-shaped prompt from a nested claude is signed headless=False, so a…
 ## Raw request
@@ -30,5 +29,4 @@ batched_in: T-8421
 ## Verification evidence
 ## Log
 - 2026-11-27T19:39:19Z created
-- 2026-11-29T23:27:55Z batched into T-8421
 ## Follow-ups captured

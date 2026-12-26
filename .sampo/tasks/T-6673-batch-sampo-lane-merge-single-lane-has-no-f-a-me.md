@@ -47,7 +47,6 @@ pilot_done_for: tip:29a4c205ab40e259ba835736de38f05f0a08a4cf
 pilot_done_tip: 29a4c205ab40e259ba835736de38f05f0a08a4cf
 pilot_outcome: exception
 builder: 2026-12-03T04:59:34Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_ad56f92a-023-84
 base_note: Calibration: this plan states Choice 70% where FIX M closes (505) held on the first finish 91% of the time: 21 points under the record. State what you believe; the ledger scores it (fm outcomes --judgment).
 lane_started: 2026-12-03T06:14:59Z
@@ -166,7 +165,6 @@ none: the refusal text is covered by its test; no user docs describe the flake r
 - 2026-12-02T05:06:13Z criterion 4 verify: `python3 plugin/tests/run.py -k check_affected_hub` → `python3 -m pytest -q plugin/tests/test_accept_check.py -k ends_with_its_failing`
 - 2026-12-02T05:06:23Z follow-ups settled: f-155722e4 captured T-9902
 - 2026-12-02T05:06:23Z follow-ups settled: f-7d3d5da3 captured T-9903
-- 2026-12-02T05:06:23Z follow-ups settled: f-e71ce7a8 captured T-9904
 - 2026-12-02T05:06:23Z follow-ups settled: f-b2d28f78 captured T-9905
 - 2026-12-02T05:06:23Z follow-ups settled: f-6251583d captured T-9906
 - 2026-12-02T06:01:27Z done
@@ -188,14 +186,11 @@ none: the refusal text is covered by its test; no user docs describe the flake r
 - 2026-12-04T00:42:14Z lane pilot: a headless agent resolved the merge conflict; it returns to the review
 ## Follow-ups captured
 - [captured T-9902] FIX: FIX: test_lane_train still expects keep-both map merges (test_map_union_follow_up, test_a_green_owner_probe_keeps_the_map_follow_up…, test_map_rewrite_on_both_sides_keeps_both_lines_and_says_so) after T-6457 made _union_map refuse a twin; … (f-155722e4 discovered) — whole text: audits/T-6673.finding-155722e4.md
-- [captured T-9903] FIX: FIX: sampo pipewatch --land-pid reads the land's start ticks when the sentinel is built, so a pid reused before that reads as the land; pass the land's ticks with the pid (as train.py's land marker does) (found in T-6184 review, adversary … (f-7d3d5da3 discovered) — whole text: audits/T-6673.finding-7d3d5da3.md
-- [captured T-9904] FIX: hand-close leftovers from the T-7329 review (LOW): (1) train.py _close_record skips subject-derived CHANGELOG lines whenever the Log says 'close lines not stored', so such lanes stay hand closes; derive them and only refuse when no subject… (f-e71ce7a8 discovered) — whole text: audits/T-6673.finding-e71ce7a8.md
 - [captured T-9905] FIX: the covers record (train.py ~5810, T-7232) is written when a lane is ready, before the land trains it; a later park leaves a second land exiting covered 0. Write covers after the lane lands, or drop it on park (f-b2d28f78 discovered)
 - [captured T-9906] FIX: a covered lane that fails in the running land keeps its cover (train.py _note_cover/_drop_cover, ~5819, ~5846, ~6077); drop covers on any non-merged outcome (f-6251583d discovered)
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-8269 [FIX M, done, 2 steps] Batch: shot.py sessions never touch the user's…; lanepilot._accept asks breaker.stage fo…; Worktree lane for T-6342 is … — lesson: T-5413 w…
-- T-6831 [PERFORMANCE M, blocked, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesso…
 - T-6849 [FIX M, blocked, 8 steps] Batch: Trunk red: test_cli.HelpRegistrations, …; Trunk red: test_cli.HelpRegistrations, …; Trunk red: test_cli.HelpRegi… — lesson: MASTE…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_batch.py, plugin/tests/test_accept_check.py, plugin/tests/test_accept_harness.py, plugin/tests/test_accept_restart.py, plugin/tests/t…

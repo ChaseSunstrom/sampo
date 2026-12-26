@@ -22,7 +22,7 @@ verified: strong
 > CONTEXT: T-0760, cluster headless-children. fmideas.child_cmd and fmresearch._child only pre-check the budget; fmbench.py:248 already passes --max-budget-usd. claude -p has --effort and --max-budget-usd (2.1.217).
 > DONE-WHEN: every child argv built by fmideas.child_cmd and fmresearch._child includes --max-budget-usd from fm budget's per-command cap share and an --effort; a test pins it.
 ## Interpretation
-fmideas.child_cmd (fm ideas, second, relate, evolve, spec, rewrite, bench judges) and fmresearch._child only pre-check the day budget (fmbudget.check); a runaway child spends until it ends. claude -p --max-budget-usd (2.1.217) stops it at the cap; fmbench already passes it. Each child gets the per-command cap (fm budget 'run', default $6). --effort stays the model default: lens and research quality are the point.
+fmideas.child_cmd (fm ideas, second, relate, evolve, spec, rewrite, bench judges) and fmresearch._child only pre-check the day budget (fmbudget.check); a runaway child spends until it ends. claude -p --max-budget-usd (2.1.217) stops it at the cap; fmbench already passes it. Each child gets the per-command cap (fm budget 'run', default $N). --effort stays the model default: lens and research quality are the point.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] every argv from fmideas.child_cmd and fmresearch._child has --max-budget-usd equal to fm budget's run cap — verify with `cd plugin/tests && python3 -m unittest test_ideas.ChildCommand`
@@ -47,7 +47,7 @@ Options: per-child share of the run cap (needs the child count at every call sit
 - (step 2) `cd plugin/tests && python3 -m unittest test_ideas test_research` → exit 0 · Ran 22 tests in 11.667s / OK [ran] [tree 86a8461f8dd6] (2026-10-14T16:42:17Z)
 - (ac 1) `cd plugin/tests && python3 -m unittest test_ideas.ChildCommand` → exit 0 · Ran 1 test in 0.032s / OK [ran] [tree 86a8461f8dd6] (2026-10-14T16:42:17Z)
 - (ac 1) `cd plugin/tests && python3 -m unittest test_ideas.ChildCommand` → exit 0 · Ran 1 test in 0.055s / OK [ran] [tree 86a8461f8dd6] (2026-10-14T16:42:23Z)
-- (audit edge) `self: merged diff read; both child builders add --max-budget-usd at fmbudget.effective()'s run cap, the same cap fmbudget.check enforces before a run; bench children already had it` → a run cap of 0 means no spend, consistent with check(); the cap is per child, so a 4-round fm ideas run is bounded per child, while its total stays guarded by the day cap [tree 86a8461f8dd6] (2026-10-14T16:42:23Z)
+- (audit edge) `self: merged diff read; both child builders add --max-budget-usd at fmbudget.effective()'s run cap, the same cap fmbudget.check enforces before a run; bench children already had it` → a run cap of N means no spend, consistent with check(); the cap is per child, so a 4-round fm ideas run is bounded per child, while its total stays guarded by the day cap [tree 86a8461f8dd6] (2026-10-14T16:42:23Z)
 - (audit self) `self: merged diff read; both child builders add --max-budget-usd at fmbudget.effective()'s run cap, the same cap fmbudget.check enforces before a run; bench children already had it` → no findings [tree 86a8461f8dd6] (2026-10-14T16:42:23Z)
 ## Log
 - 2026-10-14T15:55:14Z created

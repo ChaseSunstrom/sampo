@@ -63,6 +63,32 @@ class FocusKeepsBase(ForemanTestCase):
         self.fm("focus", "T-0001")
         self.assertEqual(self.brief().meta["base"], base)
 
+    def test_switching_lane_focus_keeps_the_verified_build_waiting_for_land(self):
+        lane = self.lane()
+        self.fm("focus", "T-0001", cwd=lane)
+        self.commit(lane, "first.txt")
+        built = self.brief()
+        built.meta.update(status="verifying", verified="strong")
+        c.save_brief(self.p, built)
+        self.fm("focus", "T-0002", cwd=lane)
+        built, current = self.brief(), self.brief("T-0002")
+        self.assertEqual(built.status, "verifying")
+        self.assertNotIn("paused: focus moved", built.section("Log"))
+        self.assertEqual(current.status, "active")
+        for ordered in ([built, current], [current, built]):
+            self.assertEqual(c.active_brief(ordered, lane).id, current.id)
+        self.assertEqual(c.active_brief_fast(self.p, lane).id, current.id)
+        self.assertEqual(c.active_brief([built], lane).id, built.id)
+
+    def test_switching_focus_still_pauses_an_unfinished_lane(self):
+        lane = self.lane()
+        self.fm("focus", "T-0001", cwd=lane)
+        unfinished = self.brief()
+        unfinished.meta.update(status="verifying")
+        c.save_brief(self.p, unfinished)
+        self.fm("focus", "T-0002", cwd=lane)
+        self.assertEqual(self.brief().status, "planned")
+
     def test_a_repeat_focus_in_a_lane_keeps_the_base(self):
         lane = self.lane()
         self.fm("focus", "T-0001", cwd=lane)
@@ -108,6 +134,38 @@ class FocusKeepsBase(ForemanTestCase):
         b = self.brief()
         self.assertFalse(b.meta.get("base_tree"), "a repeat focus must not take a start snapshot of the current files")
         self.assertIn("a.txt", c._git(self.repo, "diff", "--name-only", c.task_base(self.repo, b), c.worktree_tree(self.repo)))
+
+    def test_a_borrowed_lanes_start_stays_where_the_task_first_found_it(self):  # T-9589
+        lane = self.lane("foreman/T-9001")
+        self.commit(lane, "host.txt")
+        first = git(lane, "rev-parse", "HEAD")
+        self.fm("focus", "T-0001", cwd=lane)
+        m = self.brief().meta
+        self.assertEqual((m["base"], m["lane_start"]), (first, f"foreman/T-9001 {first}"))
+        self.commit(lane, "guard.txt")
+        self.fm("focus", "T-0002", cwd=lane)
+        b = self.brief()
+        b.meta.pop("lane")  # as `sampo lane rm` leaves it: the next focus there is a move, and takes a new base
+        c.save_brief(self.p, b)
+        self.fm("focus", "T-0001", cwd=lane)
+        m = self.brief().meta
+        self.assertEqual((m["base"], m["lane_start"]), (git(lane, "rev-parse", "HEAD"), f"foreman/T-9001 {first}"))
+
+    def test_a_borrowed_lane_the_task_was_bound_to_before_records_no_start(self):  # T-9589
+        lane = self.lane("foreman/T-9001")
+        self.commit(lane, "host.txt")
+        self.commit(lane, "guard.txt")  # it may be the task's own: it held the lane before any start was recorded
+        b = self.brief()
+        b.meta["lane_branch"] = "foreman/T-9001"
+        c.save_brief(self.p, b)
+        self.fm("focus", "T-0001", cwd=lane)
+        self.assertEqual(self.brief().meta.get("lane"), lane)
+        self.assertNotIn("lane_start", self.brief().meta)
+
+    def test_a_task_in_its_own_lane_records_no_borrowed_start(self):  # T-9589
+        self.fm("focus", "T-0001", cwd=self.lane("foreman/T-0001"))
+        self.assertTrue(self.brief().meta.get("base"))
+        self.assertNotIn("lane_start", self.brief().meta)
 
     def test_a_focus_that_moves_the_task_between_checkouts_says_it_took_a_new_start(self):
         self.fm("focus", "T-0001")

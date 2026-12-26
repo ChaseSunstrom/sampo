@@ -178,6 +178,17 @@ class Secrets(ForemanTestCase):
             self.assertEqual(secrets.scan_text(f'token_expires = "{v}"\n'), [], v)
         self.assertTrue(secrets.scan_text('token = "2030-01-01' + 'Zq8Lm2Xv"\n'))
 
+    def test_a_plain_number_under_a_time_or_count_name_is_not_a_secret(self):  # T-2450: the epoch time twin of the date
+        import sys
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
+        from sampo import secrets
+        self.assertEqual(secrets.scan_text("token_expires = 1893456000\n", config=True), [])
+        self.assertEqual(secrets.scan_text('token_ttl = "86400000"\n'), [])
+        self.assertEqual(secrets.scan_text("max_token_count = 1893456000\n", config=True), [])
+        self.assertTrue(secrets.scan_text('password = "18934560"\n'), "a password can be all digits")  # pragma: allowlist secret
+        self.assertTrue(secrets.scan_text("token = 1893456000\n", config=True), "a plain token of digits is still flagged")
+        self.assertTrue(secrets.scan_text('api_key = "1893456000"\n'), "a key of digits is still flagged")  # pragma: allowlist secret
+
 
 if __name__ == "__main__":
     unittest.main()

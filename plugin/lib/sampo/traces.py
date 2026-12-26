@@ -15,6 +15,7 @@ CAP = 1 << 20  # bytes of one scenario's journal kept
 STR_CAP = 20000  # characters of one message's text
 CLAUDE = re.compile(r"claude|anthropic|sonnet|opus|haiku", re.I)
 SUFFIX = ".journal.jsonl"
+PROOF = "independent-v1"
 
 
 def is_claude(*xs):
@@ -190,8 +191,9 @@ def export(answers, outdir, reason=None, shortest=False):
     {messages, provenance}; Claude runs refused, duplicates (a hash of the messages) dropped. T-3008: `reason` keeps only
     the runs whose answers dir stamps that --reason arm (an unstamped dir is skipped, never guessed); `shortest`
     keeps, per scenario, the one green run that cost the fewest tokens (concise-reasoning training); both add reason,
-    tokens and thinking to a row's provenance. With neither, the export is as it was."""
-    seen, rows, refused, dupes, skipped = set(), [], 0, 0, 0
+    tokens and thinking to a row's provenance. Earlier journals without independent grading stay on disk
+    but are ineligible for every selection mode."""
+    seen, rows, refused, dupes, skipped, unverified = set(), [], 0, 0, 0, 0
     dirs = [answers] if isinstance(answers, str) else answers  # one answers folder, or one per run
     files = [(d, n) for d in dirs if os.path.isdir(d) for n in sorted(os.listdir(d)) if n.endswith(SUFFIX)]
     selecting = bool(reason) or shortest
@@ -199,10 +201,13 @@ def export(answers, outdir, reason=None, shortest=False):
     for d, n in files:
         path = os.path.join(d, n)
         meta, convs = _conversations(path)
-        if not meta.get("model") or is_claude(*(v for v in meta.values())):  # no meta: fail closed (T-2995 review)
+        if not isinstance(meta, dict) or not meta.get("model") or is_claude(*(v for v in meta.values())):  # no meta: fail closed (T-2995 review)
             refused += 1
             continue
-        prov = {"scenario": meta.get("scenario"), "language": meta.get("language"), "kind": meta.get("kind"),
+        if meta.get("proof") != PROOF or meta.get("outcome") not in ("green", "fixed"):
+            unverified += 1
+            continue
+        prov = {"proof": PROOF, "scenario": meta.get("scenario"), "language": meta.get("language"), "kind": meta.get("kind"),
                 "origin": meta.get("origin"), "model": meta.get("model"), "outcome": meta.get("outcome")}
         if selecting:
             arm = _stamp(d, "reason")
@@ -227,7 +232,8 @@ def export(answers, outdir, reason=None, shortest=False):
     os.makedirs(outdir, exist_ok=True)
     out = os.path.join(outdir, "traces.jsonl")
     c.write_atomic(out, "".join(r + "\n" for r in rows))
-    return {"file": out, "conversations": len(rows), "dupes": dupes, "refused": refused, "skipped": skipped}
+    return {"file": out, "conversations": len(rows), "dupes": dupes, "refused": refused, "skipped": skipped,
+            "unverified": unverified}
 
 
 def compare_arms(arms):

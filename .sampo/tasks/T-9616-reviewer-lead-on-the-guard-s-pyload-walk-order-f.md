@@ -10,13 +10,10 @@ source: followup
 created: 2026-12-01T18:13:42Z
 updated: 2026-12-01T18:13:42Z
 asked: derived
-inferred_deps: [T-5379]
-inferred_why: T-5379: named in its request
+inferred_deps: []
 ---
 # Reviewer lead on the guard's pyload walk order: 'for i in 1 2; do TMPDIR=/t python3…
 ## Raw request
-> reviewer lead on the guard's pyload walk order: 'for i in 1 2; do TMPDIR=/t python3 plugin/tests/run.py test_x; PYTHONPATH=/x; done' may keep the runner exemption on pass 2 (T-5379 review, adversary lead, not reproduced)
-> (a follow-up captured on T-5379)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

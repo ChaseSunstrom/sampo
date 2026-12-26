@@ -64,6 +64,93 @@ class QuietKeepsTheFullRun(ForemanTestCase):
         self.assertEqual(os.stat(path).st_mode & 0o077, 0, "outputs can hold secrets: the user's eyes only")
         self.assertNotIn("1\n2\n", r.stdout.split("✗")[0], "the screen still shows only the tail")
 
+    def test_find_returns_only_the_matching_line_from_before_the_tail(self):
+        self.fm("init")
+        r = self.fm("quiet", "--tail", "1", "--", "sh", "-c",
+                    "printf 'opening\\nQueue age exceeded\\nfinal line\\n'; exit 1", check=False)
+        self.assertNotIn("Queue age", r.stdout)
+        folder, names = self.kept()
+        slug = os.path.basename(folder)
+        out = self.fm("quiet", "find", slug, "queue", "age").stdout
+        self.assertEqual(out.strip(), f"{names[0]}:2: Queue age exceeded")
+        self.assertEqual(self.kept()[1], names)
+        os.unlink(os.path.join(folder, names[0]))
+        miss = self.fm("quiet", "find", slug, "queue", check=False)
+        self.assertEqual((miss.returncode, miss.stdout), (1, ""))
+
+    def test_find_treats_the_query_as_a_phrase_and_limits_hits_newest_first(self):
+        self.fm("init")
+        self.keep("older needle\nolder again needle")
+        path = self.keep("needle latest\nnot relevant\nneedle OR unrelated")
+        slug = os.path.basename(os.path.dirname(path))
+        out = self.fm("quiet", "--tail", "1", "find", slug, "needle").stdout
+        self.assertEqual(out.strip(), f"{os.path.basename(path)}:3: needle OR unrelated")
+        out = self.fm("quiet", "find", slug, 'needle "OR" unrelated').stdout
+        self.assertEqual(out.count("needle"), 1)
+        self.assertNotIn("older", out)
+
+    def test_find_never_reads_a_link_or_a_different_project_or_runs_a_query(self):
+        self.fm("init")
+        path = self.keep("harmless")
+        folder = os.path.dirname(path)
+        slug = os.path.basename(folder)
+        other = os.path.join(self.repo, "outside.txt")
+        with open(other, "w") as f:
+            f.write("private marker")
+        os.unlink(path)
+        os.symlink(other, path)
+        for name in (slug, "..", "../sibling", "sibling"):
+            r = self.fm("quiet", "find", name, "marker", check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, "")
+        self.fm("quiet", "find", slug, "marker; touch SURPRISE", check=False)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "SURPRISE")))
+
+    def test_a_long_match_keeps_its_evidence_and_redacts_before_clipping(self):
+        self.fm("init")
+        path = self.keep("waiting " * 500 + "queue-age exceeded " + "TOKEN=" + "x" * 30)
+        slug = os.path.basename(os.path.dirname(path))
+        out = self.fm("quiet", "find", slug, "queue-age exceeded").stdout
+        self.assertIn("queue-age exceeded", out)
+        self.assertNotIn("x" * 30, out)
+        self.assertLess(len(out), 600)
+
+    def test_find_refuses_an_empty_long_or_out_of_range_search_before_printing(self):
+        """T-12169: cli._quiet_find's three refusals (empty or over 256 characters, --tail outside 1..200)."""
+        self.fm("init")
+        path = self.keep("needle in the saved output")
+        slug = os.path.basename(os.path.dirname(path))
+        cases = [("quiet", "find", slug, ""), ("quiet", "find", slug, "n" * 257),
+                 ("quiet", "--tail", "0", "find", slug, "needle"), ("quiet", "--tail", "201", "find", slug, "needle")]
+        for args in cases:
+            r = self.fm(*args, check=False)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertEqual(r.stdout, "", args)
+            self.assertIn("quiet [--tail 1..200] find SLUG QUERY", r.stderr, args)
+
+    def test_find_withholds_saved_output_until_the_redaction_list_is_readable(self):
+        from sampo import core as c
+        self.fm("init")
+        path = self.keep("matching item quietfixtureword")
+        slug = os.path.basename(os.path.dirname(path))
+        terms = os.path.join(c.state_dir(), c.PRIVATE_TERMS)
+        with open(terms, "w", encoding="utf-8") as f:
+            f.write('["quietfixtureword"')
+        result = self.fm("quiet", "find", slug, "matching", check=False)
+        self.assertNotIn("quietfixtureword", result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("private-term list", result.stderr)
+        with open(terms, "w", encoding="utf-8") as f:
+            f.write('["quietfixtureword"]')
+        out = self.fm("quiet", "find", slug, "matching").stdout
+        self.assertIn("matching item", out)
+        self.assertNotIn("quietfixtureword", out)
+
+    def test_the_separator_still_runs_the_find_program(self):
+        out = self.fm("quiet", "--", "find", ".", "-maxdepth", "0").stdout
+        self.assertIn("exit 0", out)
+
     def test_a_pass_or_an_uncut_failure_keeps_nothing(self):
         self.fm("init")
         r = self.fm("quiet", "--", "sh", "-c", "seq 1 10", check=False)

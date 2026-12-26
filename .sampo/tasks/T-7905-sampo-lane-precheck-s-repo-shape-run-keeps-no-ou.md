@@ -14,8 +14,6 @@ batched_in: T-8430
 ---
 # Sampo lane precheck's repo-shape run keeps no output and reruns no base-red class:…
 ## Raw request
-> sampo lane precheck's repo-shape run keeps no output and reruns no base-red class: T-7801 was refused 4 times on test_docs.Site (a class its diff can't reach) with nothing saying which test failed or whether trunk's own archived tree is red too; save the run's output beside the refusal and rerun red classes on trunk's tree first, as the land does (base rerun green)
-> (a follow-up captured on T-7801)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

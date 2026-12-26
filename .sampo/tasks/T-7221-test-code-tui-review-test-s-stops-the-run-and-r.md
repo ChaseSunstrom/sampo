@@ -10,14 +10,11 @@ source: followup
 created: 2026-11-27T07:23:14Z
 updated: 2026-11-29T23:27:33Z
 asked: derived
-inferred_deps: [T-6300]
-inferred_why: T-6300: named in its request
+inferred_deps: []
 batched_in: T-8402
 ---
 # test_code_tui.Review.test_s_stops_the_run_and_r_resumes_its_task: the stop key never…
 ## Raw request
-> test_code_tui.Review.test_s_stops_the_run_and_r_resumes_its_task: the stop key never calls killpg on the run's pid (not in T-6300's diff; base not re-run)
-> (a follow-up captured on T-6300)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

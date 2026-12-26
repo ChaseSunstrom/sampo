@@ -21,6 +21,8 @@ landed while MIN_N returned) names the item stage (parked, held, land) holding m
 backlog regressed, else the one most items sit in, or idle when tasks are queued and no item stage holds anything, and
 names ship beside it. T-8885: the note also names the returned lanes not landed by cause (ownerless()) with their ids. Each crossing names its stage and that stage's fix, once; the stage's task goes to the top of the
 queue (priority urgent), or one new task is captured when the stage has none open.
+T-14452: the note also names each evidence command that ran NEVER_RUNS times in NEVER_DAYS days and never passed (never_passed).
+T-7426: and each hold or refusal code of the land, the pilot and the runner that is past its bar (eco.hold_codes_over).
 The advice is checked after WAIT_S: an action of the stage's kinds that ran and left its count where it was raises the
 stage's alarm and is not repeated as advice; a count that moved clears the advice and any alarm. An open alarm is in every
 tick's note until it clears. State: watchdog.json in the project folder, written atomically. The note the lead reads is
@@ -29,19 +31,21 @@ state["note"].
 While the user is away (away_now: their silence runs up to now), each tick also checks the overnight items, model-free, and
 notes each broken one: the disk under DISK_FLOOR_GB, finished lanes waiting to land with no land running, queued tasks with
 no runner, lanes the land left for a hand close (T-8621; named while no land runs) (overnight). Two of them the tick starts
-itself (T-8460): a land (--batch 16) or the runner, detached and awaited by no one, at most once per GAP_S. The disk, the
-hand closes and the rest stay notes: the lead runs the fix the note names."""
+itself (T-8460) when no session has recent tool activity here: a detached land (--batch 16) or runner, at most once per GAP_S.
+The disk, the hand closes and the rest stay notes: the lead runs the fix the note names."""
+import calendar
 import glob
 import json
 import math
 import os
 import re
 import shutil
-import statistics
 import subprocess
 import time
 
+from sampo import apiretry
 from sampo import core as c
+from sampo import eco
 
 GAP_S = 1800  # ticks closer together than this are one tick
 WINDOW_DAYS = 1  # the outcome's window: the landings counted, and the lanes landed an hour
@@ -50,9 +54,13 @@ MEDIAN_BAR_H, P90_BAR_H = 24, 72  # watchdog defaults (not set by the user): bui
 MIN_N = 3  # lanes timed (landed, or returned and not landed) before the outcome is judged
 OPEN_MIN_N = 2  # open lanes before their age is a backlog: one lane's median is its own age, a parked or land crossing's to name
 WAIT_S = 2 * GAP_S  # after advice, the watchdog waits this long before the ledger decides
+NOT_RUN_EXPIRE_S = 2 * WAIT_S  # T-6882: advice whose action never ran expires, so the stuck stage is announced again
+LOCK_WAIT_S = 5.0  # T-6882: how long one tick waits for watchdog.lock; a busy lock skips the tick
 PARKED_BAR_S = 2 * 3600  # the user's bar: a lane parked longer than this is a crossing
+BUILT_BAR_S = 4 * 3600  # T-13765: a lane the pilot held after its builder returned (lane_built) waiting past this has no owner
 LAND_BAR_H = SHIP_BAR_H = 24  # watchdog defaults: a finished lane or a landed commit waiting longer than this
 PILOT_REPEAT = 3  # the user's bar: the same pilot exception this many times in the window
+NEVER_RUNS, NEVER_DAYS = 5, 7  # T-14452: an evidence command run this often in as many days with no pass is named
 DISK_FLOOR_GB = 9  # T-8186: under this much free, free lane caches before any train starts
 OVERNIGHT_KEYS = ("land", "runner")  # T-8460: the overnight checks the tick starts the fix of, once per GAP_S each
 LAND_ARGV = ["lane", "land", "--bg", "--batch", "16"]  # T-8621: the land the tick starts trains 16 lanes at a time (default 8)
@@ -108,14 +116,50 @@ def _read(p, kinds, since):
     return c.ledger_events(p, kinds, since=c.iso(since))
 
 
+def never_passed(evs, open_ids):
+    """T-14452 (K29): [(command, runs, tasks, last result)] for the evidence commands that only ever failed in these ledger
+    lines: NEVER_RUNS runs or more, not one pass, and its newest run is on a task still open. A test written first fails
+    once or twice; this many say the command itself can't pass. The most runs first."""
+    seen = {}
+    for e in evs:
+        d = e.get("data") if isinstance(e.get("data"), dict) else {}
+        cmd = str(d.get("cmd") or "").strip()
+        if e.get("event") == "evidence" and cmd:
+            r = seen.setdefault(cmd, {"runs": 0, "passed": False, "tasks": [], "last": ""})
+            r["runs"] += 1
+            r["last"] = str(d.get("result") or "")
+            r["passed"] = r["passed"] or not r["last"].startswith("✗")  # a line with no result is no proof of a failure
+            r["tasks"] += _ids(e)
+    out = [(cmd, r["runs"], list(dict.fromkeys(r["tasks"])), r["last"]) for cmd, r in seen.items()
+           if not r["passed"] and r["runs"] >= NEVER_RUNS and r["tasks"] and r["tasks"][-1] in open_ids]
+    return sorted(out, key=lambda x: (-x[1], x[0]))
+
+
+def _never_note(rows):
+    said = "; ".join(f"`{c.fit(c.plain(cmd), 100)}` ({n} runs on {c.joinmore(tasks, 3)}, last {c.fit(c.plain(last).lstrip('✗ '), 60)})"
+                     for cmd, n, tasks, last in rows[:3])
+    more = f"; {len(rows) - 3} more" if len(rows) > 3 else ""
+    return f"never passed in {NEVER_DAYS} days: {said}{more}: fix the check or what it reads, not the next run"
+
+
+def _hold_code_note(code, r):
+    """One hold code in the note: `PILOT-EXCEPTION on 4 lanes in an hour (T-1, T-2, T-3)`, and a lane that kept meeting it."""
+    said = []
+    if r["lanes"]:
+        said.append(f"{len(r['lanes'])} lane{'s' if len(r['lanes']) != 1 else ''} in an hour ({', '.join(r['lanes'][:3])})")
+    if r["hours"] >= eco.HOLD_FILE_HOURS:
+        said.append(f"one lane in {r['hours']} different hours")
+    return f"{code} on " + " and ".join(said)
+
+
 def outcome_of(evs, now, days=WINDOW_DAYS, closed=(), returns=None):
     """{n, landed, returned_open, open_ids, landed_median_h, landed_p90_h, open_median_age_h, open_p90_age_h,
     open_max_h, per_hour, window_h} over ledger dicts. A lane landed in the window is timed from its first builder return
     to its landing (when it has a return before the landing); those hours are the landed_* keys. A lane returned but not
     landed is timed to now, unless its task is in `closed`; those hours are the open_* keys (its age so far), open_ids
     its tasks. The verdict judges the landed and open keys apart: no combined hour is kept. `returns`
-    ({task: epoch}) is each open lane's current return from its brief: it sets the return of a lane not landed, so a
-    return older than the ledger's read still counts. n counts the timed lanes; the hour keys are None with none.
+    ({task: epoch}) is each lane's current return from its brief, a closed one's too: a return older than the ledger's
+    read still counts, for an open lane and for a closed one that landed (T-7121). n counts the timed lanes; the hour keys are None with none.
     per_hour is the lanes landed in the window an hour."""
     marks = {}
     for e in evs:
@@ -129,7 +173,7 @@ def outcome_of(evs, now, days=WINDOW_DAYS, closed=(), returns=None):
             elif ev == "lane_landed":
                 m["landed"] = t
     for tid, t in (returns or {}).items():
-        if tid not in closed:
+        if tid not in closed or "landed" in marks.get(tid, {}):  # T-7121: a closed lane is timed only if it landed
             m = marks.setdefault(tid, {})
             if "landed" in m:  # a landed lane is timed from its first return: the ledger's, else the brief's
                 m.setdefault("returned", t)
@@ -154,6 +198,7 @@ def outcome_of(evs, now, days=WINDOW_DAYS, closed=(), returns=None):
 
 
 def _med(xs):
+    import statistics  # T-11060: lazy, off SessionStart's path
     return round(statistics.median(xs), 2) if xs else None
 
 
@@ -195,15 +240,32 @@ def throughput_note(out, v):
 
 def pilot_repeats(evs):
     """(n, task, why) of the most repeated identical pilot exception in these pilot_done events: n is its count, task the
-    last task it hit. (0, None, "") when no exception repeats PILOT_REPEAT times."""
-    seen = {}
+    last task it hit. T-8328/T-8617: like the immediate repeat check, ignore verdicts and count a defect
+    once per tip. The watchdog compares identical reasons over the whole window, including legacy events
+    with no tip. (0, None, "") when no exception repeats PILOT_REPEAT times."""
+    hits, tips = [], set()  # hits: (why, task) of each counted exception, in order
     for e in evs:
         d = e.get("data") if isinstance(e.get("data"), dict) else {}
+        tid = e.get("task")
         if d.get("outcome") != "exception":
+            if tid:  # T-7121: a later pilot for the task that is not an exception clears its earlier exceptions
+                hits = [h for h in hits if h[1] != tid]
+            continue
+        if d.get("verdict") is True:
             continue
         why = str(d.get("why") or "")
+        if c._expected_exception("pilot", why):
+            continue
+        tip = str(d.get("tip") or "")
+        if tip:
+            if (why, tip) in tips:
+                continue
+            tips.add((why, tip))
+        hits.append((why, tid))
+    seen = {}
+    for why, tid in hits:
         n, _ = seen.get(why, (0, None))
-        seen[why] = (n + 1, e.get("task"))
+        seen[why] = (n + 1, tid)
     if not seen:
         return (0, None, "")
     why, (n, tid) = max(seen.items(), key=lambda kv: kv[1][0])
@@ -290,11 +352,13 @@ def crossings(cen):
     LAND_BAR_H or SHIP_BAR_H hours. Idle slots have no bar of their own: verdict() names them when the outcome regressed."""
     out = []
     if cen.get("parked"):
-        out.append(("parked", cen["parked"], "lanes parked past 2 h"))
+        out.append(("parked", cen["parked"], "lanes parked past 2 h, or returned and held past 4 h"))
     if cen.get("land") and cen.get("land_wait_h", 0) > LAND_BAR_H:
-        out.append(("land", cen["land"], f"the oldest waited {cen['land_wait_h']} h"))
+        out.append(("land", cen["land"], f"the oldest waited {cen['land_wait_h']} h (past the {LAND_BAR_H} h bar: "
+                                         "watchdog default, not set by you)"))
     if cen.get("ship") and cen.get("ship_wait_h", 0) > SHIP_BAR_H:
-        out.append(("ship", cen["ship"], f"the oldest waited {cen['ship_wait_h']} h"))
+        out.append(("ship", cen["ship"], f"the oldest waited {cen['ship_wait_h']} h (past the {SHIP_BAR_H} h bar: "
+                                         "watchdog default, not set by you)"))
     if cen.get("pilot"):
         out.append(("pilot", cen["pilot"], f"the same pilot exception repeated {cen['pilot']} times"))
     return out
@@ -312,11 +376,12 @@ def effect(adv, count, acted, now):
 
 def check_advice(st, census, acted, now):
     """Judge each advice and alarm in state st, changing it in place. 'moved' clears the advice; 'alarm' moves it to the
-    stage's alarm; 'waiting' and 'not_run' keep it, so the fix is given once and advise() never gives it again. An alarm
+    stage's alarm; 'waiting' keeps it, so the fix is given once and advise() never gives it again; 'not_run' keeps it
+    until NOT_RUN_EXPIRE_S, then clears it so advise() announces the stuck stage again (T-6882). An alarm
     clears when its stage's count falls below the count it was raised at."""
     for stage, adv in list(st["advice"].items()):
         how = effect(adv, census.get(stage, 0), bool(acted.get(stage)), now)
-        if how == "moved":
+        if how == "moved" or (how == "not_run" and now - adv["at"] >= NOT_RUN_EXPIRE_S):
             del st["advice"][stage]
         elif how == "alarm":
             del st["advice"][stage]
@@ -343,7 +408,44 @@ def _is_run(argv):
     i = 1 if prog.startswith(("python", "bash", "sh", "zsh", "node")) else 0
     while i < len(argv) and argv[i].startswith("-"):  # an interpreter's options (python3 -I, -u): the script follows them
         i += 1
-    return i + 1 < len(argv) and os.path.basename(argv[i]) in ("sampo", "fm") and argv[i + 1] == "run"
+    if i + 1 >= len(argv) or os.path.basename(argv[i]) not in ("sampo", "fm") or argv[i + 1] != "run":
+        return False
+    # Service controls and previews never own the queue. The parser refuses abbreviated
+    # options and timing flags without --shadow, even if we see the process before it exits.
+    for arg in argv[i + 2:]:
+        flag = arg.partition("=")[0]
+        if len(flag) >= 4 and any(name.startswith(flag) for name in ("--service", "--shadow-ticks", "--shadow-every")):
+            return False
+    return True
+
+
+def live_children(pid, proc="/proc"):
+    """T-10424: the live descendants of pid (zombies left out), read from /proc: a test run or a slot wait under a session
+    is work the stall watch must not call silence. [] when /proc can't be read."""
+    kids = {}
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return []
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, name, "stat"), "rb") as f:
+                raw = f.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        fields = raw[raw.rfind(")") + 2:].split()  # the comm may hold spaces or parens: the fields follow its last ")"
+        if len(fields) >= 2 and fields[0] != "Z" and fields[1].isdigit():
+            kids.setdefault(int(fields[1]), []).append(int(name))
+    out, seen, todo = [], {pid}, [pid]
+    while todo:
+        for kid in kids.get(todo.pop(), []):
+            if kid not in seen:
+                seen.add(kid)
+                out.append(kid)
+                todo.append(kid)
+    return out
 
 
 def runner_alive():
@@ -382,7 +484,7 @@ def away_now(p, now):
     return bool(got) and abs(c.parse_ts(got[0]).timestamp() + got[1] - now) < 1
 
 
-def _start(p, key, argv, why, launched, now, ok):
+def _start(p, key, argv, why, launched, now, ok, *, land_ids=()):
     """T-8460: start the fix of a broken overnight check, at most once per GAP_S per check (a land that exits at once is not
     started again in a loop; a clock that steps back does not reopen the gate). launched maps the check to the time it was last
     started; ok is False while the disk is under the floor, so the free-up comes first. The note says what happened."""
@@ -394,6 +496,17 @@ def _start(p, key, argv, why, launched, now, ok):
     # so it is taken as stale: at most one extra start per step-back, never a runner idle for days.
     if last is not None and -GAP_S <= now - last < GAP_S:
         return f"{why}: `{cmd}` was started {max(0, int((now - last) // 60))} min ago; read its log before a second start"
+    # This timer can run independently of the queue and lane pilot. Check again at
+    # dispatch, keeping the advice visible and the cooldown available after a hold.
+    from sampo import lanes
+    if reason := lanes.idle_start_hold(p):
+        return f"{why}: automatic start held by {reason}"
+    if land_ids:
+        briefs = [b for tid in land_ids if (b := c.find_brief(p, tid)) is not None]
+        if lanes._all_review_waits(p, briefs, land_ids):
+            return f"{why}. All still need review at the same tip and inputs, automatic start held"
+        if reason := lanes.idle_start_hold(p):
+            return f"{why}: automatic start held by {reason}"
     if not launch(p, argv):
         return f"{why}: could not start `{cmd}`; run it by hand"
     launched[key] = now
@@ -414,12 +527,18 @@ def hand_closes(p):
             size = f.seek(0, os.SEEK_END)
             f.seek(max(0, size - HAND_TAIL_BYTES))
             raw = f.read()
+        text = raw.decode("utf-8", "replace")
+        if size > HAND_TAIL_BYTES:  # the cut falls inside a line: that first part line is not read
+            text = text.partition("\n")[2]
     except OSError:
-        return []
-    text = raw.decode("utf-8", "replace")
-    if size > HAND_TAIL_BYTES:  # the cut falls inside a line: that first part line is not read
-        text = text.partition("\n")[2]
+        text = ""
     named = list(dict.fromkeys(HAND_RX.findall(text)))
+    # T-10411: a hand close is said once per change, so the log's tail may not name it: the last land pass's backlog does
+    try:
+        with open(os.path.join(p.dir, "land-backlog.json"), encoding="utf-8") as f:
+            named = list(dict.fromkeys(named + list((json.load(f) or {}).get("hand") or {})))
+    except (OSError, ValueError, AttributeError):
+        pass
     if not named:
         return []
     open_ = {b.id for b in c.load_briefs(p) if b.status not in c.CLOSED}
@@ -432,9 +551,10 @@ def overnight(p, cen, now=None, launched=None):
     with no land running (started, with --batch 16); queued tasks with no runner (started, once RUNNER_GATE is on trunk); and,
     with no land running, the lanes the land log says it left for a hand close whose tasks are still open (T-8621: a note
     naming them and sampo:hand-close, never a start: the lead closes them). The parked and stalled lanes and the idle slots
-    are the census's own measures, not repeated here. Not done by the tick (T-8460 gap, open): trunk health (a red trunk
+    are the census's own measures, not repeated here. T-8621: an open trunk red (eco.open_trunk_red) is one line naming its
+    FIX task and the red classes it holds. Not done by the tick (T-8460 gap, open): the rest of trunk health (a red trunk
     fixed in a lane or its merge reverted), stuck-lane fixers and the builder and CPU checks."""
-    from sampo import train
+    from sampo import eco, train
     now = time.time() if now is None else now
     launched = {} if launched is None else launched
     gb = shutil.disk_usage(os.path.expanduser("~")).free / 1e9
@@ -442,13 +562,19 @@ def overnight(p, cen, now=None, launched=None):
     ok = gb >= DISK_FLOOR_GB
     if not ok:
         out.append(f"disk {gb:.1f} GB free, under the {DISK_FLOOR_GB} GB floor: free lane caches before any train starts")
+    if (red := eco.open_trunk_red(p)) is not None:  # T-8621: the standing FIX, named with the classes it holds
+        classes = ", ".join(sorted(x for x in red.meta.get("trunk_red") or () if isinstance(x, str)))
+        out.append(f"trunk is red: {red.id} is the open FIX for {classes or 'an unnamed red'}: read its run and fix it")
     if cen.get("land") and not train.landing(p):
+        ids = cen.get("ids", {}).get("land", ())
         out.append(_start(p, "land", LAND_ARGV,
-                          f"{cen['land']} finished lane(s) wait to land and no land runs", launched, now, ok))
+                          f"{cen['land']} finished lane(s) wait to land and no land runs", launched, now, ok,
+                          land_ids=ids if len(ids) == cen["land"] else ()))
     if not train.landing(p) and (hand := hand_closes(p)):
         out.append(f"{len(hand)} lane(s) the land left for a hand close are still open ({', '.join(hand[:12])}{f' and {len(hand) - 12} more' if len(hand) > 12 else ''}) and no land runs: "
                    f"load sampo:hand-close and close them")
-    if cen.get("queued") and _on_trunk(p, RUNNER_GATE) and not runner_alive():
+    if (cen.get("queued") and not c.lock_held(os.path.join(p.dir, "run.lock"))
+            and _on_trunk(p, RUNNER_GATE) and not runner_alive()):
         out.append(_start(p, "runner", RUNNER_ARGV, f"{cen['queued']} task(s) queued and no runner runs", launched, now, ok))
     return out
 
@@ -487,8 +613,15 @@ def _load(p):
     launched = st.get("launched")
     launched = {k: float(v) for k, v in launched.items() if k in OVERNIGHT_KEYS and _num(v)} \
         if isinstance(launched, dict) else {}
+    outcome = st.get("outcome") if isinstance(st.get("outcome"), dict) else {}  # T-7046: the last reading, for the breach check
+    retry = {k: [x for x in v if isinstance(x, list) and len(x) == 2 and isinstance(x[0], str) and _num(x[1])]
+             for k, v in (st.get("apiretry") or {}).items() if isinstance(v, list)} \
+        if isinstance(st.get("apiretry"), dict) else {}  # T-11931: the continues sent, per session; a bad entry is dropped
+    # T-7427: a file from before the key was kept: its last reading is the one from before the promote that brought the key
+    healthy = st.get("healthy") if "healthy" in st else {"at": at, "outcome": outcome} if _healthy(outcome) else None
+    healthy = healthy if isinstance(healthy, dict) and _num(healthy.get("at")) and isinstance(healthy.get("outcome"), dict) else None
     return {"at": float(at) if _num(at) else None, "advice": _entries(st.get("advice")), "alarm": _entries(st.get("alarm")),
-            "hoisted": hoisted, "launched": launched}
+            "healthy": healthy, "hoisted": hoisted, "launched": launched, "outcome": outcome, "apiretry": retry}
 
 
 def note(p, now):
@@ -513,7 +646,10 @@ def census(p, now, briefs=None, pilot=None):
     open_ = [b for b in briefs if b.status not in c.CLOSED]
     open_ids = {b.id for b in open_}
     parked = [b.id for b in open_ if b.meta.get("lane") and lanes.parked(b) and now - lanes._stop(b)[1] > PARKED_BAR_S]
-    held = [t for t in (recover.held(p) or {}) if t in open_ids]
+    # T-13765: a held lane whose builder returned long ago is parked too: nothing lands it, so its owner is the watchdog's
+    parked += [b.id for b in open_ if b.meta.get("lane") and b.meta.get("lane_built") and b.id not in parked
+               and (t := _returned(b)) is not None and now - t > BUILT_BAR_S]
+    held =[t for t in (recover.held(p) or {}) if t in open_ids]
     awaiting_list = lanes.awaiting_merge(p, briefs)
     awaiting = set(awaiting_list)
     waits = [now - t for t in (_returned(b) for b in briefs if b.id in awaiting) if t is not None]
@@ -568,20 +704,109 @@ def _alarm_note(stage, al, n, now):
             f"at {stage}; the advice is not repeated")
 
 
-def tick(p, now=None):
-    """The tick's pass: None inside GAP_S of the last one; else the state written (outcome, census, advice, alarm, hoisted,
-    note). Each crossing and the outcome's regressed stage get their advice once and their task hoisted to the top."""
+def _promoted(now):
+    """(the pin, when it was promoted) of a promote within WAIT_S that is the ledger's last move, or None."""
+    from sampo import control, py  # lazy: the tick's pass has no pin most of the time
+    try:
+        completed = control.last_move(py.state_root())
+        if not completed:
+            return None
+        last, pin = completed
+        moved = calendar.timegm(time.strptime(last["ts"], "%Y-%m-%dT%H:%M:%SZ"))  # the ledger row is UTC
+    except (OSError, ValueError, TypeError, KeyError, control.ControlError):
+        return None
+    if last.get("action") != "promote" or not 0 <= now - moved < WAIT_S or not last.get("previous"):
+        return None  # no previous build: nothing to roll back to, the canary decided this one
+    return pin, moved
+
+
+def _healthy(out):
+    return all(k in out for k in ("landed", "returned_open")) and not any(_regressed(out))
+
+
+def healthy_persist(st, out, now, promoted):
+    """T-7427: {"at", "outcome"} of the last healthy reading, which the state file carries over a restart, or None. The runner
+    starts the promoted build, and its first tick may still read healthy: the reading from before the promote stays, so a
+    later tick can tell what that build did. Outside a promote's hour the last reading alone counts."""
+    kept = st.get("healthy") or {}
+    if promoted and kept.get("at") is not None and kept["at"] < promoted[1]:
+        return kept
+    return {"at": now, "outcome": out} if _healthy(out) else None
+
+
+def _breach(p, out, now, st):
+    """T-7046: a regression that began after a promotion is a breach: the pin rolls back once and one task names the merges
+    between the pins (control.breach_rollback). It counts only when the ledger's last row is a promote within WAIT_S, the
+    last reading before that promote (st's, or the healthy one it kept, T-7427) was healthy (a stall that predates the
+    promote is not its doing), and no worker moves the pin. Returns the build rolled back to, or None."""
+    if not any(_regressed(out)) or os.environ.get("FOREMAN_WORKER_OF"):  # a worker of a sampo code run never moves the pin
+        return None
+    promoted = _promoted(now)
+    if not promoted:
+        return None
+    pin, moved = promoted
+    if not any(r.get("at") is not None and r["at"] < moved and _healthy(r.get("outcome") or {}) for r in (st, st.get("healthy") or {})):
+        return None  # the regression was already there before the promote, or we have no healthy reading before it
+    from sampo import control, py
+    return control.breach_rollback(p.root, state=py.state_root(), expected=pin)
+
+
+def _state_lock(p):
+    """T-8331: the watchdog's own lock over one tick's read-modify-write of watchdog.json, LOCK_WAIT_S at most (polled), or
+    None when another tick holds it. Not the project lock: hoist() and capture_once() take that one, and a nested take on
+    the same thread fails at once, so a tick holding it would fail its own hoist."""
+    os.makedirs(p.dir, exist_ok=True)
+    path, deadline = os.path.join(p.dir, "watchdog.lock"), time.monotonic() + LOCK_WAIT_S
+    while True:
+        f = c.lock_hold(path, blocking=False)
+        if f is not None or time.monotonic() >= deadline:
+            return f
+        time.sleep(0.05)
+
+
+def tick(p, now=None, *, started=None):
+    """The tick's pass under watchdog.lock (T-8331): None inside GAP_S of the last one; else the state written (outcome,
+    census, advice, alarm, hoisted, note). A busy lock skips the tick: nothing is written and the note says so."""
+    lk = _state_lock(p)
+    if lk is None:
+        return {"note": ["watchdog tick skipped: watchdog.lock is held by another tick; the next tick reads and writes"]}
+    try:
+        return _tick_locked(p, now, started=started)
+    finally:
+        lk.close()
+
+
+def _tick_locked(p, now=None, *, started=None):
+    """Each crossing and the outcome's regressed stage get their advice once and their task hoisted to the top."""
     now = time.time() if now is None else now
     st = _load(p)
     if st["at"] is not None and 0 <= now - st["at"] < GAP_S:
         return None
     briefs = c.load_briefs(p)
     closed = {b.id for b in briefs if b.status in c.CLOSED}
-    returns = {b.id: t for b in briefs if b.id not in closed and (t := _returned(b)) is not None}
+    returns = {b.id: t for b in briefs if (t := _returned(b)) is not None}  # T-7121: closed too; outcome_of times the landed
     out = outcome_of(_read(p, OUTCOME_KINDS, now - LOOKBACK_DAYS * 86400), now, closed=closed, returns=returns)
     cen = census(p, now, briefs)
     check_advice(st, cen, _acted(p, {s: a["at"] for s, a in st["advice"].items()}), now)
     notes, v, own = [], verdict(out, cen), {}
+    try:
+        back = _breach(p, out, now, st)  # T-7046: a breach after promotion rolls the pin back once
+        if back:
+            notes.append(f"breach after promotion: the pin rolled back to {back[:12]} (see the capture log for its task)")
+    except Exception as e:  # a rollback that fails never costs the tick's note
+        notes.append(f"breach check not run ({c.fit(c.plain(str(e)), 120)})")
+    try:
+        if never := never_passed(_read(p, ("evidence",), now - NEVER_DAYS * 86400), {b.id for b in briefs} - closed):
+            notes.append(_never_note(never))
+    except Exception as e:  # noqa: BLE001 — a ledger line that can't be read never costs the tick's other notes
+        notes.append(f"commands that never pass not read ({c.fit(c.plain(str(e)), 120)})")
+    try:  # T-7426: one ledger read a tick (30 min at most); a FIX per code is filed only with the user's switch on
+        counts = eco.hold_code_counts(p, now, _read(p, eco.HOLD_ROWS, now - eco.HOLD_FILE_HOURS * 3600))
+        if over := eco.hold_codes_over(counts):
+            notes.append("refusals past their bar: " + c.joinmore([_hold_code_note(k, counts[k]) for k in over], 4, "; "))
+            eco.file_hold_codes(p, now, counts)
+    except Exception as e:  # noqa: BLE001 — a count that can't be read never costs the tick's other notes
+        notes.append(f"hold codes not read ({c.fit(c.plain(str(e)), 120)})")
     found = {}  # stage: (count, why), in order
     for stage, count, why in crossings(cen):
         found.setdefault(stage, (count, why))
@@ -609,8 +834,25 @@ def tick(p, now=None):
         except Exception as e:  # a hoist that fails never costs the tick's note
             moved = f"not hoisted ({c.fit(c.plain(str(e)), 120)})"
         notes.append(f"{count} item(s) at {stage} ({why}): {fix}; {moved}")
-    notes += _overnight_notes(p, cen, now, st["launched"])
+    # Keep the census and alarm intact. Only the automatic land is redundant.
+    old = st["launched"].copy()
+    overnight_census = dict(cen, land=0) if started and "land" in started else cen
+    try:
+        notes += _overnight_notes(p, overnight_census, now, st["launched"])
+    finally:
+        # Idle must see new launches even when the later state write fails.
+        if started is not None:
+            started.update(k for k, at in st["launched"].items() if old.get(k) != at)
     notes += [_alarm_note(s, al, cen.get(s, 0), now) for s, al in st["alarm"].items()]
-    st.update({"at": now, "outcome": out, "census": cen, "ownerless": own, "note": notes})
-    c.write_atomic(_path(p), json.dumps(st, indent=1, sort_keys=True))
+    try:  # T-11931: a session stopped on an API error gets one continue once the API answers (apiretry); last, so the
+        # sends it records are the ones the state keeps
+        sent = apiretry.tick(p, now, st["apiretry"])
+        if sent:
+            notes.append(f"continue sent to {len(sent)} session(s) stopped on an API error: "
+                         + ", ".join(s[:8] for s in sent))
+    except Exception as e:  # a retry that fails never costs the tick's note (as the checks above)
+        notes.append(f"api retry not run ({c.fit(c.plain(str(e)), 120)})")
+    st.update({"at": now, "outcome": out, "healthy": healthy_persist(st, out, now, _promoted(now)), "census": cen, "ownerless": own,
+               "note": notes})
+    c.write_atomic(_path(p), json.dumps(st, indent=1, sort_keys=True))  # under watchdog.lock with the read above
     return st

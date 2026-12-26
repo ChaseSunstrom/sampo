@@ -73,6 +73,5 @@ pilot_outcome: exception
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7481 [FIX S, dropped, 1 steps] FIX: resolve merge conflict of foreman/build into T-7047 lane (lanepilot._accept, test_lanes classes)
-- T-9009 [FIX M, active, 1 steps] Resolve merge conflict T-7368 (foreman/build into foreman/T-7368)
 - T-4349 [FEATURE M, blocked, 4 steps] FEATURE: sampo lane sync ID [--onto BRANCH]: a finished lane that conflicts with main…
 - decision 2026-11-28: Resolve the trunk merge conflict in MASTER.md by keeping the lane's shortened section-3 line

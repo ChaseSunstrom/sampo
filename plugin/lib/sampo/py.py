@@ -29,6 +29,7 @@ def saved_path():
 # T-7045: the control pin. Pipeline verbs run the code of a promoted commit (state/control/<sha>/plugin) instead of the
 # live checkout's HEAD. The pin file is the only thing a pipeline verb reads here: no git call on the hook path.
 CONTROL_VERBS = ("lane", "run", "ship", "serve", "train", "pilot", "verify")  # the hook is plugin/hooks/hook, not a verb
+_pin_notice_pid = None
 
 
 def _verb(argv):
@@ -56,7 +57,7 @@ def is_commit(s):
     return isinstance(s, str) and len(s) in (40, 64) and all(c in "0123456789abcdef" for c in s)
 
 
-def control_pin_record(state=None):
+def control_pin_record(state=None, *, with_move=False):
     """{"sha", "previous"} from the pin file, or None: none, unreadable, not ours, group/world-writable, or not a commit."""
     import json
     import stat
@@ -72,7 +73,12 @@ def control_pin_record(state=None):
     if not isinstance(rec, dict) or not is_commit(rec.get("sha")):
         return None
     prev = rec.get("previous")
-    return {"sha": rec["sha"], "previous": prev if is_commit(prev) else None}
+    pin = {"sha": rec["sha"], "previous": prev if is_commit(prev) else None}
+    if with_move and "move" in rec:  # T-9874: only the ledger reader needs the recovery fields
+        if prev is not None and not is_commit(prev):
+            return None
+        pin["move"] = rec["move"]
+    return pin
 
 
 def control_pin_sha():
@@ -89,14 +95,46 @@ def _trusted_file(path):
     return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022
 
 
+def trusted_exec_tree(plugin):
+    """Check the export from control/ down to both import roots. No git, no link traversal,
+    no skipping an unreadable subtree. Never clean up or change permissions during validation."""
+    import stat
+    uid = os.getuid()
+
+    def owned(st):
+        return st.st_uid == uid and not st.st_mode & 0o022
+
+    try:
+        export = os.path.dirname(plugin)
+        todo = [os.path.join(plugin, name) for name in ("bin", "lib")]
+        for directory in [os.path.dirname(export), export, plugin, *todo]:
+            st = os.lstat(directory)
+            if not owned(st) or not stat.S_ISDIR(st.st_mode):
+                return False
+        while todo:
+            with os.scandir(todo.pop()) as entries:
+                for entry in entries:
+                    st = entry.stat(follow_symlinks=False)
+                    if not owned(st):
+                        return False
+                    if stat.S_ISDIR(st.st_mode):
+                        todo.append(entry.path)
+                    elif not stat.S_ISREG(st.st_mode):
+                        return False
+    except OSError:
+        return False
+    return True
+
+
 def control_reexec(me, argv):
     """T-7045: a pipeline verb (CONTROL_VERBS) run while a pin exists execs the pinned tree's bin of the same name. The
     verb is the first word after the global options (`sampo -p SLUG run`). Editing verbs and a missing pin run HEAD as
     before. A lane's own bin (its repo's `.git` is a file: a linked worktree) keeps its lane's code: lane_reexec already
     handed over to it, and the pin never applies there. Any other bin (the main checkout, a copy, the plugin cache) takes
     the pin, env-independent, so a child that inherited SAMPO_LANE_CHILD still gets it. Once: the pinned bin itself is
-    `me`, so it does not hand over again. Reads the pin file only; no git. Never raises: any doubt runs HEAD, and the
+    `me`, so it does not hand over again. Checks the pin file and exported code without git. Never raises: any doubt runs HEAD, and the
     reason is printed when the pin could not be used."""
+    global _pin_notice_pid
     try:
         me = os.path.realpath(me)
         if os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(me))), ".git")):
@@ -106,14 +144,24 @@ def control_reexec(me, argv):
         sha = control_pin_sha()
         if not sha:
             return
-        target = os.path.join(state_root(), "control", sha, "plugin", "bin", os.path.basename(me))
-        if me == os.path.realpath(target):
+        # T-13242 review 5: the fence's exempt run never follows a pin (they live in state). Both names: this runs before core's
+        # mirror_env (bin/sampo calls control_reexec first), so the fence's SAMPO_FENCE_EXEMPT is still the name set (T-12772)
+        if _fence_exempt() or _fence_first(me):
+            if _pin_notice_pid != os.getpid():
+                _pin_notice_pid = os.getpid()
+                print("sampo: the write fence's exempt run does not follow a control pin. Only this checkout's HEAD runs.",
+                      file=sys.stderr)
             return
-        if not _trusted_file(target):
-            print("sampo: the pinned build %s is missing here; running this checkout's HEAD. Fix: sampo control promote HEAD"
+        # resolve once: the trust test and the exec both take this path, so a symlink can't be checked as one file and run as another
+        plugin = os.path.join(os.path.realpath(state_root()), "control", sha, "plugin")
+        target = os.path.realpath(os.path.join(plugin, "bin", os.path.basename(me)))
+        if me == target:
+            return
+        if not _trusted_file(target) or not trusted_exec_tree(plugin):
+            print("sampo: the pinned build %s is missing or not trusted here; running this checkout's HEAD. Fix: sampo control promote HEAD"
                   % sha, file=sys.stderr)
             return
-        os.execv(sys.executable, [sys.executable, target] + list(argv[1:]))
+        os.execv(sys.executable, [sys.executable, "-B", target] + list(argv[1:]))
     except Exception as e:  # fail open: this checkout's own code runs, and says why
         print(f"sampo: the control pin could not be used ({type(e).__name__}: {e}); running this checkout's HEAD",
               file=sys.stderr)
@@ -146,6 +194,9 @@ def find(names=NAMES, uv="python3.1[2-9]"):
     cands = [os.path.join(d, n) for n in names for d in dirs]
     cands += sorted(glob.glob(os.path.join(os.path.expanduser("~"), ".local", "share", "uv", "python",
                                            "cpython-3.1[2-9]*", "bin", uv)), reverse=True)
+    # T-7315: a pyenv shim run from / (the probe's cwd) resolves the global version, not the one it names: its own versions
+    cands += sorted(glob.glob(os.path.join(os.path.expanduser("~"), ".pyenv", "versions", "3.1[2-9]*", "bin",
+                                           "python3.1[2-9]")), reverse=True)
     seen = set()
     for exe in cands:
         real = os.path.realpath(exe)
@@ -167,7 +218,7 @@ def _save(answer):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(answer + "\n")
         os.replace(tmp, path)
@@ -205,65 +256,180 @@ def _git(root, *args):
     return r.stdout if r.returncode == 0 else None
 
 
+def config_list(root, *flags, timeout, most, env=None, given=(), match=""):
+    """The bytes of `git config -z --list FLAGS`, or None when they can't be had whole: core.config_list says it all, and is what callers
+    use. It stands here because heal needs it before any other module of Sampo's can be trusted: this file imports none of them."""
+    import select
+    import subprocess
+    import time
+    if env is None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    deadline, got = time.monotonic() + timeout, bytearray()
+    try:
+        proc = subprocess.Popen(["git", "-C", root, *given, "config", "-z", *flags, *(("--get-regexp", match) if match else ("--list",))],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        poller = select.poll()
+        poller.register(proc.stdout.fileno(), select.POLLIN)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or len(got) > most:
+                return None
+            if poller.poll(left * 1000):
+                chunk = os.read(proc.stdout.fileno(), 1 << 16)
+                if not chunk:
+                    break
+                got += chunk
+        code = proc.wait(timeout=max(deadline - time.monotonic(), 0.001))
+        if code and not (match and code == 1 and not got):  # git's 1: no such key
+            return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+    return bytes(got)
+
+
+def _worktree_clean(root):
+    """A read-only fast negative for heal. Never run content filters or external filesystem monitors.
+    Git skips some entries regardless of their actual size. Any such flag or unknown result needs a real scan."""
+    keys = config_list(root, "--name-only", timeout=20, most=16 << 20)
+    if keys is None or any(k.startswith((b"filter.", b"core.fsmonitor")) for k in keys.lower().split(b"\0")):
+        return False
+    flags = _git(root, "ls-files", "-v", "-z")
+    # Count literal record boundaries in bytes. No Python object per path on the first start after a reboot.
+    # Require a complete listing with only ordinary cached entries. A truncated or skipped row needs a scan.
+    if not flags or not flags.startswith(b"H ") or not flags.endswith(b"\0") or flags.count(b"\0H ") + 1 != flags.count(b"\0"):
+        return False
+    return _git(root, "-c", "core.fsmonitor=false", "-c", "core.ignoreStat=false", "-c", "core.trustctime=true",
+                "-c", "core.checkStat=default", "diff-files", "--quiet", "--no-ext-diff", "--no-textconv",
+                "--ignore-submodules=all", "--") == b""
+
+
 def heal(root, dry=False):
     """T-3727: a crash right after git wrote files leaves some empty on disk (ext4 drops data no fsync forced) while
     its commits stay whole. Restore from HEAD every tracked file that is empty here, staged as HEAD has it and
     non-empty in HEAD: nothing is lost, as the file holds nothing. A file emptied on purpose is staged (or empty in
     HEAD too) and stays. Only a repo's top folder. Returns (restored paths, paths git could not give back); dry: the
-    paths it would restore, writing nothing.
+    paths it would restore, writing nothing. T-3830: it returns nothing while .git has an index.lock (a checkout or
+    merge is writing), so an empty file in transit is not replaced.
     ponytail: a file emptied on purpose and left unstaged looks like crash damage; it is refilled from HEAD (a
     `git checkout` does the same). Content filters (autocrlf) are not applied to the blob written back."""
+    import stat
     root = os.path.realpath(root)
-    top = _git(root, "rev-parse", "--show-toplevel")
-    if top is None or os.path.realpath(top.decode("utf-8", "replace").strip()) != root:
+    # Resolve the root and checkout-specific index together. Match the full root even if it contains LF.
+    prefix = os.fsencode(root) + b"\n"
+    paths = _git(root, "rev-parse", "--show-toplevel", "--git-path", "index")
+    if not paths or not paths.startswith(prefix) or not paths.endswith(b"\n"):
         return [], []
-    staged, head = _git(root, "ls-files", "-s", "-z"), _git(root, "ls-tree", "-r", "-z", "HEAD")
-    if staged is None or head is None:
+    relative = paths[len(prefix):-1]
+    if not relative:
         return [], []
-    want = {}
-    for rec in head.split(b"\0"):
-        meta, _, path = rec.partition(b"\t")
-        if path and meta.split()[:2] and meta.split()[1] == b"blob":
-            want[path] = meta.split()[2]
+    index = os.path.join(root, os.fsdecode(relative))
+
+    def stamp(path):
+        try:
+            st = os.lstat(path)
+            return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+        except OSError:
+            return None
+
+    before = stamp(index)
+    if before is None or os.path.lexists(index + ".lock"):
+        return [], []
+    if _worktree_clean(root) and stamp(index) == before and not os.path.lexists(index + ".lock"):
+        return [], []
+    staged = _git(root, "ls-files", "-s", "-z")
+    if not staged:
+        return [], []
+
+    # Check actual sizes even on assume-unchanged, skip-worktree and racy index entries.
+    # A cached Git clean verdict can miss precisely the crash damage we need to find.
+    prefix = os.fsencode(os.path.join(root, ""))
+    empty = (b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",  # git hash-object of zero bytes, SHA-1 and SHA-256
+             b"473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
     healed, failed = [], []
+    # A sparse checkout may keep .sampo/ but omit .sampo/tasks/ and .sampo/archive/.
+    # Remember only a directory proved absent in this pass. An index flag is not enough.
+    absent = checked = None
     for rec in staged.split(b"\0"):
         meta, _, path = rec.partition(b"\t")
-        bits = meta.split()
-        if len(bits) != 3 or bits[2] != b"0" or bits[0] not in (b"100644", b"100755") or want.get(path) != bits[1]:
+        if not path or (absent and path.startswith(absent)):
             continue
-        full = os.path.join(root, os.fsdecode(path))
         try:
-            st = os.lstat(full)
+            st = os.lstat(prefix + path)
+        except FileNotFoundError:
+            folder, slash, _ = path.rpartition(b"/")
+            if slash and folder != checked:
+                checked = folder
+                end = path.find(b"/")
+                while end >= 0:
+                    try:
+                        os.lstat(prefix + path[:end])
+                    except FileNotFoundError:
+                        absent = path[:end + 1]
+                        break
+                    except OSError:
+                        break
+                    end = path.find(b"/", end + 1)
+            continue
         except OSError:
             continue  # missing is a deletion, the user's to judge
-        if st.st_size or not os.path.isfile(full) or os.path.islink(full):
+        if st.st_size or not stat.S_ISREG(st.st_mode):
+            continue
+        bits = meta.split()
+        if len(bits) != 3 or bits[2] != b"0" or bits[0] not in (b"100644", b"100755") or bits[1] in empty:
             continue
         rel = os.fsdecode(path)
-        size = _git(root, "cat-file", "-s", os.fsdecode(bits[1]))
-        if dry and size and size.strip() != b"0":
-            healed.append(rel)
+        full = os.path.join(root, rel)
+        if os.path.realpath(full) != full:
             continue
-        blob = _git(root, "cat-file", "blob", os.fsdecode(bits[1])) if size and size.strip() != b"0" and not dry else None
+        if os.path.commonpath([os.path.realpath(root), os.path.realpath(full)]) != os.path.realpath(root):
+            continue  # T-14165: an index path that leaves the repo (absolute or '..') is never read or replaced
+        original = st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+        def unchanged():
+            return (_git(root, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", rel)
+                    == bits[0] + b" blob " + bits[1] + b"\t" + path + b"\0"
+                    and stamp(index) == before and not os.path.lexists(index + ".lock")
+                    and os.path.realpath(full) == full and stamp(full) == original)
+
+        if not unchanged():
+            continue
+        blob = _git(root, "cat-file", "-s" if dry else "blob", os.fsdecode(bits[1]))
         if not blob:
-            if size is None or size.strip() != b"0":
-                failed.append(rel)  # HEAD's blob unreadable too (a crash's empty object)
+            failed.append(rel)
             continue
-        tmp = full + ".heal.tmp"
+        if dry:
+            if blob.strip() != b"0" and unchanged():
+                healed.append(rel)
+            continue
+        import tempfile
+        tmp = None
         try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o755 if bits[0] == b"100755" else 0o644)
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), suffix=".heal.tmp")
             with os.fdopen(fd, "wb") as f:
                 f.write(blob)
                 f.flush()
                 os.fsync(f.fileno())
             os.chmod(tmp, 0o755 if bits[0] == b"100755" else 0o644)
-            os.replace(tmp, full)
-            healed.append(rel)
+            if unchanged():
+                os.replace(tmp, full)
+                tmp = None
+                healed.append(rel)
         except OSError:
             failed.append(rel)
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
     return healed, failed
 
 
@@ -322,14 +488,101 @@ def crash_heal(plugin, err=None):
     return left
 
 
+def lane_cli(root, cli_file):
+    """T-14450: report the CLI module orchestrating checks on this tree. Never authorize execution here.
+    A child marker can deliberately keep the trunk CLI (T-4410). The files and the CLI can be different."""
+    import stat
+
+    def line(path):
+        # A foreign .git file can point anywhere. Never follow a link or block on a pipe for a notice.
+        def opener(name, flags):
+            return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with open(path, encoding="utf-8", opener=opener) as f:
+            return f.readline(4096).strip() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else ""
+
+    try:
+        lane = os.path.realpath(root)
+        link = os.path.join(lane, ".git")
+        if not os.path.isfile(link):
+            return
+        entry = line(link)
+        if not entry.startswith("gitdir:"):
+            return
+        gd = os.path.realpath(os.path.join(lane, entry[7:].strip()))
+        registry = os.path.dirname(gd)
+        common = os.path.dirname(registry)
+        if os.path.basename(registry) != "worktrees" or os.path.basename(common) != ".git":
+            return
+        back = line(os.path.join(gd, "gitdir"))
+        if not back or os.path.realpath(os.path.join(gd, back)) != link:
+            return
+        # Resolve the loaded file only. A lane's lib linked back to main is still trunk code.
+        loaded = os.path.realpath(cli_file)
+        rel = os.path.join("plugin", "lib", "sampo", "cli.py")
+        main = os.path.join(os.path.dirname(common), rel)
+        if loaded == os.path.join(lane, rel):
+            return "lane plugin"
+        if loaded == main:
+            return "trunk plugin fallback"
+        if os.path.isfile(main):  # a cached or copied Sampo checking itself, not another project's worktree
+            return "installed plugin fallback"
+    except (OSError, ValueError):
+        return
+
+
+_LANE_CHILD = ("SAMPO_LANE_CHILD", "FOREMAN_LANE_CHILD")
+_EVIDENCE_CHILD = "evidence:"
+
+
+def _lane_markers():
+    return {k: os.environ[k] for k in _LANE_CHILD if os.environ.get(k)}
+
+
+def _fence_exempt():
+    """T-14385: SAMPO_FENCE_EXEMPT wins when it is set, even empty (mirror_env writes that value over FOREMAN_FENCE_EXEMPT,
+    so the reads before and after mirror_env agree); FOREMAN_FENCE_EXEMPT counts only when SAMPO_FENCE_EXEMPT is unset."""
+    return os.environ["SAMPO_FENCE_EXEMPT"] if "SAMPO_FENCE_EXEMPT" in os.environ else os.environ.get("FOREMAN_FENCE_EXEMPT")
+
+
+def _fence_first(me):
+    """T-14716: whether the write fence's folder beside this bin is first on PATH. Then the hook read the whole line as plain calls of
+    the CLI and the fence let it keep the caller's environment (fence/cli). It started this file and no other copy, so the run is
+    never handed over: a lane's own code would write the state that the fence keeps from it."""
+    first = os.environ.get("PATH", "").split(os.pathsep)[0]
+    fence = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(me))), "fence")
+    return bool(first) and os.path.realpath(first) == os.path.realpath(fence)
+
+
+def lane_evidence_env(root, cli_file):
+    """T-14787: a fresh evidence command can ask the installed bin to hand back to this same lane once.
+    Keep the marker truthy for worker restrictions. Trunk checks and unrelated projects keep their defaults."""
+    markers = _lane_markers()
+    if not root or set(markers.values()) != {"1"} or _fence_exempt():
+        return None
+    lane = os.path.realpath(root)
+    if os.path.realpath(cli_file) != os.path.join(lane, "plugin", "lib", "sampo", "cli.py") or not os.path.isfile(
+            os.path.join(lane, ".git")):
+        return None
+    # Mirror run_command's default environment. Only the subprocess receives the one-use value.
+    return {k: _EVIDENCE_CHILD + lane if k in markers else v
+            for k, v in os.environ.items() if k != "FOREMAN_SKIP_TESTS"}
+
+
 def lane_reexec(me):
     """T-2843: run from inside a lane (a git worktree of this checkout), the main install's fm hands over to the lane's own
     plugin/bin/<same name>, so PLUGIN_ROOT is the lane (fm lib check lints its cards; writes land in it). Once (SAMPO_LANE_CHILD).
     No git call: the nearest `.git` above the cwd must be a file naming a worktrees/<x> folder of the .git dir beside this bin
     whose own `gitdir` file names that .git file back, and the lane, that file and the bin must be ours and not group/world-writable."""
     try:
-        if os.environ.get("SAMPO_LANE_CHILD") or os.environ.get("FOREMAN_LANE_CHILD"):  # T-3472: the child's core moved it
+        if _fence_first(me):
             return
+        markers = _lane_markers()
+        if markers:
+            if _fence_exempt() or not all(v.startswith(_EVIDENCE_CHILD) for v in markers.values()):
+                return
+            # Consume before any checkout lookup or exec. The marker never supplies a path to open.
+            for name in markers:
+                os.environ[name] = "1"
         me = os.path.realpath(me)
         git = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(me))), ".git")
         if not os.path.isdir(git):  # not the main checkout (a copy, a lane itself, the plugin cache)
@@ -339,6 +592,8 @@ def lane_reexec(me):
             if os.path.dirname(d) == d:
                 return
             d = os.path.dirname(d)
+        if markers and set(markers.values()) != {_EVIDENCE_CHILD + d}:
+            return  # the evidence changed directories into another checkout
         link = os.path.join(d, ".git")
         if not os.path.isfile(link):
             return
@@ -353,7 +608,7 @@ def lane_reexec(me):
             return
         with open(os.path.join(gd, "gitdir"), encoding="utf-8") as f:
             back = f.readline(4096).strip()
-        cand = os.path.join(d, "plugin", "bin", os.path.basename(me))
+        cand = os.path.realpath(os.path.join(d, "plugin", "bin", os.path.basename(me)))  # resolved once: checked and exec'd alike
         if not back or os.path.realpath(os.path.join(gd, back)) != os.path.realpath(link) or not os.path.isfile(cand) \
                 or os.path.realpath(cand) == me:
             return
@@ -394,14 +649,20 @@ def keep_regexes(event, folder=None):
     try:
         import atexit
         import _sre
-        from re import _compiler, _parser
+        import types
+        from re import _compiler
         if "orig" in RX or not sys.implementation.cache_tag or _sre.CODESIZE != 4:
             return
+        # A probe without an event must not leave a file outside the lane's cache grammar.
+        name = "".join(c for c in event if c.isascii() and c.isalnum())[:40]
+        if not name:
+            return
         RX["path"] = os.path.join(folder or os.path.join(os.path.dirname(os.path.abspath(__file__)), "__pycache__"),
-                                  "regex-%s.%s.marshal" % ("".join(c for c in event if c.isalnum())[:40],
-                                                           sys.implementation.cache_tag))
+                                  "regex-%s.%s.marshal" % (name, sys.implementation.cache_tag))
         RX["stamp"] = (sys.version, _sre.MAGIC, sys.byteorder)
         have, new, orig = RX["have"], RX["new"], _compiler.compile
+        if not isinstance(orig, types.FunctionType) or orig.__globals__ is not vars(_compiler) or orig.__closure__:
+            return
 
         def build(p, e):  # the code is kept as bytes: one object to load, a list only for the patterns used
             return _sre.compile(p, e[0], memoryview(e[1]).cast("I").tolist(), *e[2:])
@@ -416,15 +677,32 @@ def keep_regexes(event, folder=None):
                     return build(p, e)
                 except Exception:  # a bad entry: compiled below and replaced
                     pass
-            pat = orig(p, flags)
+            # Use the stdlib compiler's actual output instead of parsing and compiling a
+            # second time. Capture only this call's final arguments. Never patch _sre
+            # globally or share a capture between concurrent or nested compiles.
+            emitted = []
+
+            def capture(*args, **kwargs):
+                result = _sre.compile(*args, **kwargs)
+                if not kwargs and len(args) == 6 and args[0] is p:
+                    emitted.append(args[1:])
+                return result
+
+            try:
+                local = dict(orig.__globals__, _sre=types.SimpleNamespace(compile=capture))
+                compiler = types.FunctionType(orig.__code__, local)
+            except Exception:  # A restricted interpreter may prohibit constructing functions.
+                return orig(p, flags)
+            try:
+                pat = compiler(p, flags)
+            except (AttributeError, TypeError):
+                return orig(p, flags)  # unsupported interpreter internals
+            if len(emitted) != 1:
+                return pat
             try:
                 import array
-                s = _parser.parse(p, flags)
-                names = [None] * s.state.groups
-                for k, i in s.state.groupdict.items():
-                    names[i] = k
-                e = (int(flags | s.state.flags), array.array("I", _compiler._code(s, flags)).tobytes(),
-                     s.state.groups - 1, dict(s.state.groupdict), tuple(names))
+                effective, code, groups, index, names = emitted[0]
+                e = (int(effective), array.array("I", code).tobytes(), groups, dict(index), tuple(names))
                 x = build(p, e)
                 if x == pat and x.groups == pat.groups and x.groupindex == pat.groupindex:
                     have[key] = new[key] = e
@@ -475,3 +753,22 @@ def _rx_save():
             os.unlink(tmp)
         except OSError:
             pass
+
+
+def _profile():
+    """T-13806: while `sampo flame on` holds, this process samples itself (sampo/prof.py). bin/sampo, bin/fm and
+    hooks/hook import this module first, so every Sampo process is covered; off, it costs two stats (T-13815: the
+    always-on mode's file too, which samples 1 process in N)."""
+    cache = os.environ.get("XDG_CACHE_HOME", "")
+    if not os.path.isabs(cache):
+        cache = os.path.join(os.path.expanduser("~"), ".cache")
+    root = os.path.join(cache, "sampo", "profile")
+    if os.path.exists(os.path.join(root, "until")) or os.path.exists(os.path.join(root, "always")):
+        try:
+            from sampo import prof
+            prof.start()
+        except Exception:
+            pass
+
+
+_profile()

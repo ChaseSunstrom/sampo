@@ -3,14 +3,16 @@ finish, ~65 s of test_guard/test_docs/test_run) competed with builders and the l
 refused new lanes while a land closed (2026-11-21: 30.5 of 24 allowed). Both verbs now lower their own niceness to 10 at
 the dispatch, before any merge or close, so every child inherits it; a process already at a higher value keeps it
 (never raised). Each case runs in a forked child, so the test process itself is never niced; the child reports the
-niceness the stubbed train entry saw."""
+niceness the stubbed train entry saw, in a real project: the land stage reads its folder before and after the train."""
 import argparse
 import os
+import traceback
 import unittest
 from unittest import mock
 
-import helpers  # noqa: F401 (puts plugin/lib on the import path)
+from helpers import ForemanTestCase
 from sampo import core as c
+from sampo import hitl  # T-13430: the land stage gate has its own tests (test_lane_land.LandGate); this one measures nice
 from sampo import lanes
 
 
@@ -19,26 +21,42 @@ def mine():
 
 
 def in_child(fn):
-    """fn() run in a forked child; its int result comes back through a pipe (a child that fails reports -1)."""
+    """fn() run in a forked child; its int result comes back through a pipe. A child that fails sends its traceback, and that is
+    this test's failure."""
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
-        code = 0
         try:
             os.close(r)
-            os.write(w, str(fn()).encode())
-        except BaseException:  # noqa: BLE001 (a forked child must never fall back into the test runner)
-            code = 1
+            try:
+                said = str(int(fn()))
+            except BaseException:  # noqa: BLE001 (a forked child must never fall back into the test runner)
+                said = traceback.format_exc()[-8000:]  # under a pipe's room: the write never waits for the reader
+            os.write(w, said.encode("utf-8", "replace"))
         finally:
-            os._exit(code)
+            os._exit(0)
     os.close(w)
-    with os.fdopen(r) as f:
+    with os.fdopen(r, encoding="utf-8", errors="replace") as f:
         got = f.read()
     os.waitpid(pid, 0)
-    return int(got) if got else -1
+    if not got.lstrip("-").isdigit():
+        raise AssertionError(f"the forked child failed:\n{got or '(it said nothing)'}")
+    return int(got)
 
 
-class LandNice(unittest.TestCase):
+class InChild(unittest.TestCase):
+    def test_a_child_that_fails_says_why(self):
+        self.assertEqual(in_child(lambda: 7), 7)
+        with self.assertRaisesRegex(AssertionError, "(?s)the forked child failed:.*KeyError: 'the reason'"):
+            in_child(lambda: {}["the reason"])
+
+
+class LandNice(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
     def dispatch(self, action, start, env=None):
         """The niceness the stubbed train entry sees when `sampo lane ACTION` starts at nice `start`."""
         def child():
@@ -46,10 +64,10 @@ class LandNice(unittest.TestCase):
             if start > mine():  # a process can only raise its nice value: the runner may already sit above 0
                 os.nice(start - mine())
             seen = []
-            p = argparse.Namespace(lane=None, root="/nowhere")
             stub = lambda *a, **k: seen.append(mine()) or 0  # noqa: E731
-            with mock.patch.object(cli, "resolve", return_value=p), \
-                    mock.patch.object(c, "main_worktree", return_value="/nowhere"), \
+            with mock.patch.object(cli, "resolve", return_value=self.p), \
+                    mock.patch.object(hitl, "stage_hold", return_value=None), \
+                    mock.patch.object(train, "land_ids", return_value=[]), \
                     mock.patch.object(train, "cmd", stub), mock.patch.object(train, "cmd_land", stub), \
                     mock.patch.dict(os.environ, env or {}):
                 lanes.cmd_lane(argparse.Namespace(action=action, id=None))
@@ -78,9 +96,7 @@ class LandNice(unittest.TestCase):
         def child():
             from sampo import cli
             seen = []
-            p = argparse.Namespace(lane=None, root="/nowhere")
-            with mock.patch.object(cli, "resolve", return_value=p), \
-                    mock.patch.object(c, "main_worktree", return_value="/nowhere"), \
+            with mock.patch.object(cli, "resolve", return_value=self.p), \
                     mock.patch.object(lanes, "start", lambda *a, **k: seen.append(mine()) or 0):
                 lanes.cmd_lane(argparse.Namespace(action="start", id=None))
             return seen[0]

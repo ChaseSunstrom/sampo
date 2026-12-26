@@ -18,7 +18,7 @@ const BAND = {
   props: { hasSurvey: false, isWorking: true, maxRows: 14, bodyColumns: 120, scroll: { offset: 0, bodyRows: 14 }, view: {} },
 } as const
 
-function world(on: On, view: unknown, gate = false) {
+function world(on: On, view: unknown, gate = false, hang = false) {
   const clock = mock.clock(on)
   mock.store(on, { page: 'details' })
   mock.env(on, { FOREMAN_FM: 'fm', HOME: '/home/u' })
@@ -33,6 +33,7 @@ function world(on: On, view: unknown, gate = false) {
   on('ui.blit', async (_$, e) => {
     const b = e as unknown as { key: string; requestId: string; cells: string }
     blits.push({ key: b.key, requestId: b.requestId, cells: b.cells })
+    if (hang && blits.length === 1) return new Promise<never>(() => {}) // T-5270: the first blit never settles
     return { value: {} }
   })
   on('session.usage', async () => ({ value: { startedAt: 0, context: { window: 1000, percent: 30 }, rateLimits: [], cost: { usd: 1.5 } } }))
@@ -162,4 +163,18 @@ test('motion full: 10 s of live work redraws the band about once a second and it
   expect(redraws).toBeLessThanOrEqual(12)
   expect(painted.length).toBeGreaterThan(100)
   expect(painted.every(b => b.requestId === 'band-1')).toBe(true)
+})
+
+test('motion full: a blit that never settles is dropped after 2 s and the next tick still paints (T-5270)', { timeoutMs: 120000 }, async ($, on) => {
+  const { clock, blits } = world(on, GOLDEN_VIEW, false, true)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'make build', description: 'build' })
+  await clock.advance(STEP)
+  const ui = await $.ui.mount({ plugin: 'sampo-ui', surface: 'terminal', ...PANE } as never)
+  await clock.advance(3000) // the first blit hangs past BLIT_MS (2 s): its key is dropped and painting clears
+  const before = blits.length
+  for (let t = 0; t < 2000; t += STEP) await clock.advance(STEP)
+  expect(blits.length).toBeGreaterThan(before)
+  await ui.unmount()
 })

@@ -57,6 +57,13 @@ class Which(ForemanTestCase):
         self.assertIn("fm task drop", self.fm("help", "drop a task").stdout)
         self.assertIn("drop a task, with why", self.fm("task", "--help").stdout)
 
+    def test_closing_a_task_another_task_did_is_answered_first_by_task_drop_done_in(self):  # T-6001: the words it was asked in
+        for words in ("close a task as folded into another task", "close a task another task already did"):
+            out = self.fm("which", words).stdout
+            hits = [line for line in out.splitlines() if line.startswith("  ")]  # the rows, under their shelf headings
+            self.assertIn("task drop", hits[0], out)
+            self.assertIn("--done-in", hits[0], out)
+
     def test_an_action_choice_is_found_as_its_own_command(self):  # T-1916: fm lane's actions are choices, not subparsers
         self.assertIn("fm lane merge", self.fm("which", "merge a lane").stdout)
         self.assertIn("fm lane resume", self.fm("which", "take back a stopped builder's work").stdout)
@@ -158,7 +165,7 @@ class Which(ForemanTestCase):
             return json.loads(out).get("hookSpecificOutput", {}).get("additionalContext", "") if out.strip() else ""
         first = ctx("add a --verbose flag to the parser")
         self.assertIn('sampo which "', first)
-        self.assertLessEqual(len(first), 400)
+        self.assertLessEqual(len(first.split("\nThink it through. ")[0]), 400)  # its own line: a thought may follow (T-4169)
         self.assertNotIn("fm which", ctx("add a --quiet flag to the parser"), "once a session")
         self.assertNotIn("fm which", ctx("add a --quiet flag via /sampo:intake", "sess-2"), "a skill named already")
         self.assertNotIn("fm which", ctx("why is the sky blue?", "sess-3"), "no task in it")
@@ -265,7 +272,7 @@ class Shelves(ForemanTestCase):
         self.assertIn("Nothing matches", p.stdout)
 
     def test_a_past_fix_is_found_and_leads_the_list(self):
-        self.fm("fix", "add", "zorblat: command not found", "--do", "install zorblat with pip install zorblat-cli")
+        self.teach("zorblat: command not found", "--do", "install zorblat with pip install zorblat-cli")
         self.write(os.path.join(self.bin, "zorblat"), "#!/bin/sh\n", 0o755)
         self.write(os.path.join(self.repo, ".mcp.json"), json.dumps({"mcpServers": {"zorblat-mcp": {"command": "z"}}}))
         out = self.fm("which", "zorblat", env=self.env()).stdout
@@ -273,6 +280,29 @@ class Shelves(ForemanTestCase):
         self.assertIn("learned here", out)
         self.assertLess(out.index("Solved before"), out.index("On this machine"), out)
         self.assertEqual(self.rows("zorblat", "fixes")[0]["grant"], "")
+
+    def test_a_fix_sharing_one_word_with_the_task_is_no_match(self):  # T-6001
+        self.teach("task: command not found", "--do", "reinstall the task tool")
+        need = "close a task as folded into another task"
+        out = self.fm("which", need, env=self.env()).stdout
+        self.assertNotIn("Solved before", out)
+        self.assertEqual(self.rows(need, "fixes"), [])
+
+    def test_a_fix_holding_half_the_words_prints_after_the_commands(self):  # T-6001
+        self.teach("fold task into another: command not found", "--do", "fm fold accept with the task folded into another")
+        need = "close a task as folded into another task"
+        out = self.fm("which", need, env=self.env()).stdout
+        self.assertEqual(len(self.rows(need, "fixes")), 1, out)
+        self.assertLess(out.index("fm commands:"), out.index("Solved before"), out)
+
+    def test_a_learned_fix_holding_a_private_term_never_prints_in_text_or_json(self):  # T-6001
+        self.fm("private", "add", "wombatcorp")
+        self.teach("zorblat wombatcorp: command not found", "--do", "install zorblat with pip install zorblat-cli")
+        self.write(os.path.join(self.bin, "zorblat"), "#!/bin/sh\n", 0o755)
+        out = self.fm("which", "zorblat", env=self.env()).stdout
+        self.assertNotIn("Solved before", out)
+        self.assertNotIn("pip install zorblat-cli", out)
+        self.assertEqual(self.rows("zorblat", "fixes"), [])
 
     def test_a_marketplace_plugin_is_last_and_says_an_install_needs_a_grant(self):
         self.write(os.path.join(self.cc, "plugins", "marketplaces", "mk", ".claude-plugin", "marketplace.json"),
@@ -323,7 +353,7 @@ class Shelves(ForemanTestCase):
         from sampo import which
         self.write(os.path.join(self.hm, ".cargo", "bin", "rg2"), "#!/bin/sh\n", 0o755)
         self.write(os.path.join(self.repo, "tools", "sheetsplit.py"), '# fm new tool\n"""sheetsplit: split sheets."""\n')
-        self.fm("fix", "add", "jq: command not found", "--do", "apt install jq")
+        self.teach("jq: command not found", "--do", "apt install jq")
         p = c.find_project(self.repo)
         from unittest import mock
         with mock.patch.dict(os.environ, {"HOME": self.hm}), mock.patch("sampo.plugins.index", side_effect=AssertionError):
@@ -351,6 +381,115 @@ class UserOnlySkill(ForemanTestCase):  # T-3876: a user-only skill is named by t
         out = self.fm("which", "clean up the archives", env=env).stdout
         self.assertIn("Skill sampo:tidy", out)
         self.assertNotIn("Read ", out)
+
+
+class VerbCard(ForemanTestCase):
+    """T-6583: a compact card of the verbs a session uses every task, generated from the which index (the verbs' own help), so
+    nobody runs `sampo help` or `sampo which` for a routine verb; the builder's brief carries it."""
+
+    def test_verb_card_is_under_2kb_and_every_line_names_a_real_verb(self):
+        from sampo import which
+        card = which.verb_card()
+        self.assertLess(len(card.encode("utf-8")), 2048)
+        lines = card.splitlines()
+        self.assertGreaterEqual(len(lines), 8)
+        self.assertLessEqual(len(lines), 24, "a card that long is read as a manual, not glanced at")
+        index = {x["name"] for x in which.commands()} | set(which.CARD_SELF)
+        for line in lines[1:]:
+            self.assertTrue(line.startswith("- sampo "), line)
+            verb = line[len("- sampo "):].split(" — ")[0]
+            self.assertIn(verb, index, line)
+
+    def test_verb_card_is_stable_and_names_the_routine_verbs(self):
+        from sampo import which
+        self.assertEqual(which.verb_card(), which.verb_card())
+        card = which.verb_card()
+        for verb in ("check", "find", "edit", "task show"):
+            self.assertIn(f"- sampo {verb} ", card + " ")
+
+    def test_verb_card_cuts_to_the_budget_whole_lines(self):
+        from sampo import which
+        card = which.verb_card(max_bytes=400)
+        self.assertLessEqual(len(card.encode("utf-8")), 400)
+        self.assertTrue(card.endswith("\n") or "\n" not in card or card.splitlines()[-1].startswith("- sampo "))
+
+    def test_command_cards_fit_tiny_windows_and_separate_the_lead_from_workers(self):
+        from sampo import hooks, lanes, which
+        from unittest import mock
+        self.assertEqual(which.verb_card(max_bytes=3), "")
+        section = "\n".join(lanes.verb_card_section())
+        self.assertLessEqual(len(section.encode()), 330)
+        self.assertIn("--replace-fn", section)
+        self.assertNotIn("task plan", section)
+        prefix = "é" * ((hooks.CTX_BUDGET - 210) // 2)
+        lead = hooks._with_verb_card(prefix)
+        self.assertTrue(lead.startswith(prefix))
+        self.assertIn("task ac ID list", lead)
+        self.assertIn("task plan --file", lead)
+        self.assertLessEqual(len(lead.encode()), hooks.CTX_BUDGET)
+        with mock.patch.object(which, "verb_card", side_effect=RuntimeError("unavailable")):
+            self.assertEqual(hooks._with_verb_card(prefix), prefix)
+            self.assertEqual(lanes.verb_card_section(), [])
+        with mock.patch.object(which, "commands") as docs:
+            self.assertEqual(hooks._with_verb_card(prefix), lead)
+            self.assertEqual("\n".join(lanes.verb_card_section()), section)
+            full = "x" * (hooks.CTX_BUDGET - 8)
+            self.assertEqual(hooks._with_verb_card(full), full)
+            docs.assert_not_called()
+
+    def test_all_command_examples_parse_in_the_current_cli(self):
+        from sampo import cli, which
+        parser = cli.build_parser()
+        names = {row["name"] for row in which.commands()} | set(which.CARD_SELF)
+        for command, _ in (*which._BUILD, *which._LEAD):
+            self.assertIn(command, names)
+        for role in ("lead", "builder"):
+            card = which.verb_card(role=role)
+            self.assertTrue(card)
+            for line in card.splitlines()[1:]:
+                parser.parse_args(line.removeprefix("- sampo ").split())
+
+    def test_verb_card_is_in_the_builder_brief(self):
+        import inspect
+        from sampo import lanes, which
+        sec = lanes.verb_card_section()
+        self.assertEqual(sec[0], f"## {which.CARD_HEAD}; {which.CARD_POINTER}")
+        self.assertIn("- sampo check ", "\n".join(sec) + " ")
+        self.assertIn("verb_card_section()", inspect.getsource(lanes.builder_brief))
+
+    def test_the_card_names_which_help_and_focus_and_its_lead_and_builder_cards_point_at_the_whole_card(self):  # T-6583
+        from sampo import cli, which
+        lead = which.verb_card(role="lead")
+        self.assertIn(f"{which.CARD_POINTER}", lead.splitlines()[0])
+        self.assertIn("- sampo which WORDS", lead)
+        self.assertIn("- sampo focus ID", lead)
+        self.assertIn("- sampo task ac ID list", lead)
+        full = which.verb_card()
+        self.assertNotIn(which.CARD_POINTER, full, "the whole card is what the pointer leads to")
+        for verb in ("which", "help", "focus"):
+            self.assertIn(f"- sampo {verb}", full + " ")
+        args = cli.build_parser().parse_args(["which", "--card"])
+        self.assertTrue(args.card)
+
+
+class PlainWords(ForemanTestCase):  # K51: "everything" and "by morning" are measurable, and the request gets the definition
+    def test_everything_and_by_morning_come_with_their_measurable_definitions(self):
+        out = self.fm("which", "stop everything and have it done by morning").stdout
+        self.assertIn("every task", out)
+        self.assertIn("08:00", out)
+        got = json.loads(self.fm("which", "fix everything by morning", "--json").stdout)
+        self.assertEqual(sorted(got["phrases"]), ["by morning", "everything"])
+        self.assertIn("08:00", got["definitions"]["by morning"])
+
+    def test_match_whole_words_across_whitespace(self):
+        from sampo import which
+        self.assertEqual([k for k, _ in which.phrases("everythingElse BY   MORNING")], ["by morning"])
+        self.assertEqual(which.phrases("by mornings"), [])
+
+    def test_a_request_without_them_gets_no_definition(self):
+        out = self.fm("which", "add a 3D hero with motion").stdout
+        self.assertNotIn("every task", out)
+        self.assertEqual(json.loads(self.fm("which", "add a 3D hero with motion", "--json").stdout)["phrases"], [])
 
 
 if __name__ == "__main__":

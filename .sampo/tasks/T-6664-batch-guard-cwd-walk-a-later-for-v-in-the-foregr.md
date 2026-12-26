@@ -53,10 +53,6 @@ A monitor exemption that is too broad could hide a real wait: it applies only to
 - 2026-12-01T05:45:41Z set scope=['plugin/lib/fmguard.py', 'plugin/lib/sampo/hooks.py', 'plugin/hooks/wait-timer', 'plugin/tests/test_guard_cases.py', 'plugin/tests/test_lock_wait.py', 'plugin/tests/test_self_match_wait.py', 'plugin/agents/fm-builder.md']
 - 2026-12-02T16:29:21Z planning pass: wrote dissent from one model call
 ## Follow-ups captured
-- [ ] FIX: FIX: T-6670 review: _alias_readings reads only argv[0]=='alias', so 'builtin alias r=...' and wrapper-prefixed definitions are not read (fmguard.py:10857) (f-277c1ccd followup)
-- [ ] FIX: FIX: T-6670 review: an alias defined inside an eval text is never added to the outer line's alias table (fmguard.py:11127) (f-60b776cb followup)
-- [ ] FIX: FIX: T-6670 review: watch -x words are joined with plain spaces and re-read as shell text (fmguard.py:11118); judge them as argv (f-1d80bcf0 followup)
-- [ ] FIX: FIX: T-6670 review: _glob_cred refuses ordinary dotfile globs (ls ~/.*, ls ~/.config/*) because .config/gh and .config/sampo match (fmguard.py:766); T-6056 asked for ordinary globs to pass (f-84747eeb followup)
 - [ ] FIX: guard _GEN_CODE's environ\W{0,3}NAME reads os.environ['HOME'] (and CLAUDE_CONFIG_DIR) as a set, so python3 -c that reads it beside an import of sampo asks; tell a read from a write (fmguard.py _GEN_CODE) (f-8ffe2493 discovered)
 - [ ] FIX: _lock_retry (hooks.py ~1641-1647) and _lane_focus (hooks.py ~1837-1857) may wait on locks outside the hook deadline (f-ce00677d discovered)
 ## Rival plan

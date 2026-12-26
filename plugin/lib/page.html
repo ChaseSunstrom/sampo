@@ -109,6 +109,7 @@ footer { color: var(--muted); font-size: 13px; max-width: 72ch; }
     cell(t, now.active ? 1 : 0, "active"); cell(t, now.queue.length, "queued");
     cell(t, now.inbox, "inbox"); cell(t, now.blocked, "blocked");
     const L = document.getElementById("now");
+    L.append(el("p", "lede", now.inbox_flow || "Inbox flow unavailable."));
     const row = (mark, stamp, title, meta) => {
       const r = el("article", "row"); r.dataset.mark = mark; const top = el("div", "top");
       top.append(el("span", "stamp", stamp), el("h3", "cap", title), el("span", "meta", meta)); r.append(top); return r;

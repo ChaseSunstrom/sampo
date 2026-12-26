@@ -426,6 +426,46 @@ From `sampo smith`, the `hand:` part reads `hand: pending` until someone does th
 - [ ] Every gesture and every hover-only reveal has a tap and keyboard equivalent.
 - [ ] With 4× CPU slowdown, every interaction on the main path shows Interaction to Next Paint at or under 200 ms.
 
+## Effect cards
+
+Pointer effects; each is a runnable file written for Sampo, and the site's Effects page runs them all. Every one is optional polish: it does nothing for touch, reduced motion or keyboard-only use except where a card says it lights on focus too.
+
+### Effect: Magnetic buttons and a spring cursor
+Technique: buttons lean toward a pointer within eighty pixels of their edge and their labels lean further, while a ring trails the real cursor; every follower is one damped spring stepped by semi-implicit Euler with fixed stiffness and damping.
+Template: `references/ui/templates/effect-magnetic-spring.html`
+Budget: no per-frame allocation (one record per follower, mutated in place), rects read once per move and never in the loop, the loop stops at rest, sleeps offscreen and in a hidden tab, and cancelAnimationFrame ends it.
+Fallback: touch, a coarse pointer and reduced motion get plain buttons and no ring; the system cursor is never hidden.
+
+### Effect: Spotlight and glow-border card
+Technique: one pointermove on the grid writes `--mx` and `--my` on the card under the pointer, and a radial gradient behind the text plus a masked one-pixel ring both read them, so the edge brightens only where the light is.
+Template: `references/ui/templates/effect-spotlight-border.html`
+Budget: two custom properties per event on one card, paint only for the gradient layers, no loop and no layout reads beyond one rect; opacity eases through a transition.
+Fallback: keyboard focus lights the card from its centre; reduced motion and touch keep a fixed glow at the top left with no tracking.
+
+### Effect: 3D tilt cards with parallax layers
+Technique: the pointer's offset inside a card becomes two angles of at most nine degrees, the card rotates under a parent `perspective`, and its sky, sun, hill and caption sit at different `translateZ` depths so they slide against each other.
+Template: `references/ui/templates/effect-tilt-parallax.html`
+Budget: transform only, smoothed by a CSS transition so there is no loop, one rect read and two numbers written per event, and cards return flat on leave and blur.
+Fallback: reduced motion and touch leave the card flat with every layer visible; the card is a button, so Tab and Enter still work.
+
+### Effect: Cursor-reactive dot grid
+Technique: a canvas draws evenly spaced dots, and a smoothed pointer shoves each dot within a radius away and grows it by a squared falloff that reaches zero at the edge; the dots are computed from column and row, never stored.
+Template: `references/ui/templates/effect-dot-grid.html`
+Budget: no per-frame allocation, dpr capped at 2 and sized by a ResizeObserver, colours read once from custom properties and again on a scheme change, and the loop stops when calm, sleeps offscreen and in a hidden tab.
+Fallback: reduced motion paints one still grid and tracks nothing; the canvas carries a role, a label and a described caption.
+
+### Effect: Bento grid with micro-interactions
+Technique: unequal tiles each hold one finished interaction, a switch whose knob slides, a meter that scales in, a fan of chips and a lift on hover, all on transform and opacity with the switch state kept in `aria-pressed`.
+Template: `references/ui/templates/effect-bento-grid.html`
+Budget: compositor only (transform and opacity), no layout or paint work, and a script that does nothing but flip one attribute.
+Fallback: reduced motion keeps every state change but drops the transitions; two columns under 34rem; hover effects have a focus twin.
+
+### Effect: Liquid-glass refraction panel
+Technique: a translucent panel with `backdrop-filter` blur and saturate, a hairline edge and an inner highlight, plus a second declaration that adds an SVG turbulence displacement filter so what lies behind bends; a specular spot follows the pointer.
+Template: `references/ui/templates/effect-liquid-glass.html`
+Budget: paint-heavy by nature, so one panel only, a fixed seeded filter with no animation, no loop, and two custom properties per pointer event.
+Fallback: where an SVG filter is refused the blur stays; with no backdrop-filter or reduced transparency the panel is an opaque tint, and reduced motion stops the spot.
+
 ## Library cards
 
 The code side lives in the stack library: `sampo lib show forms` (native controls, autofill tokens, server-side errors), `sampo lib show input-validation` (the server half of every check above), `sampo lib show react-hook-form`, `sampo lib show focus-management` (where focus goes after open, close, delete and navigation), `sampo lib show keyboard-navigation`, `sampo lib show aria-patterns` (roving `tabindex`, menus, tabs, comboboxes), `sampo lib show dialogs`, `sampo lib show toasts`, `sampo lib show optimistic-ui`, `sampo lib show idempotency`, `sampo lib show skeleton-loading`, `sampo lib show drag-and-drop`, `sampo lib show responsive-design` (viewport, breakpoints, pointer and hover queries), `sampo lib show i18n` (string length, plurals), `sampo lib show accessibility`, `sampo lib show accessibility-testing` (axe in CI, which covers what this probe doesn't), `sampo lib show playwright`, `sampo lib show web-workers`. Add `--section verify` for each card's checks.

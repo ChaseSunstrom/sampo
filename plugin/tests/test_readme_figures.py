@@ -1,3 +1,4 @@
+# map-links: plugin/lib/sampo/scene.py demo/readme_figures.py
 """T-3247: demo/readme_figures.py draws every README table and four measured charts as light and dark SVGs."""
 import importlib.util
 import json

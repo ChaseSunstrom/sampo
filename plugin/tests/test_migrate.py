@@ -16,7 +16,7 @@ REAL_SNAPSHOTS = os.path.expanduser("~/.claude/foreman/state/snapshots")  # read
 SIBLINGS = ("draft", "evolve", "lanes")
 
 
-class Migrate(ForemanTestCase):
+class MigrateBase(ForemanTestCase):
     def setUp(self):
         super().setUp()
         self.h = os.path.join(self.tmp, "h")
@@ -67,6 +67,170 @@ class Migrate(ForemanTestCase):
             self.assertEqual(r.returncode, 0, f"{verb}: {r.stdout}{r.stderr}")
             self.assertNotIn("Traceback", r.stderr)
 
+
+class MigratePointers(MigrateBase):
+    def setUp(self):
+        super().setUp()
+        import re
+        from pathlib import Path
+        self.settings = Path(self.cl, "settings.json")
+        projects = Path(self.cl, "projects")
+        self.key = projects / re.sub("[^A-Za-z0-9]", "-", self.old)
+        self.moved = projects / re.sub("[^A-Za-z0-9]", "-", self.new)
+        self.key.mkdir(parents=True)
+        (self.key / "memory").write_text("retained")
+        self.other = projects / (self.key.name + "-other")
+        self.other.mkdir()
+        self.unit = Path(self.h, ".config/systemd/user/sampo.service")
+        self.source = {
+            self.settings: json.dumps({"hooks": {"Stop": [{"command": self.old + "/bin/fm stop"}]}}),
+            Path(self.cl, "plugins/installed_plugins.json"): json.dumps({"installPath": self.old + "/plugin"}),
+            Path(self.cl, "plugins/known_marketplaces.json"): json.dumps({"path": self.old}),
+            Path(self.cl, "CLAUDE.md"): "run ~/.claude/foreman/bin/fm from ~/.claude/foreman.lanes\r\n"
+                                      "keep ~/.claude/foreman-other ~/.claude/foreman.abcd /other/.claude/foreman\r\n",
+            self.unit: f"[Service]\r\nExecStart={self.old}/bin/fm night --tick\r\n",
+        }
+        for path, text in self.source.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode())
+            path.chmod(0o644 if path == self.unit else 0o600)
+
+    def test_unit_discovery_respects_the_configured_tree(self):
+        from pathlib import Path
+
+        config = Path(self.h, "private-config")
+        unit = config / "systemd/user/sampo.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_bytes(self.unit.read_bytes())
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(config)):
+            changed = {row["path"] for row in hm._prepare_pointers(self.cl, True)}
+            self.assertIn(str(unit), changed)
+            self.assertNotIn(str(self.unit), changed)
+        self.assertEqual(unit.read_bytes(), self.unit.read_bytes())
+
+    def test_an_alternate_installation_does_not_rewrite_default_home_references(self):
+        other = os.path.join(self.h, "alternate")
+        text = b"~/.claude/foreman $HOME/.claude/foreman"
+        self.assertEqual(hm._rewrite(other, text), text)
+        self.assertEqual(hm._rewrite(self.cl, text), text.replace(b"foreman", b"sampo"))
+
+    def test_T_5061_preview_move_rerun_and_byte_exact_undo(self):
+        from pathlib import Path
+        preview = hm.migrate(dry=True)
+        self.assertEqual({row["old"] for row in preview["steps"] if row["state"] == "rewrite"},
+                         {str(path) for path in self.source})
+        self.assertFalse(Path(self.cl, hm.MANIFEST).exists())
+        hm.migrate()
+        self.assertFalse(hm.migrate()["changed"])
+        self.assertTrue(self.key.is_symlink())
+        self.assertEqual((self.moved / "memory").read_text(), "retained")
+        self.assertFalse(self.other.is_symlink())
+        for path, raw in self.source.items():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644 if path == self.unit else 0o600)
+            self.assertEqual(path.read_bytes(), raw.replace(self.old, self.new).replace("~/.claude/foreman/bin", "~/.claude/sampo/bin")
+                             .replace("~/.claude/foreman.lanes", "~/.claude/sampo.lanes").encode())
+        man = json.loads(Path(self.cl, hm.MANIFEST).read_bytes())
+        self.assertEqual(len(man["pointers"]), len(self.source))
+        for row in man["pointers"]:
+            self.assertEqual(Path(row["backup"]).stat().st_mode & 0o777, 0o600)
+            self.assertEqual(Path(row["backup"]).parent.stat().st_mode & 0o777, 0o700)
+        self.assertTrue(all(len(f["hash"]) == len(f["new_hash"]) == 64 for f in man["pointers"]))
+        hm.migrate(undo=True)
+        self.assertFalse(self.key.is_symlink())
+        self.assertFalse(self.moved.exists())
+        self.assertEqual((self.key / "memory").read_text(), "retained")
+        for path, raw in self.source.items():
+            self.assertEqual(path.read_bytes(), raw.encode())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644 if path == self.unit else 0o600)
+
+    def test_T_5061_collision_or_edits_after_the_move_never_overwrite_user_data(self):
+        self.moved.mkdir()
+        with self.assertRaises(ValueError):
+            hm.migrate()
+        self.assertFalse(os.path.islink(self.old))
+        self.moved.rmdir()
+        hm.migrate()
+        self.settings.write_text('{"user":"later edit"}')
+        with self.assertRaisesRegex(ValueError, "settings.json"):
+            hm.migrate(undo=True)
+        self.assertEqual(self.settings.read_text(), '{"user":"later edit"}')
+        self.assertTrue(os.path.islink(self.old))
+
+    def test_T_5061_interrupted_rewrite_resumes_and_a_symlink_cannot_redirect_undo(self):
+        from sampo import core
+        write = core.write_atomic
+
+        def stop(path, *a, **kw):
+            if str(path) == str(self.unit):
+                raise RuntimeError("stopped")
+            return write(path, *a, **kw)
+        with mock.patch.object(core, "write_atomic", side_effect=stop), self.assertRaises(RuntimeError):
+            hm.migrate()
+        self.assertEqual(hm.migrate()["status"], "done")
+        self.unit.unlink()
+        self.unit.symlink_to(self.settings)
+        with self.assertRaises(ValueError):
+            hm.migrate(undo=True)
+        self.assertIn(self.new, self.settings.read_text())
+
+    def test_a_fresh_install_never_adopts_a_matching_memory_folder_or_existing_alias(self):
+        os.rename(self.old, self.new)
+        for linked in (False, True):
+            if linked:
+                os.symlink(self.new, self.old)
+            with self.assertRaisesRegex(ValueError, "no foreman home"):
+                hm.migrate()
+            self.assertFalse(self.key.is_symlink())
+            self.assertFalse(os.path.exists(os.path.join(self.cl, hm.MANIFEST)))
+
+    def test_a_moved_memory_key_can_resume_between_the_rename_and_the_symlink(self):
+        link = hm._link
+
+        def interrupt(old, new):
+            if old == str(self.key):
+                raise RuntimeError("stopped")
+            link(old, new)
+        with mock.patch.object(hm, "_link", side_effect=interrupt), self.assertRaises(RuntimeError):
+            hm.migrate()
+        self.assertFalse(self.key.exists())
+        hm.migrate()
+        self.assertTrue(self.key.samefile(self.moved))
+
+    def test_moving_sampo_keeps_its_own_project_identity_and_never_rekeys_another_project(self):
+        from pathlib import Path
+        from sampo import core as c
+        project = c.init_project(self.old)
+        other = Path(self.old, "state/projects", self.slug, "meta.json")
+        unchanged = other.read_bytes()
+        hm.migrate()
+        self.assertEqual(c.slug_for(self.new), project.slug)
+        self.assertEqual(c.read_meta(project)["path"], self.new)
+        self.assertEqual(other.read_bytes(), unchanged)
+        c.update_meta(project, next_id=77)
+        with mock.patch.dict(os.environ, {"FOREMAN_HOME": self.new}):
+            hm.migrate(undo=True)
+        self.assertEqual(c.read_meta(project)["path"], self.old)
+        self.assertEqual(c.read_meta(project)["next_id"], 77)
+        self.assertEqual(other.read_bytes(), unchanged)
+        self.assertNotIn(self.new, c._slug_aliases())
+
+    def test_an_existing_project_at_the_new_name_blocks_the_move(self):
+        from sampo import core as c
+        c.init_project(self.old)
+        c.init_project(self.new)
+        with self.assertRaisesRegex(ValueError, "project"):
+            hm.migrate()
+        self.assertFalse(os.path.islink(self.old))
+
+    def test_T_3854_the_old_checkout_names_remain_compatibility_links(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[2]
+        for old, new in (("mods/foreman-ui", "mods/sampo-ui"), ("plugin/rules/foreman.md", "plugin/rules/sampo.md")):
+            self.assertTrue((root / old).is_symlink())
+            self.assertTrue((root / old).samefile(root / new))
+
+
+class Migrate(MigrateBase):
     def test_moves_links_backs_up_and_the_record_reads_back(self):
         r = hm.migrate()
         self.assertEqual(r["status"], "done", r)
@@ -153,9 +317,40 @@ class Migrate(ForemanTestCase):
         self.assertTrue(os.path.isdir(self.old) and not os.path.islink(self.old))
 
     def test_a_dry_run_writes_nothing(self):
+        def snapshot():
+            entries = {}
+            for root, dirs, files in os.walk(self.cl):
+                for name in dirs + files:
+                    path = os.path.join(root, name)
+                    st = os.lstat(path)
+                    entries[path] = (st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
+            return entries
+
+        before = snapshot()
+        self.assertTrue({"foreman", "foreman.draft", "foreman.evolve", "foreman.lanes"} <= set(os.listdir(self.cl)))
+        self.assertFalse(os.path.lexists(self.new))
         r = hm.migrate(dry=True)
         self.assertEqual(r["status"], "plan")
-        self.assertEqual(sorted(os.listdir(self.cl)), ["foreman", "foreman.draft", "foreman.evolve", "foreman.lanes"])
+        self.assertEqual(snapshot(), before)
+
+    def test_an_agent_session_can_only_dry_run(self):
+        import argparse
+        from sampo import cli, pluginmove
+        args = argparse.Namespace(what="home", dry_run=True, undo=False, json=True)
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), mock.patch("sys.stdout"):
+            self.assertEqual(hm.cmd_migrate(args), 0)
+        self.assertFalse(os.path.lexists(self.new))
+        args.dry_run = False
+        for marker in ({"CLAUDECODE": "1"}, {"FOREMAN_HARNESS": "smith"}, {"FOREMAN_DRIVE_TASK": "T-0001"},
+                       {"FOREMAN_PILOT_HEADLESS": "1"}, {"CODEX_THREAD_ID": "test-session"}):
+            for what, mod in (("home", hm), ("plugins", pluginmove)):
+                for undo in (True, False):
+                    args.what, args.undo = what, undo
+                    with self.subTest(marker=marker, what=what, undo=undo), mock.patch.dict(os.environ, marker), \
+                            mock.patch.object(mod, "migrate", side_effect=AssertionError("mutating migration started")):
+                        with self.assertRaisesRegex(cli.UsageError, "run it yourself"):
+                            hm.cmd_migrate(args)
+        self.assertFalse(os.path.lexists(self.new))
 
     def test_a_sensitive_project_stays_sensitive(self):
         e = {"HOME": self.h, "FOREMAN_HOME": self.old}
@@ -384,7 +579,8 @@ class MigratePlugins(ForemanTestCase):
         self.assertFalse(r["changed"])
 
     def test_the_cli_dry_run_and_undo(self):
-        e = {"HOME": self.h}
+        # Simulate the operator terminal even when an automated session launches the suite.
+        e = {"HOME": self.h, "CLAUDECODE": "", "FOREMAN_HARNESS": "", "FOREMAN_BENCH": "", "CODEX_THREAD_ID": ""}
         p = self.fm("migrate", "plugins", "--dry-run", env=e)
         self.assertIn("foreman@foreman -> sampo@sampo", p.stdout)
         self.assertEqual(self.bytes(), self.before)

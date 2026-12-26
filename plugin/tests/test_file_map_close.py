@@ -21,7 +21,7 @@ def gaps(changed, master):
             with open(os.path.join(root, "MASTER.md"), "w") as f:
                 f.write(master)
         with mock.patch.object(cli.c, "git_root", return_value=root), \
-                mock.patch.object(cli.c, "task_base", return_value="abc"), \
+                mock.patch.object(cli.c, "lane_base", return_value="abc"), \
                 mock.patch("sampo.map.changed", return_value=changed):
             return cli._file_map_gaps(SimpleNamespace(root=root, lane=None),
                                          SimpleNamespace(id="T-0001", meta={}))

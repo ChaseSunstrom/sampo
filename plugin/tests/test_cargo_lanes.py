@@ -206,6 +206,67 @@ class TheFolderEachLaneGets(RustProject):
         self.assertNotIn("CARGO_BUILD_RUSTC_WRAPPER", c.cargo_lane_env(wt, {**env, "RUSTC_WRAPPER": "mine"}, self.p.slug))
         self.assertNotIn("CARGO_BUILD_RUSTC_WRAPPER", c.cargo_lane_env(wt, {"PATH": os.defpath}, self.p.slug))
 
+    def fakes(self, log):
+        """A fake sccache and a fake project wrapper that each log their arguments; the wrapper then runs its first argument."""
+        sccache, wrapper = os.path.join(self.tmp, "bin", "sccache"), os.path.join(self.tmp, "bin", "projwrap")
+        write(sccache, f"#!/bin/sh\necho \"sccache $*\" >> {log}\nexit 0\n")
+        write(wrapper, f"#!/bin/sh\necho \"projwrap $*\" >> {log}\nexec \"$@\"\n")
+        for f in (sccache, wrapper):
+            os.chmod(f, 0o755)
+        return sccache, wrapper
+
+    def test_chain_after_project_wrapper(self):  # T-5486, T-5744
+        wt = self.wt("T-9")
+        log = os.path.join(self.tmp, "chain.log")
+        sccache, wrapper = self.fakes(log)
+        env = {"PATH": os.path.dirname(sccache), "RUSTC_WRAPPER": wrapper}
+        got = c.cargo_lane_env(wt, env, self.p.slug)
+        self.assertNotIn("CARGO_BUILD_RUSTC_WRAPPER", got)
+        shim = got["RUSTC_WRAPPER"]
+        self.assertNotEqual(shim, wrapper, "the shim replaces the variable: cargo reads it before the config")
+        subprocess.run([shim, "rustc", "--version"], check=True, env={"PATH": "/usr/bin:/bin"})
+        with open(log, encoding="utf-8") as f:
+            self.assertEqual(f.read().splitlines(), [f"projwrap {sccache} rustc --version", "sccache rustc --version"],
+                             "the project's wrapper runs first, sccache around rustc after it")
+        self.assertEqual(c.cargo_lane_env(wt, {**env, "RUSTC_WRAPPER": shim}, self.p.slug).get("RUSTC_WRAPPER"), None,
+                         "a nested run already carries the shim: no shim of the shim")
+        self.assertEqual(c.cargo_lane_env(wt, {"PATH": os.defpath, "RUSTC_WRAPPER": wrapper}, self.p.slug),
+                         {VAR: c.cargo_lane_dir(self.p.slug, wt)}, "no sccache on PATH: what it returned before")
+
+    def test_chain_after_project_wrapper_respects_empty_override_and_workspace_wrapper(self):
+        wt = self.wt("T-11")
+        sccache, wrapper = self.fakes(os.path.join(self.tmp, "unused.log"))
+        path = os.path.join(wt, ".cargo", "config.toml")
+        write(path, f"[build]\nrustc-wrapper = '{wrapper}'\n")
+        env = {"PATH": os.path.dirname(sccache), "RUSTC_WRAPPER": ""}
+        self.assertNotIn("RUSTC_WRAPPER", c.cargo_lane_env(wt, env, self.p.slug))
+        write(path, "[build]\nrustc-workspace-wrapper = 'local'\n")
+        env["RUSTC_WRAPPER"] = wrapper
+        self.assertNotIn("RUSTC_WRAPPER", c.cargo_lane_env(wt, env, self.p.slug))
+
+    def test_chain_after_project_wrapper_never_targets_a_linked_shim_folder(self):
+        wt = self.wt("T-12")
+        sccache, wrapper = self.fakes(os.path.join(self.tmp, "unused.log"))
+        env = {"PATH": os.path.dirname(sccache), "RUSTC_WRAPPER": wrapper}
+        target = os.path.join(self.tmp, "unrelated")
+        os.mkdir(target, 0o700)
+        os.symlink(target, os.path.join(c.state_dir(), c.CARGO_SHIMS))
+        self.assertNotIn("RUSTC_WRAPPER", c.cargo_lane_env(wt, env, self.p.slug))
+        self.assertEqual(os.listdir(target), [])
+
+    def test_chain_config_wrapper_and_off_switch(self):  # T-5486, T-5744
+        wt = self.wt("T-10")
+        log = os.path.join(self.tmp, "chain2.log")
+        sccache, wrapper = self.fakes(log)
+        write(os.path.join(wt, ".cargo", "config.toml"), f"[build]\nrustc-wrapper = '{wrapper}'\n")
+        env = {"PATH": os.path.dirname(sccache)}
+        got = c.cargo_lane_env(wt, env, self.p.slug)
+        with open(got["RUSTC_WRAPPER"], encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(wrapper, text)
+        self.assertLess(text.index(wrapper), text.index(sccache), "the configured wrapper first")
+        self.assertEqual(c.cargo_lane_env(wt, {**env, "SAMPO_CARGO_SHARED": "0"}, self.p.slug), {}, "off: nothing is chained")
+
 
 class CargoNote(RustProject):
     """T-4951 (kith, 2026-11-17: 79 GB of lanes' own ./target): a builder's cargo command that builds into its worktree
@@ -296,13 +357,18 @@ class TheGatesOwnFolder(RustProject):
             wt = self.throwaway(name)
             self.assertFalse(c.cargo_throwaway(wt), name)
             self.assertEqual(self.folder(wt), c.cargo_lane_dir(self.p.slug, wt), f"{name} gets a folder of its own, like a lane")
-        for prefix in ("sampo-base-", "sampo-probe-", "sampo-train-", "sampo-batch-", "sampo-shape-", "fm-verify-"):  # T-5380: the shape batch's
-            self.assertTrue(c.cargo_throwaway(self.throwaway(prefix + "abc12")), prefix)
+        for prefix in ("sampo-base-", "sampo-probe-", "sampo-train-", "sampo-batch-", "sampo-shape-", "fm-verify-",
+                       "sampo-shape-base-", "sampo-shape-tip-"):  # T-5380: the shape batch's; T-4776: train's shape base and tip
+            self.assertTrue(c.cargo_throwaway(self.throwaway(prefix + "abc12def")), prefix)
+        # T-4776: the prefix alone, or with a name of a user's own, is no throwaway: mkdtemp adds eight random characters
+        for name in ("sampo-train-mine", "sampo-train-abc12", "fm-verify-my-checkout"):
+            self.assertFalse(c.cargo_throwaway(self.throwaway(name)), name)
 
     def test_a_checkout_inside_a_sampo_temp_folder_is_a_throwaway_one_level_down_only(self):
-        for parent, leaf, want in (("fm-verify-q1", "wt", True), ("fm-hunks-q2", "wt", True), ("fm-prove-q3", "base", True),
+        for parent, leaf, want in (("fm-verify-q1a2b3cd", "wt", True), ("fm-hunks-q2a2b3cd", "wt", True),
+                                   ("fm-prove-q3a2b3cd", "base", True), ("fm-verify-q5", "wt", False),
                                    ("tmpab12", "ship", True), ("tmpab13", "rel", True), ("tmpab14", "wt", False),
-                                   ("mine", "wt", False), ("fm-verify-q4", os.path.join("deep", "wt"), False)):
+                                   ("mine", "wt", False), ("fm-verify-q4a2b3cd", os.path.join("deep", "wt"), False)):
             os.makedirs(os.path.join(self.tmp, parent, os.path.dirname(leaf)), exist_ok=True)
             path = os.path.join(self.tmp, parent, leaf)
             git(self.repo, "worktree", "add", "-q", "--detach", path)
@@ -316,16 +382,16 @@ class TheGatesOwnFolder(RustProject):
         self.assertFalse(c.cargo_throwaway(os.path.realpath(path)))
 
     def test_two_successive_throwaway_worktrees_of_one_project_get_the_same_folder(self):
-        one = self.folder(self.throwaway("fm-verify-aaaa"))
-        shutil.rmtree(os.path.join(self.tmp, "fm-verify-aaaa"))
+        one = self.folder(self.throwaway("fm-verify-aaaa0000"))
+        shutil.rmtree(os.path.join(self.tmp, "fm-verify-aaaa0000"))
         git(self.repo, "worktree", "prune")
-        two = self.folder(self.throwaway("sampo-train-bbbb"))
+        two = self.folder(self.throwaway("sampo-train-bbbb0000"))
         self.assertEqual(one, two)
         self.assertEqual(one, c.cargo_gate_dir(self.p.slug))
         self.assertTrue(one.startswith(c.cargo_lanes_base(self.p.slug) + os.sep))
 
     def test_a_lane_never_gets_the_gates_folder_and_the_gates_folder_is_no_lane_name(self):
-        gate = self.folder(self.throwaway("fm-verify-cccc"))
+        gate = self.folder(self.throwaway("fm-verify-cccc0000"))
         for wt in (self.wt("T-11"), self.wt("T-12")):
             self.assertNotEqual(self.folder(wt), gate)
         self.assertNotRegex(os.path.basename(gate), lanes.LANE_FOLDER.pattern, "no prune, orphan sweep or drop can take it")
@@ -340,10 +406,10 @@ class TheGatesOwnFolder(RustProject):
     def test_a_branch_checkout_outside_the_lane_homes_is_no_throwaway(self):
         self.assertFalse(c.cargo_throwaway(self.wt("T-14")))
         self.assertFalse(c.cargo_throwaway(self.repo), "the main checkout")
-        self.assertTrue(c.cargo_throwaway(self.throwaway("fm-verify-dddd")))
+        self.assertTrue(c.cargo_throwaway(self.throwaway("fm-verify-dddd0000")))
 
     def test_the_gates_env_carries_its_folder_and_leaves_no_lane_marker(self):
-        wt = self.throwaway("fm-verify-eeee")
+        wt = self.throwaway("fm-verify-eeee0000")
         env = c.cargo_lane_env(wt, {"PATH": os.defpath}, self.p.slug)
         self.assertEqual(env, {VAR: c.cargo_gate_dir(self.p.slug), "CARGO_INCREMENTAL": "0"})
         self.assertFalse(os.path.lexists(os.path.join(env[VAR], c.CARGO_LANE_MARK)), "a marker would let the orphan sweep take it")
@@ -351,7 +417,7 @@ class TheGatesOwnFolder(RustProject):
     def test_the_gate_builds_without_incremental_state_a_lane_keeps_it(self):
         # T-4984: each run's checkout is at a new path, so its incremental state is never reused: 35 of a 52 GB gate
         # folder was incremental/ on 2026-11-18, and the disk ran out under a train's gate
-        wt = self.throwaway("fm-verify-iiii")
+        wt = self.throwaway("fm-verify-iiii0000")
         self.assertEqual(c.cargo_lane_env(wt, {"PATH": os.defpath}, self.p.slug).get("CARGO_INCREMENTAL"), "0")
         mine = c.cargo_lane_env(wt, {"PATH": os.defpath, "CARGO_INCREMENTAL": "1"}, self.p.slug)
         self.assertNotIn("CARGO_INCREMENTAL", mine, "the user's own setting stands")
@@ -365,7 +431,7 @@ class TheGatesOwnFolder(RustProject):
         write(os.path.join(gate, "debug", "deps", "x.rlib"), "x" * 5000)
         os.utime(os.path.join(gate, "debug", "deps", "x.rlib"), (1_000_000_000, 1_000_000_000))
         os.utime(gate, (1_000_000_000, 1_000_000_000))
-        wt = self.throwaway("fm-verify-ffff")
+        wt = self.throwaway("fm-verify-ffff0000")
         self.assertFalse(lanes.drop_lane_cargo_dir(self.p.slug, wt, held=[]))
         res = lanes.prune_cargo_cache(self.p, cap=1, held=[])
         self.assertNotIn("gate", [n for n, _ in res["removed"]])
@@ -373,7 +439,7 @@ class TheGatesOwnFolder(RustProject):
         self.assertTrue(os.path.isfile(os.path.join(gate, "debug", "deps", "x.rlib")))
 
     def test_the_guard_lets_a_throwaway_session_write_only_the_gates_folder(self):
-        wt = self.throwaway("fm-verify-gggg")
+        wt = self.throwaway("fm-verify-gggg0000")
         p = c.Project(self.p.slug, self.repo, self.p.dir, lane=wt)
         self.assertEqual(c.cargo_assigned_dir(p), c.cargo_gate_dir(self.p.slug))
         lane = self.wt("T-15")
@@ -447,7 +513,7 @@ class TheGateRunsDoNotShareAFolder(RustProject):
 
     def test_two_overlapping_run_command_calls_in_throwaway_worktrees_get_different_folders(self):
         import threading
-        one, two = self.throwaway("fm-verify-aaaa"), self.throwaway("sampo-train-bbbb")
+        one, two = self.throwaway("fm-verify-aaaa0000"), self.throwaway("sampo-train-bbbb0000")
         started, go = os.path.join(self.tmp, "started"), os.path.join(self.tmp, "go")
         first = {}
 
@@ -488,7 +554,7 @@ class TheGateRunsDoNotShareAFolder(RustProject):
     def test_a_throwaway_run_builds_without_incremental_and_a_lanes_run_is_unchanged(self):
         """T-4968: a gate's checkout is new each run, so cargo's incremental folders only pile up (26 GB of kith's 39 GB
         gate folder); the caller's own choice still wins, and a lane's run is left as it was."""
-        wt = self.throwaway("fm-verify-incr")
+        wt = self.throwaway("fm-verify-incr0000")
         self.assertEqual(self.inc(wt), "0")
         self.assertEqual(self.inc(wt, {"CARGO_INCREMENTAL": "1"}), "1", "the caller's choice wins")
         with c.cargo_gate_slot(self.gate):  # busy: the run builds in a private folder, still a throwaway run
@@ -509,7 +575,7 @@ class TheGateRunsDoNotShareAFolder(RustProject):
         outside = os.path.join(self.tmp, "elsewhere")
         write(os.path.join(outside, "incremental", "precious"), "p")
         os.symlink(outside, os.path.join(self.gate, "linked"))  # gate/linked/incremental resolves outside: never touched
-        code, out = c.run_command(self.throwaway("fm-verify-trim"), "true", timeout=60, env={"PATH": os.environ["PATH"]})
+        code, out = c.run_command(self.throwaway("fm-verify-trim0000"), "true", timeout=60, env={"PATH": os.environ["PATH"]})
         self.assertEqual(code, 0, out)
         self.assertEqual([p for p in incs if os.path.lexists(p)], [])
         self.assertTrue(os.path.isfile(keep), "the warm build stays")
@@ -519,7 +585,7 @@ class TheGateRunsDoNotShareAFolder(RustProject):
     def test_a_run_in_a_private_folder_leaves_the_stable_one_alone(self):
         keep, incs = self.gate_files()
         with c.cargo_gate_slot(self.gate):  # another run holds the stable folder
-            code, out = c.run_command(self.throwaway("fm-verify-busy"), "true", timeout=60,
+            code, out = c.run_command(self.throwaway("fm-verify-busy0000"), "true", timeout=60,
                                       env={"PATH": os.environ["PATH"]})
         self.assertEqual(code, 0, out)
         self.assertEqual([p for p in incs if not os.path.isdir(p)], [], "only the holder trims it")
@@ -529,14 +595,21 @@ class TheGateRunsDoNotShareAFolder(RustProject):
         (a build per run in deps): the run holding its lock is its only user, so that run holds it to half the cap."""
         big = os.path.join(self.gate, "debug", "deps", "kithd-0123456789abcdef")
         write(big, "x" * 40000)
+        crate = os.path.join(self.gate, "debug", "deps", "libserde-0123456789abcdef.rlib")  # T-7170: third-party, small
+        fingerprint = os.path.join(self.gate, "debug", ".fingerprint", "serde-0123456789abcdef", "lib-serde")
+        write(crate, "y" * 100)
+        write(fingerprint, "z")
         os.environ[c.CARGO_CAP_VAR] = "1000000"
-        c.run_command(self.throwaway("fm-verify-small"), "true", timeout=60, env={"PATH": os.environ["PATH"]})
-        self.assertTrue(os.path.isfile(big), "under half the cap: kept warm")
+        c.run_command(self.throwaway("fm-verify-small000"), "true", timeout=60, env={"PATH": os.environ["PATH"]})
+        self.assertTrue(os.path.isfile(big) and os.path.isfile(crate) and os.path.isfile(fingerprint),
+                        "under half the cap: kept warm")
         os.environ[c.CARGO_CAP_VAR] = "40000"
-        code, out = c.run_command(self.throwaway("fm-verify-big"), "echo DIR=$CARGO_TARGET_DIR", timeout=60,
+        code, out = c.run_command(self.throwaway("fm-verify-big00000"), "echo DIR=$CARGO_TARGET_DIR", timeout=60,
                                   env={"PATH": os.environ["PATH"]})
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.lexists(big), "over half the cap: emptied before the build")
+        self.assertFalse(os.path.lexists(crate) or os.path.lexists(fingerprint),
+                         "a small third-party crate goes with the folder, though it is under half the cap alone")
         self.assertEqual(out.split("DIR=")[1].split()[0], self.gate, "and the run still builds in the stable folder")
 
     def test_a_run_in_a_lane_takes_no_gate_lock(self):

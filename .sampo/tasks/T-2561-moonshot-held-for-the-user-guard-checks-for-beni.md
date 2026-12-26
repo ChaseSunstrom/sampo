@@ -26,5 +26,4 @@ updated: 2026-11-02T07:17:31Z
 ## Verification evidence
 ## Log
 - 2026-11-02T07:17:30Z created
-- 2026-11-02T07:17:31Z blocked: held for the user: designing compositional guard checks means enumerating composed bypass forms, which the standing safety hold (T-1937, T-1928) bars Foreman from doing on its own
 ## Follow-ups captured

@@ -48,10 +48,10 @@ class _Held(ForemanTestCase):
         self.c, self.ms, self.mh = c, moonscale, moonheld
         self.p = c.find_project(self.repo)
 
-    def keep(self, n, keepers=("alpha",), titles=None):
-        """n moons stored and marked kept by the kill, tier and novelty judges named in `keepers`; their ids."""
+    def keep(self, n, keepers=("alpha",), titles=None, writer="haiku"):
+        """n moons written by `writer`, stored and marked kept by the kill, tier and novelty judges named in `keepers`; their ids."""
         objs = [good(title=(titles or {}).get(i, f"Moon number {i} for a flaky suite")) for i in range(n)]
-        ids = [i for i, _, _ in self.ms.add(self.p, objs, CELL, "haiku", 1)]
+        ids = [i for i, _, _ in self.ms.add(self.p, objs, CELL, writer, 1)]
         evs = [{"id": i, "at": "2026-11-20T00:00:00Z", "stage": st, "verdict": "kept", "reason": "", "model": m}
                for i in ids for st in ("kill", "tier", "novelty") for m in keepers]
         self.c.append_line(os.path.join(self.ms._dir(self.p), self.ms.FUNNEL), "\n".join(json.dumps(e) for e in evs))
@@ -60,7 +60,7 @@ class _Held(ForemanTestCase):
     def run_held(self, fake, n=5, local_only=False, locals_=("alpha", "beta"), **kw):
         profs = [{"name": x} for x in locals_]
         with mock.patch.object(self.ms, "_ask", side_effect=fake), \
-                mock.patch.object(self.ms, "_locals", side_effect=lambda s: iter(profs)):
+                mock.patch.object(self.ms, "_locals", side_effect=lambda s, purpose="text", **kw: iter(profs)):
             return self.mh.held(self.p, n, local_only, **kw)
 
     def rows(self):
@@ -107,7 +107,7 @@ class Rejudge(_Held):
         self.assertEqual((r["sample"], len(self.rows())), (0, 0))
 
     def test_local_only_never_goes_to_haiku_and_sensitive_neither(self):
-        self.keep(2, keepers=("alpha",))
+        self.keep(2, keepers=("alpha",), writer="alpha")  # T-14154: a moon's writer never judges it, so not Haiku here
         fake = Fake()
         self.run_held(fake, n=2, local_only=True, locals_=("alpha",))
         self.assertEqual(fake.calls, [], "only the keeper answers locally: nothing is asked, nothing paid")
@@ -203,3 +203,15 @@ class Ledger(_Held):
         self.keep(2)
         self.assertIn("2 of 2 kept moons passed", self.mh.held_line(self.run_held(Fake(), n=2)))
         self.assertIn("no kept moon could be re-judged", self.mh.held_line(self.run_held(Fake(answering=()), n=2)))
+
+
+class WriterNeverJudges(_Held):  # T-14154: the model that wrote a moon may not judge it
+    def test_the_writer_of_a_moon_is_among_the_models_that_may_not_judge_it(self):
+        ids = self.ms.add(self.p, [good(title="Moon number 0 for a flaky suite")], CELL, "haiku", 1)
+        (mid, _, _), = ids
+        self.c.append_line(os.path.join(self.ms._dir(self.p), self.ms.FUNNEL),
+                           json.dumps({"id": mid, "at": "2026-11-20T00:00:00Z", "stage": "write", "verdict": "",
+                                       "reason": "", "model": "alpha+think"}))
+        held = self.mh._keepers(self.p, {mid})[mid]
+        self.assertIn("alpha", held, "a funnel write row's model, suffix dropped, may not judge the moon")
+        self.assertIn("haiku", held, "the model add() wrote it with is held out too")

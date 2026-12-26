@@ -53,7 +53,6 @@ builder_returned: 2026-12-02T17:59:15Z
 returned_tip: 12cac29c868bbfaf47c7679e3291a1c1ab399d20
 verify_gaps: []
 builder: 2026-12-03T05:13:10Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_c55aabdf-f07-86
 lane_started: 2026-12-03T06:28:29Z
 pilot_pid: 69667
@@ -260,7 +259,7 @@ docs/map/files-lib-4.md (fmaccounts entry: bounded lock, add refusals, _seed, us
 - (audit edge) `builder self-review at tip 7c6f9d85fd; lead check: trunk merged, criteria and repo-shape re-run in the lane` → low-confidence or unparsable local ok goes to Claude; prune, empty pool, duplicate folder edges covered by test_accounts 35 OK [tree a61575201803] (2026-12-04T00:51:03Z)
 ## Log
 - 2026-11-26T01:51:38Z created
-- 2026-11-30T06:05:23Z data: Sonnet review spend USD 292.60, 47.5% of recorded USD 615.54 (mine 2026-11-30)
+- 2026-11-30T06:05:23Z data: Sonnet review spend USD N, 47.5% of recorded USD N (mine 2026-11-30)
 - 2026-12-01T03:37:05Z planning pass: wrote approach, criteria from one model call
 - 2026-12-01T03:37:39Z planning pass: scope plugin/lib/sampo/claude.py, plugin/lib/sampo/models.py, plugin/lib/sampo/budget.py
 - 2026-12-01T05:41:00Z lane: ~/.claude/foreman.lanes/T-6823 on foreman/T-6823

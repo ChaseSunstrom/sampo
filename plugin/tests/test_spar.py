@@ -230,6 +230,22 @@ class Cli(ForemanTestCase):
 
 
 class RealHook(ForemanTestCase):
+    def test_interrupt_seed_holds_only_its_own_drill_session(self):
+        self.assertIn("Interrupt", spar.PAYLOADS)
+        seed = ("Interrupt", spar.PAYLOADS["Interrupt"])
+        kind, body = next(spar.mutate(seed, random.Random(1)))
+        self.assertEqual(kind, "seed")
+        day = spar._day()
+        self.addCleanup(day.remove)
+        rc, _, err, timed_out = spar._exec(day, seed[0], body, 30)
+        self.assertFalse(timed_out)
+        self.assertEqual(rc, 0, err)
+        with mock.patch.dict(os.environ, day.env, clear=True):
+            project = c.find_project(day.repo, create=False)
+            held = hooks._interrupt_state(project, json.loads(body)["session_id"])
+            self.assertEqual((held.get("source"), held.get("held")), ("user", True))
+            self.assertFalse(hooks._interrupt_state(project, spar.PAYLOADS["Stop"]["session_id"]).get("held"))
+
     def test_a_real_hook_run_counts_at_least_one_mutant(self):
         r = spar.run(1, 0.5)
         self.assertGreaterEqual(r["ran"], 1, "the first mutant starts before the bound")
@@ -241,6 +257,167 @@ class NightJob(ForemanTestCase):
         p = c.find_project(self.repo)
         jobs = {n: (argv, usd) for n, argv, usd in night.jobs(p)}
         self.assertEqual(jobs["spar"], (["spar", "--capture", "--budget", "120"], 0.0))
+
+
+class HookPayloadExtraData(ForemanTestCase):
+    """T-6727 (batch of T-4212..T-4971): a payload nested past the parser's limit is malformed input. The real hook
+    refuses it without a traceback on stderr or in hooks.log (base let the RecursionError escape _run_body, which only
+    caught ValueError). Trailing data ('Extra data') is a ValueError the base already refused, so it can't tell the
+    fix from the base; the nesting case does."""
+
+    def check(self, event):
+        body = '{"session_id": "spar", "x": ' + "[" * 100000 + "]" * 100000 + "}"
+        day = spar._day()
+        try:
+            before = spar._log_size(day)
+            _rc, _out, err, timed_out = spar._exec(day, event, body, 30)
+            logged = spar._log_since(day, before)
+        finally:
+            day.remove()
+        self.assertFalse(timed_out, f"{event} hung on trailing data")
+        self.assertNotIn("Traceback", err, f"{event} wrote a traceback to stderr")
+        self.assertNotIn("Traceback", logged, f"{event} logged a traceback")
+        # T-6727 review: the six events above return early on quiet/lite before any parse; the refusal line proves the
+        # payload was really parsed and refused, so the test fails if the parse is never reached
+        self.assertIn("malformed hook input", logged, f"{event} never reached the payload parse")
+
+    def test_pre_tool_use_trailing_data_refused_without_traceback(self):
+        """T-6727 review: PreToolUse's own parse refuses trailing data (exit 2, a fail-closed gate) and logs no traceback."""
+        body = json.dumps({"session_id": "s", "tool_name": "Read", "tool_input": {"file_path": "x"}}) + "}"
+        with mock.patch.object(hooks, "log_error") as log:
+            code = hooks._pre_tool_use(body)
+        logged = " ".join(str(a) for call in log.call_args_list for a in call.args)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", logged)
+        self.assertIn("malformed hook input", logged)
+
+    def test_hook_payload_extra_data_T4212(self):
+        self.check("SessionStart")
+
+    def test_hook_payload_extra_data_T4215(self):
+        self.check("UserPromptSubmit")
+
+    def test_hook_payload_extra_data_T4551(self):
+        self.check("PostToolUse")
+
+    def test_hook_payload_extra_data_T4621(self):
+        self.check("PostToolUseValidate")
+
+    def test_hook_payload_extra_data_T4696(self):
+        self.check("PostToolUseFailure")
+
+    def test_hook_payload_extra_data_T4699(self):
+        self.check("PreCompact")
+
+    def test_hook_payload_extra_data_T4885(self):
+        self.check("PostModelSwitch")
+
+    def test_hook_payload_extra_data_T4971(self):
+        self.check("PreModelSwitch")
+
+    def test_pre_tool_use_empty_stdin_refused(self):
+        """T-6727 review: empty or whitespace-only stdin on PreToolUse is malformed input: the gate fails closed (exit 2)."""
+        with mock.patch.object(hooks, "log_error") as log:
+            self.assertEqual(hooks._pre_tool_use(""), 2)
+            self.assertEqual(hooks._pre_tool_use("  \n"), 2)
+        logged = " ".join(str(a) for call in log.call_args_list for a in call.args)
+        self.assertNotIn("Traceback", logged)
+
+    def test_pre_stamped_and_stuck_tick_trailing_data_no_traceback(self):
+        """T-6727 review: a PreToolUse payload with trailing data through the stamp and the stuck tick: no traceback, and
+        the guard's refusal stands (exit 2)."""
+        body = json.dumps({"session_id": "s", "agent_id": "a", "tool_name": "Bash", "tool_use_id": "t",
+                           "tool_input": {"command": "ls"}}) + "}"
+        with mock.patch.object(hooks, "log_error") as log:
+            self.assertEqual(hooks._pre_stamped(body), 2)
+            hooks._stuck_tick_after(body)
+        logged = " ".join(str(a) for call in log.call_args_list for a in call.args)
+        self.assertNotIn("Traceback", logged)
+
+    def test_typed_done_reads_top_level_tool_use_id(self):
+        """T-6727 review: a nested tool_use_id before the top-level one (a model-written tool argument) is not the call's key."""
+        raw = json.dumps({"session_id": "s", "tool_input": {"tool_use_id": "NESTED"}, "tool_use_id": "TOP"})
+        with mock.patch.object(hooks.c, "call_done") as done, mock.patch.object(hooks.c, "typed_rec", return_value=None):
+            hooks._typed_done(raw)
+        done.assert_called_once_with("TOP")
+
+    def test_repeat_streak_skips_non_object_events_lines(self):
+        """T-6727 review: a line of events.jsonl that is valid JSON but no object (a list, a number) is skipped, not an
+        AttributeError on the deny path (which would turn the refusal into an allow)."""
+        rows = [[1, 2], 5, {"session_id": "s", "kind": "guard_block", "category": "c", "target": "t"},
+                {"session_id": "s", "kind": "guard_block", "category": "c", "target": "t"}]
+        with mock.patch.object(hooks.c, "tail_jsonl", return_value=rows):
+            self.assertEqual(hooks._repeat_streak("s", "c", "t"), 2)
+
+    def test_trailing_data_sibling_handlers_no_traceback(self):
+        """T-6727 review: the other handlers that parse the raw payload before the refusal (Stop/SubagentStop/SessionEnd,
+        PreToolUse's stamps) must not log a traceback on trailing data either."""
+        import tempfile
+        d = tempfile.mkdtemp(prefix="t6727-")
+        try:
+            body = json.dumps(spar.PAYLOADS["Stop"]) + "}"
+            with mock.patch.object(hooks.c, "typed_dir", return_value=d), \
+                    mock.patch.object(hooks.c, "calls_dir", return_value=d), \
+                    mock.patch.object(hooks, "log_error") as log:
+                hooks._typed_end(body, "Stop", hooks._payload_or_none(body))
+                hooks._typed_end(body, "SessionEnd", hooks._payload_or_none(body))
+                self.assertIsNone(hooks._stamp_call(json.dumps({"session_id": "s", "agent_id": "a", "tool_name": "Bash",
+                                                                "tool_use_id": "t", "tool_input": {"command": "ls"}}) + "}"))
+            logged = " ".join(str(a) for call in log.call_args_list for a in call.args)
+            self.assertNotIn("Traceback", logged)
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_deep_nesting_is_refused_not_traceback(self):
+        """T-6727 review: a body nested past the parser's limit is refused like any malformed input (no traceback, no
+        breaker strike) on a non-PreToolUse event too."""
+        deep = '{"session_id": "spar", "x": ' + "[" * 100000 + "]" * 100000 + "}"
+        day = spar._day()
+        try:
+            before = spar._log_size(day)
+            _rc, _out, err, timed_out = spar._exec(day, "Stop", deep, 30)
+            logged = spar._log_since(day, before)
+        finally:
+            day.remove()
+        self.assertFalse(timed_out, "Stop hung on a deeply nested body")
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("Traceback", logged)
+
+    def test_tools_ran_skips_damaged_rows_and_keeps_session_and_time_filters(self):
+        rows = ("5", "[]", "null", "truncated", "[" * 8000 + "]" * 8000,
+                json.dumps({"session_id": "s", "kind": "tool_fail", "ts": c.iso(1000)}))
+        with open(os.path.join(self.tmp, "events.jsonl"), "w", encoding="utf-8") as stream:
+            stream.write("\n".join(rows) + "\n")
+        with mock.patch.object(c, "state_dir", return_value=self.tmp):
+            self.assertTrue(hooks._tools_ran("s", 900))
+            self.assertFalse(hooks._tools_ran("other", None))
+            self.assertFalse(hooks._tools_ran("s", 1100))
+
+    def test_trailing_data_reaches_the_malformed_branch_for_every_event(self):
+        import contextlib
+        import io
+        raw = json.dumps({"session_id": "s", "tool_use_id": "TOP"}) + " trailing"
+        for event in spar.PAYLOADS:
+            with self.subTest(event=event), mock.patch.dict(os.environ), \
+                    mock.patch.object(hooks, "_quiet", return_value=False), \
+                    mock.patch.object(hooks, "_lite", return_value=False), \
+                    mock.patch.object(c, "call_done") as done, mock.patch.object(c, "typed_rec", return_value={}), \
+                    mock.patch.object(c, "typed_done") as typed, mock.patch.object(hooks, "log_error") as log, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                code = hooks._run_body(event, raw)
+                self.assertEqual(code, 2 if event in hooks.UNBREAKABLE else 0)
+                log.assert_called_once()
+                self.assertIn("malformed hook input", log.call_args.args[1])
+                self.assertNotIn("Traceback", err.getvalue())
+                if event in ("PostToolUse", "PostToolUseFailure"):
+                    done.assert_called_once_with("TOP")
+                    # T-13953: a cut Post may have moved its call to the background, so it keeps the stamp to the fallback age
+                    typed.assert_called_once_with("TOP", **({"task": ""} if event == "PostToolUse" else {}))
+
+    def test_payload_or_none_deep_nesting(self):
+        """T-6727 review: a payload nested past the parser's depth limit is malformed input, not a RecursionError."""
+        self.assertIsNone(hooks._payload_or_none("[" * 100000 + "]" * 100000))
 
 
 if __name__ == "__main__":

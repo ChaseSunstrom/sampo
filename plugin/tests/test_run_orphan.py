@@ -101,6 +101,8 @@ def read(path):
 
 
 class Orphan(unittest.TestCase):
+    RUNS_TEST_RUNNER = True
+
     def setUp(self):
         top = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, top, True)
@@ -164,6 +166,42 @@ class Orphan(unittest.TestCase):
                 os.close(fd)
         return True
 
+    def test_an_orphan_still_waiting_for_a_slot_ends_when_its_launcher_goes(self):
+        """T-14535: a named run waits for its CPU slot before its watch of the starter is armed, so a run whose starter died
+        in that wait stayed in the queue, took the slot when one freed and ran its classes for nobody (the carried land
+        runs waited 822 of 875 s behind such orphans). Every slot is held here by a holder, so the run cannot start."""
+        folder = os.path.join(self.xdg, f"sampo-slots-{os.getuid()}")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        holder = subprocess.Popen([sys.executable, "-c",
+                                   "import fcntl, os, sys, time\n"
+                                   "for name in sys.argv[2:]:\n"  # the pool's slots and the two express ones a small run tries
+                                   "    fd = os.open(os.path.join(sys.argv[1], name), os.O_RDWR | os.O_CREAT, 0o600)\n"
+                                   "    fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                                   "print('held', flush=True)\n"
+                                   "time.sleep(120)\n", folder, "0", "x0", "x1"],
+                                  stdout=subprocess.PIPE, text=True, env=self.env)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        launcher = subprocess.Popen([sys.executable, "-c",
+                                     "import subprocess, sys, time\n"
+                                     "p = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL,\n"
+                                     "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n"
+                                     "                     start_new_session=True)\n"
+                                     "print(p.pid, flush=True)\n"
+                                     "time.sleep(2)\n",
+                                     sys.executable, os.path.join(self.tests, "run.py"), "test_slow"],
+                                    cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    text=True, start_new_session=True)
+        self.addCleanup(self.kill)
+        self.addCleanup(launcher.stdout.close)
+        self.run_pid = pid = int(launcher.stdout.readline())
+        self.assertEqual(launcher.wait(timeout=60), 0)  # the launcher exits while the run waits for the held slot
+        t0 = time.monotonic()
+        while not gone(pid) and time.monotonic() - t0 < 10:
+            time.sleep(0.1)
+        self.assertTrue(gone(pid), "run.py waiting for a slot outlived its launcher")
+        self.assertFalse(os.path.exists(os.path.join(self.d, "started")), "the orphan ran its class")
+
     def test_an_orphaned_run_ends_within_ten_seconds_with_its_class_and_slot(self):
         pid, parent = self.start(secs=60)  # the class would hold its slot a minute
         self.assertEqual(parent.wait(timeout=60), 0)  # the parent exits mid-run: run.py is an orphan now
@@ -222,6 +260,39 @@ class OrphanReport(unittest.TestCase):
         with mock.patch.dict(globals(), {"ps_row": lambda pid: "9" * 500}):
             detail = watch_gone(child.pid, time.monotonic(), budget=0.3, marks=(0, 0.1, 0.2))
         self.assertLess(len("AssertionError: its class kept running: " + detail), 400)
+
+
+class InterruptedRunner(unittest.TestCase):
+    def test_reparenting_during_startup_still_ends_the_run(self):
+        with mock.patch.object(run, "_STARTER", 42, create=True), mock.patch.object(run, "_WATCHING", []), \
+                mock.patch.object(run, "_env", return_value=""), mock.patch.object(run.os, "getppid", return_value=71), \
+                mock.patch.object(run.threading, "Thread") as thread, mock.patch.object(run, "kill_orphans") as clean, \
+                mock.patch.object(run, "end_run") as end, mock.patch.object(run.os, "_exit", side_effect=SystemExit), \
+                mock.patch.object(run.time, "sleep", side_effect=[None, AssertionError("missed adoption")]):
+            run.watch_parent()
+            run.watch_parent()
+            thread.assert_called_once()
+            with self.assertRaises(SystemExit):
+                thread.call_args.kwargs["target"]()
+        clean.assert_called_once()
+        end.assert_called_once()
+
+    def test_termination_during_cache_wait_never_writes_unlocked(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(run, "ENDED", []) as ended:
+            path = os.path.join(d, "cache")
+            def blocked(fd, flags):
+                self.assertTrue(flags & fcntl.LOCK_NB)
+                ended.append(signal.SIGTERM)
+                raise BlockingIOError()
+            with mock.patch.object(run.fcntl, "flock", side_effect=blocked), self.assertRaises(SystemExit) as exit:
+                with run._cache_lock(path):
+                    self.fail("entered an unlocked write")
+            self.assertEqual(exit.exception.code, 143)
+
+    def test_memory_admission_stops_on_contention_after_a_signal(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(run, "ENDED", [signal.SIGTERM]), \
+                mock.patch.object(run.fcntl, "flock", side_effect=BlockingIOError()), self.assertRaises(SystemExit):
+            run._mem_admit(d)
 
 
 class OrphanKill(unittest.TestCase):

@@ -62,7 +62,7 @@ class Unattended(ForemanTestCase):
         self.p = c.find_project(self.repo)
 
     def test_blocked_task_becomes_an_eval_case(self):
-        self.fm("task", "new", "export invoices as csv", "--type", "FEATURE", "--tier", "S", "--step", "s",
+        self.fm("task", "new", "export invoices as csv", "--type", "FEATURE", "--tier", "S", "--step", "write out.csv",
                 "--ac", "csv written :: test -f out.csv")
         self.fm("task", "block", "T-0001", "the exporter needs a license key")
         res = self.fm_json("evals", "add", "T-0001")

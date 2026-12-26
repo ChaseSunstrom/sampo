@@ -1,5 +1,5 @@
 """The debugging ledger (T-0207): hypotheses live in the brief with their probe results, fm next drives them, and the
-repeated-failure hint offers a fresh-eyes fm-debugger."""
+repeated-failure hint offers a fresh-eyes debugger."""
 import json
 import os
 import re
@@ -41,7 +41,8 @@ class Hypotheses(ForemanTestCase):
         self.assertIn("H2", self.next_line())
         self.fm("task", "hypo", self.tid, "mark", "2", "confirmed", "--run", "echo 12 bytes short")
         self.assertIn("- H2 [confirmed]", self.section())
-        self.assertNotIn("hypo", self.next_line(), "once one is confirmed, the steps lead again")
+        # the steps list always names "one hypothesis at a time"; what must stop leading is the hypothesis command itself
+        self.assertNotIn("sampo task hypo", self.next_line(), "once one is confirmed, the steps lead again")
 
     def test_ledger_text_is_one_redacted_line(self):
         # T-0207 review: a newline forged a confirmed H2; probes kept secrets; re-marks stacked old results
@@ -65,11 +66,62 @@ class Hypotheses(ForemanTestCase):
 
     def test_the_guard_reads_a_probe_like_any_run(self):
         import fmguard as g
-        ctx = g.Ctx(cwd=self.tmp, project_root=self.tmp, home=os.path.expanduser("~"), foreman_home=c.foreman_home(),
+        # the project is the repo, as in test_guard: HOME (where `~` resolves) is beside it, not inside it, else `rm -rf ~`
+        # is a delete inside the project and the probe is judged as one
+        ctx = g.Ctx(cwd=self.repo, project_root=self.repo, home=os.path.expanduser("~"), foreman_home=c.foreman_home(),
                     state_dir=c.state_dir(), state_fallbacks=[], scratch=["/tmp"])
         for spelling in ("--run 'rm -rf ~'", "--run='rm -rf ~'", "--r 'rm -rf ~'"):
             with self.subTest(spelling=spelling):
                 b = g.check("Bash", {"command": f"fm task hypo {self.tid} mark 1 ruled-out {spelling}"}, ctx)
+                self.assertIsNotNone(b)
+                self.assertEqual(b.category, "rm-outside")
+
+    def test_a_probe_the_shell_fills_in_is_refused_too(self):
+        # T-14615 review: a --run value the shell fills in ($X, $(...)) is the command sampo runs, so the guard can't read
+        # it and refuses it, as it refuses a stored ac text with $X (task ac add "x :: $X")
+        import fmguard as g
+        ctx = g.Ctx(cwd=self.repo, project_root=self.repo, home=os.path.expanduser("~"), foreman_home=c.foreman_home(),
+                    state_dir=c.state_dir(), state_fallbacks=[], scratch=["/tmp"])
+        for command in (f'fm task evidence {self.tid} --step 1 --run "$X"',
+                        f'fm task evidence {self.tid} --step 1 --run="$(echo rm -rf ~)"',
+                        f'fm task prove {self.tid} --run "$X"',
+                        f'fm task hypo {self.tid} mark 1 ruled-out --run "$X"',
+                        f'fm task finding {self.tid} edge confirmed x --run "$X"',
+                        f'fm task finish {self.tid} --run "$X"',  # T-14615 review 4: --run is read for every task verb
+                        f'fm task finish {self.tid} --run="$(echo rm -rf ~)"'):
+            with self.subTest(command=command):
+                b = g.check("Bash", {"command": command}, ctx)
+                self.assertIsNotNone(b, "the guard passed a --run value the shell fills in")
+                self.assertEqual(b.category, "system")
+
+    def test_an_option_name_the_shell_fills_in_hands_the_next_word_to_the_guard(self):
+        # T-14615 review 1: FLAG=--run makes `$FLAG "rm -rf ~"` a run of rm -rf ~ (the guard can't tell which option an
+        # expansion in an option-name position is), so the word after it is judged as the command it may be
+        import fmguard as g
+        ctx = g.Ctx(cwd=self.repo, project_root=self.repo, home=os.path.expanduser("~"), foreman_home=c.foreman_home(),
+                    state_dir=c.state_dir(), state_fallbacks=[], scratch=["/tmp"])
+        for command in (f'fm task evidence {self.tid} --step 1 $FLAG "rm -rf ~"',
+                        f"fm task evidence {self.tid} --step 1 $FLAG 'rm -rf ~'",
+                        f'sampo task evidence {self.tid} --step 1 $FLAG "rm -rf ~"',
+                        f'fm task prove {self.tid} $FLAG "rm -rf ~"',
+                        f'fm task hypo {self.tid} mark 1 ruled-out $FLAG "rm -rf ~"'):
+            with self.subTest(command=command):
+                b = g.check("Bash", {"command": command}, ctx)
+                self.assertIsNotNone(b, "the guard passed a payload that follows an option name the shell fills in")
+                self.assertEqual(b.category, "rm-outside")
+        self.assertIsNone(g.check("Bash", {"command": f"fm task evidence {self.tid} --step 1 --run 'echo ok'"}, ctx),
+                          "a literal harmless option is still allowed")
+
+    def test_the_guard_reads_the_sibling_verbs_probes_too(self):
+        # T-14615: each verb that runs or keeps a command its caller passed, judged as the same payload typed directly
+        import fmguard as g
+        ctx = g.Ctx(cwd=self.repo, project_root=self.repo, home=os.path.expanduser("~"), foreman_home=c.foreman_home(),
+                    state_dir=c.state_dir(), state_fallbacks=[], scratch=["/tmp"])
+        for command in (f"fm task evidence {self.tid} --step 1 --run 'rm -rf ~'",
+                        f"fm task prove {self.tid} --run 'rm -rf ~'",
+                        f"fm task hypo {self.tid} add 'x is y' --probe 'rm -rf ~'"):
+            with self.subTest(command=command):
+                b = g.check("Bash", {"command": command}, ctx)
                 self.assertIsNotNone(b)
                 self.assertEqual(b.category, "rm-outside")
 
@@ -101,9 +153,9 @@ class ApiMisuse(ForemanTestCase):
 
 class Debugger(ForemanTestCase):
     def test_the_agent_is_read_only_and_the_thrash_hint_names_it(self):
-        agent = read_text(os.path.join(c.PLUGIN_ROOT, "agents", "fm-debugger.md"))
+        agent = read_text(os.path.join(c.PLUGIN_ROOT, "agents", "debugger.md"))
         tools = re.search(r"(?m)^tools:\s*(.+)$", agent).group(1)
-        self.assertEqual({t.strip() for t in tools.split(",")}, {"Read", "Grep", "Glob"})
+        self.assertEqual({t.strip() for t in tools.split(",")}, {"Read", "Grep", "Glob", "mcp__plugin_sampo_sampo__card_call"})  # T-15049: read cards only
         self.assertIn("sampo task hypo", agent)
         self.fm("init")
         tid = json.loads(self.fm("task", "new", "Fix it", "--type", "FIX", "--tier", "S", "--ac", "ok", "--step", "do",
@@ -115,5 +167,5 @@ class Debugger(ForemanTestCase):
             out = self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "python3 x.py"},
                                                    "error": err})
         ctx = json.loads(out.stdout)["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("sampo:fm-debugger", ctx)
+        self.assertIn("sampo:debugger", ctx)
         self.assertIn("fm task hypo", ctx)

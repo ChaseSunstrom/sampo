@@ -18,7 +18,7 @@ import time
 import unittest
 import unittest.mock
 
-from helpers import ForemanTestCase
+from helpers import PLUGIN, ForemanTestCase
 
 sys.path.insert(0, os.path.dirname(__file__))
 import run  # noqa: E402
@@ -954,18 +954,31 @@ class ReChecked(unittest.TestCase):
         self.assertEqual(calls, [(self.pid, signal.SIGTERM)])
         self.assertEqual(end, {self.pid})
 
+    def test_without_proc_the_grace_reads_the_process_table_once_the_signalled_process_is_gone(self):  # T-11163
+        reads, lives = [], iter([True, True, True, False])
+        answers = iter([[(self.pid, "x")], []])
+
+        def find():
+            reads.append(1)
+            return next(answers)
+
+        with unittest.mock.patch.object(slanes, "PROC", os.path.join(self.proc, "absent")), \
+                unittest.mock.patch.object(slanes.killsafe, "alive", side_effect=lambda pid: next(lives)):
+            end = slanes.end_procs(find, grace=30, poll=0.001, sleep=lambda s: None, kill=lambda p, s: None)
+        self.assertEqual((end, len(reads)), ({self.pid}, 2), "one lsof to signal, one to confirm: none per tick")
+
     def test_an_unreadable_own_namespace_keeps_the_listing_and_refuses_the_signal(self):
-        """T-6231: this process's own /proc/self/ns/mnt is unreadable (no self link in this proc root). The listing keeps
-        the pid as before (holders with ns on still names a leftover: a lane's child must not survive its removal), and
-        still_ours refuses it: nothing is signed as ours for a signal."""
+        """T-6231: this process's own /proc/self/ns/mnt is unreadable (no self link in this proc root). T-6380: no pid is
+        proven to share that namespace, so the namespace-checked listing names none (it fails closed), and still_ours
+        refuses the signal. The lane removal still lists it as kept (test_lanes.OwnNamespaceUnreadable)."""
         root = os.path.join(self.tmp, "proc-nons")
         fake_proc(root, self.pid, ns="mnt:[1]")
         os.symlink(self.lane, os.path.join(root, str(self.pid), "cwd"))  # in the lane: only the namespace refuses it
         facts = slanes.proc_facts([self.pid], proc=root)
-        self.assertTrue(facts[self.pid][1], "the listing signs it as ours, as it did before T-6231")
+        self.assertFalse(facts[self.pid][1], "not proven ours: this process's own namespace is unreadable")
         listed = slanes.holders(self.match, table=[(self.pid, self.lane)], facts=lambda pids: slanes.proc_facts(pids, proc=root),
                                 ns=True)
-        self.assertEqual(listed, [(self.pid, self.lane)])
+        self.assertEqual(listed, [])
         self.assertFalse(slanes.still_ours(self.pid, self.match, uid=os.getuid(), proc=root))
 
     def test_a_lane_given_as_a_symlink_with_a_trailing_slash_ends_nothing(self):
@@ -1148,6 +1161,85 @@ class EndLaneProcsNoProc(NoProc, unittest.TestCase):
         self.assertIs(spy.call_args_list[0].kwargs.get("ns"), True, "the ending asks for its own mount namespace only")
         self.assertIs(spy.call_args_list[-1].kwargs.get("ns"), False,
                       "the kept list is read with no namespace filter: a terminal in another namespace is still named")
+
+
+class ShotServers(unittest.TestCase):  # T-14599: the tmux server a shot recorded for a lane goes with the lane, and only it
+    def setUp(self):
+        self.state = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.state, True)
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        env = unittest.mock.patch.dict(os.environ, {"FOREMAN_STATE": self.state})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def server(self, tag):
+        sock = f"fmtest-{tag}-{os.getpid()}"
+        subprocess.run(["tmux", "-L", sock, "new-session", "-d", "-s", "t", "sleep 300"], check=True, capture_output=True)
+        self.addCleanup(subprocess.run, ["tmux", "-L", sock, "kill-server"], capture_output=True)
+        pid = subprocess.run(["tmux", "-L", sock, "display", "-p", "#{pid}"], capture_output=True, text=True).stdout.strip()
+        return sock, int(pid)
+
+    def alive(self, sock):
+        return subprocess.run(["tmux", "-L", sock, "has-session", "-t", "t"], capture_output=True).returncode == 0
+
+    def test_a_recorded_server_goes_with_its_lane_and_an_unrecorded_one_survives(self):
+        sock, pid = self.server("rec")
+        other, _ = self.server("other")
+        slanes.record_shot_server(self.folder, sock, pid)
+        self.assertEqual(slanes.end_shot_servers(self.folder), 1)
+        self.assertFalse(self.alive(sock), "the recorded server is ended")
+        self.assertTrue(self.alive(other), "a server nobody recorded is left alone")
+        self.assertEqual(os.listdir(os.path.join(self.state, "shot-servers")), [], "the record is cleared")
+
+    def test_a_ui_check_records_the_server_it_starts_and_the_lanes_teardown_ends_it(self):
+        import importlib.util
+        import io
+        import types
+        tool = os.path.join(os.path.dirname(PLUGIN), "mods", "sampo-ui", "tools", "shot.py")
+        sock = f"fmtest-ui-{os.getpid()}"
+        self.addCleanup(subprocess.run, ["tmux", "-L", sock, "kill-server"], capture_output=True)
+        with unittest.mock.patch.dict(os.environ, {"FM_SHOT_SOCKET": sock}):
+            spec = importlib.util.spec_from_file_location("shot_under_test", tool)
+            shot = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(shot)
+        with contextlib.redirect_stdout(io.StringIO()):
+            shot.start(types.SimpleNamespace(dir=self.folder, cols=80, rows=24, fm=None), cmd="sleep 300")
+        up = lambda: subprocess.run(["tmux", "-L", sock, "has-session", "-t", shot.SESSION], capture_output=True).returncode == 0  # noqa: E731
+        self.assertTrue(up())
+        slanes.end_lane_procs(self.folder)  # what lane rm and every merged lane's removal call
+        self.assertFalse(up(), "the panes of a removed lane held TUIs for days")
+
+    def test_two_sockets_of_one_folder_are_two_records_and_both_servers_end(self):
+        one, two = self.server("one"), self.server("two")
+        for sock, pid in (one, two, two):  # the second start on one socket replaces its own record only
+            slanes.record_shot_server(self.folder, sock, pid)
+        self.assertEqual(len(os.listdir(os.path.join(self.state, "shot-servers"))), 2)
+        self.assertEqual(slanes.end_shot_servers(self.folder), 2)
+        self.assertEqual([self.alive(one[0]), self.alive(two[0])], [False, False])
+
+    @unittest.skipUnless(HAS_PROC, "the server's working folder is read from /proc")
+    def test_a_server_started_by_hand_in_the_lane_ends_with_the_lane_though_nobody_recorded_it(self):  # T-14599
+        sock = f"fmtest-hand-{os.getpid()}"
+        self.addCleanup(subprocess.run, ["tmux", "-L", sock, "kill-server"], capture_output=True)
+        subprocess.run(["tmux", "-L", sock, "new-session", "-d", "-s", "t", "sleep 300"], check=True, capture_output=True,
+                       cwd=self.folder, env=slanes._shot_env())
+        self.assertTrue(self.alive(sock))
+        shutil.rmtree(self.folder)  # git has removed the lane: then its leftovers are ended
+        slanes.end_lane_procs(self.folder)
+        self.assertFalse(self.alive(sock))
+
+    def test_a_record_with_another_start_stamp_signals_nothing(self):
+        sock, pid = self.server("stamp")
+        slanes.record_shot_server(self.folder, sock, pid)
+        rec = os.path.join(self.state, "shot-servers", os.listdir(os.path.join(self.state, "shot-servers"))[0])
+        with open(rec, encoding="utf-8") as f:
+            data = json.load(f)
+        data["start"] = "0"  # the pid now names a process that started at another time
+        with open(rec, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.assertEqual(slanes.end_shot_servers(self.folder), 0)
+        self.assertTrue(self.alive(sock), "a reused pid is never signalled")
 
 
 if __name__ == "__main__":

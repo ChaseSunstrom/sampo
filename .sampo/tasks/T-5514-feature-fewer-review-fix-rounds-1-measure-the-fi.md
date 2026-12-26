@@ -59,7 +59,6 @@ MASTER.md (Review feedback bullet under Lanes), docs/map/files-lib-4.md (fmrevie
 - 2026-11-22T02:20:38Z planned: it has criteria and steps
 - 2026-11-22T02:20:39Z plan: files it changes: plugin/lib/sampo/lanes.py, plugin/lib/sampo/scorecard.py, plugin/tests/test_review_feedback.py, plugin/tests/test_scorecard.py
 - 2026-11-22T22:26:52Z brainstorm: catalogue brainstorm-catalogue-20261122 cluster Q4 (value 3, partial). outcomes.py first-finish rates, retry tax T-1824 and rework_rounds per audit prep tip (T-5972) exist; add one first-try number per lane at accept and a rework budget the scheduler enforces, in the same scorecard row.
-- 2026-11-23T19:41:36Z measured 11-22..23: 109 of 239 pilot reviews asked for changes (about 45%); 3 of 3 lanes this morning still needed a builder round after the automatic fix round (T-5960, T-6158, T-6231). User 2026-11-23: reduce rounds and turns per feature.
 - 2026-11-25T09:12:24Z steer: include the rule decided 2026-11-25 (decisions.md, T-6155): past 3 review rounds, a lane whose open findings are MEDIUM or LOW (no HIGH, no security hole) is accepted by the pilot itself and its findings filed as one follow-up task depending on it; the lead did this by hand for T-6155, T-6310, T-6323 and kept resuming T-6158, T-6313, T-6238
 - 2026-11-26T01:50:39Z batched into T-6714
 - 2026-11-27T04:23:28Z start point recorded late (no focus had kept one): its diff starts at 2310403

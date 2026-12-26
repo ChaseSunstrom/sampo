@@ -123,7 +123,7 @@ class Home(ForemanTestCase):
     def test_import_refuses_grants_and_runner_config_even_with_a_vouching_manifest(self):
         self.export()
         files = self.exported()
-        for planted in ("state/trust.json", "state/plugin-trust.json", "state/PANIC", "code.toml", "state/code.toml",
+        for planted in ("state/trust.json", "state/plugin-trust.json", "state/repo-hook-trust.json", "state/PANIC", "code.toml", "state/code.toml",
                         f"state/projects/{self.p.slug}/asks.json", f"state/projects/{self.p.slug}/fixes.md"):
             with self.subTest(planted=planted):
                 bad = self.pack(dict(files, **{planted: b'{"on": true}\n'}))

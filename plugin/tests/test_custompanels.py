@@ -36,6 +36,54 @@ def _alive(pid):
         return False
 
 
+class NoLinksOnTheWayIn(unittest.TestCase):  # T-8740: a link in any component of the path is refused, not followed
+    def test_a_link_in_a_middle_component_is_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "real", "dir"))
+            with open(os.path.join(tmp, "real", "dir", "panel.json"), "w") as f:
+                f.write("{}")
+            os.symlink(os.path.join(tmp, "real"), os.path.join(tmp, "link"))
+            with self.assertRaises(OSError):
+                cp._open_no_links(os.path.join(tmp, "link", "dir", "panel.json"))
+            fd = cp._open_no_links(os.path.join(tmp, "real", "dir", "panel.json"))
+            os.close(fd)
+
+    def test_a_readable_file_under_a_folder_with_no_read_permission_still_opens(self):  # T-8740: search permission is what a path needs
+        import shutil
+        import tempfile
+        if os.geteuid() == 0:
+            self.skipTest("root reads any folder")
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)  # registered first, so it runs last: the folder is readable again by then
+        os.makedirs(os.path.join(tmp, "dir"))
+        with open(os.path.join(tmp, "dir", "panel.json"), "w") as f:
+            f.write("{}")
+        os.chmod(os.path.join(tmp, "dir"), 0o311)  # write and search, no read: the file's own mode is what matters
+        self.addCleanup(os.chmod, os.path.join(tmp, "dir"), 0o755)
+        os.close(cp._open_no_links(os.path.join(tmp, "dir", "panel.json")))
+
+    def test_a_path_that_names_no_file_is_refused_with_a_message(self):  # T-8740: the root has no last component
+        with self.assertRaisesRegex(ValueError, "names no file"):
+            cp._open_no_links(os.sep)
+
+
+class ErrorsAndTimeouts(unittest.TestCase):  # T-14124: a url panel's default limit; T-7326: one error-line helper
+    def test_a_url_panel_without_a_timeout_reads_with_url_timeout(self):
+        with mock.patch.object(cp.http.client, "HTTPConnection", side_effect=RuntimeError("stop")) as conn:
+            with self.assertRaises(RuntimeError):
+                cp._url_data({"source": {"url": "http://127.0.0.1:9/x"}})
+        self.assertEqual(conn.call_args.kwargs["timeout"], cp.URL_TIMEOUT)
+
+    def test_a_failed_command_error_is_one_redacted_line_within_its_limit(self):  # T-7326
+        stderr = "boom\n\tsecond\x1b[31m line ghp_" + "A" * 36 + " end\r"
+        line = cp._line(stderr, 120)
+        self.assertNotRegex(line, r"[\x00-\x1f\x7f]")
+        self.assertNotIn("ghp_" + "A" * 36, line)
+        self.assertLessEqual(len(line), 120)
+        self.assertFalse(hasattr(cp, "_clean"))
+
+
 class Base(SampoTestCase):
     def setUp(self):
         super().setUp()
@@ -374,6 +422,24 @@ class Drawing(Base):
 
 
 class Editing(Base):
+    def test_T8741_an_unavailable_lock_leaves_project_and_user_panels_intact(self):
+        for user in (False, True):
+            path = cp.add(self.repo, self.d("original"), user=user)
+            with open(path, "rb") as f:
+                before = f.read()
+            with mock.patch.object(cp.c, "lock_hold", return_value=None):
+                for action in ("add", "replace", "remove"):
+                    with self.subTest(user=user, action=action), self.assertRaisesRegex(ValueError, "lock"):
+                        if action == "remove":
+                            cp.remove(self.repo, "original", user=user)
+                        elif action == "replace":
+                            cp.add(self.repo, self.d("original", title="Other"), user=user, replace=True)
+                        else:
+                            cp.add(self.repo, self.d("new"), user=user)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            cp.remove(self.repo, "original", user=user)  # retry with the lock available
+
     def test_add_writes_the_project_file_and_remove_takes_it_out(self):
         cp.add(self.repo, self.d("queue"))
         cp.add(self.repo, self.d("disk"))
@@ -438,6 +504,40 @@ class Editing(Base):
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".sampo", "panels.json")))
 
 
+class Chains(Base):
+    """Quality rule (T-9983): a refusal is raised after its except block, so the error it answers (a path, a reply, a
+    process's errno) is not on the refusal's __context__."""
+    def refused(self, fn, *args):
+        with self.assertRaises(ValueError) as e:
+            fn(*args)
+        self.assertIsNone(e.exception.__context__, "raised after the except block: no chain to the original error")
+        return str(e.exception)
+
+    def test_a_reply_that_is_not_json_is_refused_with_no_chain(self):
+        self.assertIn("the reply is not JSON", self.refused(cp._json, b"{bad", "the reply"))
+
+    def test_an_unreadable_file_source_is_refused_with_no_chain(self):
+        d = dict(self.d(source={"file": "nope.json"}), scope="project")
+        self.assertIn("nope.json", self.refused(cp._file_data, self.repo, d))
+
+    def test_a_url_nobody_answers_is_refused_with_no_chain(self):
+        d = dict(self.d(source={"url": "http://127.0.0.1:1/x"}), scope="user")
+        self.assertIn("didn't answer", self.refused(cp._url_data, d))
+
+    def test_a_command_that_cannot_start_is_refused_with_no_chain(self):
+        d = dict(self.d(source={"cmd": ["echo", "{}"]}), scope="user")
+        with mock.patch.object(cp.subprocess, "Popen", side_effect=OSError(2, "No such file or directory")):
+            self.assertIn("can't run", self.refused(cp._cmd_data, d))
+
+    def test_a_panel_removal_naming_no_panel_is_refused_with_no_chain(self):
+        from sampo import cli
+        args = cli.build_parser().parse_args(["board", "panel", "rm", "nope", "--root", self.repo])
+        with self.assertRaises(cli.UsageError) as e:
+            cp.cmd_board(args)
+        self.assertIsNone(e.exception.__context__, "raised after the except block")
+        self.assertIn("no panel 'nope'", str(e.exception))
+
+
 class Cli(Base):
     def run_fm(self, *args, **kw):
         return self.fm("board", "panel", *args, env={"XDG_CONFIG_HOME": self.cfg}, **kw)
@@ -457,6 +557,136 @@ class Cli(Base):
         self.assertIn("sample", text)
         self.run_fm("rm", "queue")
         self.assertEqual(json.loads(self.run_fm("list", "--json").stdout)["panels"], [])
+
+    def test_an_unreadable_private_list_refuses_preview_out_with_usage_and_writes_nothing(self):
+        from sampo import core as c
+        write(self.repo, "tanks.json", TANKS)
+        self.run_fm("add", "queue", "--kind", "tanks", "--title", "Queue", "--file", "tanks.json")
+        write(self.home, os.path.join("state", c.PRIVATE_TERMS), {"terms": ["wombat"]})  # a JSON object: not a list
+        os.makedirs(os.path.join(self.repo, "prev"))
+        p = self.run_fm("preview", "queue", "--out", "prev", check=False)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("sampo board panel preview: " + c.PRIVATE_UNREADABLE, p.stderr)
+        self.assertNotIn("failed:", p.stderr, "not the generic ValueError line")
+        self.assertEqual(os.listdir(os.path.join(self.repo, "prev")), [], "no SVG written before the refusal")
+
+    def test_a_readable_private_list_still_writes_dark_and_light_svgs(self):
+        from sampo import core as c
+        write(self.repo, "tanks.json", TANKS)
+        self.run_fm("add", "queue", "--kind", "tanks", "--title", "Queue", "--file", "tanks.json")
+        write(self.home, os.path.join("state", c.PRIVATE_TERMS), ["wombat"])
+        self.run_fm("preview", "queue", "--out", "prev")
+        for s in ("dark", "light"):
+            self.assertTrue(os.path.exists(os.path.join(self.repo, "prev", f"queue-{s}.svg")), s)
+
+    def test_private_words_in_network_controls_still_draw_both_screened_files(self):
+        import xml.etree.ElementTree as ET
+        from sampo import core as c
+        self.project(self.d(kind="network", title="Cloud img"))
+        write(self.home, os.path.join("state", c.PRIVATE_TERMS), ["cloud", "img"])
+        self.run_fm("preview", "queue", "--sample", "--out", "prev")
+        for scheme in ("dark", "light"):
+            with open(os.path.join(self.repo, "prev", f"queue-{scheme}.svg"), encoding="utf-8") as f:
+                svg = f.read()
+            self.assertEqual(kit.check_svg(svg), [])
+            root = ET.fromstring(svg)
+            self.assertEqual(root.get("role"), "img")
+            text = " ".join(root.itertext()).lower()
+            self.assertIn("<private>", text)
+            self.assertNotIn("cloud", text)
+            self.assertNotIn("img", text)
+
+    def test_invalid_preview_data_cannot_quote_a_private_value_in_json(self):
+        from sampo import core as c
+        self.project(self.d())
+        term = 'wombat"hidden'
+        write(self.home, os.path.join("state", c.PRIVATE_TERMS), [term])
+        write(self.repo, "tanks.json", {"tanks": [{"label": "a", "value": term}, {"label": "b", "value": 3}]})
+        got = self.run_fm("preview", "queue", "--out", "prev", "--json", check=False)
+        self.assertEqual(got.returncode, 1)
+        self.assertTrue(json.loads(got.stdout)["errors"])
+        self.assertNotIn("wombat", got.stdout + got.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "prev")))
+
+    def test_svg_redaction_preserves_both_quotes_and_an_unescaped_greater_than_inside_an_attribute(self):
+        import xml.etree.ElementTree as ET
+        source = """<svg xmlns="http://www.w3.org/2000/svg"><text fill='#222' aria-label = 'x > ac&quot;me'
+          data-info = "say at&amp;t and o&apos;neil">at&#38;t</text></svg>"""
+        self.assertEqual(cp._redact_svg(source, []), source)
+        clean = cp._redact_svg(source, ['ac"me', "at&t", "o'neil", "fill", "svg"])
+        root = ET.fromstring(clean)
+        self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+        el = root[0]
+        self.assertEqual(el.get("aria-label"), "x > <private>")
+        self.assertEqual(el.get("data-info"), "say <private> and <private>")
+        self.assertEqual(el.get("fill"), "#222")
+        self.assertEqual(el.text, "<private>")
+
+    def test_written_preview_redacts_before_labels_are_cut_to_fit(self):
+        from sampo import core as c
+        self.project(self.d(w=420))
+        write(self.repo, "tanks.json", {"tanks": [{"label": label, "value": 20} for label in
+                                                 ("wombatcorpx", "foo", "bar", "baz", "queue", "app")]})
+        write(self.home, os.path.join("state", c.PRIVATE_TERMS), ["wombatcorpx"])
+        self.run_fm("preview", "queue", "--out", "prev")
+        for scheme in ("dark", "light"):
+            with open(os.path.join(self.repo, "prev", f"queue-{scheme}.svg"), encoding="utf-8") as f:
+                svg = f.read()
+            self.assertNotIn("wombat", svg.lower())
+            self.assertEqual(kit.check_svg(svg), [])
+            self.assertIn("&lt;private&gt;", svg)
+
+    def test_a_private_word_in_the_panel_never_reaches_a_written_svg(self):
+        # Each SVG is redacted at its own write (the private sink inventory reads it at the call site)
+        from sampo import core as c
+        write(self.repo, "tanks.json", TANKS)
+        self.run_fm("add", "queue", "--kind", "tanks", "--title", "Queue wombat", "--file", "tanks.json")
+        write(self.home, os.path.join("state", c.PRIVATE_TERMS), ["wombat"])
+        self.run_fm("preview", "queue", "--out", "prev")
+        for s in ("dark", "light"):
+            with open(os.path.join(self.repo, "prev", f"queue-{s}.svg"), encoding="utf-8") as f:
+                self.assertNotIn("wombat", f.read().lower(), s)
+
+    def test_a_redacted_preview_stays_well_formed_and_catches_escaped_and_markup_terms(self):
+        # Review of c569293113: the SVG is escaped before redaction, so a term holding & never matched (at&t is written
+        # at&amp;t); the <private> mark went in as a raw tag, so every redacted file was malformed XML; and a term that is
+        # also a markup word (fill) rewrote attribute names. Only text and attribute values are redacted now.
+        import xml.etree.ElementTree as ET
+        from sampo import core as c
+        terms = ["wombat", "at&t", "fill"]
+        write(self.repo, "tanks.json", TANKS)
+        self.run_fm("add", "queue", "--kind", "tanks", "--title", "Queue wombat at&t fill", "--file", "tanks.json")
+        write(self.home, os.path.join("state", c.PRIVATE_TERMS), terms)
+        got = json.loads(self.run_fm("preview", "queue", "--out", "prev", "--json").stdout)
+        self.assertNotIn("svg", got, "--json after --out names the files, never the unredacted drawing")
+        for t in terms:
+            self.assertNotIn(t, json.dumps(got).lower())
+        for s in ("dark", "light"):
+            with open(os.path.join(self.repo, "prev", f"queue-{s}.svg"), encoding="utf-8") as f:
+                root = ET.fromstring(f.read())  # well-formed: a raw <private> tag would not parse
+            text = " ".join(root.itertext()).lower()
+            values = " ".join(v.lower() for el in root.iter() for v in el.attrib.values())
+            for t in terms:
+                self.assertNotIn(t, text, (s, t))
+                self.assertNotIn(t, values, (s, t))
+            self.assertIn("<private>", text, s)
+            self.assertTrue(any(el.get("fill") for el in root.iter()), "attribute names are left alone")
+
+    def test_the_preview_refusal_carries_no_exception_chain_and_reads_the_list_once(self):  # quality rule: no raw data on a chain
+        from sampo import cli, core as c
+        write(self.repo, "tanks.json", TANKS)
+        self.project(self.d("queue"))
+        os.makedirs(os.path.join(self.repo, "prev"))
+        args = cli.build_parser().parse_args(["board", "panel", "preview", "queue", "--out", "prev", "--root", self.repo])
+        with mock.patch.object(c, "private_terms", side_effect=c.PrivateTermsUnreadable(c.PRIVATE_UNREADABLE)) as pt:
+            with mock.patch.object(cp, "fetch") as fetch, self.assertRaises(cli.UsageError) as e:
+                cp.cmd_board(args)
+            fetch.assert_not_called()
+        self.assertIsNone(e.exception.__context__, "raised after the except block: no chain to the list's error")
+        self.assertIsNone(e.exception.__cause__)
+        self.assertEqual(str(e.exception), "sampo board panel preview: " + c.PRIVATE_UNREADABLE)
+        self.assertEqual(pt.call_count, 1, "the list is read once, before any SVG is written")
+        self.assertEqual(os.listdir(os.path.join(self.repo, "prev")), [])
 
     def test_a_c1_control_in_a_title_is_escaped_on_the_terminal(self):
         self.run_fm("add", "ctl", "--kind", "tanks", "--title", "A\u009b31mB", "--file", "tanks.json")

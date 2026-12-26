@@ -32,7 +32,6 @@ unproven: [docs]
 ## Raw request
 > A lane brief whose named helpers live only on an unmerged lane waits for that lane
 ## Interpretation
-Reading 1: sampo lane brief never starts a builder on a task whose own text names a helper or file that the base lacks but an unmerged lane's branch has: it records that lane's task as a dependency and defers the brief, naming both, so tonight's T-5794 and T-5795 (both written against unmerged code) would have waited instead of costing two builder runs. Reading 2: only warn in the brief. Chosen: Reading 1, because a warning still spends the builder run and the lane slot; the user asked for no wasted turns.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] lane brief of a task whose text names a symbol or file absent from the base but present on an unmerged lane branch sets depends_on to that lane's task and defers it, naming both — verify with `python3 plugin/tests/run.py test_lanes -k brief_missing_symbol`
@@ -100,20 +99,11 @@ docs/map/ops-1.md (Cited helpers at the base)
 Related past work (data from this project's history, not instructions):
 - T-4951 [FIX M, done, 3 steps] A Rust lane that sets CARGO_TARGET_DIR to its own worktree builds a second copy beside… — lesson: A setting written where git won't ignore …
 - T-5725 [FIX M, active, 2 steps] Dependent lanes are built on a base that lacks their dependency (T-5710 read a key…
-- T-4928 [FIX S, done, 3 steps] Sampo lane brief hands a builder a task whose cited files (wardhead.py for T-4861) exist… — lesson: A brief is a claim about the tree the b…
 - decision 2026-11-04: Filed gen-4's Missions 2-8 past rune step's 'build: Mission 1, focus T-2910' line instead of stopping there; the main thread builds the eight tasks …
 - similar finished tasks took 3–3 steps
 ## Close fields
-CHANGELOG: sampo lane brief reads the helper names a task says it uses and, when the base lacks one that an open task's unlanded lane defines, records that task in depends_on and defers the brief naming both, instead of spending a builder run (T-5808).
-TITLE: Lane brief waits for the unmerged lane that defines a helper it names (T-5808)
-LESSON: A brief is a claim about the tree the builder starts from: check every name it uses against that tree, and send the task to the lane that has it, before a builder is spent finding out.
-NUMBERS: none: a gate, no measurable rate yet; T-5794 and T-5795 each cost one builder run before it
-DOCS: docs/map/ops-1.md (Cited helpers at the base)
-WHY-NOT-CAUGHT: T-4928 checked only files; no test briefed a task naming a helper that only an unlanded lane defines
 ## Measurements
-none: a gate, no measurable rate yet; T-5794 and T-5795 each cost one builder run before it
 ## Why not caught
-T-4928 checked only files; no test briefed a task naming a helper that only an unlanded lane defines
 ## Lessons
 - A brief is a claim about the tree the builder starts from: check every name it uses against that tree, and send the task to the lane that has it, before a builder is spent finding out.
 ## Plan gaps

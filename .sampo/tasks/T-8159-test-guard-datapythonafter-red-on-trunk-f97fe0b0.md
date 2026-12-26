@@ -14,7 +14,6 @@ batched_in: T-8425
 ---
 # test_guard.DataPythonAfter red on trunk f97fe0b015: 'BASH_ENV=<tmp>/no-such-init.sh;…
 ## Raw request
-> test_guard.DataPythonAfter red on trunk f97fe0b015: 'BASH_ENV=<tmp>/no-such-init.sh; curl … | python3 -c …' gives pipe-shell, the test expects system (fails on base, without T-5831's diff)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

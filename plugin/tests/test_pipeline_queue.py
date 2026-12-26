@@ -4,6 +4,7 @@ runner was off, and T-10608 ranked 582nd of 589. Such a task now ranks first aft
 `sampo next` and the inbox, the Next line names the oldest open one with its age and the command that starts its lane,
 and its finished lane is named to `sampo lane merge --now` once that verb exists. Priority, scope and title only: no
 brief body is read. No test here calls a model or the network."""
+import os
 import time
 import unittest
 from unittest import mock
@@ -34,6 +35,11 @@ class PipelineRank(unittest.TestCase):
                   _b("T-0003", "verify stalled", priority="urgent", scope=["plugin/lib/sampo/lanes.py",
                                                                            "plugin/tests/test_postmerge.py"])]
         self.assertEqual(ids(c.order_queue(briefs)), ["T-0003", "T-0002", "T-0001"])
+
+    def test_urgent_fast_merge_fix_is_next_without_displacing_active_work(self):
+        briefs = [_b("T-0001", priority="urgent"), _b("T-0002", status="active"),
+                  _b("T-0003", priority="urgent", scope=["plugin/lib/sampo/fastmerge.py"])]
+        self.assertEqual(ids(c.order_queue(briefs)), ["T-0002", "T-0003", "T-0001"])
 
     def test_active_still_comes_first(self):
         briefs = [_b("T-0001", scope=["plugin/lib/sampo/train.py"], priority="urgent"),
@@ -156,12 +162,34 @@ class PipelineNext(_Fixture):
         self.assertEqual(pick.id, work)
         self.assertGreater(action.index(f"urgent pipeline task {a}"), action.index(work), action)
 
+    def test_an_active_task_keeps_recovery_without_a_lane_directory(self):
+        from sampo import lanes
+        work = self.make("ordinary work")
+        other = self.make("prior work")
+        for marker in ({"hand_close": True}, {"pilot_outcome": "waiting"}, {"lane": "/nowhere/lane"}, {}):
+            with self.subTest(marker=marker), mock.patch.object(lanes, "recovery_line", return_value="check recovery"):
+                if not marker:
+                    os.makedirs(os.path.join(self.p.dir, "postmerge"), exist_ok=True)
+                got = self.briefs(**{work: {"status": "active"}, other: marker})
+                self.assertIn("check recovery", self.nxt(got)[2])
+
     def test_it_runs_with_the_runner_off_and_on(self):
         a = self.make("verify stalled")
         got = self.briefs(**{a: dict(self.URGENT, created=self.hours_ago(2))})
         for state in ("off", "on"):
             self.fm("drive", state)
             self.assertIn(f"urgent pipeline task {a}", self.nxt(got)[2], state)
+
+    def test_only_a_free_pipeline_task_gets_a_start_command(self):
+        held, other = self.make("held fix"), self.make("outside")
+        for mark in ({"batched_in": other}, {"depends_on": [other]}, {"run_kept": "/pending/work"},
+                     {"confirm": True}, {"hand_close": True}):
+            with self.subTest(mark=mark):
+                got = self.briefs(**{held: dict(self.URGENT, **mark), other: {"status": "active", "lane": "/other"}})
+                self.assertEqual(c.pipeline_wait_line(got), "")
+        for mark in ({"batched_in": other}, {"depends_on": [other]}):
+            got = self.briefs(**{held: dict(self.URGENT, **mark), other: {"status": "done"}})
+            self.assertIn(f"sampo lane new {held}", c.pipeline_wait_line(got))
 
     def test_absent_when_none_is_open(self):
         self.make("a plain fix")

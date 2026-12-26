@@ -41,7 +41,7 @@ Part of T-5947 (the user: 'super improve the cost effeciency and token spend of 
 ## Risks and rollback
 ## Execution prompt
 ## Steps
-1. [x] test-first in test_pm_settle: 50 pending records give a note under 300 characters naming the 3 oldest and '47 more'; 2 records read as today; 12 red records cap at 3 with their verbs; then cap both lists in pm_stuck_line
+1. [x] test-first in test_pm_settle: 50 pending records give a note under 300 characters naming the 3 oldest and '47 more'; 2 records read as today; 12 red records cap at N with their verbs; then cap both lists in pm_stuck_line
 ## Resume here
 ## Docs impact
 none: local run, no document changed; the review checks

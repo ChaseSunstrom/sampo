@@ -3,11 +3,21 @@ import json
 import os
 import sys
 
-from helpers import FM
+from helpers import FM, FM_TRUSTING
 from test_serve import ServeCase
 
 from sampo import core as c
 from sampo import hooks
+
+
+def _exit_code(p, seconds=60):
+    """p's exit code within `seconds`, else None. A timed-out wait() is a failed assertion, not a TimeoutExpired
+    traceback: under load those tracebacks reached the ship log as if the suite had crashed (T-6193)."""
+    import subprocess
+    try:
+        return p.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return None
 
 
 class Panic(ServeCase):
@@ -87,7 +97,7 @@ class Panic(ServeCase):
         self.serve()  # a serve unit (systemctl is a stub)
         self.assertTrue(os.path.exists(self.unit))
         out = self.fm("pause", "--now", env=self.env()).stdout
-        self.assertEqual(runner.wait(timeout=10), -15)  # SIGTERM to its group
+        self.assertEqual(_exit_code(runner), -15, "pause --now did not stop its session group within 60 s")  # SIGTERM to its group
         self.assertFalse(os.path.exists(self.unit))
         self.assertIn(f"systemctl --user disable --now foreman-serve-{self.slug}", self.called())
         self.assertTrue(c.panicked(hard=True))
@@ -100,7 +110,11 @@ class Panic(ServeCase):
         self.assertIn("1 sampo session", out)
         self.assertIn("1 sampo serve unit", out)
         self.assertIn("finish their turn", out)
-        self.fm("pause", "on")  # a plain pause after it stays soft
+        # T-5314 (a0cae09bd2): a repeat pause never softens an emergency, so the hard hold stands until it is lifted
+        self.fm("pause", "on")
+        self.assertTrue(c.panicked(hard=True))
+        self.fm("pause", "off")
+        self.fm("pause", "on")  # a plain pause on a clear flag is soft
         self.assertFalse(c.panicked(hard=True))
         self.assertTrue(c.panicked())
 
@@ -112,7 +126,7 @@ class Panic(ServeCase):
         from sampo import bus
         sid, other = "20261028-090000-aaaa", "20261028-090000-bbbb"
         go = os.path.join(self.tmp, "go")
-        fm = f"{sys.executable} {FM}"
+        fm = f"{sys.executable} {FM_TRUSTING}"  # T-11019: the fixture, as fm() runs it: no real pause reaches this child
         env = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1", **self.env())
         env.pop("CLAUDE_CODE_SESSION_ID", None)
         mine = subprocess.Popen(["sh", "-c", f"while [ ! -f {go} ]; do sleep 0.05; done; cd {self.repo}; "
@@ -126,13 +140,88 @@ class Panic(ServeCase):
                 json.dump({"id": s, "status": "running", "pid": p.pid, "turns": 1}, f)
         bus._write_leases({"src/a.py": {"session": "s9", "task": "T-0001", "until": 9e12}})
         open(go, "w").close()
-        self.assertEqual(theirs.wait(timeout=20), -15)
-        self.assertIn(mine.wait(timeout=20), (-15, -9))
+        self.assertEqual(_exit_code(theirs), -15, "pause --now did not stop the other session within 60 s")
+        self.assertIn(_exit_code(mine), (-15, -9), "pause --now did not stop its own session within 60 s")
         with open(os.path.join(c.state_dir(), "stops.jsonl")) as f:
             rec = json.loads(f.read().splitlines()[-1])
         self.assertEqual((sorted(rec["sessions"]), rec["leases"]), (sorted([sid, other]), 1))
         with open(os.path.join(c.state_dir(), "bus", "leases.json")) as f:
             self.assertEqual(json.load(f), {})
+
+    def test_panic_stop_stops_its_own_unit_before_its_own_session_which_shares_the_group(self):
+        # T-11023: a serve or run unit that runs pause --now is stopped after the others and before its own session,
+        # whose group is this process's: that stop signals us, so nothing may follow it. Stops are mocked: no signal
+        from unittest import mock
+        from sampo import serve, session
+        pgid = os.getpgid(0)
+        real_read = serve._read
+        for kind, cgroup in (("serve", "0::/system.slice/foreman-serve-demo.service\n"),
+                             ("run", "0::/system.slice/foreman-run-job.service\n")):
+            with self.subTest(unit=kind):
+                calls = []
+                sessions = [{"id": "s-own", "pid": pgid, "status": "running"},
+                            {"id": "s-other", "pid": pgid + 1, "status": "running"}]
+
+                def read(path, *a, **k):
+                    return cgroup if path == "/proc/self/cgroup" else real_read(path, *a, **k)
+                with mock.patch.object(session, "sessions", return_value=sessions), \
+                        mock.patch.object(session, "stop",
+                                          side_effect=lambda sid, own_group=False: calls.append(("session", sid, own_group))), \
+                        mock.patch.object(serve, "units", return_value=["demo"] if kind == "serve" else []), \
+                        mock.patch.object(serve, "run_units", return_value=["job"] if kind == "run" else []), \
+                        mock.patch.object(serve, "stop", side_effect=lambda slug, *a, **k: calls.append(("serve", slug))), \
+                        mock.patch.object(serve, "_run_stop", side_effect=lambda slug: calls.append(("run", slug))), \
+                        mock.patch.object(serve, "_read", side_effect=read):
+                    serve.panic_stop()
+                unit = ("serve", "demo") if kind == "serve" else ("run", "job")
+                self.assertEqual(calls, [("session", "s-other", False), unit, ("session", "s-own", True)])
+
+    def stop_from_the_run_unit(self, builders):
+        """(what panic_stop stopped, in order, its record), called from the run unit job by the agent of session s-own.
+        builders: lanes.stop_builders, or None for a lanes.py that has none. Stops are mocked: no signal."""
+        import contextlib
+        from unittest import mock
+        from sampo import lanes, serve, session
+        calls, real_read = [], serve._read
+
+        def read(path, *a, **k):
+            return "0::/system.slice/foreman-run-job.service\n" if path == "/proc/self/cgroup" else real_read(path, *a, **k)
+        with contextlib.ExitStack() as st:
+            for patch in (mock.patch.object(session, "sessions", return_value=[{"id": "s-own", "pid": os.getpgid(0), "status": "running"}]),
+                          mock.patch.object(session, "stop", side_effect=lambda sid, own_group=False: calls.append(("session", sid))),
+                          mock.patch.object(serve, "units", return_value=["demo"]),
+                          mock.patch.object(serve, "run_units", return_value=["job", "other"]),
+                          mock.patch.object(serve, "stop", side_effect=lambda slug, *a, **k: calls.append(("serve", slug))),
+                          mock.patch.object(serve, "_run_stop", side_effect=lambda slug: calls.append(("run", slug))),
+                          mock.patch.object(serve, "_read", side_effect=read), mock.patch.dict(vars(lanes))):
+                st.enter_context(patch)
+            vars(lanes).pop("stop_builders", None)
+            if builders:
+                lanes.stop_builders = lambda own=False: builders(calls, own)
+            rec = serve.panic_stop()
+        with open(os.path.join(c.state_dir(), "stops.jsonl")) as f:
+            return calls, rec, json.loads(f.read().splitlines()[-1])
+
+    def test_panic_stop_ends_the_headless_builders_after_the_runners_and_its_own_one_behind_its_own_unit(self):
+        # T-6046: a builder has a user scope of its own (lanes._own_scope), so stopping the runner's unit does not end it. One
+        # without a scope sits in the caller's own unit: ended before that unit, it would take this process with it
+        def stop(calls, own):
+            calls.append(("builders", own))
+            return [] if own else ["T-0007"]
+        calls, rec, line = self.stop_from_the_run_unit(stop)
+        self.assertEqual(calls, [("serve", "demo"), ("run", "other"), ("builders", False), ("run", "job"), ("builders", True),
+                                 ("session", "s-own")])
+        self.assertEqual((rec["builders"], line["builders"]), (["T-0007"], ["T-0007"]), "the record names them")
+
+    def test_panic_stop_ends_all_else_when_the_builders_cannot_be_stopped(self):
+        def broken(calls, own):
+            raise OSError("no /proc")
+        for builders, says in ((None, "stop_builders"), (broken, "no /proc")):
+            with self.subTest(says=says):
+                calls, rec, line = self.stop_from_the_run_unit(builders)
+                self.assertEqual(calls, [("serve", "demo"), ("run", "other"), ("run", "job"), ("session", "s-own")])
+                self.assertRegex(line["errors"][0], "^builders: .*" + says)
+                self.assertIn("leases", rec)
 
     def test_pause_off_now_is_refused(self):
         r = self.fm("pause", "off", "--now", check=False)
@@ -161,7 +250,8 @@ class Panic(ServeCase):
         self.assertTrue(c.panicked())
         self.assertIn("Paused", out)
         self.assertIn("sampo pause off", out)
-        self.assertEqual(self.fm_json("pause"), {"paused": True, "hard": False})
+        # T-5314 (a0cae09bd2): a bare pause also says who set the hold and its deadline (None: no timer)
+        self.assertEqual(self.fm_json("pause"), {"paused": True, "hard": False, "by": "user", "until": None})
 
     def test_panic_resume(self):
         self.fm("pause", "on")

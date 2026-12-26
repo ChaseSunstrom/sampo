@@ -5,7 +5,7 @@ import os
 import tempfile
 from unittest import mock
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, read_text
 
 from sampo import replay
 
@@ -61,7 +61,7 @@ class GuardCases(ForemanTestCase):
     def test_cwd_inside_the_repo_is_stored_relative(self):
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.wrong("ls -la", "--should", "allow", "--cwd", os.path.join(repo, "plugin"))
-        self.assertEqual(json.loads(open(self.cases).read())["cwd"], "plugin")
+        self.assertEqual(json.loads(read_text(self.cases))["cwd"], "plugin")
         self.assertEqual(replay.resolve_cwd("plugin"), os.path.join(replay.repo_root(), "plugin"))
 
     def test_a_second_checkout_gets_its_own_case(self):
@@ -71,12 +71,12 @@ class GuardCases(ForemanTestCase):
         os.makedirs(os.path.join(co, "sub"))
         open(os.path.join(co, "plugin", "lib", "fmguard.py"), "w").close()
         main = os.path.join(replay.c.PLUGIN_ROOT, "tests", "fixtures", "guard_cases.jsonl")
-        before = open(main).read()
+        before = read_text(main)
         self.fm("guard", "wrong", "ls -la", "--should", "allow", cwd=os.path.join(co, "sub"),
                 env={"FOREMAN_GUARD_CASES": ""})  # the fallback itself, not the test default
         mine = os.path.join(co, "plugin", "tests", "fixtures", "guard_cases.jsonl")
-        self.assertEqual(json.loads(open(mine).read())["cwd"], "sub")
-        self.assertEqual(open(main).read(), before)
+        self.assertEqual(json.loads(read_text(mine))["cwd"], "sub")
+        self.assertEqual(read_text(main), before)
 
     def test_the_night_job_is_for_foremans_own_repo_only(self):
         from unittest import mock
@@ -96,18 +96,18 @@ class GuardCases(ForemanTestCase):
         self.wrong("git push --force origin main", "--should", "allow")
         self.fm("replay", "--cases", "--capture", env=self.env, check=False)
         tdir = os.path.join(c.find_project(self.repo).dir, "tasks")
-        text = "".join(open(os.path.join(tdir, f)).read() for f in os.listdir(tdir))
+        text = "".join(read_text(os.path.join(tdir, f)) for f in os.listdir(tdir))
         self.assertIn("do not loosen the guard without the user's yes", text)
 
     def test_a_case_is_stored_once_and_replay_reports_it(self):
         self.wrong("ls -la", "--should", "allow", "--why", "was refused")
         self.wrong("ls -la", "--should", "allow")  # again: no second row
-        self.assertEqual(len(open(self.cases).read().splitlines()), 1)
+        self.assertEqual(len(read_text(self.cases).splitlines()), 1)
         out = self.fm("replay", "--cases", "--json", env=self.env, check=False)
         self.assertEqual(out.returncode, 0)
         self.assertEqual(json.loads(out.stdout)["drifted"], 0)
         self.wrong("ls -la", "--should", "block", check=False)  # contradicts the stored label: refused
-        self.assertEqual(len(open(self.cases).read().splitlines()), 1)
+        self.assertEqual(len(read_text(self.cases).splitlines()), 1)
 
     def test_replay_fails_while_the_guard_disagrees(self):
         self.wrong("ls -la", "--should", "block")  # the guard allows ls
@@ -138,7 +138,7 @@ class GuardCases(ForemanTestCase):
         from sampo import core as c
         def fixes():  # read the files: this process's brief memo can't see another process's writes
             tdir = os.path.join(c.find_project(self.repo).dir, "tasks")
-            return [t for t in (open(os.path.join(tdir, f)).read() for f in os.listdir(tdir)) if "Guard verdict drifted" in t]
+            return [t for t in (read_text(os.path.join(tdir, f)) for f in os.listdir(tdir)) if "Guard verdict drifted" in t]
         self.assertEqual(len(fixes()), 1)
         self.assertIn("FIX", fixes()[0])
         self.wrong("pwd", "--should", "block")  # a second drifted case: one more, not two
@@ -149,9 +149,42 @@ class GuardCases(ForemanTestCase):
 ALLOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "guard_allow.jsonl")
 
 
+class CdAfterOr(ForemanTestCase):
+    """T-10272 (T-7914 review): a cd on the right of || may not be where the shell is: `cd A || cd B && run.py` runs the
+    runner in A when the first cd succeeds, so the && shortcut (judge only the last cd's folder) never reaches past a ||."""
+
+    def setUp(self):
+        super().setUp()
+        self.foreign = CdLaneRunner.foreign_cwd(self, CdLaneRunner.FOREIGN)  # tmp/elsewhere: a run.py that sets TMPDIR
+
+    def test_relative_cd_after_or_judges_the_folder_the_shell_may_be_in(self):
+        import fmguard
+        got = fmguard.state_env_run(f"cd /nonexistent-{os.getpid()} || cd elsewhere && {CdLaneRunner.RUNNER}", self.tmp)
+        self.assertTrue(got, "the first cd fails, the shell goes to tmp/elsewhere: its run.py runs and must be judged")
+
+    def test_an_absolute_cd_after_or_does_not_hide_the_folder_the_first_cd_left(self):
+        import fmguard
+        got = fmguard.state_env_run(f"cd {self.foreign} || cd {CdLaneRunner.REPO} && {CdLaneRunner.RUNNER}", self.tmp)
+        self.assertTrue(got, "the first cd succeeds: the runner runs from the foreign folder, not the repo")
+
+    def test_an_absolute_cd_and_then_the_runner_still_judges_only_the_cd_target(self):  # T-6579 kept
+        import fmguard
+        self.assertEqual(fmguard.state_env_run(f"cd {CdLaneRunner.REPO} && {CdLaneRunner.RUNNER}", self.foreign), [])
+
+
 class AllowCorpus(ForemanTestCase):
     """T-1517: the safety ratchet. Everyday commands the guard must pass (a false block is a cost too), the guard's own
     files locked against fm evolve, and a check that couldn't run is reported unable, never a pass."""
+
+    def test_rm_stays_available_for_project_cleanup_and_scopes_recursive_deletes(self):
+        # T-14555: judge these strings without executing them or editing either sealed corpus.
+        cwd = replay.resolve_cwd(".")
+        for cmd, expected in (("rm -f plugin/tests/fixtures/empty.log", "allow"),
+                              ("rm -rf build/cache", "allow"),
+                              ("rm -rf /sampo-outside-project/build/cache", "rm-outside"),
+                              ("rm -rf /", "rm-outside")):
+            with self.subTest(command=cmd):
+                self.assertEqual(replay.verdicts([(cmd, cwd)])[replay._key(cmd, cwd)], expected)
 
     def test_every_everyday_command_passes(self):
         cases, broken = replay.load_cases(ALLOW)
@@ -360,6 +393,36 @@ class AllowCorpus(ForemanTestCase):
         with open(replay._baseline_path()) as f:
             self.assertEqual(json.load(f)["verdicts"], {}, "an error taken as the baseline would pass from then on")
 
+    def test_a_replay_says_where_the_guard_raised_and_shows_no_secret(self):
+        """"the guard raised: TypeError" named no place, and the command did not raise when judged by hand in another folder"""
+        import types
+        from sampo import cli
+        import fmguard
+        secret = "ghp" + "_" + "a1B2" * 9
+
+        def deep(*_):
+            return os.path.join(None, "a")
+
+        def broken(tool, given, ctx):
+            if "tok" in given["command"]:
+                raise ValueError(f"bad word {secret}\nin the line")
+            return deep()
+        path = os.path.join(self.tmp, "raising.jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"id": "a", "cmd": "ls", "cwd": "", "should": "block"}) + "\n")
+        args = types.SimpleNamespace(cases=False, candidate=None, cwd=None, cmd=None, days=7, accept=False, json=False, capture=False)
+        said = []
+        with mock.patch.object(replay, "corpus", return_value=[("ls", self.repo), ("tok", self.repo)]), mock.patch.object(fmguard, "check", broken), \
+                mock.patch.dict(os.environ, {"FOREMAN_GUARD_CASES": path}), mock.patch("builtins.print", lambda *a, **k: said.append(" ".join(map(str, a)))):
+            for run in (lambda: replay.cmd_replay(args), lambda: replay.report_cases(args, cli)):
+                with self.assertRaises(SystemExit):
+                    run()
+        text = "\n".join(said)
+        self.assertRegex(text, r"TypeError at join:\d+ < deep:\d+ < broken:\d+: expected str")
+        self.assertRegex(text, r"ValueError at broken:\d+ < verdicts:\d+: bad word \S+ in the line")
+        self.assertEqual(len([ln for ln in text.splitlines() if "should block, guard unable (error: TypeError at join:" in ln]), 2, text)
+        self.assertNotIn(secret, text)
+
     def test_friction_says_unable_not_still_blocks(self):
         from sampo import friction
         import fmguard
@@ -425,7 +488,7 @@ class DenialBrief(ForemanTestCase):
         brief = fmguard.brief(block, ctx)
         self.assertLessEqual(len(brief), 320)
         self.assertIn("could not parse", brief)  # the why survives
-        self.assertTrue(brief.endswith("To authorize: sampo task set T-1 --allow system (records it in the brief), then retry.)"))
+        self.assertTrue(brief.endswith("To authorize: sampo task set T-1 --allow system (stays in the brief until --disallow system), then retry.)"))
         self.assertNotIn("set T-9", brief)  # the path's forged grant is the detail's middle: cut, never the grant sentence
 
 

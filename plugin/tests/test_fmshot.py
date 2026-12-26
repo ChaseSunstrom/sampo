@@ -2,6 +2,7 @@
 time and, for a page that moves, a poster frame (the one with the most painted pixels); with no browser it exits 0
 and says why. Capture drives fm shot's own DevTools-pipe code against a stub browser, Unruly against stubs that
 flood, hang, die or never start; InABrowser uses a real one."""
+# map-links: plugin/lib/sampo/shot.py
 import argparse
 import base64
 import contextlib
@@ -90,7 +91,7 @@ class StubCase(ForemanTestCase):
 
     def shot(self, *args, paint="0", fonts="[]", check=True):
         env = {"FOREMAN_CHROME": self.stub, "STUB_LOG": self.log, "STUB_PAINT": paint, "STUB_FONTS": fonts}
-        return self.fm("shot", *args, env=env, check=check)
+        return self.fm("shot", *args, "--no-layout", env=env, check=check)  # what is counted here is the shots' own calls
 
     def calls(self):
         with open(self.log) as f:
@@ -121,6 +122,11 @@ class Capture(StubCase):
         with mock.patch.dict(os.environ, {"FOREMAN_CHROME": "", "PATH": empty, "HOME": empty,
                                           "PLAYWRIGHT_BROWSERS_PATH": os.path.join(self.tmp, "pw")}):
             self.assertEqual(sshot.chrome(), os.path.join(build, "chrome-headless-shell"))
+            os.environ["FOREMAN_CHROME"] = self.stub
+            with mock.patch("helpers._starts", side_effect=[False, True]) as probe:
+                shell = os.path.join(build, "chrome-headless-shell")
+                self.assertEqual(headless_chrome(), shell)
+                self.assertEqual(probe.call_args_list, [mock.call(self.stub), mock.call(shell)])
 
     def test_foreman_chrome_none_turns_the_browser_off(self):  # T-1806: CI's chromium crashes under load
         import helpers
@@ -481,6 +487,50 @@ def _png(n):
     return base64.b64encode(img.encode(8, 8, bytes(px)))
 
 
+class LayoutThemes(unittest.TestCase):  # T-13924: the layout is read in light and in dark, and a flaw only dark has says so
+    def test_a_flaw_only_the_dark_theme_has_is_found_and_named(self):
+        both = {"kind": "overlap", "what": "p on h1", "text": "Total"}
+        dark = {"kind": "sideways", "what": "nav", "by": 40}
+
+        class Fake:
+            sid, views = "s", []
+
+            def emulate(self, size, scale, scheme=None, reduced=False):
+                self.view = (size[0], scheme)
+                self.views.append(self.view)
+
+            def call(self, method, sid, expression="", **kw):
+                if expression == sshot.HOLD:
+                    self.held.append(self.view)
+                    return {"result": {}}
+                if expression.startswith(sshot.AT):  # on the phone's dark page a box grows and shrinks for ever
+                    self.at = float(expression[len(sshot.AT) + 1:-1])
+                    return {"result": {"value": int(self.view == (sshot.NARROW, "dark"))}}
+                self.looks.append(self.view)
+                by = {0: 10, 0.5: 40}.get(self.at, 20)
+                return {"result": {"value": [both] + ([dict(dark, by=by)] if self.view == (sshot.NARROW, "dark") else [])}}
+        b = Fake()
+        b.held, b.looks = [], []
+        with mock.patch.object(sshot, "load") as load:
+            got = sshot.layout(b, "file:///x.html", (1280, 800), 1)
+        self.assertEqual(got, [dict(both, width=sshot.NARROW), dict(dark, width=sshot.NARROW, scheme="dark"), dict(both, width=1280)])
+        self.assertEqual(load.call_count, 2, "one load per width")
+        views = [(w, s) for w in (sshot.NARROW, 1280) for s in (None, "dark")]
+        self.assertEqual(b.held, views, "held in each theme")
+        self.assertEqual([b.looks.count(v) for v in views], [1, 3, 1, 1], "more than one look only where something moves")
+        self.assertEqual(b.views[-1], (1280, None), "the browser is left at the shot's own view")
+        self.assertIn(f"{sshot.NARROW} px in dark: the page scrolls sideways by 40 px", sshot._layout_line(got[1]))
+
+
+class SkipsStayPut(unittest.TestCase):  # T-13924 review: a class put between a skip and its class took the skip with it
+    def test_only_the_browser_class_waits_for_a_browser(self):
+        import inspect
+        src = inspect.getsource(sys.modules[__name__])
+        before = lambda name: src[:src.index(f"\nclass {name}(")].rsplit("\n", 1)[-1]  # noqa: E731
+        self.assertIn("skipUnless(headless_chrome()", before("InABrowser"))
+        self.assertNotIn("skipUnless", before("LayoutThemes"))
+
+
 @unittest.skipUnless(headless_chrome(), "no headless Chromium here")
 class InABrowser(ForemanTestCase):
     def test_a_shared_browser_gives_each_test_a_fresh_context_and_relaunches_after_a_crash(self):
@@ -503,6 +553,35 @@ class InABrowser(ForemanTestCase):
         self.assertNotEqual(c.pid, pid)
         self.assertEqual(c.call("Runtime.evaluate", c.sid, expression="2+2")["result"]["value"], 4)
         c.close()
+
+    def test_a_page_of_yours_that_overflows_or_overlaps_fails_and_a_clean_one_passes(self):  # T-8104
+        head = "<!doctype html><meta name=viewport content='width=device-width'><style>body{margin:0;font:16px sans-serif}</style>"
+        pages = {
+            "clean": "<h1>Orders</h1><p>All of them.</p><div style='overflow-x:auto'><table><tr><td style='min-width:900px'>wide, in its scroller"
+                     "</table></div><div style='position:relative'><p>under</p><b style='position:absolute;top:0;left:0'>badge</b></div>",
+            "wide": "<h1>Orders</h1><div class='grid' style='width:700px'>seven hundred</div>",
+            "over": "<p class='a' style='height:4px;margin:0'>first line of text</p><p class='b' style='margin:0'>second line of text</p>",
+            # a box that grows for ever is judged at set moments, one that slides in and stays where it ends
+            "grows": "<style>@keyframes g{from{width:10px}to{width:900px}}</style><div class='g' style='height:9px;animation:g 30s linear infinite'></div>",
+            "slides": "<style>@keyframes s{from{margin-left:600px}}</style><div style='width:300px;animation:s 30s'>in from the right</div>"}
+        got = {}
+        for name, body in pages.items():
+            path = os.path.join(self.tmp, name + ".html")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(head + body)
+            r = self.fm("shot", path, "--frames", "0", "--json", "--out", os.path.join(self.tmp, "o-" + name),
+                        env={"FOREMAN_CHROME": headless_chrome()}, check=False)
+            got[name] = r.returncode, json.loads(r.stdout)["pages"][0].get("layout")
+        self.assertEqual(got["clean"], (0, []))
+        code, (fault,) = got["wide"]
+        self.assertEqual((code, fault["kind"], fault["width"], fault["what"], fault["by"]), (1, "sideways", 390, "div.grid", 310))
+        self.assertEqual(got["slides"], (0, []))
+        code, (fault,) = got["grows"]
+        self.assertEqual((code, fault["kind"], fault["width"], fault["what"], fault["by"]), (1, "sideways", 390, "div.g", 509))
+        code, faults = got["over"]
+        self.assertEqual((code, {f["kind"] for f in faults}, {f["what"] for f in faults}), (1, {"overlap"}, {"p.a and p.b"}))
+        r = self.fm("shot", os.path.join(self.tmp, "wide.html"), "--frames", "0", "--no-layout", env={"FOREMAN_CHROME": headless_chrome()})
+        self.assertNotIn("layout", r.stdout)
 
     def test_one_live_lease_per_browser_and_a_failed_last_try_keeps_no_browser(self):
         path = headless_chrome()
@@ -549,7 +628,7 @@ class InABrowser(ForemanTestCase):
             try:
                 with open(f"/proc/{pid}/stat") as f:
                     return "Z" in f.read().rsplit(")", 1)[1][:3]
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):  # T-14722: the second when it ends after the open
                 return True
         end = time.monotonic() + 5
         while time.monotonic() < end and not gone():
@@ -562,7 +641,7 @@ class InABrowser(ForemanTestCase):
         page = os.path.join(self.repo, "spin.html")
         with open(page, "w") as f:
             f.write("<style>@keyframes grow{from{width:10px}to{width:900px}}"
-                    "div{height:300px;background:#c00;animation:grow 1.2s linear infinite}</style><div></div>")
+                    "div{height:300px;max-width:100%;background:#c00;animation:grow 1.2s linear infinite}</style><div></div>")
         moving = json.loads(self.fm("shot", page, "--frames", "4", "--every", "250", "--json").stdout)["pages"][0]
         self.assertTrue(moving["animated"], moving)
         self.assertTrue(moving["shots"][-1].endswith("poster.png"))

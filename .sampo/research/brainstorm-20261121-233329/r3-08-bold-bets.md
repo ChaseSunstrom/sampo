@@ -4,9 +4,6 @@
   Why: the bench already runs cards-on against cards-off for local models, and a Session caps a model at 3 failed calls per card. Nothing records what each installed model is trusted to do. A model would take a short exam on install and earn a level per card: shadow, suggest, apply behind the checker, then unattended. Assumption: pass rates on a small exam predict real-use pass rates.
   Done when: `sampo card levels` prints a model × card grid, and a model at "suggest" level cannot apply a card until it passes enough checked calls.
 
-- **Let Ward trust a card by its manifest, not its command string** — SECURITY — value 5 — effort M — risk med — category: guard
-  Why: T-5379's guard hard-denies ordinary commands in unattended sessions. A card already declares what it reads, changes and creates, and runs jailed with no sockets. The manifest would add network, cost and time effects, and Ward would auto-allow a call whose declared effects fit the grant while still denying the equivalent raw shell.
-  Done when: an unattended session's `sampo card call` that stays within its manifest is allowed, and the same edit made through raw bash is still denied.
 
 - **Use card footprints to schedule lanes and prevent conflicts** — FEATURE — value 5 — effort M — risk med — category: lanes
   Why: the user asked to prevent merge conflicts instead of resolving them, and `card.json` already lists files read and changed. The scheduler would refuse to start two lanes whose declared footprints overlap, or serialize them. Registry-edit cards would write append-only entries.

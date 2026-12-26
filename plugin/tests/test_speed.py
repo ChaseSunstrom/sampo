@@ -88,6 +88,7 @@ class Speed(ForemanTestCase):
 
     def test_the_same_failure_three_times_says_stop_and_diagnose(self):
         notes = [recall.note_failure(self.p, "T-0009", "E: KeyError: 'user'") for _ in range(4)]
+        self.assertIsNone(notes[0])
         self.assertIsNone(notes[1])
         self.assertIn("come up 3 times in T-0009", notes[2])
         self.assertIsNone(notes[3])

@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 
-from helpers import FM, ForemanTestCase
+from helpers import FM, LIB, ForemanTestCase
 
 
 class RenameEnv(ForemanTestCase):
@@ -30,6 +30,18 @@ class RenameEnv(ForemanTestCase):
         self.assertFalse(os.path.exists(os.path.join(old, "state")))
         self.run_fm({"FOREMAN_HOME": old}, "init")
         self.assertTrue(os.path.isdir(os.path.join(old, "state", "projects")), "FOREMAN_HOME alone still works")
+
+    def test_local_only_restriction_survives_conflicting_aliases_at_startup(self):
+        # Real CLI order. Importing core normalises the environment before model routing.
+        code = ("import os, sys; sys.path.insert(0, sys.argv[1]); from sampo.base import paths; "
+                "print(paths.env_get('SAMPO_LOCAL_ONLY')); from sampo import core; "
+                "print(os.getenv('FOREMAN_LOCAL_ONLY'), os.getenv('SAMPO_LOCAL_ONLY'))")
+        for old, new, want in (("1", "0", "1"), ("1", "", "1"), ("0", "1", "1"), ("0", "0", "0")):
+            with self.subTest(old=old, new=new):
+                env = dict(os.environ, FOREMAN_LOCAL_ONLY=old, SAMPO_LOCAL_ONLY=new)
+                out = subprocess.check_output([sys.executable, "-I", "-c", code, LIB], env=env,
+                                              cwd=self.repo, text=True, timeout=30)
+                self.assertEqual(out.splitlines(), [want, want + " None"])
 
     def test_both_trailers_name_a_tasks_commits(self):
         self.fm("init")

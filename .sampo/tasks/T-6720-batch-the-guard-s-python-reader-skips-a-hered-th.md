@@ -46,7 +46,6 @@ pilot_done_for: tip:0f3c1b6df43203e61578f8bdab375fa2b5885920
 pilot_done_tip: 0f3c1b6df43203e61578f8bdab375fa2b5885920
 pilot_outcome: exception
 builder: 2026-12-03T05:14:10Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_c55aabdf-f07-84
 base_note: Calibration: this plan states Choice 70% where FIX M closes (506) held on the first finish 91% of the time: 21 points under the record. State what you believe; the ledger scores it (fm outcomes --judgment).
 lane_started: 2026-12-03T06:26:57Z
@@ -204,7 +203,6 @@ Failure modes:
 - [x] rival approach: **For T-5814, locate the prove step's baseline tree.** The change is to allow the start tree's test file to serve as the proof for a test-only diff, instead of requiring a new failing test. This is the least certain item, and I'd read the existing prove code before committing to a shape. — answered: adopted: read the existing prove code before changing it. The test-only case is covered by the red-then-green step, so the baseline is the start tree's own test file.
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6625 [SECURITY M, planned, 2 steps] Batch: Guard: _proved_writes trusts exec(open(…; Guard follow-ups from T-4736's review: … — lesson: a check keyed on exec-call node…
 - T-6668 [FIX L, blocked, 8 steps] Batch: The guard refuses scratch .py drafts th…; Builders hit Claude Code's worktree iso…; A heredoc write of a scratch… — lesson: a new…
 - T-6675 [FIX M, active, 9 steps] Batch: The Ward resolves a relative path writt…; Ward: a builder in another project's la…; FIX: the coordinator can't m…
 - decision 2026-12-01: [cites: plugin/lib/sampo/wardhead.py attack()] One family's failed attacker call is counted and skipped; the run still writes weights, research and …

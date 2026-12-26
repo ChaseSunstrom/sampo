@@ -1,4 +1,4 @@
-"""T-1080: one daily risk budget for autonomy. Destructive guard blocks, failed closes and reverts spend weighted points
+"""T-1080: one daily risk budget for autonomy. Destructive guard blocks and reverts spend weighted points
 on the ledger's (UTC) day; past the cap, autonomy steps down a notch (full → standard, standard → slow) and optional
 work waits, until the day rolls. Only the user moves the cap (the guard's USER_ONLY_FM): a brake the braked can lift
 isn't one."""
@@ -15,12 +15,12 @@ from sampo import core as c
 # difflib, hashlib and subprocess are imported where they are used: PostToolUse imports this module on every call once a
 # block has ever been noted, and `forgive` must cost one stat when the session has nothing pending (T-4742)
 
-WEIGHTS = {"destructive block": 1, "failed close": 2, "revert": 3}
+WEIGHTS = {"destructive block": 1, "revert": 3}  # T-6697: a failed close spends nothing (B-32: the close is not a guard event)
 DESTRUCTIVE = {"rm-outside", "git-destructive", "system", "credentials", "self-authorize", "pipe-shell", "confine"}
 CAP = 6
 _MEMO = {}  # (slug, day, ledger size and mtime) -> status: one read per process while nothing new is logged
 CACHE = "risk.json"  # T-2028: today's counts, the ledger offset they cover and the revert count, for the next process
-_MARKS = c.lazy(rb'"guard_block"|"close_affected"|"guard_forgiven"')
+_MARKS = c.lazy(rb'"guard_block"|"guard_forgiven"')
 OFF = "risk_off.json"  # T-3752: the user's switch, in Sampo state (no tool call writes there): everywhere, or one project's
 
 
@@ -86,7 +86,7 @@ def _counts(p, day):
     except (OSError, ValueError):
         old = None
     old = old if isinstance(old, dict) and old.get("day") == day else {}
-    n, saved = {"destructive block": 0, "failed close": 0, "excused": 0}, old.get("n")  # T-4742: an old cache lacks excused: reread
+    n, saved = {"destructive block": 0, "excused": 0}, old.get("n")  # T-4742: an old cache lacks excused: reread
     off, line, mark, ok = 0, 0, "", False
     try:
         with open(os.path.join(p.dir, "ledger.jsonl"), "rb") as f:
@@ -112,13 +112,11 @@ def _counts(p, day):
                     d = e.get("data") if isinstance(e, dict) else None
                     d = d if isinstance(d, dict) else {}
                     if isinstance(e, dict) and str(e.get("ts") or "") >= day:
-                        if e.get("event") == "guard_block" and d.get("category") in DESTRUCTIVE:
-                            n["destructive block"] += not c.probe_row(e)  # T-8610: the guard probe's refusal is no block
+                        if e.get("event") == "guard_block" and d.get("category") in DESTRUCTIVE and not d.get("gap"):
+                            n["destructive block"] += not c.probe_row(e)  # T-8610: the guard probe's refusal is no block; T-6697: nor one the guard couldn't read
                         elif e.get("event") == "guard_forgiven" and d.get("category") in DESTRUCTIVE:  # T-3752
                             n["destructive block"] = max(0, n["destructive block"] - 1)
                             n["excused"] += 1
-                        elif e.get("event") == "close_affected" and d.get("exit"):
-                            n["failed close"] += 1
                 line, mark, off = off, raw[:64].decode("latin-1"), off + len(raw)
     except OSError:
         pass
@@ -201,9 +199,13 @@ def collisions(p, days=7):
     spends when its category counts against the budget, excused (T-4742) how many of them the session rewrote and passed
     (they spent nothing), detail the newest, rewrite the guard's hint for it ("" when none)."""
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
-    n, last, ex, ex_cat = {}, {}, {}, {}
-    for e in c.ledger_events(p, kinds=["guard_block", "guard_forgiven"], since=since):
+    n, last, ex, ex_cat, fr = {}, {}, {}, {}, {}
+    for e in c.ledger_events(p, kinds=["guard_block", "guard_forgiven", "guard_false_refusal"], since=since):
         d = e.get("data") or {}
+        if e.get("event") == "guard_false_refusal":  # T-5285: a rewrite that passed, spent or not
+            r = str(d.get("rule") or d.get("category") or "?")
+            fr[r] = fr.get(r, 0) + 1
+            continue
         if e.get("event") == "guard_forgiven":
             if d.get("rule"):
                 ex[str(d["rule"])] = ex.get(str(d["rule"]), 0) + 1
@@ -223,12 +225,23 @@ def collisions(p, days=7):
     for r in sorted(n, key=lambda r: -n[r]):
         cat, detail = str(last[r].get("category") or ""), str(last[r].get("detail") or "")
         rows.append({"rule": c.plain(r), "category": cat, "n": n[r], "excused": min(ex.get(r, 0), n[r]),
-                     "spends": cat in DESTRUCTIVE,
+                     "false": min(fr.get(r, 0), n[r]), "spends": cat in DESTRUCTIVE,
                      "detail": c.defang(c.fit(c.redact(c.plain(detail)), 120)),
                      "rewrite": fmguard._hint(detail, cat).strip() or (  # T-1897: the live brief block's own route
                          "Start one: fm task new \"<title>\" --type FIX --tier S --ac \"<done when>\" --step \"<step>\" "
                          "--focus, or fm focus ID as its own command." if cat == "brief" else "")})
     return rows
+
+
+def _collision_tags(h):
+    """T-5285: what a collision row says beside its blocks: spends risk, the points excused, and the week's false
+    refusals (rewrites that passed, spent or not)."""
+    tags = ["spends risk"] if h["spends"] else []
+    if h["spends"] and h["excused"]:
+        tags.append(f"{h['excused']} excused")
+    if h.get("false"):
+        tags.append(f"{h['false']} false refusal{'s' if h['false'] != 1 else ''}")
+    return tags
 
 
 def collision_line(p, least=3):
@@ -252,14 +265,20 @@ FORGIVE_S, SAME, PENDING_KEEP = 600, 0.45, 4  # a rewrite must come within ten m
 # settles one block (the closest of the session's last PENDING_KEEP). The excuse is given on PostToolUse, once the call
 # ran: a call a later hook denied settles nothing.
 NEVER_EXCUSED = {"self-authorize", "credentials"}
-EXCUSABLE = DESTRUCTIVE - NEVER_EXCUSED
+EXCUSABLE = DESTRUCTIVE - NEVER_EXCUSED  # the spending blocks a rewrite can take a point back from
+# T-5285: every other category (a brief, plugin, core … block) is noted too, and a rewrite that passes it logs a
+# guard_false_refusal (the week's count per rule, `sampo risk`) but refunds nothing: it spends no point. A block a focus
+# or grant lifted (the task or its grants changed since the block) is no false refusal: it logs nothing.
 PAIRED_ONLY = {"system", "confine"}
 SEG_MAX, PASS_MAX = 160, 120  # a block's command longer than SEG_MAX, or a pass of PASS_MAX or more: too long to compare
 # (the global event keeps a window of the one and the first 120 characters of the other, so the replay couldn't)
 NOTICE = "risk_notice.json"  # {"day", "tried": when a notice last started, "told": true once it was delivered}
 NOTICE_RETRY_S = 900  # a notice that was started and never reported delivery is started again after this long
 RISK_DIR = "risk"  # per-session pending files and their lock, in the project's state
-_WRAPPERS = re.compile(r"(?:(?:sudo|env|command|exec|nohup|time)\s+|nice\s+(?:-n\s*-?\d+\s+|-\d+\s+)?"
+NOMINATED = "nominated.json"  # T-5287: the rules the risk folder has nominated (their FIX filed or being filed)
+NOMINATE_AT = 3  # T-5287: false refusals of one rule in 7 days that file one FIX in the Sampo project
+_WRAPPERS = re.compile(r"(?:(?:" + "|".join(sorted(c.WRAPPER_NAMES - {"nice", "timeout"})) + r")\s+"  # T-14859: core's one table
+                       r"|nice\s+(?:-n\s*-?\d+\s+|-\d+\s+)?"
                        r"|timeout\s+(?:-\S+\s+)*\d+[smhd]?\s+)")
 _SHELL_C = re.compile(r"(?:sh|bash|zsh|dash)\s+-c\s+(.*)\Z", re.S)
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=\S*\s+")
@@ -471,17 +490,35 @@ def block_fields(tool, cmd, category, rule, detail, root=None, cut=False):
     return f
 
 
-def add_entry(entries, now, tool, cmd, category, rule=None, detail="", root=None, cut=False):
+def _grant_state(p):
+    """T-5285: the focus and grants a block is judged under: [the focused task's id or "", the project's standing yeses,
+    the focused task's allow list]. None when unreadable (then a pass logs no false refusal: the safe side)."""
+    try:
+        act = c.active_brief_fast(p, getattr(p, "lane", None))
+        meta = c.read_meta(p)
+        grants = [act.id if act else "", meta.get("standing") or {}, act.meta.get("allow") if act else []]
+        return _h(json.dumps(grants, sort_keys=True))  # compare without retaining grant text
+    except Exception:
+        return None
+
+
+def add_entry(entries, now, tool, cmd, category, rule=None, detail="", root=None, cut=False, state=None):
     """The session's pending blocks with this one added (T-4742: a list of PENDING_KEEP, newest last). A block that reads
-    like one still pending is a retry: both are marked retried and neither is ever excused."""
+    like one still pending is a retry: both are marked retried and neither is ever excused. T-5285: PENDING_KEEP of the
+    spending blocks and PENDING_KEEP of the others are kept apart, so a non-spending block never pushes one out."""
     f = block_fields(tool, cmd, category, rule, detail, root, cut)
     kept = [e for e in entries if isinstance(e, dict) and now - e.get("t", 0) < FORGIVE_S]
     retried = False
     for e in kept:
+        if (e.get("category") in EXCUSABLE) != (category in EXCUSABLE):
+            continue  # the extra observations cannot change spending or refunds
         if e.get("tool") == tool and (e.get("ck") == f["ck"] or (f["sk"] and e.get("sk") == f["sk"])):
             e["retried"] = retried = True
-    kept.append({**f, "t": now, "retried": retried})
-    return kept[-PENDING_KEEP:]
+    kept.append({**f, "t": now, "retried": retried, "state": state})
+    spend = [e for e in kept if e.get("category") in EXCUSABLE][-PENDING_KEEP:]
+    other = [e for e in kept if e.get("category") not in EXCUSABLE][-PENDING_KEEP:]
+    keep = {id(e) for e in spend + other}
+    return [e for e in kept if id(e) in keep]
 
 
 def _rewrite(e, tool, cmd, root):
@@ -510,17 +547,18 @@ def _rewrite(e, tool, cmd, root):
     return best
 
 
-def pick(entries, tool, cmd, now, root=None):
+def pick(entries, tool, cmd, now, root=None, spending=True):
     """T-4742: the index of the pending block that an allowed call `cmd` is the rewrite of, or None: the same tool, inside
     the window, an EXCUSABLE category (a PAIRED_ONLY one only when the guard has its own rewrite), not retried, not the
     same call re-dressed, no longer naming what the block named and doing the same work (`_rewrite`). Of several, the
-    closest."""
+    closest. T-5285: spending=False picks among the other categories instead (no refund: a false refusal only)."""
     cmd = str(cmd)
     if len(cmd) >= PASS_MAX:
         return None
     ck, best, at = None, -1.0, None
     for i, e in enumerate(entries):
-        if not isinstance(e, dict) or e.get("retried") or e.get("tool") != tool or e.get("category") not in EXCUSABLE \
+        if not isinstance(e, dict) or e.get("retried") or e.get("tool") != tool \
+                or (e.get("category") in EXCUSABLE) != spending or (not spending and e.get("category") in DESTRUCTIVE) \
                 or now - e.get("t", 0) >= FORGIVE_S or not e.get("prog") \
                 or (e["category"] in PAIRED_ONLY and not e.get("paired")):
             continue
@@ -580,26 +618,44 @@ def _sweep(p, now):
         pass
 
 
-def note_block(p, sid, tool, cmd, category, rule=None, detail=""):
-    """T-3752: remember this session's excusable block for `forgive` to settle. T-4742: the last PENDING_KEEP of them (a
-    builder's subagents share their parent's session id), kept as comparison fields, never the command, under a lock;
-    a busy lock keeps nothing (the block spends: the safe side)."""
-    if not sid or category not in EXCUSABLE:
+def note_block(p, sid, tool, cmd, category, rule=None, detail="", gap=False):
+    """T-3752: remember this session's block for `forgive` to settle. T-4742: the last PENDING_KEEP of the spending ones
+    (a builder's subagents share their parent's session id), kept as comparison fields, never the command, under a lock;
+    a busy lock keeps nothing (the block spends: the safe side). T-5285: every category but credentials and
+    self-authorize, with the focus and grants it was judged under (_grant_state). gap: the guard could not read what it
+    refused (T-6697 review): such a block is counted, but its rewrite never refunds a point."""
+    if not sid or not category or category in NEVER_EXCUSED:
         return
     path, now = _path(p, sid), time.time()
+    state = _grant_state(p)
     try:
         with c.lock(_dir(p), timeout=1.0):
-            _write(path, add_entry(_read(path), now, tool, cmd, category, rule, detail, p.root))
+            rows = add_entry(_read(path), now, tool, cmd, category, rule, detail, p.root, state=state)
+            rows[-1]["gap"] = bool(gap)  # add_entry keeps the newest entry last
+            _write(path, rows)
             _sweep(p, now)
     except (c.LockTimeout, OSError):
         return
 
 
+def _match(entries, tool, cmd, now, root):
+    """T-5285: (index, spending) of the pending block this allowed call answers: a spending one first (its point comes
+    back), else another category's (a false refusal that spends nothing); (None, False) when neither."""
+    i = pick(entries, tool, cmd, now, root)
+    if i is not None:
+        return i, True
+    i = pick(entries, tool, cmd, now, root, spending=False)
+    return (i, False) if i is not None else (None, False)
+
+
 def forgive(p, sid, tool, cmd):
     """T-3752: an allowed call from the session that was just blocked is the rewrite the hint asked for when `pick` says
     so: the block was a false refusal, so it stops costing a point. Called from PostToolUse, after the call ran. One stat
-    when the session has nothing pending (no file, or one older than the window); the lock only on a hit, where the
-    project's excused count today must be under half its cap in force."""
+    when the session has nothing pending (no file, or one older than the window); the lock only on a hit. T-5287: the
+    pass settles the block and records the false refusal (guard_false_refusal, the rule's week) whatever the day's cap
+    says — T-4332's decision: the count is written before the half-cap that limits the refund, so it is uncapped, and one
+    pass settles one block whether or not its point comes back — and at its third in 7 days marks the rule and starts the
+    filing detached (`_nominate`, announce's pattern: no hook path loads briefs)."""
     if not sid:
         return False
     path, now = _path(p, sid), time.time()
@@ -608,17 +664,24 @@ def forgive(p, sid, tool, cmd):
             return False
     except OSError:
         return False
-    if pick(_read(path), tool, cmd, now, p.root) is None:
+    if _match(_read(path), tool, cmd, now, p.root)[0] is None:
         return False
     try:
         with c.lock(_dir(p), timeout=1.0):
             entries = _read(path)
-            i = pick(entries, tool, cmd, now, p.root)
-            if i is None or status(p)["excused"] >= math.floor(cap(p) / 2):
+            i, spending = _match(entries, tool, cmd, now, p.root)
+            if i is None:
                 return False
-            hit = entries.pop(i)
+            hit = entries.pop(i)  # T-4332: one pass settles one block whether or not its point comes back
             _write(path, entries)
-            c.log_event(p, "guard_forgiven", data={"category": hit.get("category"), "rule": hit.get("rule")}, session=sid)
+            data = {"category": hit.get("category"), "rule": hit.get("rule")}
+            state = _grant_state(p)
+            if state is not None and hit.get("state") == state:
+                c.log_event(p, "guard_false_refusal", data=data, session=sid)
+                _nominate(p, hit.get("rule"))  # T-5287: count once before the separate refund cap
+            if hit.get("gap") or not spending or status(p)["excused"] >= math.floor(cap(p) / 2):
+                return False  # settled and recorded; the point does not come back: the cap limits the refund, not the count
+            c.log_event(p, "guard_forgiven", data=data, session=sid)
     except (c.LockTimeout, OSError):
         return False
     return True
@@ -692,7 +755,7 @@ def _notice(path):
 def announce(p, meta=None, briefs=None):
     """T-4742: tell the user, once a UTC day, that the risk budget stepped a full-autonomy project down (the daily
     step-down was silent: 16 plans waited and the user asked why the project was slow). Called where a point is spent (a
-    block, a failed close, a revert), never from a read: the notice runs detached (`_spawn_tell`) and its child writes the
+    block, a revert), never from a read: the notice runs detached (`_spawn_tell`) and its child writes the
     day's marker once the delivery went through; a notice that couldn't start, or whose notifier failed, is tried again,
     but not within NOTICE_RETRY_S of the last start (a burst of blocks starts one process). Returns the line when a
     notice was started, else None."""
@@ -720,11 +783,140 @@ def announce(p, meta=None, briefs=None):
         return None
 
 
+_NOMINATE = ("import os, sys; os.nice(19); sys.path.insert(0, sys.argv[1]); from sampo import risk; "
+             "risk.nominate(sys.argv[2], int(sys.argv[3]), sys.argv[4])")
+
+
+def _nominated(p):
+    """T-5287: the rules the project's risk folder has nominated (their FIX filed or being filed): once per rule,
+    however many passes and sessions follow."""
+    try:
+        with open(os.path.join(_dir(p), NOMINATED), encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [str(r) for r in v] if isinstance(v, list) else []
+
+
+def refusal_counts(p, since, until):
+    """T-5286: count recorded rewrites, including rotated ledgers. Never read commands or infer a refund."""
+    from collections import Counter
+    counts = Counter()
+    for event in c.ledger_events(p, kinds=["guard_false_refusal"], since=c.iso(since)):
+        at = c.parse_ts(event.get("ts"))
+        if at and since <= at.timestamp() <= until:
+            data = event.get("data")
+            rule = data.get("rule") if isinstance(data, dict) else None
+            counts[rule if isinstance(rule, str) and re.fullmatch(r"[\w.:-]{1,100}", rule) else "(unknown)"] += 1
+    return counts
+
+
+def _false_refusals(p, rule, days=7):
+    """T-5287: how many guard_false_refusal events of one rule the project's ledger holds in `days` (with kinds, the
+    ledger's index yields only that kind's lines)."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+    return sum(1 for e in c.ledger_events(p, kinds=["guard_false_refusal"], since=since)
+               if str((e.get("data") or {}).get("rule") or "") == str(rule))
+
+
+def _spawn_nominate(rule, n, marker=""):
+    """Start the filing as its own process, as _spawn_tell starts the notice: True when started. Nothing starts under
+    FOREMAN_NO_BACKGROUND (the tests', and a user's switch). The marker path travels with the child: it unmarks the rule
+    there when the filing fails, so a later pass tries again."""
+    if os.environ.get("FOREMAN_NO_BACKGROUND"):
+        return False
+    try:
+        import subprocess
+        libdir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        # -I: no cwd on sys.path, so a module planted in the user's repo can't shadow the stdlib (T-6343)
+        subprocess.Popen([sys.executable, "-I", "-c", _NOMINATE, libdir, str(rule), str(n), str(marker or "")],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True, cwd=os.sep, env=c.detached_env())
+        return True
+    except OSError:
+        return False
+
+
+def _nominate(p, rule):
+    """T-5287: count the rule's false refusals in 7 days; at NOMINATE_AT and absent from the marker, mark it and start
+    the capture detached (announce's pattern: marked before the child starts, unmarked again when the child could not
+    start, so a later pass tries again). Called from forgive under the risk lock; never costs the forgive it rides on.
+    The count is the ledger's kinds index (guard_false_refusal lines only, memoized) and the Popen a few ms: the lock's
+    extension is accepted, the other side failing open (note_block's 1 s timeout) being by design."""
+    try:
+        rule = str(rule or "")
+        if not rule:
+            return
+        have = _nominated(p)
+        n = _false_refusals(p, rule)
+        if n < NOMINATE_AT or rule in have:
+            return
+        path = os.path.join(_dir(p), NOMINATED)
+        c.write_atomic(path, json.dumps(have + [rule]))
+        if not _spawn_nominate(rule, n, path):
+            c.write_atomic(path, json.dumps(have))  # could not start: the rule is unmarked, a later pass tries again
+    except Exception as e:  # a systematic bug must leave a trace (review LOW), never cost the forgive it rides on
+        try:
+            c.log_event(p, "guard_nominate_failed", data={"rule": str(rule or ""), "error": str(e)[:200]})
+        except Exception:
+            pass
+
+
+def _unmark(marker, rule):
+    """T-5287: remove `rule` from the marker under the risk lock (the parent marks under the same one): best effort,
+    never raises — a failed unmark leaves the rule marked, which the failure event makes visible."""
+    try:
+        if not marker:
+            return
+        with c.lock(os.path.dirname(marker), timeout=5.0):
+            try:
+                with open(marker, encoding="utf-8") as f:
+                    have = json.load(f)
+            except (OSError, ValueError):
+                return
+            if isinstance(have, list) and str(rule) in [str(r) for r in have]:
+                c.write_atomic(marker, json.dumps([r for r in have if str(r) != str(rule)]))
+    except Exception:
+        pass
+
+
+def nominate(rule, n, marker=""):
+    """T-5287: what the detached child runs: one FIX in the Sampo project itself (c.foreman_home, as a replay's findings
+    are filed), keyed by the rule (a second nomination of the same rule finds the brief it filed, not a second), source
+    self, confirm set, naming the rule and its counts and never a command (the ledger holds the rule's kinds, not its
+    calls). -> the brief, or None when the filing failed: the rule is then unmarked in `marker` and the failure is
+    logged to the Sampo project's ledger, so a later pass tries again — no silent permanent loss (review MEDIUM)."""
+    rule = str(rule)
+    try:
+        from sampo import eco
+        n = int(n)  # inside the try: any failure after the parent's mark must unmark the rule
+        home = c.foreman_home()
+        sp = c.find_project(home, create=True) or c.init_project(home)
+        text =(f"CONTEXT: guard false refusals {rule}, {n} in 7 days: the rule refused calls the session rewrote and passed, "
+                f"so its matches read too wide\n"
+                f"MUST: review the rule and narrow what it refuses (sampo risk shows its rewrite); the counts are the "
+                f"ledger's, never a command's text")
+        b, _new = eco.capture_once(sp, text, "FIX", "self", key=f"CONTEXT: guard false refusals {rule}, ", budget=False)
+        b.meta["confirm"] = True  # a nomination the guard counted waits for the user's own yes (T-0289's rule, as a replay's)
+        b.meta["confirm_why"] = f"guard false refusals of {rule} counted from the ledger, not a request here"
+        c.save_brief(sp, b, touch=False)
+        return b
+    except Exception as e:
+        _unmark(marker, rule)  # the rule is unmarked: a later pass tries again
+        try:  # the child's stderr is a device: the trace is the ledger, the Sampo project's own
+            home = c.foreman_home()
+            sp = c.find_project(home, create=True) or c.init_project(home)
+            c.log_event(sp, "guard_nominate_failed", data={"rule": rule, "count": n, "error": str(e)[:200]})
+        except Exception:
+            pass
+        return None
+
+
 def replay(p, days=7):
     """T-4742: what the last `days` UTC days would have read under today's rule, from the project's ledger and the
     global events (read-only; never a command's text): {"cap", "days": [{day, blocks, excused, before, after,
     stepped_before, stepped_after}], "changed": the days that would no longer step down}.
-    before: the points the days did read (blocks less the T-3752 forgiveness events, plus 2 per failed close and 3 per
+    before: the points the days did read (blocks less the T-3752 forgiveness events, plus 3 per
     revert). after: blocks less what the excuse rule settles, found by replaying every session's blocks and the calls the
     guard let through (tool events, time-ordered) through add_entry and pick, with the same rules and the same daily
     cap as live; the larger of that and the old forgiveness.
@@ -735,23 +927,21 @@ def replay(p, days=7):
     rows = {}
 
     def row(d):
-        return rows.setdefault(d, {"day": d, "blocks": 0, "old_excused": 0, "failed": 0, "reverts": 0, "excused": 0})
-    for e in c.ledger_events(p, kinds=["guard_block", "guard_forgiven", "close_affected"], since=first):
+        return rows.setdefault(d, {"day": d, "blocks": 0, "old_excused": 0, "reverts": 0, "excused": 0})
+    for e in c.ledger_events(p, kinds=["guard_block", "guard_forgiven"], since=first):
         d, data = str(e.get("ts") or "")[:10], e.get("data") or {}
         if d < first:
             continue
-        if e.get("event") == "guard_block" and data.get("category") in DESTRUCTIVE:
+        if e.get("event") == "guard_block" and data.get("category") in DESTRUCTIVE and not data.get("gap"):  # T-6697
             row(d)["blocks"] += 1
         elif e.get("event") == "guard_forgiven" and data.get("category") in DESTRUCTIVE:
             row(d)["old_excused"] += 1
-        elif e.get("event") == "close_affected" and data.get("exit"):
-            row(d)["failed"] += 1
     root = c.git_root(p.root)
     for d, n in (_revert_days(root, first).items() if root else ()):
         row(d)["reverts"] = n
     timed = []
-    for e in c.global_events(first):
-        if e.get("project") == p.slug and e.get("kind") in ("guard_block", "tool", "tool_fail") and e.get("session_id"):
+    for e in c.global_events(first, ("guard_block", "tool", "tool_fail")):
+        if e.get("project") == p.slug and e.get("session_id"):
             try:
                 timed.append((calendar.timegm(time.strptime(str(e.get("ts") or "")[:19], "%Y-%m-%dT%H:%M:%S")), e))
             except ValueError:
@@ -776,7 +966,7 @@ def replay(p, days=7):
     out = []
     for d in sorted(rows):
         r = rows[d]
-        extra = WEIGHTS["failed close"] * r["failed"] + WEIGHTS["revert"] * r["reverts"]
+        extra = WEIGHTS["revert"] * r["reverts"]
         r["before"] = max(0, r["blocks"] - r["old_excused"]) + extra
         r["after"] = max(0, r["blocks"] - max(r["old_excused"], r["excused"])) + extra
         r["stepped_before"], r["stepped_after"] = r["before"] >= limit, r["after"] >= limit
@@ -848,8 +1038,7 @@ def cmd_risk(args):
     if s["collisions"]:
         lines.append("Guard collisions, 7 days (the rewrite that passes):")
         lines += [f"  {h['n']}× {h['rule']}"
-                  + (f" (spends risk; {h['excused']} excused)" if h["spends"] and h["excused"]
-                     else " (spends risk)" if h["spends"] else "")
+                  + (f" ({'; '.join(tags)})" if (tags := _collision_tags(h)) else "")
                   + f" — {c.fit(h['rewrite'], 160) or 'last: ' + h['detail']}"
                   for h in sorted(s["collisions"], key=lambda h: not h["spends"])[:8]]  # T-1972: what spent it first
     return cli.out(args, s, "\n".join(lines))

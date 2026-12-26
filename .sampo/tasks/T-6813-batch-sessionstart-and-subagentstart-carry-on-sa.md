@@ -114,7 +114,6 @@ Reading 1: do T-5611, T-5614, T-5615, T-5616, T-5619, T-5621, T-5622, T-5623 as 
 ## Approach (options → choice → why)
 1. Use what exists: callcards.start_line built on the macros.start_line 300-character slot and the repo-fit matcher from the card-suggest task, with the fit result cached per deck digest so the line is byte-stable across turns. Fails if: the matcher on the 74-card deck exceeds the session-start time budget, which the timed milliseconds in the evidence would show. 2. Recompute fit from the prompt each session. Likely outcome: the line changes between turns, breaks byte stability, and costs more tokens than the roughly 75-token budget. 3. Do less: ship only the SessionStart Cards line and defer SubagentStart, the funnel, value, receipt and bench rows. Likely outcome: there is no measured call rate, so the leak stays unknown and most of the batch stays unbuilt. Choice 1 (70%): it reuses the matcher the card-suggest task already needs and keeps the hand small, and the timing evidence will confirm or refute it.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/lib/sampo/lanes.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/tests/test_audit.py; past FIXes T-6188, T-6441, T-6677, T-6689, T-6706.
 ## Execution prompt
 ## Steps
 1. [x] T-5611: RED first in plugin/tests/test_hooks.py: session_card_line and subagent_card_line tests (length cap, none when no card fits, tail once per deck change, builder skipped, SubagentStart leaves deck-seen alone)

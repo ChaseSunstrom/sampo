@@ -5,6 +5,8 @@ area: tools
 tags: [git, bisect, regression, debugging, history, automation]
 detect: []
 related: [git, git-rebase, git-worktrees]
+verified: 2026-12-22
+verified_version: git 2.56.1
 ---
 Find the commit that introduced a regression by binary search, automated with a script that exits 0, 1 or 125.
 
@@ -39,7 +41,7 @@ git checkout BAD_SHA  && ./repro.sh; echo $?   # expect 1
 ## Avoid
 - A repro that exits non-zero for setup failures: they are blamed as bad. Return 125 for those.
 - Exit codes above 127: bisect run aborts. Keep codes within 0 to 127.
-- Marking good and bad backward: the search converges on the fix. Check with the two sanity runs.
+- Marking good and bad backward: git stops with "Some good revs are not ancestors of the bad rev". Swap the marks, or use `--term-old` and `--term-new` when you look for the commit that fixed something.
 - Bisecting with uncommitted changes: checkouts fail or carry edits. Commit or `git stash` first.
 - Forgetting `git bisect reset`: you stay on a detached HEAD.
 - Trusting a bisect across a broken-build range without skipping: the result may blame an unrelated build fix.

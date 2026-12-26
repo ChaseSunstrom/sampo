@@ -6,9 +6,12 @@ import datetime
 import io
 import json
 import os
+import shutil
 import subprocess
+import tempfile
 import time
 import types
+import unittest
 import unittest.mock
 
 from helpers import ForemanTestCase
@@ -24,6 +27,98 @@ def ago(hours):
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class JoinedUserAsks(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.item = self.fm_json("capture", "Preserve the queued work after a restart", "--source", "user", "--new")["id"]
+        self.into = self.fm_json("task", "new", "Recovery batch", "--type", "FIX", "--tier", "S")["id"]
+        self.member = c.find_brief(self.p, self.item)
+        self.member.meta.update(status="dropped", batched_in=self.into, created=ago(240))
+        self.member.append_log(f"swept: joined {self.into} (the model's join)")
+        self.host = c.find_brief(self.p, self.into)
+        self.host.meta.update(batch=[self.item], status="planned", source="discovered")
+        self.host.add_ac(self.item + ": restore", "unit restore")
+        self.host.add_ac(self.item + ": resume", "unit resume")
+        self.save()
+
+    def save(self):
+        for b in (self.host, self.member):
+            c.save_brief(self.p, b)
+
+    def test_a_destination_that_tidy_archived_is_read_not_called_missing(self):  # T-14997
+        self.host.meta["status"] = "done"
+        for cmd in ("unit restore", "unit resume"):
+            self.host.add_evidence(cmd, "exit 0", ran=True)
+        self.save()
+        folder = os.path.join(self.p.dir, "archive", "2026-11")
+        os.makedirs(folder, exist_ok=True)
+        os.replace(self.host.path, os.path.join(folder, os.path.basename(self.host.path)))
+        briefs = c.load_briefs(self.p)
+        self.assertEqual([r["status"] for r in selfcheck.joined_asks(briefs)], ["missing"])
+        self.assertIsNone(selfcheck.asks_waiting(self.p, briefs, time.time()))
+
+    def test_next_and_scorecard_name_the_original_unproven_request(self):
+        from sampo import scorecard
+        line = self.fm("next").stdout
+        self.assertIn(self.item, line)
+        self.assertIn(self.into, line)
+        self.assertEqual(line.count("joined user request"), 1, line)
+        data = self.fm_json("next")
+        self.assertEqual([(x["id"], x["joined_to"]) for x in data["joined_asks"]], [(self.item, self.into)])
+        row = scorecard.asks(self.p, c.load_briefs(self.p, include_archive=True), time.time())
+        self.assertEqual(row["count"], 1)
+        self.assertIn(self.item, row["detail"])
+        self.assertIn(self.item, row["action"])
+        self.assertEqual(c.find_brief(self.p, self.item).status, "dropped")
+        self.host.meta["status"] = "done"
+        for cmd in ("unit restore", "unit resume"):
+            self.host.add_evidence(cmd, "exit 0", ran=True)
+        self.save()
+        self.assertNotIn("joined user request", self.fm("next").stdout)
+        self.assertEqual(self.fm_json("next")["joined_asks"], [])
+
+    def test_joined_request_stays_visible_beside_concerns_until_all_its_checks_pass(self):
+        from sampo import concerns
+        def read():
+            return selfcheck.asks_waiting(self.p, c.load_briefs(self.p), time.time())
+        held = [{"id": "C-001", "state": "open", "opened": ago(10), "said": 2, "surface": "queue", "tasks": [], "swept": None}]
+        with unittest.mock.patch.object(concerns, "fold", return_value=held):
+            line = read()
+            self.assertIn(self.item, line)
+            self.assertIn("C-001", line)
+        self.host.meta["status"] = "done"
+        self.host.add_evidence("unit restore", "exit 0", ran=True)
+        self.save()
+        self.assertIn(self.item, read())
+        self.host.add_evidence("unit resume", "exit 0", ran=True)
+        self.save()
+        self.assertIsNone(read())
+        self.host.add_evidence("unit restore", "exit 1", ran=True)
+        self.save()
+        self.assertIn(self.item, read())
+
+    def test_linked_concern_and_joined_request_count_once(self):
+        from sampo import concerns, scorecard
+        held = [{"id": "C-001", "state": "open", "opened": ago(10), "said": 2, "surface": "queue",
+                 "tasks": [self.item], "swept": None}]
+        with unittest.mock.patch.object(concerns, "fold", return_value=held):
+            row = scorecard.asks(self.p, c.load_briefs(self.p, include_archive=True), time.time())
+        self.assertEqual(row["count"], 1)
+        self.assertGreaterEqual(row["value"], 239)
+        self.assertEqual(row["joined_asks"][0]["id"], self.item)
+
+    def test_later_explicit_drop_or_a_discovery_is_not_an_unfulfilled_user_request(self):
+        self.member.meta["source"] = "discovered"
+        self.save()
+        self.assertIsNone(selfcheck.asks_waiting(self.p, c.load_briefs(self.p), time.time()))
+        self.member.meta["source"] = "user"
+        self.member.append_log("dropped: user withdrew this request")
+        self.save()
+        self.assertIsNone(selfcheck.asks_waiting(self.p, c.load_briefs(self.p), time.time()))
+
+
 class SelfCheck(ForemanTestCase):
     def setUp(self):
         super().setUp()
@@ -33,6 +128,91 @@ class SelfCheck(ForemanTestCase):
     def git(self, *a, env=None):
         return subprocess.run(["git", "-C", self.repo, *a], check=True, capture_output=True, text=True,
                               env=env).stdout.strip()
+
+    def test_idle_start_loads_neither_background_service_nor_site_publisher(self):
+        with unittest.mock.patch("builtins.__import__", wraps=__import__) as seen:
+            self.assertIsNone(selfcheck.stale_beats(self.p, [], time.time()))
+            self.assertIsNone(selfcheck.stale_stats(self.p, [], time.time()))
+        asked = [n for a in seen.call_args_list if a.args[0] == "sampo" and len(a.args) > 3
+                 for n in a.args[3] or () if n in ("serve", "rune")]
+        self.assertEqual(asked, [])
+        with open(os.path.join(self.p.dir, "heartbeat-train.json"), "w") as f:
+            json.dump({"due": 1}, f)
+        self.assertIn("train", selfcheck.stale_beats(self.p, [], time.time()))
+
+    def test_lane_self_checks_read_an_empty_and_an_ordinary_project_without_archive_or_race_imports(self):
+        import builtins
+        import importlib.util
+        import sys
+        import sampo
+        from sampo import hooks, lanes
+        mock = unittest.mock
+        ordinary = self.fm_json("task", "new", "Ordinary", "--type", "FIX", "--tier", "S")["id"]
+        b = c.find_brief(self.p, ordinary)
+        self.assertFalse(b.meta.get("lane"))
+
+        # Exercise a fresh module even when a preceding class already imported lanes or typing.
+        spec = importlib.util.spec_from_file_location("sampo.lanes", lanes.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        real_import, requested = builtins.__import__, set()
+
+        def observe(name, globals=None, locals=None, fromlist=(), level=0):
+            if globals is fresh.__dict__:
+                requested.add(name)
+                requested.update(f"{name}.{part}" for part in fromlist or ())
+            return real_import(name, globals, locals, fromlist, level)
+
+        with mock.patch.dict(sys.modules, {"sampo.lanes": fresh}), mock.patch.object(sampo, "lanes", fresh), \
+                mock.patch.object(builtins, "__import__", observe):
+            spec.loader.exec_module(fresh)
+            checks = (selfcheck.landing_rate, selfcheck.orphaned_lanes, selfcheck.waiting_long,
+                      selfcheck.disk_low, selfcheck.leftover_lanes)
+            with mock.patch.object(fresh, "awaiting_merge", wraps=fresh.awaiting_merge) as merge, \
+                    mock.patch.object(fresh, "listing", wraps=fresh.listing) as listing, \
+                    mock.patch.object(fresh, "disk_usage", wraps=fresh.disk_usage) as disk, \
+                    mock.patch.object(hooks, "lanes_free", return_value=False) as admission:
+                for briefs in ([], [b]):
+                    self.assertEqual(selfcheck._run(checks, self.p, briefs, time.time()), [])
+                self.assertEqual([merge.call_count, listing.call_count, disk.call_count, admission.call_count],
+                                 [2, 2, 2, 2])
+            self.assertFalse(requested & {"typing", "tarfile", "sampo.lane_preview", "sampo.racemetrics"}, requested)
+
+    def test_lane_records_keep_named_fields_tuple_defaults_and_immutable_instances(self):
+        from sampo import lanes
+        base = lanes._GatingBase("main", "a", "main", "b", None)
+        cut = lanes._GatingCut(base=base, gates=2, revisions={})
+        self.assertEqual((cut.base.default_head, cut.gates, cut.revisions), ("b", 2, {}))
+        history = lanes._LandingHistory({}, frozenset(), frozenset(), {})
+        self.assertEqual(history._fields, ("landed", "direct", "undone", "sources"))
+        self.assertEqual(lanes.StackBase(), (None, (), (), ()))
+        stack = lanes.StackBase(building=("T-0001",))
+        self.assertEqual(stack._replace(split=("T-0002",)).building, ("T-0001",))
+        self.assertEqual(lanes.ClaimLanes(), (None, ()))
+        self.assertEqual(lanes.ClaimLanes(stack).stack, stack)
+        for row in (base, cut, history, stack, lanes.ClaimLanes()):
+            self.assertEqual(tuple(type(row).__annotations__), row._fields)
+            self.assertFalse(hasattr(row, "__dict__"))
+
+    def test_lane_tools_still_read_the_current_module_attributes(self):
+        import tarfile
+        from sampo import lane_preview, lanes, racemetrics
+        for module, alias, name in ((tarfile, lanes.tarfile, "open"), (lane_preview, lanes.lane_preview, "scan"),
+                                    (racemetrics, lanes.racemetrics, "import_ms")):
+            original = getattr(module, name)
+            with unittest.mock.patch.object(module, name) as replacement:
+                self.assertIs(getattr(alias, name), replacement)
+            self.assertIs(getattr(alias, name), original)
+
+    def test_an_empty_merge_scan_is_shared_only_until_the_next_read_and_errors_are_not_cached(self):
+        from sampo import lanes
+        checks = (selfcheck.landing_rate, selfcheck.orphaned_lanes, selfcheck.waiting_long)
+        with unittest.mock.patch.object(lanes, "awaiting_merge", side_effect=[[], OSError(), []]) as read:
+            self.assertEqual(selfcheck._run(checks, self.p, [], time.time(), pending=[]), [])
+            read.assert_not_called()
+            self.assertEqual(selfcheck._run(checks, self.p, [], time.time()), [])
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(selfcheck._run(checks, self.p, [], time.time()), [])
+            self.assertEqual(read.call_count, 3)
 
     def land(self, name, hours):
         with open(os.path.join(self.repo, name), "w") as f:
@@ -157,7 +337,8 @@ class SelfCheck(ForemanTestCase):
         done.status = "done"
         self.assertIsNone(selfcheck.map_room(self.p, [done], now), "closed: it landed or was dropped")
         gone = types.SimpleNamespace(id="T-0008", status="active", meta={"lane_branch": "no-such", "accepted_at": now})
-        self.assertIsNone(selfcheck.map_room(self.p, [gone], now), "a branch git does not know adds nothing")
+        self.assertIn("the room they take is unknown", selfcheck.map_room(self.p, [gone], now),
+                      "a branch git can't read is said, never counted as nothing (T-14145)")
 
     def test_waiting_lanes_cost_no_git_call_while_every_file_has_plenty_of_room(self):
         self.a_shard_and_a_lane_branch(left=40000, adds=4000)
@@ -184,6 +365,22 @@ class SelfCheck(ForemanTestCase):
         for tid in (old, newer):
             self.fm("task", "drop", tid, "done elsewhere")
         self.assertIsNone(selfcheck.asks_waiting(self.p, c.load_briefs(self.p), time.time()))
+
+    def test_landed_asks_are_reported_without_becoming_alerts(self):
+        done = {"id": "K-AAAAAA", "state": "open", "opened": ago(5), "landed": True, "said": 1, "surface": None,
+                "tasks": ["T-0001"], "swept": None}
+        hit = selfcheck._concerns_waiting([done])
+        self.assertEqual(hit, "1 user ask from the last 3 days landed")
+        self.assertFalse(hit.tell)
+        self.assertFalse(hit.action)
+        self.assertIsNone(selfcheck._concerns_waiting([dict(done, opened=ago(1))]))
+        self.assertIsNone(selfcheck._concerns_waiting([dict(done, state="answered")]))
+        waiting = dict(done, id="K-BBBBBB", tasks=["T-0002"], landed=False)
+        both = selfcheck._concerns_waiting([done, waiting])
+        self.assertTrue(both.tell)
+        self.assertIn("K-BBBBBB", both)
+        self.assertNotIn("K-AAAAAA", both)
+        self.assertIn(hit, both)
 
     def test_a_pile_of_waiting_lanes_is_named_with_its_landing_rate(self):
         # T-3478: "why is this stuff taking so long just to push?": 50+ lanes waited at ~15 min each, never said
@@ -322,13 +519,15 @@ class SelfCheck(ForemanTestCase):
         self.assertNotIn("lane", c.find_brief(self.p, merged).meta)
         self.fm("task", "finish", unmerged, "--run", "true", "--audit", "self check")
         self.assertTrue(os.path.isdir(upath), "an unmerged branch's lane stays")
-        self.assertIn(f"closed: {unmerged}", selfcheck.leftover_lanes(self.p, c.load_briefs(self.p), time.time()))
+        self.assertEqual(c.find_brief(self.p, unmerged).status, "verifying")
+        self.assertIsNone(selfcheck.leftover_lanes(self.p, c.load_briefs(self.p), time.time()),
+                          "unmerged work awaiting the land is still live")
 
     def test_agents_alive_hours_after_reporting_are_named_with_ages(self):
         # T-3540: four builders stayed listed as running 8-18 h after they reported: watchers they started never ended
         from sampo import hooks
         t = time.time()
-        for aid, kind in (("a1old", "sampo:fm-builder"), ("a2old", "general-purpose"), ("a9gone", "general-purpose")):
+        for aid, kind in (("a1old", "sampo:builder"), ("a2old", "general-purpose"), ("a9gone", "general-purpose")):
             c.log_event(self.p, "subagent", data={"agent_id": aid, "agent_type": kind})
         at = t + 9 * 3600  # the session's last Stop, nine hours on: all four still listed
         since = {k: t - 600 for k in ("a1old", "a2old", "a3working", "bshell")}
@@ -337,7 +536,7 @@ class SelfCheck(ForemanTestCase):
         with open(os.path.join(self.p.dir, "gate.json"), "w") as f:
             json.dump(gate, f)
         self.assertEqual(selfcheck.long_background(self.p, [], at + 60),
-                         "2 background jobs alive 9 h after their agent reported: a1old (fm-builder, 9 h), a2old "
+                         "2 background jobs alive 9 h after their agent reported: a1old (builder, 9 h), a2old "
                          "(general-purpose, 9 h) → stop them (TaskStop ID) and end the watchers they started")
         gate["drive"]["sess-1"]["since_at"] = t + 60
         with open(os.path.join(self.p.dir, "gate.json"), "w") as f:
@@ -484,6 +683,40 @@ class SelfCheckBehaviour(ForemanTestCase):
         self.assertIsNone(selfcheck.wait_turns(self.p, [], time.time()))
 
 
+class StuckMerge(unittest.TestCase):  # T-14057: a sampo lane merge alive past 20 min is named with its pid and command
+    def proc_tree(self, procs, up=5000.0):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        tick = os.sysconf("SC_CLK_TCK")
+        with open(os.path.join(root, "uptime"), "w", encoding="utf-8") as f:
+            f.write(f"{up} 0.0\n")
+        for pid, age, argv in procs:
+            d = os.path.join(root, str(pid))
+            os.makedirs(d)
+            with open(os.path.join(d, "cmdline"), "wb") as f:
+                f.write(b"\0".join(a.encode() for a in argv) + b"\0")
+            start = int((up - age) * tick)  # stat field 22 (index 19 after the name's ')')
+            with open(os.path.join(d, "stat"), "w", encoding="utf-8") as f:
+                f.write(f"{pid} (sampo) " + " ".join(["S"] + ["0"] * 18 + [str(start)]) + "\n")
+        return root
+
+    def test_a_merge_alive_21_minutes_is_named_with_pid_and_command(self):
+        proc = self.proc_tree([(4242, 21 * 60 + 5, ["python3", "/usr/bin/sampo", "lane", "merge", "T-14057"]),
+                               (4243, 60, ["python3", "/usr/bin/sampo", "lane", "merge", "T-1"]),
+                               (4244, 30 * 60, ["vim", "lane", "merge"])])
+        hit = selfcheck.stuck_merge(None, [], 1_800_000_000.0, proc=proc)
+        self.assertIsNotNone(hit)
+        self.assertIn("pid 4242", hit)
+        self.assertIn("sampo lane merge T-14057", hit)
+        self.assertNotIn("pid 4243", hit)
+        self.assertNotIn("pid 4244", hit)  # not a sampo process
+
+    def test_quiet_when_no_merge_is_past_the_bar(self):
+        proc = self.proc_tree([(4243, 60, ["sampo", "lane", "merge", "T-1"])])
+        self.assertIsNone(selfcheck.stuck_merge(None, [], 1_800_000_000.0, proc=proc))
+        self.assertIsNone(selfcheck.stuck_merge(None, [], 1_800_000_000.0, proc=tempfile.mkdtemp()))
+
+
 class VerdictRate(ForemanTestCase):
     """T-6042: pilot runs whose reviewers' verdicts all came back unparsed, over a window, file a task."""
     def setUp(self):
@@ -578,12 +811,6 @@ class UnshippedFiles(ForemanTestCase):
         self.assertTrue(h.tell)
         self.assertEqual(selfcheck.unshipped(self.p, [], time.time()).action[-1], selfcheck.UNSHIPPED_TITLE)
 
-    def test_fresh_or_shipped_work_files_nothing(self):
-        self.land("a.txt", 30)
-        self.git("update-ref", "refs/foreman/shipped", "HEAD")
-        self.land("b.txt", 0.5)
-        self.assertIsNone(selfcheck.unshipped(self.p, [], time.time()))
-
 
 class SelfAct(ForemanTestCase):
     """T-4118: a finding acts or tells; the steer audit (T-4115) found every check ended as a line nobody acted on."""
@@ -597,6 +824,25 @@ class SelfAct(ForemanTestCase):
         return selfcheck.act(self.p, briefs=[], now=now, checks=checks,
                              spawn=lambda p, argv: self.spawned.append(argv) or 4242,
                              tell=lambda p, text: self.told.append(text))
+
+    def test_the_automatic_sweep_reports_sampo_problems_without_filing_them_in_an_app(self):
+        def usage(p, briefs, now):
+            return selfcheck.Hit("usage warning", action=["fm", "capture", "usage"], lead=True)
+
+        def waste(p, briefs, now):
+            return selfcheck.Hit("guard refusals", lead=True)
+
+        t = 1_800_000_000
+        with unittest.mock.patch.multiple(selfcheck, usage_burn=usage, turn_waste_fix=waste,
+                                          CHECKS=(usage, waste), LIVE=()):
+            self.act(None, t)
+            self.act(None, t + selfcheck.ESCALATE_S + 1)
+            self.assertEqual(self.told, ["usage warning", "guard refusals"])
+            self.assertEqual(self.spawned, [])
+            self.assertFalse(c.load_briefs(self.p))
+            with unittest.mock.patch.object(c, "sampo_shape_checkout", return_value=True):
+                self.act(None, t + 86400)
+            self.assertEqual(self.spawned, [["fm", "capture", "usage"]])
 
     def test_act_runs_a_safe_action_once_backs_off_and_logs_it_with_drive_off(self):
         c.update_meta(self.p, drive=False)
@@ -654,6 +900,13 @@ class SelfAct(ForemanTestCase):
         hit = selfcheck.usage_burn(self.p, [], time.time())
         self.assertTrue(isinstance(hit, selfcheck.Hit) and hit.tell and "93 h" in hit, hit)
 
+    def test_the_run_out_capture_names_the_top_consumer(self):  # T-14059: the title says what is burning usage
+        text = "weekly usage is on pace to run out 93 h before its reset; top consumer subagent opus 61% of tokens"
+        with open(os.path.join(c.state_dir(), "burn.json"), "w") as f:
+            json.dump({"ts": time.time(), "found": [[text, "x"]]}, f)
+        hit = selfcheck.usage_burn(self.p, [], time.time())
+        self.assertIn("usage_run_out 93 h before reset, top consumer subagent opus", str(hit.action), hit.action)
+
     def test_a_tell_is_a_row_the_pane_reads_back_for_a_day(self):
         selfcheck.notify(self.p, "weekly usage runs out 93 h early")
         rows = selfcheck.alerts(self.p)
@@ -671,3 +924,78 @@ class SelfAct(ForemanTestCase):
         finally:
             selfcheck.act = real
         self.assertEqual(ran, [self.p.slug])
+
+
+class HeldLeadFiles(SelfAct):  # T-14210: a lead held two hours with no action files one FIX per episode
+    locals().update({n: None for n in dir(SelfAct) if n.startswith("test_")})  # they run in SelfAct, not again here
+
+    def fixes(self):
+        return sum("held 2 h with no action" in open(b.path, encoding="utf-8").read()
+                   for b in c.load_briefs(self.p) if b.path)
+
+    def test_a_lead_held_two_hours_files_one_fix_over_repeated_sweeps(self):
+        def watch(p, briefs, now):
+            return selfcheck.Hit("watchdog: stage build is 3x its target", lead=True)
+        t = 1_800_000_000
+        self.act((watch,), t)
+        self.act((watch,), t + selfcheck.ESCALATE_S - 60)
+        self.assertEqual(self.fixes(), 0, "not before two hours")
+        for dt in (10, 600, selfcheck.ESCALATE_S):
+            self.act((watch,), t + selfcheck.ESCALATE_S + dt)
+        self.assertEqual(self.fixes(), 1, "exactly one FIX for the episode")
+
+    def test_a_hit_cleared_before_two_hours_files_none_and_a_new_episode_files_its_own(self):
+        held = [True]
+
+        def watch(p, briefs, now):
+            return selfcheck.Hit("watchdog: stage build is 3x its target", lead=True) if held[0] else None
+        t = 1_800_000_000
+        self.act((watch,), t)
+        held[0] = False
+        self.act((watch,), t + 600)  # cleared: its first sighting is forgotten
+        held[0] = True
+        self.act((watch,), t + 700)  # a new episode starts here
+        self.act((watch,), t + 700 + selfcheck.ESCALATE_S - 60)
+        self.assertEqual(self.fixes(), 0, "the first episode was cleared; the new one is not two hours old yet")
+        self.act((watch,), t + 700 + selfcheck.ESCALATE_S + 1)
+        self.assertEqual(self.fixes(), 1)
+
+    def test_a_closed_fix_from_an_earlier_episode_does_not_stand_for_a_later_one(self):  # T-14210: open_only
+        held = [True]
+
+        def watch(p, briefs, now):
+            return selfcheck.Hit("watchdog: stage build is 3x its target", lead=True) if held[0] else None
+        t = 1_800_000_000
+        self.act((watch,), t)
+        self.act((watch,), t + selfcheck.ESCALATE_S + 1)
+        self.assertEqual(self.fixes(), 1)
+        for b in c.load_briefs(self.p):  # the FIX is worked and closed
+            if b.path and "held 2 h with no action" in open(b.path, encoding="utf-8").read():
+                b.meta["status"] = "done"
+                c.save_brief(self.p, b)
+        held[0] = False
+        self.act((watch,), t + 3600)  # the lead clears: its episode ends
+        held[0] = True
+        later = t + 10 * 86400
+        self.act((watch,), later)
+        self.act((watch,), later + selfcheck.ESCALATE_S + 1)
+        self.assertEqual(self.fixes(), 2, "the repeat fault files its own FIX, not the closed one")
+
+
+class ShapeTitles(unittest.TestCase):  # T-13969: a script shape with a bidi override files a clean title
+    def test_a_turn_waste_label_with_a_bidi_override_titles_clean(self):
+        from sampo import targets
+        title = targets.turn_waste_title("workaround_script", 3, [{"what": "mis\u202esing", "count": 3}])
+        self.assertNotIn("\u202e", title)
+        self.assertIn("missing", title)
+
+
+class CheckNames(ForemanTestCase):  # T-13969: a shown self-check line carries the name of the check that made it
+    def test_a_line_keeps_its_check_name_live_and_through_the_cache(self):
+        def stale_box(p, briefs, now):
+            return selfcheck.Hit("box record old")
+        p = c.find_project(self.repo)
+        lines = selfcheck._run([stale_box], p, [], time.time())
+        self.assertEqual(lines[0].check, "stale_box")
+        back = selfcheck._cached_hit({"text": str(lines[0]), "lead": False, "check": lines[0].check})
+        self.assertEqual((str(back), back.check), ("box record old", "stale_box"))

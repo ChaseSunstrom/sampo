@@ -1,6 +1,7 @@
 """T-5716 (T-5704 part d): `sampo outcomes --gates`, the gate ledger. Per gate and process tier: the runs, seconds, tokens
 and catches over a window (14 days), read from the close, finding, panel and refusal events the ledger already holds. A
 gate with no writer is named as not recorded; a gate with runs and no catch is a skip candidate, and nothing is skipped."""
+import os
 import time
 
 from helpers import ForemanTestCase
@@ -19,11 +20,24 @@ class GateLedger(ForemanTestCase):
         self.fm("task", "new", title, "--type", "FEATURE", "--tier", tier, "--ac", "ok :: true", "--step", "s")
         return c.load_briefs(self.p)[-1].id
 
+    def head(self):  # T-6707: accept refuses a lane whose HEAD is not its tip, so the tip stubbed is the lane's own HEAD
+        return c._git(self.repo, "rev-parse", "HEAD").strip()
+
     def event(self, kind, tid, **data):
         c.log_event(self.p, kind, task=tid, data=data)
 
     def ptier(self, tid):
         return c.ptier_now(c.find_brief(self.p, tid))[0]
+
+    def test_refused_gate_names_are_printable_in_both_rows_and_lines(self):
+        # Old or imported rows did not necessarily pass through log_gate_refused.
+        for name in ("cl\x1bose:\rfoo\n\u202e", "\n\u200b", "close:foo"):
+            self.event("gate_refused", "T-9999", gate=name)
+        rep = outcomes.gate_report(self.p)
+        counts = {r["gate"]: r["runs"] for r in rep["rows"] if r["runs"]}
+        self.assertEqual(counts, {"close:foo": 2, "unnamed": 1})
+        for line in rep["lines"]:
+            self.assertEqual(line, c.plain(line))
 
     def seed(self, a, b):
         """Task a closes at tier S with five clean affected runs and one confirmed and one rejected finding; task b
@@ -32,7 +46,7 @@ class GateLedger(ForemanTestCase):
                                                      "commit": 2.0, "other": 5.0}, notes={})
         for _ in range(5):
             self.event("close_affected", a, cmd="pytest", exit=0, failing=[], s=6.0)
-        self.event("finding", a, lens="adversary", verdict="confirmed", text="x")
+        self.event("finding", a, lens="adversary", verdict="confirmed", text="x", run="check x", exit=1)
         self.event("finding", a, lens="adversary", verdict="rejected", text="y")
         self.event("panel_outcome", a, items=2, adopted=1, tier="S")
         self.event("close_steps", b, s=50.0, steps={"verify": 40.0, "affected": 5.0, "other": 5.0}, notes={})
@@ -67,11 +81,18 @@ class GateLedger(ForemanTestCase):
         self.event("finding", a, lens="adversary", verdict="reported", text="maybe")
         c.log_event(self.p, "finding", task=a, data={"kind": "tripwire", "verdict": "reported", "flag": "x"})
         c.log_event(self.p, "finding", task=a, data={"kind": "tripwire", "verdict": "confirmed", "lens": "edge"})
-        self.event("finding", a, lens="edge", verdict="confirmed", text="y")
+        self.event("finding", a, lens="edge", verdict="confirmed", text="y", run="check y", exit=1)
         rows = {(r["gate"], r["ptier"]): r for r in outcomes.gate_report(self.p)["rows"]}
         pa = self.ptier(a)
         self.assertEqual((rows[("affected", pa)]["runs"], rows[("affected", pa)]["catches"]), (1, 0))
         self.assertEqual((rows[("audit", pa)]["runs"], rows[("audit", pa)]["catches"]), (1, 1))
+
+    def test_a_finding_without_a_failing_reproduction_is_no_catch(self):
+        a = self.brief("Add session cache", "S")
+        self.event("finding", a, lens="edge", verdict="confirmed", text="no reproduction")
+        self.event("finding", a, lens="edge", verdict="confirmed", text="green check", run="check", exit=0)
+        row, = [r for r in outcomes.gate_report(self.p)["rows"] if r["gate"] == "audit"]
+        self.assertEqual((row["runs"], row["catches"]), (2, 0))
 
     def test_a_clean_lens_audit_is_an_audit_run_with_a_recorded_zero_catch(self):  # T-5716 review: ok_audit's lines count
         a = self.brief("Add session cache", "M")
@@ -166,6 +187,7 @@ class GateLedger(ForemanTestCase):
             with self.assertRaises(c.PolicyError) as refused:
                 cli._focus_refusal(self.p, c.find_brief(self.p, tid))
         self.assertIn("isn't planned enough to start", str(refused.exception))
+        self.assertIn("The lead can address 1 plan gap.", str(refused.exception))
         ev = c.ledger_events(self.p, ("plan_gate_refused",))
         self.assertEqual([(e.get("task"), e["data"]["where"], e["data"]["kinds"]) for e in ev],
                          [(tid, "focus", [c.gap_kind("step")])])
@@ -175,6 +197,7 @@ class GateLedger(ForemanTestCase):
         tid = c.load_briefs(self.p)[-1].id  # no --step: the plan has a gap the lane brief refuses
         r = self.fm("lane", "brief", tid, check=False)
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("The lead can address 1 plan gap.", r.stdout + r.stderr)
         ev = c.ledger_events(self.p, ("plan_gate_refused",))
         self.assertEqual([(e.get("task"), e["data"]["where"]) for e in ev], [(tid, "lane")])
 
@@ -198,7 +221,7 @@ class GateLedger(ForemanTestCase):
         b.meta["lane"] = self.repo  # any existing dir: the gaps are stubbed
         args = SimpleNamespace(no_check=False, audit=[], json=False)
         with mock.patch.object(train, "_audit_rows", return_value=[]), \
-                mock.patch.object(train, "_lane_tip", return_value="abc"), \
+                mock.patch.object(train, "_lane_tip", return_value=self.head()), \
                 mock.patch.object(train, "_clean_run", return_value=True), \
                 mock.patch.object(train, "_counted_lenses", return_value=set()), \
                 mock.patch.object(train, "_accept_gaps", return_value=["no audit"]):
@@ -228,7 +251,7 @@ class GateLedger(ForemanTestCase):
         b.meta["lane"] = self.repo  # any existing dir: the run is stubbed as not clean
         args = SimpleNamespace(no_check=True, audit=[], json=False)
         with mock.patch.object(train, "_audit_rows", return_value=[]), \
-                mock.patch.object(train, "_lane_tip", return_value="abc"), \
+                mock.patch.object(train, "_lane_tip", return_value=self.head()), \
                 mock.patch.object(train, "_clean_run", return_value=False):
             with self.assertRaises(c.PolicyError):
                 train.accept(self.p, b, self.repo, args)
@@ -245,7 +268,7 @@ class GateLedger(ForemanTestCase):
         b.meta["lane"] = self.repo  # an existing dir, but no awaiting merge: the accept queues nothing
         args = SimpleNamespace(no_check=False, audit=[], json=True)
         with mock.patch.object(train, "_audit_rows", return_value=[]), \
-                mock.patch.object(train, "_lane_tip", return_value="abc"), \
+                mock.patch.object(train, "_lane_tip", return_value=self.head()), \
                 mock.patch.object(train, "_close_gaps", return_value=[]), \
                 mock.patch.object(lanes, "awaiting_merge", return_value=[]):
             train.accept(self.p, b, self.repo, args)
@@ -341,3 +364,15 @@ class ShortAuditGateEvent(ForemanTestCase):
         ev = c.ledger_events(self.p, ("gate_refused",))
         self.assertEqual([(e.get("task"), e["data"]["gate"], e["data"]["where"]) for e in ev],
                          [(tid, "accept:audit", "accept")])
+
+    def test_a_short_audit_with_dash_p_logs_its_gate_event_in_that_project_from_any_folder(self):
+        # the refusal takes its project from -p as resolve() does, not from the folder the command runs in
+        self.fm("task", "new", "Add session cache", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s")
+        tid = c.load_briefs(self.p)[-1].id
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere, exist_ok=True)
+        r = self.fm("-p", self.p.slug, "lane", "accept", tid, "--audit", "intent", "ok", cwd=elsewhere, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        ev = c.ledger_events(self.p, ("gate_refused",))
+        self.assertEqual([(e.get("task"), e["data"]["gate"]) for e in ev], [(tid, "accept:audit")])

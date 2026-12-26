@@ -36,6 +36,49 @@ class Lift(ForemanTestCase):
     def run_fm(self, *a):
         return subprocess.run([sys.executable, FM, "playbooks", *a], capture_output=True, text=True, cwd=self.tmp)
 
+    def eval_args(self, target, real=True):
+        from sampo import cli
+        argv = ["-p", target, "playbooks", "eval", self.book, "--briefs", self.briefs]
+        return cli._parser_for(argv).parse_args(argv + (["--real"] if real else []))
+
+    def test_explicit_project_cannot_borrow_the_cwd_or_focused_projects_permission(self):
+        from types import SimpleNamespace as NS
+        from sampo import cli, models
+        here = NS(slug="enabled", root="/enabled")
+        targets = [NS(slug=f"other-{n}", root=f"/other-{n}") for n in (1, 2)]
+        with (mock.patch.dict(models._FOCUS, p=here, root=c.state_dir()),
+              mock.patch.object(models, "local_only", return_value=False),
+              mock.patch.object(c, "find_project", return_value=here),
+              mock.patch.object(c, "all_projects", return_value=[(p, {}) for p in [here, *targets]]),
+              mock.patch.object(c, "read_meta", side_effect=lambda p: {"claude_bench": p is here}),
+              mock.patch.object(pb, "local_profile", return_value=None),
+              mock.patch.object(pb, "_read") as read, mock.patch.object(pb, "load_briefs") as briefs,
+              mock.patch.object(pb, "preflight_real") as preflight, mock.patch("sampo.ideas.run_child") as child):
+            for target, why in (("other-1", "claude_bench"), ("other", "matches"),
+                                ("missing", "unknown project"), ("", "expected a project")):
+                with self.subTest(target=target), self.assertRaisesRegex(cli.UsageError, why):
+                    pb.cmd_show(self.eval_args(target))
+            for call in (read, briefs, preflight, child):
+                call.assert_not_called()
+
+    def test_selected_project_and_route_reach_every_child_and_dry_eval_stays_offline(self):
+        from types import SimpleNamespace as NS
+        from sampo import cli, models
+        target = NS(slug="chosen-one", root="/chosen-one")
+        with (mock.patch.dict(models._FOCUS), mock.patch.object(models, "local_only", return_value=False),
+              mock.patch.object(c, "all_projects", return_value=[(target, {})]),
+              mock.patch.object(c, "read_meta", side_effect=lambda p: {"claude_bench": p is target}),
+              mock.patch.object(pb, "local_profile", return_value=None) as route,
+              mock.patch.object(pb, "preflight_real") as preflight, mock.patch.object(cli, "out"),
+              mock.patch("sampo.ideas.run_child", return_value="users table") as child):
+            pb.cmd_show(self.eval_args("missing", real=False))
+            route.assert_not_called()
+            child.assert_not_called()
+            pb.cmd_show(self.eval_args("chosen"))
+            route.assert_called_once_with("haiku", project=target)
+            preflight.assert_called_once()
+            self.assertEqual([call.kwargs["project"] for call in child.call_args_list], ["chosen-one"] * 4)
+
     def test_the_literal_model_obeys_a_line_only_when_the_playbook_is_loaded(self):
         r = pb.evaluate(BOOK, BRIEFS["briefs"], pb.literal)
         self.assertEqual((r["with"], r["without"], r["n"]), (2, 1, 2))

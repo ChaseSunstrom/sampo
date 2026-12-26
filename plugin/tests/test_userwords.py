@@ -1,5 +1,6 @@
 """T-5897: sampo.userwords, the user's own prompt words to one guarded verb: what matches, what is quoted away, one use."""
 import datetime
+import os
 import unittest
 import unittest.mock
 
@@ -235,14 +236,142 @@ class OneUse(ForemanTestCase):
         uw.apply(self.p, "set the self filed tasks to unlimited")
         self.assertNotIn("prompt", self.grants()[0]["data"])
 
+    def test_one_budget_request_commits_the_three_rows_together(self):
+        from sampo import triggers
+        triggers.set_row(self.p, "self", burst=12)
+        triggers.set_row(self.p, "other", budget=7)
+        with unittest.mock.patch.object(c, "write_atomic", wraps=c.write_atomic) as writes:
+            uw.apply(self.p, "set self-filed tasks to 1 a day", session="s1")
+        changes = [args for args, _ in writes.call_args_list if os.path.basename(args[0]) == "trigger-table.json"]
+        self.assertEqual(len(changes), 1)
+        rows = [triggers.row(self.p, k) for k in ("discovered", "followup", "self")]
+        self.assertEqual([r["budget"] for r in rows], [1, 1, 1])
+        self.assertEqual(rows[-1]["burst"], 12)
+        self.assertEqual(triggers.row(self.p, "other")["budget"], 7)
+
+    def test_a_failed_budget_write_changes_none_of_the_three_rows(self):
+        from sampo import triggers
+        original = c.write_atomic
+        def write(path, body, *args, **kwargs):
+            if os.path.basename(path) == "trigger-table.json" and "followup" in body:
+                raise OSError("interrupted")
+            return original(path, body, *args, **kwargs)
+        with unittest.mock.patch.object(c, "write_atomic", write):
+            note = uw.apply(self.p, "set self-filed tasks to 1 a day", session="s1")
+        self.assertIn("did not run", note[0])
+        self.assertEqual(len(self.grants()), 1)
+        for key in ("discovered", "followup", "self"):
+            self.assertIsNone(triggers.row(self.p, key)["budget"])
+
     def test_a_verb_that_fails_says_so_and_still_spends_the_grant(self):
         from sampo import triggers
-        def boom(p, **kw):
+        def boom(p, names, **kw):
             raise OSError("disk")
-        with unittest.mock.patch.object(triggers, "set_row", boom):
+        with unittest.mock.patch.object(triggers, "set_rows", boom):
             lines = uw.apply(self.p, "set the self filed tasks to unlimited")
         self.assertIn("did not run", lines[0])
         self.assertEqual(len(self.grants()), 1)
+
+
+class XOfX(unittest.TestCase):  # T-3318: "X of X" is a layer on top of X; each depth applies X to the one before
+    def test_x_of_x(self):
+        self.assertEqual(uw.of_of("when I said kalevala of kalevala, I mean it"), ("kalevala", 2))
+        self.assertEqual(uw.of_of("kalevala\tof\tkalevala"), ("kalevala", 2))  # any whitespace between the words
+        self.assertEqual(uw.of_of("Genesis of genesis of GENESIS"), ("genesis", 3))
+        self.assertIsNone(uw.of_of("kalevala of genesis"))
+        self.assertIsNone(uw.of_of("the kalevala epic"))
+        self.assertEqual(uw.layers("kalevala", 3), [{"depth": 1, "applies": "kalevala", "to": None},
+                                                    {"depth": 2, "applies": "kalevala", "to": 1},
+                                                    {"depth": 3, "applies": "kalevala", "to": 2}])
+        self.assertEqual(uw.layers("kalevala", 0), uw.layers("kalevala", 1))  # never fewer than the base layer
+
+
+class ClassifyIncoming(unittest.TestCase):  # T-4104: a small unit joins the active task it touches, not a new one
+    active = [{"id": "T-1", "scope": ["plugin/lib/sampo/away.py"]}]
+
+    def test_classify_incoming(self):
+        small = ["plugin/lib/sampo/away.py"]
+        for kind in ("subtask", "follow-up", "finding"):
+            with self.subTest(kind=kind):
+                self.assertEqual(uw.classify_incoming(kind, small, self.active), {"kind": kind, "merge_into": "T-1"})
+        self.assertEqual(uw.classify_incoming("task", small, self.active), {"kind": "task", "merge_into": "T-1"})  # S-tier size
+        self.assertEqual(uw.classify_incoming("task", small + ["a.py", "b.py"], self.active),
+                         {"kind": "task", "merge_into": None})  # a 3-file task keeps its own record
+        self.assertEqual(uw.classify_incoming("request", small, self.active), {"kind": "request", "merge_into": None})
+        self.assertEqual(uw.classify_incoming("finding", ["docs/x.md"], self.active), {"kind": "finding", "merge_into": None})
+        with self.assertRaises(ValueError):
+            uw.classify_incoming("chore", small, self.active)
+
+    def test_kind_of_maps_sources(self):  # T-4104: a user's ask is a request; the other sources file as their kinds
+        self.assertEqual({s: uw.kind_of(s) for s in ("user", "followup", "discovered", "self", "cross-project")},
+                         {"user": "request", "followup": "follow-up", "discovered": "finding", "self": "task",
+                          "cross-project": "task"})
+
+
+class PushGrantTable(unittest.TestCase):
+    """T-6590: a push to main is granted only by one plain affirmative steer. The steer reader's word tests moved to
+    test_core (T-4918: the grant is the explicit field); the prompt verb (find_keep_pushed) is still tested here."""
+
+    def test_the_prompt_verb_grants_only_a_plain_keep_pushed_sentence(self):
+        def why(said):
+            found = [a for v, a in uw.find(said) if v.name == "standing-ship"]
+            return found[0]["why"] if found else None
+        self.assertIsNotNone(why("keep pushing to main."))
+        for said in ("keep pushing to main, it is forbidden", "keep pushing to main unless the build is red",
+                     "keep pushing to main if the build is green", "keep pushing to main once the tests pass",
+                     "never keep main pushed", "keep pushing to main, no exceptions",
+                     'The spec says "keep pushing to main" is fine.', "“Keep main pushed” is what the spec says."):
+            with self.subTest(said=said):  # T-6590: a quoted ask is the words, not the user's ask
+                self.assertIsNone(why(said))
+
+
+class UserSaid(ForemanTestCase):  # T-11810: a user-only switch is said in plain words, and each refusal names that sentence
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_every_user_only_switch_has_a_sentence_or_a_written_reason(self):
+        import fmguard
+        for sub in fmguard.USER_ONLY_FM:
+            self.assertTrue(sub in fmguard.USER_WORDS or fmguard.NO_USER_WORDS.get(sub), f"{sub}: no sentence, no reason")
+        self.assertEqual(sorted(set(fmguard.USER_WORDS) - set(fmguard.USER_ONLY_FM)), [])
+        self.assertEqual(sorted(set(fmguard.NO_USER_WORDS) & set(fmguard.USER_WORDS)), [])
+
+    def test_each_sentence_a_refusal_names_is_read_back_to_its_own_verb(self):
+        import fmguard
+        for sub, (_, sentence) in fmguard.USER_WORDS.items():
+            if sentence:
+                self.assertEqual([v.name for v, _ in uw.find(sentence)], ["project-switch"], sentence)
+        self.assertEqual(fmguard._said("posture", ["lite"]), "sampo posture lite")
+        self.assertIsNone(fmguard._said("claude-bench", ["worker", "x"]), "a worker declaration is not the switch")
+        for rest in (["set", "discovered", "--budget", "5"], ["set", "self", "--budget", "unlimited"]):
+            said = fmguard._said("triggers", rest)
+            self.assertEqual([v.name for v, _ in uw.find(said)], ["triggers-budget"], said)
+        self.assertIsNone(fmguard._said("triggers", ["set", "discovered", "--route", "inbox"]))
+        # only the switch's own plain form is offered a sentence: another word, --project or -C is a different grant
+        self.assertEqual(fmguard._said("posture", ["lite", "--json"]), "sampo posture lite")
+        self.assertIsNone(fmguard._said("posture", ["lite", "--project", "x"]))
+        self.assertIsNone(fmguard._said("posture", ["lite", "-C", "x"]))
+        self.assertIsNone(fmguard._said("claude-bench", ["worker", "on"]))
+        self.assertIsNone(fmguard._said("triggers", ["set", "discovered", "--budget", "5", "--project", "x"]))
+
+    def test_a_switch_said_in_plain_words_is_set_and_logged_and_other_words_are_not(self):
+        self.assertIn("Posture lite", uw.apply(self.p, "sampo posture lite", session="s1")[0])
+        self.assertEqual(c.read_meta(self.p).get("posture"), "lite")
+        uw.apply(self.p, "sampo approve-reads on", session="s1")
+        self.assertTrue(c.read_meta(self.p).get("approve_reads"))
+        self.assertEqual(uw.find("please run sampo posture lite now"), [])
+        self.assertEqual(uw.find("should I run sampo posture lite?"), [])
+        self.assertEqual(uw.find("sampo posture full"), [])
+
+    def test_a_prompt_on_the_command_line_is_not_taken_as_a_persons_typing(self):  # T-11810 review: claude "sampo posture lite"
+        from sampo import hooks
+        self.assertTrue(hooks._argv_carries((1, "s", ["claude", "sampo posture lite"]), "sampo posture lite"))
+        self.assertTrue(hooks._argv_carries((1, "s", ["claude", "--model", "x", "Sampo posture lite."]), "sampo posture lite"))
+        self.assertFalse(hooks._argv_carries((1, "s", ["claude", "--model", "opus"]), "sampo posture lite"))
+        self.assertFalse(hooks._argv_carries((1, "s", ["claude"]), "sampo posture lite"))
+        self.assertTrue(hooks._argv_carries(None, "sampo posture lite"), "no Claude Code found: refused, not given")
 
 
 if __name__ == "__main__":

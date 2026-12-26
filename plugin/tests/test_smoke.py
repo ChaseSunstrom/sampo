@@ -4,9 +4,12 @@ import functools
 import http.server
 import json
 import os
+import re
+import shutil
 import sys
 import threading
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -115,6 +118,37 @@ GOOD = """<!doctype html><html><head><meta name="viewport" content="width=device
 </script></body></html>"""
 
 
+class RedirectOrigin(unittest.TestCase):
+    """T-11582: a smoke URL read in a proof refuses a redirect to another origin; outside a proof the redirect is followed."""
+
+    def test_a_proof_refuses_a_redirect_off_the_origin_and_follows_one_on_it(self):
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request("http://localhost:8000/x")
+        with mock.patch.dict(os.environ, {"FOREMAN_PROOF_ORIGIN": "http://localhost:8000"}):
+            redirects = next(h for h in smoke._proof_opener().handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+            self.assertIsNotNone(redirects.redirect_request(req, None, 302, "Found", {}, "http://localhost:8000/y"))
+            with self.assertRaises(urllib.error.HTTPError):
+                redirects.redirect_request(req, None, 302, "Found", {}, "http://localhost:9000/y")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("FOREMAN_PROOF_ORIGIN", None)
+            plain = next(h for h in smoke._proof_opener().handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+            self.assertIsNotNone(plain.redirect_request(req, None, 302, "Found", {}, "http://localhost:9000/y"))
+
+    def test_a_proof_does_not_read_a_smoke_url_of_another_origin(self):  # the project's own http check can name any address
+        from types import SimpleNamespace
+        p, conf = SimpleNamespace(root=os.getcwd()), {"http": {"url": "http://10.0.0.7/admin"}}
+        with mock.patch.dict(os.environ, {"FOREMAN_PROOF_ORIGIN": "http://localhost:8000"}), \
+                mock.patch.object(smoke, "_proof_opener") as opener:
+            row, = smoke._other_checks(p, conf, SimpleNamespace())
+            opener.assert_not_called()
+            self.assertFalse(row["ok"])
+            self.assertIn("the project's own smoke origin only", row["detail"])
+            opener.return_value.open.return_value.__enter__.return_value = mock.Mock(status=200, read=lambda n: b"")
+            row, = smoke._other_checks(p, {"http": {"url": "http://localhost:8000/health"}}, SimpleNamespace())
+            self.assertTrue(row["ok"], row)
+
+
 @unittest.skipUnless(smoke.playwright(os.environ.get("FOREMAN_SMOKE_ROOT") or os.getcwd()),
                      "no Playwright here (FOREMAN_PLAYWRIGHT or a node_modules/playwright)")
 class SmokeInABrowser(unittest.TestCase):
@@ -124,6 +158,7 @@ class SmokeInABrowser(unittest.TestCase):
     def setUpClass(cls):
         import tempfile
         cls.dir = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.dir)
         nav = '<!doctype html><body><nav><a href="/good.html">Good</a></nav><p>Start</p></body>'
         hang = ('<!doctype html><body><div role="tablist"><button role="tab">Home</button><button role="tab" '
                 'onclick="setTimeout(() => { while (true) {} }, 0)">Freeze</button></div></body>')
@@ -133,12 +168,10 @@ class SmokeInABrowser(unittest.TestCase):
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=cls.dir)
         handler.log_message = lambda *a: None
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        cls.addClassCleanup(cls.server.server_close)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.server.shutdown)
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
 
     def crawl(self, page):
         pw = smoke.playwright(os.environ.get("FOREMAN_SMOKE_ROOT") or os.getcwd())
@@ -146,6 +179,62 @@ class SmokeInABrowser(unittest.TestCase):
         if res.get("skipped"):  # T-1509: a Playwright without its browser
             self.skipTest(res["skipped"])
         return res
+
+    def test_a_proofs_crawl_loads_nothing_from_outside_its_own_origin(self):  # T-11582
+        hits, pages = [], []
+
+        class Other(http.server.BaseHTTPRequestHandler):  # a private service on another port
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+            log_message = lambda *a: None  # noqa: E731
+        other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Other)
+        port = other.server_address[1]
+
+        class Own(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                pages.append(self.path)
+                if self.path.startswith("/hop"):  # a redirect the route never sees: the resolver rule holds host and port
+                    self.send_response(302)
+                    self.send_header("Location", f"http://{'localhost' if self.path == '/hop' else '127.0.0.1'}:{port}/redirected")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write((f"<!doctype html><body><p>Own page</p><img src='http://127.0.0.1:{port}/port' alt='a'>"
+                                  f"<img src='http://localhost:{port}/host' alt='b'><img src='/hop' alt='c'><img src='/hop-port' alt='e'><img src='/own.png' alt='d'>"
+                                  f"<script>for (const h of ['localhost', '127.0.0.1']) new WebSocket(`ws://${{h}}:{port}/socket`)</script></body>").encode())
+            log_message = lambda *a: None  # noqa: E731
+        own = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Own)
+        for srv in (other, own):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+        base = f"http://127.0.0.1:{own.server_address[1]}"
+        pw = smoke.playwright(os.environ.get("FOREMAN_SMOKE_ROOT") or os.getcwd())
+        with mock.patch.dict(os.environ, {"FOREMAN_PROOF_ORIGIN": base}):
+            res = smoke.crawl(pw, base + "/", os.path.join(self.dir, "shots-proof"))
+        if res.get("skipped"):
+            self.skipTest(res["skipped"])
+        self.assertIn("desktop start", res["views"])
+        self.assertIn("/own.png", pages, "its own origin loads")
+        self.assertEqual(hits, [], "nothing else was reached")
+
+    def test_a_crawl_says_what_its_boxes_cost_and_a_colour_profile_takes_none(self):  # T-10064
+        rows = "".join(f"<li><b>Row {n}</b> <span>value {n}</span></li>" for n in range(400))  # past the cap of 200 boxes
+        with open(os.path.join(self.dir, "long.html"), "w") as f:
+            f.write(f"<!doctype html><body><h1>Rows</h1><ul>{rows}</ul></body>")
+        note = next(n for n in self.crawl("long.html")["notes"] if n.startswith("boxes: "))
+        views, ms = map(int, re.fullmatch(r"boxes: (\d+) views, (\d+) ms of extraction", note).groups())
+        self.assertGreater(views, 0)
+        shots = os.path.join(self.dir, "shots-colour")
+        pw = smoke.playwright(os.environ.get("FOREMAN_SMOKE_ROOT") or os.getcwd())
+        res = smoke.crawl(pw, f"{self.base}/long.html", shots, profile="protanopia")
+        self.assertTrue([f for f in os.listdir(shots) if f.endswith(".png")], res)
+        self.assertFalse([f for f in os.listdir(shots) if f.endswith(".boxes.json")], "the default run's boxes again: not taken")
+        self.assertFalse([n for n in res["notes"] if n.startswith("boxes")], res["notes"])
 
     def test_smoke_names_each_defect_in_a_real_browser(self):
         found = "\n".join(f"{d['where']}: {d['what']}" for d in self.crawl("bad.html")["defects"])

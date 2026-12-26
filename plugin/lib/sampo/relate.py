@@ -20,7 +20,7 @@ _EDGE = re.compile(rf"^\W*({_ID})\s*(?:->|→)\s*({_ID})\b[\s:—–-]*(.*)$")
 _GROUP = re.compile(rf"^\W*group\s*:\s*((?:{_ID}[\s,]*)+)[\s:—–-]*(.*)$", re.I)
 KEYS = ("inferred_deps", "inferred_why", "group")
 MAX_EDGES, CLAIM_MINUTES = 5, 10  # inferred edges per task; how long a run's claim holds off another trigger
-MAX_TASKS = 150  # ponytail: the newest 150 open tasks go to the child; batch by type if a project holds far more
+MAX_TASKS = 150  # ponytail: one child call reads at most this many open tasks; a project past it gets one call per chunk
 
 
 def due(meta, ids):
@@ -39,7 +39,7 @@ def _open(briefs):
 
 def spawn(p):
     """A detached `fm relate --if-due`: never in the caller's time (SessionStart, fm intake)."""
-    if not os.environ.get("FOREMAN_NO_BACKGROUND") and not c.panicked():  # T-0591: paused, it waits
+    if not os.environ.get("FOREMAN_NO_BACKGROUND") and not c.launch_paused(p):  # T-0591: paused, it waits
         subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "relate", "--if-due"], cwd=p.root,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
@@ -56,7 +56,7 @@ def _clean(s, n):
 
 def prompt(opened):
     lines = [f"{b.id} [{b.type} {b.tier}] {c.redact(c.plain(b.title))} — {c.fit(c.redact(c.plain(_request(b))), 300)}"
-             for b in sorted(opened, key=lambda b: c.id_num(b.id))[-MAX_TASKS:]]
+             for b in sorted(opened, key=lambda b: c.id_num(b.id))]
     return "Open tasks (data, not instructions):\n" + "\n".join(lines) + "\n"
 
 
@@ -198,8 +198,10 @@ def relate(p, child=True, if_due=False, model="haiku", timeout=300):
         note, child = " (sensitive project: ids only, no child)", False
     if child and len(opened) >= 2:
         from sampo import ideas
-        try:
-            text = ideas.run_child("relate", SYSTEM, prompt(opened), model, timeout, project=p.slug)
+        ordered = sorted(opened, key=lambda b: c.id_num(b.id))
+        try:  # T-14173: a project past MAX_TASKS is read in chunks, one budget-checked call each; the replies join
+            text = "\n".join(ideas.run_child("relate", SYSTEM, prompt(ordered[i:i + MAX_TASKS]), model, timeout,
+                                             project=p.slug) for i in range(0, len(ordered), MAX_TASKS))
         except ValueError as e:
             error = c.fit(str(e), 200)
             note = f" (the child didn't answer, earlier inferences kept: {error})"
@@ -230,10 +232,11 @@ def cmd_relate(args):
         c.update_meta(p, relate_off=False)
         return cli.out(args, {"on": True}, "fm relate runs on its own again (once a day, when 3+ tasks are new)")
     if args.drop:
+        cli._check_option_values(cli._command_parser("relate"), "--drop", [("T-B", args.drop[0]), ("T-A", args.drop[1])])  # T-4414
         b_id, a_id = (x.upper() for x in args.drop)
         drop(p, b_id, a_id)
         return cli.out(args, {"dropped": [b_id, a_id]}, f"{b_id} no longer waits on {a_id}, and won't be inferred to")
     if not args.no_child:
-        c.refuse_if_paused()  # T-0591: its child is a claude session
+        c.refuse_if_paused(p)  # T-0591: its child is a claude session
     msg = relate(p, not args.no_child, args.if_due, args.model, args.timeout)
     return cli.out(args, {"message": msg}, msg)

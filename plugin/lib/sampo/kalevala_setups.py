@@ -4,7 +4,8 @@ model a tower exam answers on). A setup's id is the hash of its knobs and its pa
 same parent are the same setup. variants() moves one knob to a neighbouring allowed value and skips any knob content
 already known. adopt() makes a setup the live process of a level as a kalevala act whose undo (undo()) restores the
 parent; every adoption and undo appends one span to kalevala/setups.jsonl, so history() reads them back in order and
-live() gives the last one, or the defaults when none. Nothing here changes what kalevala.step runs: the wiring is T-5338."""
+live() gives the last one, or the defaults when none. trial() makes a candidate live for a while without choosing it
+(T-4339: the only way a setup gets results of its own): home() is the chosen setup it goes back to. Nothing here changes what kalevala.step runs: the wiring is T-5338."""
 import hashlib
 import json
 import os
@@ -126,10 +127,13 @@ def history(p, level):
     return _rows(p, level)
 
 
-def known(p, level):
-    """Each setup that has ever been live at a level, once each, in the order they were first live."""
+def known(p, level, chosen=False):
+    """Each setup that has ever been live at a level, once each, in the order they were first live. chosen: only the ones
+    that were more than a trial, so a candidate that is being tried stays a candidate."""
     seen, out = set(), []
     for r in _rows(p, level):
+        if chosen and r.get("trial"):
+            continue
         if r["setup"]["id"] not in seen:
             seen.add(r["setup"]["id"])
             out.append(r["setup"])
@@ -142,10 +146,32 @@ def live(p, level):
     return dict(rows[-1]["setup"]) if rows else make({})
 
 
-def _span(p, level, s, reason, act, undo):
+def home(p, level):
+    """The chosen setup of a level: the live one, or during a trial the one it goes back to."""
+    rows = [r for r in _rows(p, level) if not r.get("trial")]
+    return dict(rows[-1]["setup"]) if rows else make({})
+
+
+def trial(p, level, setup, reason):
+    """Make a child of the chosen setup live until the next choice (setup None: end the trial). The span says it is a trial:
+    it chooses nothing, writes no act, and undo() ends it too. True when what is live changed."""
+    _level(level)
+    s = None if setup is None else check(setup)
+    with c.lock(p.dir):
+        base, cur = home(p, level), live(p, level)
+        if s is not None and s["parent"] != base["id"]:
+            raise ValueError(f"setup {s['id']} is a child of {s['parent']}, not of the chosen setup {base['id']}")
+        if cur["id"] == (s or base)["id"]:
+            return False
+        _span(p, level, s or base, reason, act=None, undo=False, trial=s is not None)
+    return True
+
+
+def _span(p, level, s, reason, act, undo, trial=False):
     """Append one span. A torn tail (a crash mid-append, never a complete span) is dropped first, by an atomic rewrite
     of the file; callers hold the project lock."""
-    row = c.redact_obj({"level": level, "setup": s, "at": c.now(), "act": act, "undo": undo, "reason": reason})
+    row = c.redact_obj({"level": level, "setup": s, "at": c.now(), "act": act, "undo": undo, "reason": reason,
+                        **({"trial": True} if trial else {})})
     os.makedirs(kalevala.home(p), exist_ok=True)
     try:
         with open(_path(p), encoding="utf-8") as f:
@@ -158,19 +184,19 @@ def _span(p, level, s, reason, act, undo):
     return row
 
 
-# the act's undo line: the sampo verb for it is wired by T-5338; until then the undo is this Python call
-UNDO_LINE = "kalevala_setups.undo(project, {level}) restores this level's parent setup (no sampo verb yet: T-5338)"
+# the act's undo line: T-4339 wired it to the verb `sampo kalevala undo --level N`, which calls undo below
+UNDO_LINE = "sampo kalevala undo --level {level} restores this level's parent setup"
 
 
 def adopt(p, level, setup, reason):
-    """Make a setup the live process of a level: it must be valid and a child of the live setup, so that undo can
+    """Make a setup the live process of a level: it must be valid and a child of the chosen setup, so that undo can
     restore its parent. Writes a 'setup' act (its undo is UNDO_LINE) and the live span."""
     _level(level)
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("adopt needs a reason")
     s = check(setup)
     with c.lock(p.dir):  # read the live setup, check, and write the act and span as one step
-        cur = live(p, level)
+        cur = home(p, level)
         if s["parent"] != cur["id"]:
             raise ValueError(f"setup {s['id']} is a child of {s['parent']}, not of the live setup {cur['id']}")
         act = kalevala._act(p, "setup", f"level {level}", reason, undo=UNDO_LINE.format(level=level),
@@ -181,7 +207,7 @@ def adopt(p, level, setup, reason):
 
 def undo(p, level):
     """Restore the parent of the live setup at a level: appends its span as the live one (the defaults when the parent
-    is the root). Refused when nothing was adopted at the level."""
+    is the root). The span's reason says what the setup was adopted on. Refused when nothing was adopted at the level."""
     _level(level)
     with c.lock(p.dir):
         rows = _rows(p, level)
@@ -193,4 +219,6 @@ def undo(p, level):
         parent = next((s for s in [make({})] + known(p, level) if s["id"] == cur["parent"]), None)
         if parent is None:
             raise ValueError(f"the parent {cur['parent']} of live setup {cur['id']} is not known at level {level}")
-        return _span(p, level, parent, f"undo of {cur['id']}", act=None, undo=True)
+        why = next((r["reason"] for r in reversed(rows) if r.get("act") and r["setup"]["id"] == cur["id"]), "")
+        told = "it was on trial" if rows[-1].get("trial") else f"adopted because {why}" if why else ""
+        return _span(p, level, parent, f"undo of {cur['id']}" + (f": {told}" if told else ""), act=None, undo=True)

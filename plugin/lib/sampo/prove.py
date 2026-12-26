@@ -10,6 +10,7 @@ variables are dropped and HOME is the throwaway folder, but the code still runs 
 itself never runs repo code, and this verb never touches the tree it reads."""
 import ast
 import hashlib
+import io
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import shutil
 import sys
 import tempfile
 import time
+import tokenize
 
 from sampo import core as c
 
@@ -29,6 +31,7 @@ SKIP = {".git", "node_modules", "target", "__pycache__", ".venv", "venv"}
 DROP = ("FOREMAN_", "CLAUDE_", "DBUS_", "XDG_", "GPG_", "PYTHONPATH", "NODE_OPTIONS", "RUBYOPT")
 SCRIPT = {"py": "python3", "js": "node", "ts": "node", "rb": "ruby"}  # tests that run themselves: the file is the suite
 RECEIPT = "prove-receipt.md"  # T-2123: research/, written when --capture finds nothing proven
+MARK = ".sampo-ran-"  # a marker lies in the copy: an image has nothing else of the copy's folder but its home
 FLAKY_K = 6  # T-2199: reruns of a flaky test's suite
 SENTINEL = "FM_SENTINEL"
 RED = re.compile(r"^FM_RED: ", re.M)  # the line a model-written test prints when the defect shows (an assertion)
@@ -55,6 +58,12 @@ RAN = "a test runs"  # an untested candidate's lead when its marker appeared: wh
 def proof_id(key):
     """T-2123: a finding's id in its task's criterion (fm prove --only ID): hex, so no repo text reaches a shell."""
     return hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def only_id(key):
+    """The word sampo prove --only takes for a finding. One no scan repeats says so, so a lost proof never reads as gone."""
+    kind = {"bug-rung": "bug-", "repro": "repro-", "mutant": "mutant-"}.get(key.partition(":")[0], "")
+    return kind + proof_id(key)
 
 
 def _sweep():
@@ -86,9 +95,13 @@ def _copy(root):
 
 def _env(home):
     """The environment repo code runs with: no credentials, no Sampo, Claude, keyring or XDG state, HOME the
-    throwaway folder."""
+    throwaway folder. A copy's own folder gets an empty home beside the copy: a write fence around the interpreter
+    (plugin/fence) makes a home without Claude's settings read-only, and with it whatever lies in it, the copy too."""
     from sampo import bench
     env = {k: v for k, v in os.environ.items() if not bench.CREDENTIALS.match(k) and not k.startswith(DROP)}
+    if os.path.basename(home).startswith("fm-prove-"):
+        home = os.path.join(home, "home")
+        os.makedirs(home, exist_ok=True)
     env["HOME"] = home
     return env
 
@@ -142,14 +155,14 @@ def _instrument(path, line, lang, marker, stmt=None):
         try:
             fn = next((n for n in ast.walk(ast.parse("\n".join(lines)))
                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.lineno == line), None)
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError):
             return False
         if not fn or fn.body[0].lineno == fn.lineno:
             return False
         lines.insert(fn.body[0].lineno - 1, " " * fn.body[0].col_offset + stmt)
         try:
             ast.parse("\n".join(lines))
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError):
             return False
     elif lang == "rb":
         head = lines[line - 1]
@@ -261,16 +274,16 @@ def _pick(root, code, flagged, end=None):
             break
         tmp, dst = _copy(root)
         try:
-            ran, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp))
+            ran, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp), copy=(root, dst))
             if ran:
                 tried.append(f"`{cmd}` isn't green untouched (exit {ran}: {_last(out)})")
                 continue
-            mark = os.path.join(tmp, "ran-control")
+            mark = os.path.join(dst, MARK + "control")
             if not control or not _instrument(os.path.join(dst, control[0]), control[1], control[3], mark):
                 tried.append(f"`{cmd}` is green, but no function the tests name could be instrumented to show it runs "
                              "code")
                 continue
-            ran, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp))
+            ran, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp), copy=(root, dst))
             if ran or not os.path.exists(mark):
                 tried.append(f"`{cmd}` never ran {control[2]} (which the tests name), so it can't show a function goes "
                              "unrun")
@@ -286,7 +299,7 @@ def _untested(root, f, suite, control, end=None):
     from sampo import find
     tmp, dst = _copy(root)
     try:
-        mine, theirs = os.path.join(tmp, "ran-candidate"), os.path.join(tmp, "ran-control")
+        mine, theirs = os.path.join(dst, MARK + "candidate"), os.path.join(dst, MARK + "control")
         lang = find.LANG.get(os.path.splitext(f["file"])[1].lower())
         jobs = sorted([(f["file"], f["line"], lang, mine), (control[0], control[1], control[3], theirs)],
                       key=lambda j: (j[0], -j[1]))  # the later line first: an insertion shifts what follows it
@@ -294,7 +307,7 @@ def _untested(root, f, suite, control, end=None):
         sym = json.dumps(f["symbol"])
         if not done[mine]:
             return "lead", f"couldn't instrument {sym} safely here (a one-line or expression-bodied definition)"
-        ran, out = c.run_command(dst, suite, timeout=_t(end), env=_env(tmp))
+        ran, out = c.run_command(dst, suite, timeout=_t(end), env=_env(tmp), copy=(root, dst))
         if ran:
             return "lead", f"`{suite}` failed with the markers in place (exit {ran}: {_last(out)})"
         if not os.path.exists(theirs):
@@ -328,7 +341,7 @@ def _flaky(root, f, end=None):
             return "lead", f"fm prove's budget ran out after {len(runs)} of {FLAKY_K} runs of `{cmds[0]}`"
         tmp, dst = _copy(root)  # a fresh copy per run: state a run leaves behind can't fake flakiness
         try:
-            runs.append(c.run_command(dst, cmds[0], timeout=_t(end), env=_env(tmp)))
+            runs.append(c.run_command(dst, cmds[0], timeout=_t(end), env=_env(tmp), copy=(root, dst)))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     red = [o for r, o in runs if r]
@@ -402,7 +415,7 @@ def _recheck(root, pid, end=None):
         with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
             fh.write(code)
         r, o = c.run_command(folder, f"{run} {name}", timeout=min(60, _t(end)),
-                             env=dict(_env(tmp), PYTHONDONTWRITEBYTECODE="1"))
+                             env=dict(_env(tmp), PYTHONDONTWRITEBYTECODE="1"), copy=(root, dst))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if RED.search(o):
@@ -496,7 +509,7 @@ def _written(root, f, end=None):
         cmd = f"{run} {name}"
 
         def go():
-            return c.run_command(folder, cmd, timeout=min(60, _t(end)), env=env)
+            return c.run_command(folder, cmd, timeout=min(60, _t(end)), env=env, copy=(root, dst))
         runs = [go() for _ in range(3)]
         reds = [bool(r and RED.search(o)) for r, o in runs]
         if not all(reds):
@@ -528,6 +541,257 @@ def _written(root, f, end=None):
                           "value, it stopped being red the same way")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+_TEXT = {"js": re.compile(r"//|/\*|[\"'`]"), "c": re.compile(r"//|/\*|[\"']"), "rs": re.compile(r"//|/\*|\br#*\"|[\"']"),
+         "rb": re.compile(r"^=begin\b|<<[~-]?(?P<q>['\"`]?)(?P<doc>[A-Z_]\w*)(?P=q)|#|[\"'`]", re.M)}  # what opens a string or
+_TEXT["ts"] = _TEXT["js"]  # a comment; python has its own tokenizer
+
+
+def _py_spans(text):
+    out, at, starts = [], [], [0]
+    opens, closes = ({getattr(tokenize, a + b, None) for a in ("FSTRING", "TSTRING")} for b in ("_START", "_END"))
+    for line in text.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
+    try:
+        for t in tokenize.generate_tokens(io.StringIO(text).readline):
+            a, b = (starts[row - 1] + col for row, col in (t.start, t.end))
+            if t.type in opens:
+                at.append(a)
+            elif t.type in closes:
+                a = at.pop()
+                if not at:
+                    out.append((a, b))
+            elif t.type in (tokenize.STRING, tokenize.COMMENT) and not at:
+                out.append((a, b))
+    except (tokenize.TokenError, SyntaxError, ValueError, IndexError):
+        return None
+    return out
+
+
+def _spans(text, lang):
+    """[(start, end)] of the strings and comments in text; None when one is never closed, so nothing after it can be told."""
+    if lang == "py":
+        return _py_spans(text)
+    out, i = [], 0
+    while m := _TEXT[lang].search(text, i):
+        a, b, word = m.start(), m.end(), m.group()
+        if word.startswith("<<"):  # a heredoc: from its opening word to the line that closes it
+            end = re.compile(rf"\n[ \t]*{re.escape(m.group('doc'))}[ \t]*(?=\n|$)").search(text, b)
+        elif word == "=begin":
+            end = re.compile(r"\n=end\b[^\n]*").search(text, b)
+        elif word == "/*":
+            end = re.compile(r"\*/").search(text, b)
+        elif word in ("//", "#"):
+            end = re.compile(r"[^\n]*").match(text, a)
+        elif word.startswith("r"):  # rust's r#"…"#
+            end = re.compile(re.escape(word[:0:-1])).search(text, b)
+        elif lang == "rs" and word == "'":  # a character; a lifetime ('a) closes nothing
+            end = re.compile(r"'(?:\\[^\n]{1,10}?|[^\\'\n])'").match(text, a)
+            if not end:
+                i = b
+                continue
+        else:
+            end = re.compile(rf"(?:\\.|[^\\{word}])*{word}", re.S).match(text, b)
+        if not end:
+            return None
+        out.append((a, end.end()))
+        i = end.end()
+    return out
+
+
+def code_lines(text, lang):
+    """text's lines with each character of a string or a comment, over as many lines as it takes, blanked to NUL; None when
+    that can't be told. ponytail: a js regex literal that holds a quote reads as a string's start; the function's own run
+    check still holds, but a line after it may be refused or misread."""
+    spans = _spans(text, lang)
+    if spans is None:
+        return None
+    out = list(text)
+    for a, b in spans:
+        out[a:b] = [ch if ch == "\n" else "\0" for ch in out[a:b]]
+    return "".join(out).split("\n")
+
+
+FLIPS = [(re.compile(rx), to) for rx, to in (  # T-3887: one operator turned, in any language's text
+    (r"===", "!=="), (r"!==", "==="), (r"(?<![=!<>])==(?!=)", "!="), (r"!=(?!=)", "=="), (r"<=(?!>)", ">"), (r"(?<!=)>=", "<"),
+    (r"(?<=\s)<(?=\s)", ">="), (r"(?<=\s)>(?=\s)", "<="), (r"&&", "||"), (r"\|\|", "&&"), (r"\band\b", "or"), (r"\bor\b", "and"),
+    (r"\bTrue\b", "False"), (r"\bFalse\b", "True"), (r"\btrue\b", "false"), (r"\bfalse\b", "true"),
+    (r"(?<=\s)\+(?=\s)", "-"), (r"(?<=\s)-(?=\s)", "+"), (r"(?<=\s)\*(?=\s)", "+"))]
+REPRO_K = 3  # a repro command must fail the same way each time
+NOT_RUN = {124: "it ran out of time", 126: "it could not be run", 127: "its command was not found"}
+
+
+def _around(src, i):
+    """The function whose own lines hold line i, or None: src.fn takes the code after a function for the function's."""
+    d = src.fn(i)
+    return d if d and i < d[0] + len(src.rows(d)) else None
+
+
+def _no_part(root, cmd, expect, rel, line, end=None):
+    """T-3887: None when stubbing the function around rel:line changes how cmd fails, in both ways _written stubs one (to
+    raise, to return a benign value); else why the failure is not shown to be that function's."""
+    from sampo import find
+    lang = find.LANG.get(os.path.splitext(rel)[1].lower())
+    if lang not in RAISE:
+        return "a function can only be stubbed in py, js and rb, so nothing shows that the line has a part in it"
+    with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+        d = _around(find.Src(rel, fh.read()), line - 1)
+    if not d:
+        return f"{rel}:{line} is in no function, so nothing shows that the line has a part in it"
+    for how, stmt in (("raise", RAISE[lang]), ("return a benign value", BENIGN[lang])):
+        tmp, dst = _copy(root)
+        try:
+            target = os.path.join(dst, rel)
+            if not _instrument(target, d[0] + 1, lang, "", stmt=stmt) or not _parses(target, lang):
+                return f"{json.dumps(d[2])} can't be stubbed safely, so nothing shows that it has a part in it"
+            code, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp), copy=(root, dst))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if code in NOT_RUN or code and expect in out and SENTINEL not in out:
+            return f"stubbing {json.dumps(d[2])} to {how} left it failing the same way: the fault may lie elsewhere"
+    return None
+
+
+def flips(line, code):
+    """[(the line with one operator turned, "a -> b")], looked for in code, the line as code_lines gives it."""
+    return [(line[:m.start()] + to + line[m.end():], f"{m.group()} -> {to}") for rx, to in FLIPS for m in rx.finditer(code)]
+
+
+def _repro(root, cmd, expect, rel, line, end=None):
+    """T-3887: CMD run on a fresh copy REPRO_K times: (verdict, evidence, fixed). Each run must fail and print `expect`, so
+    a command that is misspelt, times out or fails for another reason shows nothing. Proven when stubbing the function
+    named changes that failure; a claim, listed apart, when it does not or can't be tried."""
+    passed = 0
+    for _ in range(REPRO_K):
+        tmp, dst = _copy(root)
+        try:
+            code, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp), copy=(root, dst))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if not code:
+            passed += 1
+            continue
+        if code in NOT_RUN:
+            return "lead", f"`{cmd}` proves nothing: {NOT_RUN[code]} (exit {code}: {_last(out)})", False
+        if expect not in out:
+            return "lead", f"`{cmd}` failed (exit {code}) without saying {json.dumps(expect)}: {_last(out)}", False
+    if passed:
+        return "lead", (f"`{cmd}` passed {passed} of {REPRO_K} times on a copy: it does not show the fault each time",
+                        f"`{cmd}` passed each time on a copy: the fault does not show")[passed == REPRO_K], passed == REPRO_K
+    shown = f"`{cmd}` failed {REPRO_K} of {REPRO_K} times on a copy and said {json.dumps(expect)}"
+    why = _no_part(root, cmd, expect, rel, line, end)
+    return ("claim", f"{shown}, but {why}", False) if why else (
+        "proven", f"{shown}; with the function around {rel}:{line} stubbed it no longer failed that way", False)
+
+
+def _survivor(root, rel, stmt, end=None):
+    """T-3887: the statement's operators turned one at a time on a copy, under the tree's own suite: (verdict, evidence,
+    fixed). Proven when the suite is green untouched, runs the function that holds the statement, and stays green with one
+    turned. Text that is no code (a string, a comment, a file of no language the finders read) shows nothing."""
+    from sampo import find
+    lang = find.LANG.get(os.path.splitext(rel)[1].lower())
+    if not lang:
+        return "lead", f"{rel} is in no language the finders read, so its code can't be told from its text", False
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", newline="") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError) as e:
+        return "lead", f"{rel} can't be read ({type(e).__name__})", False
+    lines, code = text.split("\n"), code_lines(text, lang)
+    at =[i for i, line in enumerate(lines) if line.strip() == stmt]
+    if len(at) != 1:
+        return "lead", f"{rel} holds the statement {json.dumps(stmt)} {len(at)} times: name a line whose text is there once", False
+    where = f"{rel}:{at[0] + 1}"
+    if code is None:
+        return "lead", f"{rel}'s strings and comments can't be told from its code", False
+    if not code[at[0]].strip("\0 \t\r"):
+        return "lead", f"{where} is inside a string or a comment", False
+    turned = flips(lines[at[0]], code[at[0]])
+    if not turned:
+        return "lead", f"no operator on {where} to turn: {json.dumps(stmt)}", False
+    d = _around(find.Src(rel, text), at[0])
+    if not d:
+        return "lead", f"{where} is in no function, so nothing shows that a test runs it", False
+    suite, control, why = _pick(root, _code(root), set(), end)
+    if not suite:
+        return "lead", why, False
+    ran = _untested(root, {"file": rel, "line": d[0] + 1, "symbol": d[2]}, suite, control, end)[1]
+    if not ran.startswith(RAN):
+        return "lead", f"no test is shown to run {json.dumps(d[2])}, so a green suite says nothing about {where}: {ran}", False
+    for line, what in turned:
+        if end and time.time() >= end:
+            return "lead", "fm prove's budget ran out before every operator was tried", False
+        tmp, dst = _copy(root)
+        try:
+            with open(os.path.join(dst, rel), "w", encoding="utf-8", newline="") as fh:
+                fh.write("\n".join(lines[:at[0]] + [line] + lines[at[0] + 1:]))
+            got, out = c.run_command(dst, suite, timeout=_t(end), env=_env(tmp), copy=(root, dst))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if not got:
+            return "proven", f"`{suite}` runs {json.dumps(d[2])} and stays green with {what} at {where}: no test notices", False
+        if got in (126, 127):  # not a red: nothing ran
+            return "lead", f"`{suite}` could not be run with {what} at {where} (exit {got}: {_last(out)})", False
+    return "lead", f"`{suite}` goes red for each of {len(turned)} operator(s) turned at {where}", True
+
+
+def _kept(p, root, only):
+    """T-3887: (key, row) of the kept repro command or mutant that --only names, its file read from root; None when no
+    such proof is kept for this tree."""
+    from sampo import find
+    for key, row in find.proof_rows(p).items() if p else ():
+        lead = row.get("lead")
+        if only_id(key) == only and isinstance(lead, dict):
+            rel = find._inside(str(lead.get("file")), find._under(p, root))
+            return (key, {**row, "lead": {**lead, "file": rel}}) if rel else None
+    return None
+
+
+def _own(root, key, row, allowed, end=None):
+    """T-3887: a repro command or a mutant tried: one ticket."""
+    lead = row["lead"]
+    if not allowed:
+        v, e, fixed = "lead", no_run(), False
+    elif lead["finder"] == "repro":
+        v, e, fixed = _repro(root, row["run"], row["expect"], lead["file"], lead["line"], end)
+    else:
+        v, e, fixed = _survivor(root, lead["file"], row["stmt"], end)
+    return {**lead, "key": key, "verdict": v, "evidence": e, "fixed": fixed}
+
+
+def _at(args, root):
+    """T-3887: --at FILE:LINE with --run CMD --expect TEXT (a repro command) or --mutant (a surviving mutant). (key, row)
+    of the lead to try, its file from the project's root in the key as every lead's is, or UsageError."""
+    from sampo import cli
+    from sampo import find
+    rel, _, num = args.at.rpartition(":")
+    full = os.path.realpath(os.path.join(root, rel))
+    if not rel or not num.isdigit() or find._inside(os.path.relpath(full, os.path.realpath(root)), os.curdir) is None:
+        raise cli.UsageError("--at takes FILE:LINE, a file inside the tree")
+    if bool(args.run) == bool(args.mutant):
+        raise cli.UsageError("--at needs one of --run CMD (a repro command) or --mutant (turn that line's operators)")
+    if args.run and (not args.expect or args.expect in args.run):
+        raise cli.UsageError("--run needs --expect TEXT: what the fault prints, a text the command does not itself hold")
+    if c.redact(f"{args.run} {args.expect}") != f"{args.run} {args.expect}":
+        raise cli.UsageError("--run and --expect are kept with the proof, and one of them holds what looks like a secret")
+    rel = os.path.relpath(full, os.path.realpath(root))
+    try:
+        with open(full, encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+        stmt = lines[int(num) - 1].strip() if int(num) else ""
+    except (OSError, UnicodeDecodeError, IndexError):
+        stmt = ""
+    if not stmt:
+        raise cli.UsageError(f"--at {args.at}: no such line, or it is empty")
+    src = find.Src(rel, "\n".join(lines)) if os.path.splitext(rel)[1].lower() in find.LANG else None
+    fn = src and src.fn(int(num) - 1)
+    lead = {"finder": "mutant" if args.mutant else "repro", "kind": "untested" if args.mutant else "bug", "file": rel,
+            "line": int(num), "symbol": fn[2] if fn else "", "says": c.fit(c.plain(
+                f"no test notices an operator turned in: {stmt}" if args.mutant else args.expect), 200)}
+    p = c.find_project(os.getcwd())
+    (key, _), = find.keyed([lead], os.path.realpath(root), os.path.realpath(p.root if p else root))
+    return key, {"lead": lead} | ({"stmt": stmt} if args.mutant else {"run": args.run, "expect": args.expect})
 
 
 def prove(root, found, limit=10, deadline=DEADLINE, run=True):
@@ -669,7 +933,8 @@ def docs_proof(root, files, allowed, limit=RUN_T):
         end, helps = time.time() + limit, {}
 
         def run(argv):
-            return c.run_command(work, shlex.join(argv), timeout=max(1, min(DOCS_RUN_T, int(end - time.time()))), env=env)
+            return c.run_command(work, shlex.join(argv), timeout=max(1, min(DOCS_RUN_T, int(end - time.time()))), env=env,
+                                 copy=(root, work))
 
         for x in todo[:DOCS_RUNS]:
             claim, sub_path, flags = x["claim"], *docs.words(x["rest"])
@@ -824,6 +1089,9 @@ DOES_NOT = {  # T-2399: what each mode's receipt doesn't show, said last so a pa
     "scan": "that the code is right: leads and held-back findings were not tried, a proven ticket shows a failing test "
             "(not its cause or the fix), and nothing outside fm find's finders was looked at",
     "only": "that the root cause is gone: only that fm find no longer reports the finding, or its kept test passes",
+    "at": "that the fault matters or what causes it: only that the command failed as named, and otherwise once the function was "
+          "stubbed (a claim: without that), or that no "
+          "test noticed the line's operator turned (the turned line may do the same thing)",
     "steer": "that a check that fails on the start tree is the right check: only that it isn't vacuous",
     "docs": "that the prose is right: only that each documented command, flag or path exists or ran",
     "infra": "that it deploys: each file passed its own validator offline, on a copy, never against a live system",
@@ -835,7 +1103,7 @@ DOES_NOT = {  # T-2399: what each mode's receipt doesn't show, said last so a pa
 
 def cmd_prove(args):
     rc = _prove(args)
-    mode = next((m for m in ("only", "steer", "docs", "infra", "release", "data", "migration") if getattr(args, m, None)), "scan")
+    mode = next((m for m in ("only", "at", "steer", "docs", "infra", "release", "data", "migration") if getattr(args, m, None)), "scan")
     if not getattr(args, "rollup", False) and not getattr(args, "json", False) and (rc != 2 or mode == "docs"):
         print(f"Does not prove: {DOES_NOT[mode]}.")  # 2 is a usage or copy error, but --docs's "nothing checkable"
     return rc
@@ -883,18 +1151,26 @@ def _prove(args):
            else "--capture: the tree's path holds a control character, which would split its tasks' criteria"
            if cap and re.search(r"[\x00-\x1f\x7f]", root)
            else "--bugs finds candidates to prove; --only re-checks one: not both" if args.bugs and args.only else None)
+    own, at = re.match(r"(?:repro|mutant)-", args.only or ""), getattr(args, "at", None)
+    if not bad and at and (args.only or args.bugs):
+        bad = "--at proves the one line it names: not with --only or --bugs"
     if bad:
         print(f"fm prove: {bad}", file=sys.stderr)
+        return 2
+    try:
+        named = _at(args, root) if at else None
+    except cli.UsageError as e:  # 1 means something is proven here
+        print(f"fm prove: {c.plain(str(e))}", file=sys.stderr)
         return 2
     if args.yes_run:  # the user's yes (the guard keeps the flag theirs), kept for this tree once the call is valid (T-2235)
         keep(root)
     try:
-        found = find.scan(root, find.precision(p) if p else {})[1]
+        found = [] if own or at else find.scan(root, find.precision(p) if p else {})[1]
         for key, f in find.keyed(
                 found, os.path.realpath(root), os.path.realpath(p.root if p else root)):
             f["key"] = key  # fm find --capture's key, so a task filed from either is never filed twice
         allowed = args.yes_run or trusted(root) or _lane_trusted(p, root)
-        if cap and not args.only:
+        if cap and not args.only and not at:
             find.save_flags(p, found, root)  # T-2241: what the finders flagged, for a closed FIX's blind spots
         if args.only:  # T-2123: one finding, as a task's criterion names it; gone from fm find means fixed
             found = [dict(f, held=None) for f in found if proof_id(f["key"]) == args.only]
@@ -916,14 +1192,29 @@ def _prove(args):
             fixed, why = _recheck(root, m.group(1), t0 + DEADLINE) if allowed else (False, no_run())
             res = {"root": root, "suite": None, "control": None,
                    "tickets": [{"verdict": "lead", "evidence": why, "fixed": fixed}]}
+        elif own or at:  # T-3887: a repro command or a mutant, in no scan
+            named = named or _kept(p, root, args.only)
+            t = _own(root, *named, allowed, t0 + DEADLINE) if named else {
+                "verdict": "lead", "fixed": False,
+                "evidence": f"can't re-check {args.only}: no such proof is kept for this tree (sampo prove --at makes one)"}
+            res = {"root": root, "suite": None, "control": None, "tickets": [t]}
+            if own and named and t["fixed"]:  # kept, so the criterion can be tried again; no longer listed as proven
+                find.record(p, {named[0]: {**find.proof_rows(p)[named[0]], "fixed": True}})
         else:
             res = prove(root, found, args.limit + len(bugs), max(1, int(t0 + DEADLINE - time.time())), allowed)
-        won = [t for t in res["tickets"] if t["verdict"] == "proven" and t.get("key")]
+        won = [t for t in res["tickets"] if t["verdict"] in ("proven", "claim") and t.get("key")]  # a claim is kept as one
         if p and won:  # T-2132: fm find --rank lifts these until their function changes
             try:
                 texts = dict(find._files(root)[0])
                 hashes = {t["key"]: find.proof_hash(texts, t) for t in won}
-                find.record(p, {k: h for k, h in hashes.items() if h})
+                rows = {k: h for k, h in hashes.items() if h}
+                for t in won:  # T-3887: a lead no scan repeats is kept whole, its file from the project's root
+                    if t["finder"] in find.OWN and t["key"] in rows:
+                        lead = {k: t.get(k) for k in ("kind", "line", "symbol", "says", "finder")} | {
+                            "file": os.path.normpath(os.path.join(find._under(p, root), t["file"]))}
+                        rows[t["key"]] = {**(named[1] if named else {}), "hash": rows[t["key"]], "lead": lead,
+                                          "claim": t["verdict"] == "claim"}
+                find.record(p, rows)
             except (OSError, c.LockTimeout) as e:
                 print(f"fm prove: proved, but couldn't keep the proof for fm find --rank: {c.plain(str(e))[:300]}",
                       file=sys.stderr)
@@ -943,8 +1234,7 @@ def _prove(args):
         rel = os.path.relpath(os.path.realpath(root), os.path.realpath(p.root))  # criteria run at the checkout's root:
         out = rel == os.pardir or rel.startswith(os.pardir + os.sep)  # ..cache is a folder here, not outside
         where = shlex.quote(os.path.realpath(root) if out else rel)  # a lane re-proves its own copy
-        made = find.capture(p, proven, cap, root, proof=lambda k: f"fm prove {where} --only "
-                             f"{'bug-' if k.startswith('bug-rung:') else ''}{proof_id(k)}")
+        made = find.capture(p, proven, cap, root, proof=lambda k: f"fm prove {where} --only {only_id(k)}")
     elif cap:
         receipt = os.path.join(p.dir, "research", RECEIPT)
         os.makedirs(os.path.dirname(receipt), exist_ok=True)
@@ -958,7 +1248,7 @@ def _prove(args):
     cli.out(args, res | ({"captured": made or [], "receipt": receipt} if cap else {}), c.plain_lines(
         f"{len(proven)} proven, {len(res['tickets']) - len(proven)} lead(s) of {len(res['tickets'])} candidate(s) "
         f"under {root}" + (f" (suite: {res['suite']}; control: {res['control']})" if res["suite"] else "") + "\n"
-        + "\n".join(f"{'✓ proven' if t['verdict'] == 'proven' else '· lead  '} {t['file']}:{t['line']}  {t['kind']}  "
+        + "\n".join(f"{'✓ proven' if t['verdict'] == 'proven' else '· ' + t['verdict'].ljust(6)} {t['file']}:{t['line']}  {t['kind']}  "
                     f"{json.dumps(t['symbol'] or '-')}: {t['evidence']}" for t in res["tickets"])
         + (find.filed_line(p, made) if made is not None else "")
         + (f"\nNothing proven: receipt at {receipt}." if receipt else "")))

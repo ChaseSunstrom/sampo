@@ -29,6 +29,5 @@ done_in: T-8269
 ## Log
 - 2026-11-29T19:40:09Z created
 - 2026-11-29T23:24:56Z batched into T-8269
-- 2026-11-30T19:21:51Z dropped: duplicate of T-5413: the same base red (Versions, LeanKindGate*) and the fix (train red classifier, cooldown, base-red shape) sits on foreman/T-6681. Not reproducible on a5f7e2086 now: Versions OK, LeanKindGate 7/7 OK
 - 2026-11-30T19:40:49Z done in T-8269 (batch)
 ## Follow-ups captured

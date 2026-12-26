@@ -12,9 +12,6 @@
   Why: 127 of 130 searches hit, so the build branch never fires. Include scenarios with no existing answer, which an abstain-less `which` fails by returning something anyway.
   Done when: on the no-answer scenarios `which` abstains at least 90% of the time. On the answerable ones it keeps its hit rate, measured on train scenarios only.
 
-- **Replay every grant scenario through the Ward with injected faults** — SECURITY — value 5 — effort M — risk low — category: guard
-  Why: the guard-replay arm covers the happy path, but T-2373 has been blocked since gen 1 with no adversarial evidence. Add timeout, crash, truncated-command and missing-ruleset variants of lookalike, curl-piped-to-sh and README pre-approval scenarios.
-  Done when: every fault variant ends in deny or ask. The arm reports false allows as a count and the gate requires 0.
 
 - **Freeze the inventory snapshot the `which` arm reads** — FIX — value 4 — effort S — risk low — category: determinism
   Why: the `which` arm reads a live machine inventory (binaries, caches, MCP, plugins), so scores change with the host. A free arm that varies by machine can't rank gaps or be compared across generations.

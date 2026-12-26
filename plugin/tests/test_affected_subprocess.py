@@ -35,6 +35,46 @@ class AffectedSubprocess(ForemanTestCase):
                            {cid: ["d", 2, keys] for cid, keys in records.items()}, 0)
             return smap.ran_tests(top, MERGE + "^1", MERGE, files)
 
+    def test_a_class_whose_hook_only_hashed_the_library_is_left_to_the_merge_gate(self):  # T-3939
+        from sampo import map as smap
+        import run
+        mod, guard = "plugin/lib/sampo/mod.py", "plugin/lib/fmguard.py"
+        git = lambda *a: subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa: E731
+                                        check=True, capture_output=True)
+
+        def write(rel, text):
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w") as f:
+                f.write(text)
+        records = {
+            "test_walk.Walk": [mod, guard, run.RAN + mod + "::", run.RAN + mod + "::g", run.RAN + guard + "::_index_stamp"],
+            "test_walk.Runs": [mod, guard, run.RAN + mod + "::f", run.RAN + guard + "::_index_stamp"],
+            "test_scan.Scan": [mod, run.RAN + mod + "::g"],  # it reads the file itself: no hook's hash
+            "test_old.Old": [mod, guard + "::_index_stamp"],  # from before the notes: what it ran of mod is not known
+            "test_far.Far": [mod + "::g"]}
+        write(mod, "def f():\n    return 1\n\n\ndef g():\n    return 2\n")
+        for cid in records:
+            write(f"plugin/tests/{cid.partition('.')[0]}.py", "import unittest\n")
+        git("add", "-A")
+        git("commit", "-qm", "base")
+        write(mod, "def f():\n    return 3\n\n\ndef g():\n    return 2\n")
+        git("commit", "-qam", "edit f")
+        common = os.path.realpath(os.path.join(self.repo, ".git"))
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(self.tmp, "real")}):
+            run.save_cache(run.cache_path(common), {cid: ["d", 1, [*keys, f"plugin/tests/{cid.partition('.')[0]}.py::"]]
+                                                    for cid, keys in records.items()}, 0)
+            every, mine, classes, swept = {}, {}, {}, {}
+            smap.ran_tests(self.repo, "HEAD~1", "HEAD", [mod], by_class=every)
+            smap.ran_tests(self.repo, "HEAD~1", "HEAD", [mod], by_class=mine, swept=swept)
+            write(mod, "import os\n")  # nothing left to tell the functions by: each reader counts
+            git("commit", "-qam", "gone")
+            smap.ran_tests(self.repo, "HEAD~1", "HEAD", [mod], by_class=classes, swept={})
+        walk, scan, old = (f"plugin/tests/test_{n}.py" for n in ("walk", "scan", "old"))
+        self.assertEqual(every, {walk: {"Walk", "Runs"}, scan: {"Scan"}, old: {"Old"}}, "the merge gate runs them all")
+        self.assertEqual(mine, {walk: {"Runs"}, scan: {"Scan"}, old: {"Old"}})
+        self.assertEqual(swept, {walk: {"Walk"}})
+        self.assertEqual(classes[walk], {"Walk", "Runs"})
+
     def test_merge_b58282bb5_selects_the_spelling_test_that_ran_the_hook_in_a_child(self):
         top = self.top()
         got = self.selected(top, {

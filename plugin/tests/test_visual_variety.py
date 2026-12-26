@@ -570,5 +570,16 @@ class VarietyDocsNameProducers(unittest.TestCase):
             self.assertIn(word, text, word)
 
 
+class BlankPictureRefused(unittest.TestCase):  # T-12698: the parent's judge refuses a blank SVG before it lands
+    def test_a_blank_svg_is_refused_and_a_drawn_one_passes(self):
+        from sampo import callcards
+        blank = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400"><rect width="640" height="400"/></svg>'
+        reason = callcards._blank_picture({"art-dark.svg": blank.encode()})
+        self.assertIn("art-dark.svg is a blank picture", reason)
+        drawn = draw(artkit.ENGINE_KINDS[0], SUBJECTS[0]).encode()
+        self.assertIsNone(callcards._blank_picture({"art-dark.svg": drawn}), "a drawn picture is not blank")
+        self.assertIsNone(callcards._blank_picture({"notes.txt": b"no picture here"}))
+
+
 if __name__ == "__main__":
     unittest.main()

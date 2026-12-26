@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Release Foreman in one command (T-0678): python3 release.py VERSION [--canary] [--push URL] [--no-check] [--root DIR]
+"""Release Sampo in one command (T-0678): python3 release.py VERSION [--canary] [--push URL] [--no-check] [--root DIR]
 
-A thin wrapper over `fm release` (T-1188), which owns the steps (clean tree, gates, version bumps, changelog, commit,
+A thin wrapper over `sampo release` (T-1188), which owns the steps (clean tree, gates, version bumps, changelog, commit,
 release-check, canary, push, round close), their checkpoints and --resume. Flags that map: --no-check, --push URL
 (= fm release --push --remote URL, behind the active task's publish grant), --root (the directory fm runs in).
 --canary is accepted for old habits: the canary is always a step now. Any other flag (--resume, --ui V, --dry-run)

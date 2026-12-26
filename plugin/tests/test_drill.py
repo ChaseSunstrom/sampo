@@ -7,6 +7,8 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -67,6 +69,47 @@ class Drill(ForemanTestCase):
         self.assertEqual(tree(self.home), before)
         self.assertFalse(os.path.exists(got["home"]), "a passing drill removes its temp home")
 
+    def test_drill_and_inspections_still_record_usage_in_a_project(self):
+        from sampo import proccpu
+        self.fm("init")
+        before = list(proccpu.rows())
+        self.fm("drill", "--seed", "5", "--json")
+        self.assertEqual(list(proccpu.rows()), before, "a scripted day runs only in the temporary home")
+        self.fm("drill", "no-lead", "--dry-run")
+        self.fm("glance")
+        self.fm("lsp", "--help")
+        rows = [row["verb"] for row in proccpu.rows() if row.get("kind") == "verb_cpu"]
+        for verb in ("drill", "glance", "lsp"):
+            self.assertEqual(rows.count(verb), 1, rows)
+
+    def test_restore_and_a_live_drill_are_mutually_exclusive_before_dispatch(self):
+        from sampo import cli
+        with mock.patch.object(cli, "_sync_in") as sync, mock.patch.object(cli, "_fold_trunk_red") as fold, \
+                mock.patch.object(drill, "cmd_drill", return_value=0) as dispatch, mock.patch("sys.stderr"):
+            for args in (["no-lead", "--restore"], ["no-lead", "--restore", "save"], ["--restore=save", "no-lead"]):
+                with self.subTest(args=args):
+                    with self.assertRaises(SystemExit) as refused:
+                        cli.main(["drill", *args])
+                    self.assertEqual(refused.exception.code, 2)
+            dispatch.assert_not_called()
+            self.assertEqual(cli.main(["drill", "--restore", "no-lead"]), 0)
+            parsed = dispatch.call_args.args[0]
+            self.assertEqual((parsed.restore, parsed.mode), ("no-lead", None))
+            sync.assert_not_called()
+            fold.assert_not_called()
+
+    def test_a_rehearsal_never_syncs_or_folds_the_live_project(self):
+        from sampo import cli
+        with mock.patch.object(cli, "_sync_in") as sync, mock.patch.object(cli, "_fold_trunk_red") as fold, \
+                mock.patch.object(drill, "cmd_drill", return_value=0):
+            for args in (["--seed", "5"], ["--restore"], ["--restore=no-lead"]):
+                self.assertEqual(cli.main(["drill", *args]), 0)
+            sync.assert_not_called()
+            fold.assert_not_called()
+            self.assertEqual(cli.main(["drill", "no-lead", "--dry-run"]), 0)
+            sync.assert_called_once()
+            fold.assert_called_once()
+
     def test_every_kind_at_once_still_passes(self):
         p = self.fm("drill", "--seed", "11", "--faults", "7", check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -94,8 +137,10 @@ class BriefWrites(unittest.TestCase):
         import re
         pat = re.compile(r"""open\(\s*(brief|bpath|brief_path)\w*\s*,\s*["']w""")
         lib = os.path.join(os.path.dirname(os.path.abspath(drill.__file__)), "*.py")
-        bad = [f"{os.path.basename(p)}:{n}" for p in glob.glob(lib)
-               for n, ln in enumerate(open(p, encoding="utf-8"), 1) if pat.search(ln)]
+        bad = []
+        for path in glob.glob(lib):
+            with open(path, encoding="utf-8") as source:
+                bad.extend(f"{os.path.basename(path)}:{n}" for n, ln in enumerate(source, 1) if pat.search(ln))
         self.assertEqual(bad, [])
 
 
@@ -164,10 +209,6 @@ class StateErrors(ForemanTestCase):
         self.assertEqual(read_text(path), '{"a": 1}\n{"b": 2}\n{"c": 3}\n')
         c.append_line(path, "")  # fmdrill's own use: whole lines before a cut, nothing added to a whole tail
         self.assertEqual(read_text(path), '{"a": 1}\n{"b": 2}\n{"c": 3}\n')
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RestoreDrill(ForemanTestCase):
@@ -264,7 +305,10 @@ class NoLead(ForemanTestCase):
         self.assertEqual(self.stops(), [])
         self.assertEqual(self.gaps(), [])
 
-    def test_no_lead_drill_runs_one_s_task_with_the_variable_and_files_each_stop(self):
+    def test_no_lead_drill_hands_the_stage_the_variable_and_argv_contract(self):
+        # Contract only: a stub runner stands in for the stages, so this proves the argv and env drill.no_lead hands
+        # each stage and how it files the stop. The real headless child is covered by
+        # test_no_lead_default_runner_gives_the_child_the_variable (a real subprocess, env checked in the child).
         tid = self.task("Small one")
         self.task("Big one", tier="M")
         calls = []
@@ -281,10 +325,22 @@ class NoLead(ForemanTestCase):
         self.assertEqual([s["point"] for s in r["stops"]], ["close"])
         self.assertEqual(len(self.stops()), 1)
         self.assertEqual(len(self.gaps()), 1)
-        again = drill.no_lead(self.p, runner=stub)  # a second night: the gap is recorded again, not filed again
+        # T-7504: a second night passes the stuck task over; asked for by id, its gap is recorded again, not filed again
+        self.assertEqual(drill.no_lead(self.p, runner=stub)["stops"], [])
+        again = drill.no_lead(self.p, runner=stub, task=tid)
         self.assertEqual(len(self.gaps()), 1)
         self.assertEqual(len(self.stops()), 2)
         self.assertEqual(again["stops"][0]["new"], False)
+
+    def test_no_lead_default_runner_gives_the_child_the_variable(self):
+        # The default runner really spawns a child process: the child reads SAMPO_NO_LEAD from its own environment and
+        # exits 3, which the runner must hand back as the stage's rc with the child's output as the tail.
+        code = "import os,sys; print('child sees', os.environ.get('SAMPO_NO_LEAD')); sys.exit(3)"
+        runner = drill._run_stage(self.p, time.monotonic() + 60)
+        with mock.patch.object(drill, "_stage_cmd", return_value=[sys.executable, "-c", code]):
+            rc, tail = runner("run", ["run", "--task", "T-0001"], {"SAMPO_NO_LEAD": "1"})
+        self.assertEqual(rc, 3)
+        self.assertIn("child sees 1", tail)
 
     def test_no_lead_a_stage_that_fails_is_a_stop_with_its_last_line(self):
         self.task("Small one")
@@ -294,6 +350,36 @@ class NoLead(ForemanTestCase):
         r = drill.no_lead(self.p, runner=stub)
         self.assertEqual(r["stops"][0]["point"], "run")
         self.assertIn("second line", r["stops"][0]["reason"])
+
+    def test_no_lead_a_run_refused_because_another_run_works_is_a_skip_not_a_stop(self):
+        # T-7503: the refusal of an overlapping run is a note on the task, not a filed stop
+        tid = self.task("Small one")
+
+        def stub(stage, argv, env):
+            return 2, "sampo: another fm run is already working on the project"
+        r = drill.no_lead(self.p, runner=stub)
+        self.assertEqual((r["task"], r["stops"], r["ok"]), (tid, [], True))  # T-7504: that run's to take, nothing went wrong
+        self.assertIn("left for the run already working", r["note"])
+        self.assertEqual(self.stops(), [])
+        self.assertEqual(self.gaps(), [])
+
+    def test_no_lead_a_child_stop_for_another_task_is_not_this_tasks_stop(self):
+        # T-7503: the child stops that count are this run's and this task's: another task's stop does not stand in
+        self.task("Small one")
+
+        def stub(stage, argv, env):
+            if stage == "run":
+                drill.record_stop(self.p, "ask", "asks the user for core", "T-9999")  # a child's stop, for another task
+            return 0, ""
+        r = drill.no_lead(self.p, runner=stub)
+        self.assertEqual([s["point"] for s in r["stops"]], ["close"])
+
+    def test_drill_cli_an_explicit_task_that_is_not_an_open_s_task_exits_nonzero(self):
+        # T-7506: an explicit --task the drill cannot run is a non-zero exit; a filed stop still exits 0
+        tid = self.task("Big one", tier="M")
+        r = self.fm("drill", "no-lead", "--task", tid, "--dry-run", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not an open S task", r.stdout + r.stderr)
 
     def test_no_lead_a_task_that_closes_headless_is_no_stop(self):
         tid = self.task("Small one")
@@ -313,6 +399,32 @@ class NoLead(ForemanTestCase):
         r = drill.no_lead(self.p, runner=lambda *a: self.fail("nothing to run"))
         self.assertIsNone(r["task"])
         self.assertEqual(r["stops"], [])
+
+    def test_ready_s_passes_over_the_skipped_ids_and_takes_the_next_one(self):
+        # the review's MEDIUM: the ready_s edit must keep both sides, the skip set the no-lead recheck relies on and the pick
+        first, second = self.task("First small"), self.task("Second small")
+        self.assertEqual(drill.ready_s(self.p).id, first)
+        self.assertEqual(drill.ready_s(self.p, skip={first}).id, second)
+        self.assertIsNone(drill.ready_s(self.p, skip={first, second}))
+
+    def test_norm_reason_masks_hashes_and_paths_too(self):  # T-7505: one gap, one key, whatever hash or folder it names
+        a = drill._norm_reason("lane /home/a/lanes/T-1 at 3fa9c2d1e0ab and 40 items")
+        b = drill._norm_reason("lane /tmp/b/x at 9e8d7c6b5a40ffee and 7 items")
+        self.assertEqual(a, b)
+        self.assertEqual(a, "lane PATH at HEX and N items")
+
+    def test_ready_s_passes_over_a_task_an_open_stop_holds(self):  # T-7504: a stuck task is not re-run every night
+        first, second = self.task("Stuck small"), self.task("Next small")
+        with mock.patch.dict(os.environ, {"SAMPO_NO_LEAD": "1"}):
+            drill.lead_stop(self.p, "run", "the run stalls", task=first)
+        self.assertEqual(drill.ready_s(self.p).id, second)
+
+    def test_an_overlapping_run_is_a_skip_not_a_stop(self):  # T-7503: another fm run already works the tree
+        self.task("Overlap small")
+        r = drill.no_lead(self.p, runner=lambda stage, argv, env: (1, "another fm run is already working on this project"))
+        self.assertEqual(r["stops"], [])
+        self.assertIn("left for the run already working", r["note"])
+        self.assertEqual(self.gaps(), [])
 
     def test_no_lead_status_shows_the_open_count(self):
         self.assertNotIn("No-lead", self.fm("status").stdout)  # none yet: no line
@@ -428,6 +540,14 @@ class NoLead(ForemanTestCase):
         self.assertFalse(again["new"])
         self.assertEqual(len(self.gaps()), 2)
 
+    def test_no_lead_reasons_differing_only_by_a_random_token_file_one_task(self):  # T-7461
+        with mock.patch.dict(os.environ, {"SAMPO_NO_LEAD": "1"}):
+            a = drill.lead_stop(self.p, "accept", "T-0012 waits on lane 3fa9c21b7e, read /tmp/tmpk2x9_q")
+            b = drill.lead_stop(self.p, "accept", "T-0012 waits on lane 9bd04e6a2c, read /tmp/tmpz8w1_r")
+        self.assertTrue(a["new"])
+        self.assertFalse(b["new"])
+        self.assertEqual(len(self.gaps()), 1)
+
     def test_no_lead_a_closed_gap_that_returns_is_filed_again(self):  # review 3
         with mock.patch.dict(os.environ, {"SAMPO_NO_LEAD": "1"}):
             first = drill.lead_stop(self.p, "ask", "asks the user for core")
@@ -478,6 +598,15 @@ class NoLead(ForemanTestCase):
         late = drill._run_stage(self.p, deadline=time.monotonic() - 1)
         self.assertEqual(late("accept", ["lane"], {})[0], 124)  # a spent deadline starts nothing
 
+    def test_no_lead_the_real_child_process_gets_the_variable(self):  # review: intent (no stub: a real subprocess)
+        code = ("import os, sys; print('seen', os.environ.get('SAMPO_NO_LEAD')); "
+                "sys.exit(0 if os.environ.get('SAMPO_NO_LEAD') == '1' else 3)")
+        run = drill._run_stage(self.p, deadline=time.monotonic() + 30)
+        with mock.patch.object(drill, "_stage_cmd", return_value=[sys.executable, "-c", code]):
+            rc, tail = run("run", ["run"], {drill.NO_LEAD_ENV: "1"})
+        self.assertEqual(rc, 0)  # a child that did not see the variable exits 3
+        self.assertIn("seen 1", tail)  # printed by the child itself, so it ran for real
+
     def test_no_lead_night_plans_the_drill_on_one_task_and_the_queue_skips_it(self):  # review 5
         tid = self.task("Small one")
         jobs = {n: argv for n, argv, _ in night.jobs(self.p)}
@@ -496,7 +625,156 @@ class NoLead(ForemanTestCase):
         self.assertEqual(got["stops"], [])
 
 
+    def test_no_lead_a_task_with_an_open_stop_is_passed_over_until_the_stop_closes(self):  # T-7504
+        stuck, other = self.task("Stuck small"), self.task("Other small")
+        drill.record_stop(self.p, "close", "stuck is still open after the run", stuck)
+        self.assertEqual(drill.ready_s(self.p).id, other)  # no session every night for the stuck one
+        filed = self.gaps()[0]
+        filed.meta["status"] = "done"
+        c.save_brief(self.p, filed)
+        self.assertEqual(drill.ready_s(self.p).id, stuck)  # the gap is closed, so the task is tried again
+
+    def test_no_lead_another_run_already_working_is_a_skip_not_a_stop(self):  # T-7504
+        tid = self.task("Small one")
+        r = drill.no_lead(self.p, runner=lambda *a: (1, "error: another fm run is already working on demo"), task=tid)
+        self.assertEqual(r["stops"], [])
+        self.assertTrue(r["ok"])
+        self.assertIn("left for the run already working", r["note"])
+        self.assertEqual(self.gaps(), [])
+
+    def test_no_lead_a_child_stop_for_another_task_does_not_hide_this_stage(self):  # T-7504
+        tid, other = self.task("Small one"), self.task("Other small")
+
+        def stub(stage, argv, env):  # a stop another run recorded for another task, then this stage fails
+            drill.record_stop(self.p, "refusal", "another task needs the lead", other)
+            return 1, "boom"
+        r = drill.no_lead(self.p, runner=stub, task=tid)
+        self.assertEqual([s["point"] for s in r["stops"]], ["run"])
+
+    def test_no_lead_a_stop_is_keyed_by_its_stage_and_first_line(self):  # T-7504
+        first = drill.record_stop(self.p, "close", "waits on the lead\nseen at 10:01")
+        again = drill.record_stop(self.p, "close", "waits on the lead\nseen at 11:30")
+        self.assertTrue(first["new"])
+        self.assertFalse(again["new"])
+        self.assertEqual(len(self.gaps()), 1)
+
+    def test_no_lead_an_explicit_closed_task_exits_nonzero(self):  # T-7504
+        tid = self.task("Small one")
+        b = c.find_brief(self.p, tid)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        r = self.fm("drill", "no-lead", "--json", "--task", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not an open S task", json.loads(r.stdout)["note"])
+
+
+class DeadlineCleanup(unittest.TestCase):
+    def timeout(self, released_at, pipe_timeout=False):
+        # A dead leader and EOF can precede the final exit of another session. Simulate that
+        # interval and a reused PID. Neither the process table nor any signal here is real.
+        leader, child, reused = 50000001, 50000002, 50000003
+        proc = mock.Mock(pid=leader)
+        now = 0.0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def communicate(timeout):
+            if not now:
+                advance(timeout)
+                raise subprocess.TimeoutExpired("stage", timeout)
+            advance(timeout if pipe_timeout else 8.0)
+            if pipe_timeout:
+                raise subprocess.TimeoutExpired("drain", timeout)
+            return "", ""
+
+        def ticks(pid):
+            if pid == reused:
+                return 100 if now == 1 else 101
+            self.assertEqual(pid, child)
+            return 200 if now < released_at else 0
+
+        proc.communicate.side_effect = communicate
+        with mock.patch.object(c, "_signal", return_value=True) as send, \
+                mock.patch.object(c, "_proc_children", return_value={leader: [child, reused]}), \
+                mock.patch.object(c, "killsafe") as safety, \
+                mock.patch.object(c, "proc_ticks", side_effect=ticks), \
+                mock.patch.object(c, "_alive", return_value=False), \
+                mock.patch.object(drill.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(drill, "_stage_cmd", return_value=["stage"]), \
+                mock.patch.object(drill, "time") as clock:
+            safety.ours.side_effect = lambda pid: pid == leader
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = advance
+            rc, note = drill._run_stage(mock.Mock(root="/"), deadline=1)("run", ["run"], {})
+        self.assertEqual(rc, 124)
+        for pid in (child, reused):
+            self.assertEqual(sum(call.args == (pid, drill.signal.SIGKILL) for call in send.call_args_list), 1)
+        return now, note
+
+    def test_an_unowned_tree_is_neither_signalled_nor_tracked(self):
+        descendants = {}
+        with mock.patch.object(c, "_proc_children") as scan, mock.patch.object(c, "_signal") as send, \
+                mock.patch.object(c.killsafe, "ours", return_value=False):
+            self.assertEqual(c.kill_tree(50000001, descendants=descendants), 0)
+        scan.assert_not_called()
+        send.assert_not_called()
+        self.assertEqual(descendants, {})
+
+    def test_eof_does_not_prove_a_detached_child_exited_and_a_reused_pid_is_left_alone(self):
+        end, note = self.timeout(9.04)
+        self.assertGreaterEqual(end, 9.04)
+        self.assertLess(end, 9.2)
+        self.assertIn("was killed", note)
+
+    def test_a_stuck_descendant_and_pipe_drain_share_one_cleanup_deadline(self):
+        for pipe_timeout in (False, True):
+            with self.subTest(pipe_timeout=pipe_timeout):
+                end, note = self.timeout(60, pipe_timeout)
+                self.assertLessEqual(end, 11.0)
+                self.assertIn("cleanup", note)
+                self.assertNotIn("was killed", note)
+
+
+class Descendant(ForemanTestCase):  # T-7460: a stage's deadline kills what the stage started in a session of its own too
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_a_setsid_grandchild_is_gone_after_the_deadline_kills_the_stage(self):
+        # serve.py starts a Claude session with start_new_session: it is in no group the stage's killpg reaches
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = os.path.join(tmp, "pid")
+            cmd = ["sh", "-c", f"setsid sleep 120 & echo $! > {pid_file}; sleep 120"]
+            run = drill._run_stage(self.p, deadline=time.monotonic() + 3)
+            with mock.patch.object(drill, "_stage_cmd", return_value=cmd):
+                rc, _tail = run("run", ["run"], {})
+            self.assertEqual(rc, 124)
+            pid = int(read_text(pid_file).strip())
+        self.assertFalse(_alive(pid), "a grandchild in its own session outlived the stage's deadline")
+
+
+def _alive(pid):
+    """True while pid runs (a zombie has ended: its parent is gone, so nothing waits on it)."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            state = f.read().rsplit(b")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in (b"Z", b"X")
+
+
 class DrillLoadGate(unittest.TestCase):
+    def test_the_drills_evidence_step_reuses_the_enclosing_slot(self):
+        with mock.patch.dict(os.environ, {"FOREMAN_SLOT": "x0", "FOREMAN_SLOTS": "6",
+                                          "SAMPO_SLOT_PRIORITY": "1", "SAMPO_HOME": "/outside"}):
+            day = drill.Day()
+        self.addCleanup(day.remove)
+        self.assertEqual(day.env.get("FOREMAN_SLOT"), "x0")
+        self.assertTrue({"FOREMAN_SLOTS", "SAMPO_SLOT_PRIORITY", "SAMPO_HOME"}.isdisjoint(day.env))
+
     # T-2822: a drill's day runs its fm with the load gate off, so a loaded host neither stalls nor refuses its lane brief
     def test_a_drill_day_turns_the_load_gate_off_and_drops_the_host_stand_in(self):
         with mock.patch.dict(os.environ, {"FOREMAN_HOST": "load=99,cpus=1"}):
@@ -504,3 +782,7 @@ class DrillLoadGate(unittest.TestCase):
         self.addCleanup(day.remove)
         self.assertEqual(day.env["FOREMAN_LOAD_GATE"], "0")
         self.assertNotIn("FOREMAN_HOST", day.env)
+
+
+if __name__ == "__main__":
+    unittest.main()

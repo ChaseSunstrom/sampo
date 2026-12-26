@@ -13,6 +13,12 @@ QUIET = "def land(xs):\n    mine = xs[0]\n    def wait():\n        return mine\n
 NOT_READ = "def land(xs):\n    mine = xs[0]\n    mine = xs[1]\n    return mine\n"  # rebound, but no closure reads it
 SHADOWED = "def land(xs):\n    mine = 1\n    def wait(mine):\n        return mine\n    mine = 2\n    return wait\n"  # the closure's own name
 BEFORE = "def land(xs):\n    mine = xs[0]\n    mine = xs[1]\n    def wait():\n        return mine\n    return wait\n"  # rebound first
+LOOP = "def land(xs):\n    cbs = []\n    for it in xs:\n        cbs.append(lambda: it)\n    return cbs\n"  # T-7215: the next pass rebinds it
+LOOP_BODY = "def land(xs):\n    cbs = []\n    for x in xs:\n        y = x\n        cbs.append(lambda: y)\n    return cbs\n"  # a body store, loop-carried
+LOOP_OUTSIDE = "def land(xs):\n    k = 1\n    cbs = []\n    for x in xs:\n        cbs.append(lambda: k)\n    return cbs\n"  # bound once, before the loop
+IMPORT = "def land(xs):\n    g = lambda: json.dumps(xs)\n    import json\n    return g\n"  # T-7215: rebinding by import
+EXCEPT_AS = "def land(xs):\n    g = lambda: e\n    try:\n        pass\n    except ValueError as e:\n        pass\n    return g\n"  # T-7215: except-as
+NESTED_DEF = "def land(xs):\n    def a():\n        return b()\n    def b():\n        return 1\n    return a\n"  # T-7215: a nested def rebinds the name
 
 
 class ReboundClosureRead(unittest.TestCase):
@@ -36,6 +42,74 @@ class ReboundClosureRead(unittest.TestCase):
 
     def test_the_closures_own_parameter_of_the_same_name_is_not_flagged(self):
         self.assertEqual(rebound.flagged(SHADOWED), [])
+
+    def test_a_loop_target_a_closure_in_the_loop_reads_is_flagged(self):  # T-7215: the next pass rebinds it
+        self.assertEqual([name for name, *_ in rebound.flagged(LOOP)], ["it"])
+
+    def test_a_loop_body_store_a_closure_in_the_loop_reads_is_flagged(self):  # T-7215: loop-carried
+        self.assertEqual([name for name, *_ in rebound.flagged(LOOP_BODY)], ["y"])
+
+    def test_a_name_bound_once_before_the_loop_is_not_flagged(self):  # T-7215: the loop does not rebind it
+        self.assertEqual(rebound.flagged(LOOP_OUTSIDE), [])
+
+    def test_a_name_rebound_by_import_after_a_closure_reads_it_is_flagged(self):  # T-7215
+        self.assertEqual([name for name, *_ in rebound.flagged(IMPORT)], ["json"])
+
+    def test_a_name_rebound_by_except_as_after_a_closure_reads_it_is_flagged(self):  # T-7215
+        self.assertEqual([name for name, *_ in rebound.flagged(EXCEPT_AS)], ["e"])
+
+    def test_a_name_rebound_by_a_nested_def_after_a_closure_reads_it_is_flagged(self):  # T-7215
+        self.assertEqual([name for name, *_ in rebound.flagged(NESTED_DEF)], ["b"])
+
+    def test_loop_else_is_not_iterated_and_default_arguments_capture_immediately(self):
+        text = ("def land(xs):\n    for x in xs:\n        save(lambda x=x: x)\n"
+                "    else:\n        save(lambda: x)\n")
+        self.assertEqual(rebound.flagged(text), [])
+
+    def test_async_nested_loop_keeps_the_outer_capture_but_respects_inner_parameters(self):
+        text = ("async def land(xs):\n    async for x in xs:\n        for y in x:\n"
+                "            save(lambda: (x, y))\n"
+                "        def f(x):\n            return lambda: x\n")
+        self.assertEqual(rebound.flagged(text), [("x", 4, 2), ("y", 4, 3)])
+
+    def test_while_body_import_alias_and_local_shadowing(self):
+        text = ("def land():\n    while active():\n        import pkg.child\n"
+                "        from pkg import part as x\n        save(lambda: (pkg, x))\n"
+                "        def wait():\n            import pkg\n            return pkg\n")
+        self.assertEqual(rebound.flagged(text), [("pkg", 5, 3), ("x", 5, 4)])
+
+    def test_a_comprehensions_own_name_is_no_read_of_the_outer_one(self):  # T-14966
+        text = ("def land(xs):\n    b = 1\n    def ids():\n        return [b.id for b in xs if b] + [b for b in b.rest]\n"
+                "    b = 2\n    return ids\n")
+        self.assertEqual(rebound.flagged(text), [("b", 3, 5)], "the last iterable reads the outer b")
+        self.assertEqual(rebound.flagged(text.replace("b.rest", "xs")), [])
+
+    def test_late_keeps_only_a_closure_that_can_run_after_the_change(self):  # T-14966
+        head = "def land(xs):\n    k = 1\n"
+        for name, body, want in (
+                ("run at once", "    ys = sorted(xs, key=lambda x: k)\n    k = 2\n    return ys, k\n", []),
+                ("called before the change", "    def f():\n        return k\n    y = f()\n    k = 2\n    return y, k\n", []),
+                ("called after it", "    def f():\n        return k\n    k = 2\n    return f()\n", ["k"]),
+                ("handed on", "    save(lambda: k)\n    k = 2\n", ["k"]),
+                ("called by another closure", "    def f():\n        return k\n    g = lambda: f()\n    k = 2\n    return g\n", ["k"])):
+            with self.subTest(name):
+                self.assertEqual([row[0] for row in rebound.late(head + body)], want)
+        self.assertEqual([row[0] for row in rebound.late(LOOP)], ["it"])
+        used_now = "def land(xs):\n    for x in xs:\n        def f(n):\n            return f(n - 1) if n else x\n        print(f(2))\n"
+        self.assertEqual(rebound.late(used_now), [], "made anew each pass, called in it, and by itself")
+        self.assertEqual([row[0] for row in rebound.late("def land(xs):\n    f = None\n    for x in xs:\n        if f:\n            f()\n"
+                                                        "        def f():\n            return x\n")], ["x"], "last pass's closure, this pass's x")
+        self.assertEqual(rebound.late(NESTED_DEF), [], "a name bound once has no other value to show")
+
+    def test_no_closure_of_the_two_biggest_files_reads_a_value_changed_behind_its_back(self):  # T-14966: the gate
+        import os
+        lib = os.path.dirname(os.path.abspath(rebound.__file__))
+        for file in ("train.py", "cli.py"):
+            with open(os.path.join(lib, file), encoding="utf-8") as f:
+                source = f.read()
+            self.assertEqual(rebound.unmeant(file, source), [])
+            here = {row[:2] for row in rebound._late(source)}
+            self.assertEqual(rebound.MEANT[file] - here, set(), "a mark whose read is gone: take it out of MEANT")
 
     def test_scan_reports_the_file_and_the_line_of_the_closure(self):
         import os

@@ -50,11 +50,18 @@ class Demo(ForemanTestCase):
         self.assertIn("sampo demo", read_text(os.path.join(os.path.dirname(demo.__file__), "..", "..", "..", "README.md")))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DemoLoadGate(ForemanTestCase):
+    def test_nested_checks_share_one_slot_without_inheriting_pool_settings(self):
+        for i, marker in enumerate(({"FOREMAN_SLOT": "x0"}, {"SAMPO_SLOT": "0"}, {})):
+            outer = dict(marker, PATH=os.environ.get("PATH", os.defpath), FOREMAN_SLOTS="2", SAMPO_SLOT_PRIORITY="ship",
+                         FOREMAN_INHIBITED="1", SAMPO_HOME="/outside")
+            with self.subTest(marker=marker), mock.patch.dict(os.environ, outer, clear=True):
+                for build in (demo._env, demo._fence_env, demo.release_env):
+                    env = build(os.path.join(self.tmp, f"{build.__name__}-{i}"))
+                    self.assertEqual({k: env[k] for k in env if k.endswith("_SLOT")}, marker)
+                    self.assertTrue({"FOREMAN_SLOTS", "SAMPO_SLOT_PRIORITY", "FOREMAN_INHIBITED",
+                                     "SAMPO_HOME"}.isdisjoint(env))
+
     # T-2822: the demo, its fences and the release check run their fm with the load gate off, even on a loaded host
     def test_the_demo_fences_and_release_env_turn_the_load_gate_off_and_drop_the_host_stand_in(self):
         with mock.patch.dict(os.environ, {"FOREMAN_HOST": "load=99,cpus=1"}):
@@ -78,3 +85,7 @@ class DemoNext(ForemanTestCase):
         out = self.fm("demo", env={"TMPDIR": tmpdir}).stdout
         self.assertIn("Back in this project", out)
         self.assertIn("T-0001", out.split("Back in this project", 1)[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

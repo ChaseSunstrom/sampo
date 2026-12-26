@@ -1,0 +1,135 @@
+/* page-night-floor.css: the night-floor look's Overview page (T-13761). A floor plan at night: a room per stage, numbered lane
+   squares that walk between rooms, and the ledger beside. Colours and fonts come from the look's --fx-* tokens (looks.css), so
+   both schemes follow without a rebuild. Every rule is scoped to .pg-night-floor (the page root). */
+.pg-night-floor{box-sizing:border-box;min-height:100%;padding:14px 16px 16px;background:var(--fx-ground);color:var(--fx-text);font-family:var(--fx-font-text);font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;gap:12px}
+.pg-night-floor *{box-sizing:border-box}
+.pg-night-floor h1{margin:0;font-size:28px;font-weight:650;letter-spacing:-.02em;line-height:1.12;color:var(--fx-text)}
+.pg-night-floor .nf-hn{color:var(--fx-ember)}
+.pg-night-floor .nf-o{color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-weight:500}
+.pg-night-floor .nf-top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end}
+.pg-night-floor .nf-sub{margin:5px 0 0;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:13.5px}
+.pg-night-floor .nf-clock{font-family:var(--fx-font-display);font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:nowrap}
+.pg-night-floor .nf-main{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:12px;align-items:stretch}
+
+/* the plan */
+.pg-night-floor .nf-plan{position:relative;min-height:600px;min-width:0;border-radius:var(--fx-radius-panel,10px);border:1px solid var(--fx-hair);overflow:hidden;background-color:var(--fx-solid-1);background-image:linear-gradient(color-mix(in srgb,var(--fx-border) 22%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--fx-border) 22%,transparent) 1px,transparent 1px);background-size:28px 28px}
+.pg-night-floor .nf-sqs{position:absolute;inset:0;pointer-events:none}
+.pg-night-floor .nf-room{position:absolute;overflow:hidden;border:1.5px solid var(--fx-border);border-radius:6px;background:color-mix(in srgb,var(--fx-border) 14%,transparent);transition:border-color .6s ease}
+.pg-night-floor .nf-room.nf-dock{border-color:var(--fx-success)}
+.pg-night-floor .nf-lamp{position:absolute;inset:-30%;display:block;border-radius:50%;pointer-events:none;background:radial-gradient(closest-side,var(--fx-accent),transparent);opacity:var(--a,0);transition:opacity 1.1s ease}
+.pg-night-floor .nf-r-blocked .nf-lamp{background:radial-gradient(closest-side,var(--fx-ember),transparent)}
+.pg-night-floor .nf-dock .nf-lamp{background:radial-gradient(closest-side,var(--fx-success),transparent)}
+.pg-night-floor .nf-lab{position:absolute;left:12px;top:10px;right:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-night-floor .nf-n{display:block;font-family:var(--fx-font-display);font-size:20px;font-weight:600;line-height:1.15;color:var(--fx-text)}
+.pg-night-floor .nf-rn{display:block;font-size:13px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));overflow:hidden;text-overflow:ellipsis}
+.pg-night-floor .nf-more{position:absolute;left:12px;bottom:7px;display:none;font-size:12.5px;font-weight:600;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:nowrap}
+.pg-night-floor .nf-more.nf-on{display:block}
+/* a room's roster: the lanes as rows under the squares, id over title, each row a fixed 34 px */
+.pg-night-floor .nf-roster{position:absolute;left:10px;right:10px;overflow:hidden;min-width:0}
+.pg-night-floor .nf-rr{height:64px;padding:3px 0 0;border-top:1px dotted color-mix(in srgb,var(--fx-border) 70%,transparent);min-width:0;overflow:hidden}
+.pg-night-floor .nf-rr:first-child{border-top:0}
+.pg-night-floor .nf-rr b{display:block;font-family:var(--fx-font-display);font-size:12.5px;font-weight:600;line-height:1.2;color:var(--fx-text);white-space:nowrap}
+/* a lane's title wraps to two lines inside its room (never cut mid-word); the row is 50 px for the id and two lines */
+.pg-night-floor .nf-rr span{display:-webkit-box;-webkit-line-clamp:3;padding-bottom:.22em;-webkit-box-orient:vertical;font-size:12.5px;line-height:1.3;padding-bottom:.22em;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:normal;overflow:hidden;overflow-wrap:anywhere}
+.pg-night-floor .nf-r-blocked .nf-rr b{color:var(--fx-ember)}
+
+/* lane squares: numbered by the task's last four digits; the model colours them, a blocked, parked or landed stage overrides */
+.pg-night-floor .nf-sq{position:absolute;left:0;top:0;width:32px;height:32px;border-radius:6px;display:flex;font-style:normal;align-items:center;justify-content:center;font-size:12.5px;font-weight:650;line-height:1;letter-spacing:-.02em;color:var(--fx-on-accent);background:var(--fx-area-lanes);will-change:transform;transition:transform 900ms cubic-bezier(.2,.7,.2,1),background-color 600ms ease}
+.pg-night-floor .nf-sq.nf-m-opus{background:var(--fx-accent)}
+.pg-night-floor .nf-sq.nf-m-sonnet{background:var(--fx-area-trains)}
+.pg-night-floor .nf-sq.nf-m-haiku{background:var(--fx-area-tasks)}
+.pg-night-floor .nf-sq.nf-m-local{background:var(--fx-success)}
+.pg-night-floor .nf-sq.nf-s-blocked{background:var(--fx-ember)}
+.pg-night-floor .nf-sq.nf-s-parked{background:var(--fx-text-muted)}
+.pg-night-floor .nf-sq.nf-s-landing{background:var(--fx-success)}
+.pg-night-floor .nf-sq.nf-hop{animation:nf-hop 1000ms ease-out}
+.pg-night-floor .nf-room.nf-flash{animation:nf-flash 1000ms ease-out}
+@keyframes nf-hop{0%{box-shadow:0 0 0 0 var(--fx-success)}100%{box-shadow:0 0 0 12px transparent}}
+@keyframes nf-flash{0%{box-shadow:inset 0 0 0 0 var(--fx-success)}100%{box-shadow:inset 0 0 0 16px transparent}}
+.pg-night-floor.nf-still .nf-sq{transition:none}
+.pg-night-floor.nf-still .nf-sq.nf-hop,.pg-night-floor.nf-still .nf-room.nf-flash{animation:none}
+.pg-night-floor.nf-still .nf-fill{transition:none}
+@media (prefers-reduced-motion: reduce){
+  .pg-night-floor .nf-sq{transition:none}
+  .pg-night-floor .nf-sq.nf-hop,.pg-night-floor .nf-room.nf-flash{animation:none}
+  .pg-night-floor .nf-fill{transition:none}
+}
+
+/* the ledger */
+.pg-night-floor .nf-ledger{display:flex;flex-direction:column;gap:8px;min-width:0}
+.pg-night-floor .nf-card{min-width:0;background:var(--fx-glass-2);border:1px solid var(--fx-glass-edge);border-radius:var(--fx-radius-panel,10px);padding:10px 12px;box-shadow:var(--fx-shadow-1);backdrop-filter:blur(6px)}
+.pg-night-floor .nf-card h2{margin:0 0 8px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 8px;font-size:14px;font-weight:620;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-night-floor .nf-card h2 span:last-child{min-width:0;font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-night-floor .nf-big{font-family:var(--fx-font-display);font-size:30px;font-weight:600;letter-spacing:-.02em;line-height:1.05;color:var(--fx-text)}
+.pg-night-floor .nf-sub{margin-top:4px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px;overflow-wrap:anywhere}
+.pg-night-floor .nf-empty{margin-top:8px;padding:8px 10px;border:1px dashed var(--fx-hair);border-radius:8px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px;overflow-wrap:anywhere}
+.pg-night-floor .nf-rows{display:grid;gap:2px;margin-top:8px}
+.pg-night-floor .nf-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:baseline;padding:4px 0;border-bottom:1px dotted var(--fx-hair)}
+.pg-night-floor .nf-row:last-child{border-bottom:0}
+.pg-night-floor .nf-row > span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fx-text)}
+.pg-night-floor .nf-row em{font-style:normal;font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:nowrap}
+.pg-night-floor .nf-id{font-family:var(--fx-font-display);font-size:12.5px}
+.pg-night-floor .nf-bars{display:grid;gap:6px;margin-top:8px}
+.pg-night-floor .nf-bar{display:grid;grid-template-columns:minmax(0,96px) minmax(0,1fr) auto;gap:8px;align-items:center;font-size:12.5px}
+.pg-night-floor .nf-bn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fx-text)}
+.pg-night-floor .nf-track{display:block;height:8px;border-radius:4px;background:var(--fx-hair);overflow:hidden}
+.pg-night-floor .nf-fill{display:block;height:100%;border-radius:4px;background:var(--fx-accent);transition:width 1.1s cubic-bezier(.2,.7,.2,1)}
+.pg-night-floor .nf-bar em{font-style:normal;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:nowrap}
+.pg-night-floor .nf-dot{display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:var(--fx-text-muted);vertical-align:middle}
+.pg-night-floor .nf-dot.on{background:var(--fx-success)}
+.pg-night-floor .nf-note{margin:0;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px}
+
+/* narrower: the ledger folds into two columns, then one; the plan stacks on a phone */
+@media (max-width:1000px){
+  .pg-night-floor .nf-main{grid-template-columns:minmax(0,1fr)}
+  .pg-night-floor .nf-ledger{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .pg-night-floor .nf-top{grid-template-columns:minmax(0,1fr)}
+  .pg-night-floor .nf-clock{text-align:left}
+}
+@media (max-width:620px){
+  .pg-night-floor{padding:12px 12px 14px}
+  .pg-night-floor h1{font-size:22px}
+  .pg-night-floor .nf-plan{height:780px}
+  .pg-night-floor .nf-ledger{grid-template-columns:minmax(0,1fr)}
+}
+
+/* T-13761: the concept's lane squares, small and dense; the trunk dock holds the lanes landed in 24 h, outlined */
+.pg-night-floor .nf-sq{width:7px;height:7px;border-radius:1.5px;font-size:0}
+.pg-night-floor .nf-sq.nf-s-trunk{background:transparent;box-shadow:inset 0 0 0 1.5px var(--fx-success)}
+.pg-night-floor .nf-ledger .nf-card[hidden]{display:none}
+/* cost and allowance: a spend tank beside a week ring */
+.pg-night-floor .nf-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:4px}
+.pg-night-floor .nf-cv{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pg-night-floor .nf-cv > b{font-size:15px;font-weight:650;color:var(--fx-text);font-variant-numeric:tabular-nums}
+.pg-night-floor .nf-cv > span{font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-night-floor .nf-spark{height:44px;display:flex;align-items:flex-end;gap:2px;padding:0 1px 2px;border-bottom:1px solid var(--fx-border)}
+.pg-night-floor .nf-spark i{flex:1 1 0;min-width:2px;border-radius:2px 2px 0 0;background:var(--fx-bronze)}
+.pg-night-floor .nf-tank{position:relative;height:44px;border:1px solid var(--fx-border);border-radius:6px;overflow:hidden;background:var(--fx-ground-2);margin-bottom:4px}
+.pg-night-floor .nf-tank i{position:absolute;left:0;right:0;bottom:0;height:0;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--fx-area-costs) 90%,#fff 10%),color-mix(in srgb,var(--fx-area-costs) 55%,transparent));
+  transition:height .9s cubic-bezier(.2,.7,.2,1)}
+.pg-night-floor .nf-ring{position:relative;width:70px;height:70px;margin-bottom:4px;border-radius:50%;--p:0;
+  background:conic-gradient(var(--fx-area-trains) calc(var(--p) * 1%),color-mix(in srgb,var(--fx-border) 50%,transparent) 0)}
+.pg-night-floor .nf-ring::after{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--fx-solid-1)}
+.pg-night-floor .nf-ring b,.pg-night-floor .nf-ring span{position:relative;z-index:1;display:block;text-align:center}
+.pg-night-floor .nf-ring b{padding-top:20px;font-size:14px;line-height:1;color:var(--fx-text)}
+.pg-night-floor .nf-ring span{font-size:12.5px;line-height:1.2;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+/* the queue: a stage dot, the id, the title, tier and stage */
+.pg-night-floor .nf-qrow{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;font-size:12.5px;min-width:0;padding:5px 0;border-bottom:1px dotted var(--fx-hair)}
+.pg-night-floor .nf-qrow:last-child{border-bottom:0}
+.pg-night-floor .nf-qh{display:flex;align-items:center;gap:7px;min-width:0}
+.pg-night-floor .nf-qh .nf-id{flex:none}
+.pg-night-floor .nf-qd{flex:none;width:6px;height:6px;border-radius:50%;background:var(--fx-area-lanes)}
+.pg-night-floor .nf-qd.nf-s-blocked{background:var(--fx-ember)}
+.pg-night-floor .nf-qd.nf-s-verifying,.pg-night-floor .nf-qd.nf-s-auditing{background:var(--fx-area-trains)}
+.pg-night-floor .nf-qd.nf-s-closing{background:var(--fx-area-costs)}
+/* the title runs two lines at most; the meta never wraps */
+.pg-night-floor .nf-qt{display:-webkit-box;-webkit-line-clamp:2;padding-bottom:.22em;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;color:var(--fx-text);padding-left:13px;padding-bottom:.22em;line-height:1.35}
+.pg-night-floor .nf-qh em{margin-left:auto;min-width:0;font-style:normal;font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-night-floor .nf-qrow.nf-focus .nf-id,.pg-night-floor .nf-qrow.nf-focus .nf-qt{color:var(--fx-ember)}
+/* the lamps breathe, out of step by position: a room with lanes waiting reads as a live floor */
+.pg-night-floor .nf-lamp{animation:nfBreathe 3.6s ease-in-out infinite}
+.pg-night-floor .nf-lamp:nth-child(3n+1){animation-delay:-1.2s}
+.pg-night-floor .nf-lamp:nth-child(3n+2){animation-delay:-2.4s}
+@keyframes nfBreathe{0%,100%{opacity:1}50%{opacity:.5}}
+@media (prefers-reduced-motion:reduce){.pg-night-floor .nf-lamp{animation:none}}

@@ -3,6 +3,7 @@ it just read (or tells the running ship to go again when it finishes) and goes o
 pushes the snapshot at that head, never a newer one. Every land.log line carries its time; the ledger has each train's
 and each ship's duration."""
 # map-links: plugin/lib/sampo/train.py
+import contextlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from test_lane_land import OLD, LandCase
 
 from sampo import core as c
 from sampo import train
+from sampo.cli import UsageError
 
 
 def until(cond, secs=90, what="the condition"):
@@ -118,8 +120,8 @@ class ShipCase(LandCase):
         return set(subprocess.run(["git", "-C", self.origin, "ls-tree", "-r", "--name-only", "main"],
                                   capture_output=True, text=True).stdout.split())
 
-    def lanes_ready(self, n, grant=True):
-        ids = [self.lane(i, f"{'abcdefg'[i - 1]}.txt", when=OLD) for i in range(1, n + 1)]
+    def lanes_ready(self, n, grant=True, first=1):
+        ids = [self.lane(i, f"{'abcdefg'[i - 1]}.txt", when=OLD) for i in range(first, first + n)]
         for t in ids:
             self.audited(t)
             self.returned(t, f"Lane {t}")
@@ -145,7 +147,7 @@ class ShipCase(LandCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             json.dump({"pid": os.getpid(), "ticks": train._ticks(os.getpid()), "started": time.time(), "want": want,
-                       "ship_head": "", "again": False, "final": True}, f)
+                       "ship_head": "", "again": False, "final": True, "grant": tid}, f)
         err = train._ShipTerm(signal.SIGTERM)
         err.ship_out = out
 
@@ -163,7 +165,10 @@ class ShipCase(LandCase):
     def land_blocked(self, n=3):
         """A land of n lanes, one per train, whose first ship's push is held: the land ends while that ship still runs."""
         ids = self.lanes_ready(n)
-        r = self.fm("lane", "land", "--batch", "1", env={"SAMPO_LAND_SHIP_WAIT_S": "4"}, timeout=240)
+        # T-4455 counts the trains and the held ship. Three closes can also start an independent
+        # sentinel after CHANGELOG changes (T-10769, this scratch repo has no docs runner).
+        env = {"SAMPO_LAND_SHIP_WAIT_S": "4", "SAMPO_SENTINEL": "off", "FOREMAN_SENTINEL": "off"}
+        r = self.fm("lane", "land", "--batch", "1", env=env, timeout=240)
         return ids, r
 
     def events(self, kind):
@@ -179,6 +184,8 @@ class Behind(ShipCase):
         # T-4455: the detached ship no longer carries the PYTHONPATH entry its start added, so its environment is the
         # train's and it reuses the train's gate pass on the same code tree: no second run of the suite per ship
         self.assertEqual(self.gate_runs(), 3, "one gate run per train; the held ship reuses its train's pass")
+        trains = [e["data"].get("train") for e in self.events("check_run")]
+        self.assertCountEqual(trains, [[tid] for tid in ids], out)
         self.assertEqual(len(self.pushes()), 1, "one ship is at its push; the later trains started none beside it")
         self.assertTrue(train._ship_alive(self.p), "the ship is still running when the land ends")
         self.assertIn("ship still running", out)
@@ -217,7 +224,7 @@ class Behind(ShipCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             json.dump({"pid": os.getpid(), "ticks": train._ticks(os.getpid()), "started": time.time(), "want": "a" * 40,
-                       "ship_head": "", "again": False, "final": True}, f)
+                       "ship_head": "", "again": False, "final": True, "grant": "T-0001"}, f)
 
         def ship(*a, **k):  # a later train asks for another ship while the first one runs
             if ship.mock.call_count == 1:
@@ -253,6 +260,101 @@ class Behind(ShipCase):
         self.assertRegex(out, r"(?m)^\d\d:\d\d:\d\d .*busy")
 
 
+class Marker(unittest.TestCase):
+    """T-4305: synthetic lock interleavings. No real ship, grant, remote, project or process."""
+
+    def test_missing_grant_is_not_an_owned_request(self):
+        from unittest import mock
+        with mock.patch.object(train, "_ship_alive", return_value={"pid": os.getpid()}):
+            self.assertIsNone(train._own_ship_marker(None, "T-0001"))
+
+    def run_child(self, failures=(), ask=None, replace=None, start_error=False):
+        import contextlib
+        import io
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            p = c.Project("demo", tmp, tmp)
+            path = train._ship_marker(p)
+            os.makedirs(os.path.dirname(path))
+            m = {"pid": os.getpid(), "ticks": train._ticks(os.getpid()), "want": "a" * 40,
+                 "again": False, "final": True, "grant": "T-1"}
+            c.write_atomic(path, json.dumps(m))
+            calls = []
+
+            def lock(folder, timeout):
+                calls.append(timeout)
+                if len(calls) == ask:  # a train arrives between failed acquisition and retry
+                    pending = train._read_marker(p)
+                    pending.update(again=True, want="b" * 40)
+                    c.write_atomic(path, json.dumps(pending))
+                if len(calls) == replace:  # another owner, including a new grant on the same pid
+                    c.write_atomic(path, json.dumps(dict(m, grant="T-2")))
+                if start_error:
+                    raise OSError("cannot open marker lock")
+                if len(calls) in failures:
+                    raise c.LockTimeout("busy")
+                return contextlib.nullcontext()
+
+            log = io.StringIO()
+            with (mock.patch.object(c, "lock", side_effect=lock), mock.patch.object(train, "_remote_main"),
+                  mock.patch.object(train, "_settle") as settle, mock.patch.object(train, "_ship_end", return_value=("ok", {})) as end,
+                  mock.patch.object(train, "_ship_run", return_value=(0, "ok")) as ship, contextlib.redirect_stdout(log)):
+                rc = train._ship_child({"project": [p.slug, p.root, p.dir, p.lane], "main": tmp, "grant": "T-1"})
+            self.calls, self.log, self.settles = calls, log.getvalue(), settle.call_count
+            self.heads = [call.args[2] for call in ship.call_args_list]
+            self.exits = [call.args[3] for call in end.call_args_list]
+            self.marker = train._read_marker(p)
+            return rc
+
+    def test_T4305_a_failed_start_records_the_error_without_shipping(self):
+        self.assertEqual(self.run_child(start_error=True), 1)
+        self.assertEqual(self.heads, [])
+        self.assertEqual(self.exits, [1])
+        self.assertIn("could not start", self.log)
+
+    def test_T4305_a_busy_start_stops_after_three_windows(self):
+        self.assertEqual(self.run_child(failures={1, 2, 3}), 1)
+        self.assertEqual(self.calls, [10, 10, 10])
+        self.assertEqual(self.heads, [])
+        self.assertEqual(self.exits, [1])
+
+    def test_T4305_a_transient_failure_pins_the_newest_head_at_start(self):
+        self.assertEqual(self.run_child(failures={1}, ask=2), 0)
+        self.assertEqual(self.heads, ["b" * 40])
+        self.assertEqual(self.settles, 1)
+        self.assertIsNone(self.marker)
+
+    def test_sha_requests_that_join_before_the_ship_reads_its_head_go_out_in_one_push(self):
+        # a train joins while the ship's first start is busy, before its retry reads the head: one ship, the newest head,
+        # one push settled with exit 0, the marker gone and its `again` not left behind for a second ship
+        self.assertEqual(self.run_child(failures={1}, ask=2), 0)
+        self.assertEqual(self.heads, ["b" * 40], "one ship read the newest head")
+        self.assertEqual(self.exits, [0], "one push, and it landed")
+        self.assertEqual(self.settles, 1)
+        self.assertIsNone(self.marker, "no marker, so no second ship is owed")
+
+    def test_T4305_a_late_request_is_shipped_once_after_the_end_lock_recovers(self):
+        self.assertEqual(self.run_child(failures={2, 3}, ask=4), 0)
+        self.assertEqual(self.heads, ["a" * 40, "b" * 40])
+        self.assertEqual(self.settles, 2)
+        self.assertEqual(self.exits, [0, 0])
+        self.assertIsNone(self.marker)
+
+    def test_T4305_an_unavailable_end_lock_never_erases_the_waiting_request(self):
+        self.assertEqual(self.run_child(failures={2, 3, 4}, ask=4), 1)
+        self.assertEqual(self.settles, 0)
+        self.assertEqual(self.heads, ["a" * 40])
+        self.assertEqual(self.marker["want"], "b" * 40)
+        self.assertTrue(self.marker["again"])
+        self.assertIn("retry any pending request", self.log)
+
+    def test_T4305_a_replacement_marker_is_not_settled_or_removed(self):
+        self.assertEqual(self.run_child(replace=2), 1)
+        self.assertEqual(self.heads, ["a" * 40])
+        self.assertEqual(self.settles, 0)
+        self.assertEqual(self.marker["grant"], "T-2")
+
+
 class Sha(ShipCase):
     def land_here(self):
         """cmd_land run here: what it printed to stdout and stderr."""
@@ -270,6 +372,24 @@ class Sha(ShipCase):
         c.write_atomic(os.path.join(self.p.dir, "ship-last.json"), json.dumps(
             {"head": "0" * 40, "sha": "0" * 40, "seconds": 1.0, "exit": 0, "start": time.time() - 5000,
              "end": time.time() - 4990, "red": [], "grant": "T-0001", "seen": True, "line": "STALE earlier ship fine"}))
+
+    def test_a_ship_covering_the_same_head_does_not_promise_another_run(self):
+        """T-9927: the join marker tells the land whether another ship was queued."""
+        from unittest import mock
+        self.lanes_ready(1)
+        with mock.patch.object(train, "_ship_request", return_value=("joined", {"want": "a" * 40, "again": False})):
+            out = self.land_here()
+        self.assertRegex(out, r"(?m)^ship joined for aaaaaaaaa: .*already has this head")
+        self.assertNotIn("goes again", out)
+        self.assertIn("sampo lane land: ship joined for aaaaaaaaa: the running ship already has this head", out)
+
+    def test_a_ship_joined_for_a_new_head_reports_the_queued_run(self):
+        from unittest import mock
+        self.lanes_ready(1)
+        with mock.patch.object(train, "_ship_request", return_value=("joined", {"want": "b" * 40, "again": True})):
+            out = self.land_here()
+        self.assertRegex(out, r"(?m)^ship joined for bbbbbbbbb: .*goes again")
+        self.assertIn("sampo lane land: ship joined for bbbbbbbbb: the running ship goes again", out)
 
     def test_sha_a_ship_that_could_not_start_is_said_and_no_earlier_record_stands_in_for_it(self):
         from unittest import mock
@@ -300,11 +420,18 @@ class Sha(ShipCase):
         self.assertNotIn("STALE", out)
 
     def test_sha_the_ship_pushes_the_head_it_read_while_later_trains_land(self):
-        self.lanes_ready(3)
+        env = {"SAMPO_LAND_SHIP_WAIT_S": "4"}
+        self.lanes_ready(1)  # train 1 alone
         before = self.git("rev-parse", "HEAD")
-        self.fm("lane", "land", "--batch", "1", env={"SAMPO_LAND_SHIP_WAIT_S": "4"}, timeout=240)
+        self.fm("lane", "land", "--batch", "1", env=env, timeout=240)
+        until(lambda: len(self.pushes()) == 1, what="the first ship to be held at its push")
         first = self.pushes()[0]
         self.assertEqual(self.files() & {"a.txt", "b.txt", "c.txt"}, set(), "held: nothing yet")
+        # the first ship has read its head and is held at its push: only now do trains 2 and 3 land
+        self.lanes_ready(2, grant=False, first=2)
+        self.fm("lane", "land", "--batch", "1", env=env, timeout=240)
+        self.assertEqual(len(self.pushes()), 1, "the later trains start no ship beside the held one")
+        self.assertEqual(self.files() & {"a.txt", "b.txt", "c.txt"}, set(), "still held: nothing yet")
         self.open(1)
         until(lambda: len(self.pushes()) == 2, what="the second ship to push")
         self.assertEqual(self.files() & {"a.txt", "b.txt", "c.txt"}, {"a.txt"},
@@ -318,6 +445,24 @@ class Sha(ShipCase):
         self.assertEqual(done[1]["data"]["sha"], self.pushes()[1][1])
         self.assertRegex(done[0]["data"]["head"], r"^[0-9a-f]{40}$")
         self.assertNotEqual(done[0]["data"]["head"], done[1]["data"]["head"])
+
+    def test_a_ship_the_land_started_runs_one_commit_s_code_whatever_the_checkout_moves_to(self):  # T-4300
+        tree = os.path.join(self.tmp, "code")
+        shutil.copytree(os.path.join(c.PLUGIN_ROOT, "lib"), tree, ignore=shutil.ignore_patterns("__pycache__"))
+        moved = os.path.join(tree, "sampo", "outcomes.py")
+        code = (f"import sys\nsys.path.insert(0, {tree!r})\nfrom sampo import core\ncore.load_code()\n"
+                f"open({moved!r}, 'w').write('raise SystemExit(\"the later train\\'s code\")')\n"
+                "from sampo import outcomes, release\nprint(outcomes.__name__, len([m for m in sys.modules if m.startswith('sampo.')]))\n")
+        r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=200)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreater(int(r.stdout.split()[1]), 150, "every module, not the ones a ship is known to use today")
+        from unittest import mock
+        order = []
+        with mock.patch.object(c, "load_code", lambda: order.append("code")), \
+                mock.patch.object(train, "_ship_child", lambda a: order.append("ship") or 0), \
+                mock.patch.object(train, "_own_path_off"):
+            train._main(json.dumps({"ship": {}}))
+        self.assertEqual(order, ["code", "ship"], "loaded before its first wait")
 
     def test_sha_a_pinned_ship_tests_and_pushes_a_snapshot_at_that_head(self):
         tid = self.lanes_ready(1)[0]
@@ -506,6 +651,22 @@ class Died(ShipCase):
         self.assertRegex(self.log(), r"(?m)^\d\d:\d\d:\d\d ship pid \d+ .*SIGTERM.*given back")
         self.assertNotIn("untouched", self.log())
 
+    def test_died_a_signal_keeps_the_joined_request_without_a_dead_marker_or_a_second_push(self):
+        def join():
+            m = train._read_marker(self.p)
+            m.update(again=True, want="b" * 40, final=True)
+            c.write_atomic(train._ship_marker(self.p), json.dumps(m))
+
+        tid, out, rc = self.term_child("tests passed\n", during=join)
+        self.assertEqual(rc, 128 + signal.SIGTERM)
+        self.assertIn("queued head " + "b" * 40, out)
+        self.assertFalse(os.path.exists(train._ship_marker(self.p)))
+        self.assertIsNone(train._ship_reap(self.p))
+        last = train.ship_last(self.p)
+        self.assertEqual((last["head"], last["exit"], last["grant"]), ("a" * 40, rc, tid))
+        self.assertEqual((last["pending_head"], last["pending_final"]), ("b" * 40, True))
+        self.assertIn("publish", self.brief(tid).meta.get("allow") or [])
+
     def test_died_a_signal_before_the_push_landed_gives_the_spent_grant_back_and_says_so(self):
         tid, out, rc = self.term_child("tests passed\n")
         self.assertEqual(rc, 128 + signal.SIGTERM)
@@ -624,7 +785,7 @@ class TermGrant(ShipCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             json.dump({"pid": os.getpid(), "ticks": train._ticks(os.getpid()), "started": time.time(), "want": head,
-                       "ship_head": "", "again": False, "final": True}, f)
+                       "ship_head": "", "again": False, "final": True, "grant": tid}, f)
 
         def ran(*a, **kw):
             self.git("push", "-q", "origin", "HEAD:main")
@@ -674,6 +835,40 @@ class TermGrant(ShipCase):
                 release._push_main(self.p, tid, head, "origin", "a hand ship")
         self.assertTrue(self.held(tid), "a push git refused landed nothing: given back even though main has the sha")
 
+    def test_a_grant_does_not_come_back_over_a_newer_no(self):
+        """Each road that gives a spent publish grant back: a push that git refused, and the land's or a killed ship's."""
+        from unittest import mock
+        from sampo import cli, release
+        head, tid = self.commit(), self.lanes_ready(1)[0]
+        real = release._spend
+
+        def answered(event, **data):
+            def spend(*args):
+                until = real(*args)
+                c.log_event(self.p, event, task=tid, data={"allow": ["publish"], **data})
+                return until
+            return spend
+
+        def grant():
+            b = self.brief(tid)
+            b.meta["allow"] = ["publish"]
+            c.save_brief(self.p, b)
+        refused = cli.UsageError("git push failed: ! [rejected] (non-fast-forward)")
+        for event, data, back in (("approval_declined", {"expired": True}, True), ("approval_declined", {"expired": False}, False),
+                                  ("grant_refused", {}, False)):
+            with self.subTest(event=event, **data):
+                grant()
+                with mock.patch.object(release, "_git", side_effect=refused), mock.patch.object(release, "_spend", answered(event, **data)), \
+                        self.assertRaises(cli.UsageError):
+                    release._push_main(self.p, tid, head, "origin", "a hand ship")
+                self.assertEqual(self.held(tid), back)
+                if not back:
+                    self.assertFalse(train._give_back(self.p, tid))
+                    self.assertFalse(self.held(tid))
+                    self.assertIn("said no", self.brief(tid).section("Log"))
+        c.log_event(self.p, "approval_granted", task=tid, data={"allow": ["publish"]}, ts="2099-01-01T00:00:00Z")
+        self.assertTrue(train._give_back(self.p, tid), "a yes after the no is theirs")
+
     def test_term_grant_the_push_primitive_unreachable_remote_after_a_timeout_stays_spent(self):
         from unittest import mock
         from sampo import release
@@ -688,19 +883,41 @@ class TermGrant(ShipCase):
         self.assertFalse(self.held(tid), "the remote can't say: spent, never doubled")
 
 
+class TrustingStart(unittest.TestCase):
+    def test_a_detached_ship_start_is_rewritten_in_both_spellings_and_no_other_run(self):  # T-10773: the T-6343 shape
+        fixtures = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+        if fixtures not in sys.path:
+            sys.path.insert(0, fixtures)
+        import trusting_children as tc
+        m = tc.TRAIN_TRUSTING
+        self.assertEqual(tc.rewrite(["python3", "-m", "sampo.train", "T-1"]), ["python3", m, "T-1"])
+        argv = c.module_argv("sampo.train", "T-1")  # python -I -c RUNNER LIB sampo.train T-1, the detached ship's start
+        # review (maintainer): pin the shape module_argv really emits (T-6343), so the rewrite is tested on the live start
+        self.assertEqual(argv[1:3], ["-I", "-c"], argv)
+        self.assertEqual(argv[5:], ["sampo.train", "T-1"], argv)
+        self.assertEqual(tc.rewrite(argv), [sys.executable, "-I", m, "T-1"])
+        # a -c start of another lib folder is no ship's train: it is left as it is
+        foreign = [sys.executable, "-I", "-c", "print(1)", "/nonexistent/lib", "sampo.train", "T-1"]
+        self.assertEqual(tc.rewrite(foreign), foreign)
+        other = c.module_argv("sampo.pilotsig", "T-1")  # another module's isolated start is not the train's
+        self.assertEqual(tc.rewrite(other), other)
+        self.assertEqual(tc.rewrite(["python3", "-c", "print(1)"]), ["python3", "-c", "print(1)"])
+
+
 class Cap(unittest.TestCase):
     def test_cap_a_grandchild_holding_the_output_never_outlives_the_ships_time_limit(self):
         # review: `for ln in proc.stdout` on a pipe never saw EOF while a process that left the group held it, so the cap
         # was bypassed and the marker stayed alive for good (T-2255's hazard)
         import tempfile
         from unittest import mock
-        script = "setsid sleep 40 & echo started; echo more; sleep 40"
+        script = "setsid sh -c 'echo $$ > child; exec sleep 40' & echo started; echo more; sleep 40"
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FOREMAN_SHIP_TIMEOUT_S": "2"}), \
                 mock.patch("sys.stdout", new=open(os.devnull, "w")):
             t0 = time.monotonic()
             rc, out = train._ship_run(tmp, "T-0001", "0" * 40, argv=["sh", "-c", script])
             took = time.monotonic() - t0
-        subprocess.run(["pkill", "-x", "-f", "sleep 40"], check=False)  # the grandchild left the group on purpose
+            with open(os.path.join(tmp, "child")) as f:
+                os.kill(int(f.read()), signal.SIGKILL)  # the grandchild left the group on purpose, and is still there
         self.assertEqual(rc, 124, out)
         self.assertLess(took, 15, "the cap ended the ship at its limit, not when the grandchild let go of the output")
         self.assertIn("started", out, "what the ship printed before the cap is kept")
@@ -723,7 +940,11 @@ class Cap(unittest.TestCase):
             with self.assertRaises(train._ShipTerm) as got:
                 train._ship_run(tmp, "T-0001", "0" * 40, argv=["sh", "-c", "sleep 41 & echo $!"])
         pid = int(got.exception.ship_out.split()[0])  # a real pid: the one the script printed
-        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(pid)], capture_output=True))
+
+        def end_it():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        self.addCleanup(end_it)
         end = time.monotonic() + 10
         while time.monotonic() < end and os.path.exists(f"/proc/{pid}") and not Died.zombie(pid):
             time.sleep(0.1)
@@ -768,10 +989,21 @@ class ShipPhases(unittest.TestCase):
         self.assertNotIn("timed out", out)
         self.assertGreater(took, 6.0, "the run really outlasted the cap")
 
+    def test_suite_samples_load_once_when_the_phase_begins(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ), mock.patch.object(c, "load_factor", return_value=1.5) as load:
+            os.environ.pop("FOREMAN_SHIP_TIMEOUT_S", None)
+            os.environ.pop("SAMPO_SHIP_TIMEOUT_S", None)
+            rc, out, _ = self.run_ship('echo suite >> "$FOREMAN_SHIP_PHASE_FILE"; sleep 1.5')
+            self.assertEqual(rc, 0, out)
+            self.assertIn("ship phase suite: at most 10800s", self.log)
+            load.assert_called_once()
+
     def test_phase_a_suite_past_its_own_cap_is_ended_and_the_line_names_the_suite(self):
         rc, out, took = self.run_ship('echo suite >> "$FOREMAN_SHIP_PHASE_FILE"; sleep 60', FOREMAN_SHIP_TIMEOUT_S="4")
         self.assertEqual(rc, 124, out)
         self.assertIn("timed out: the ship was ended after 4s in its suite phase", out)
+        self.assertIn("suite ran out of time", out)
         self.assertLess(took, 40)
 
     def test_phase_the_self_gate_has_its_own_bound_and_is_named(self):
@@ -859,9 +1091,31 @@ class ShipPhases(unittest.TestCase):
         self.assertEqual((caps["hold"], caps["prepare"], caps["finish"]), (3600, 1800, 1800), "a bad value is the default")
         self.assertEqual(set(caps), set(release.PHASES))
 
+    def test_phase_second_mkstemp_failure_removes_only_the_private_phase(self):
+        from unittest import mock
+        make = tempfile.mkstemp
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(train.subprocess, "Popen") as start:
+            for error in (OSError("disk full"), KeyboardInterrupt()):
+                def fail_log(**kw):
+                    if kw["prefix"] == "ship-run-":
+                        raise error
+                    return make(dir=tmp, **kw)
+
+                with self.subTest(error=error), mock.patch.object(train.tempfile, "mkstemp", fail_log):
+                    with self.assertRaises(type(error)):
+                        train._ship_run(tmp, "T-0001", "0" * 40)
+                    self.assertEqual(os.listdir(tmp), [])
+            marker = os.path.join(tmp, "detached")
+            with open(marker, "w"):
+                pass
+            with mock.patch.object(train.tempfile, "mkstemp", side_effect=OSError("full")), self.assertRaises(OSError):
+                train._ship_run(tmp, "T-0001", "0" * 40, phase_file=marker)
+            self.assertTrue(os.path.isfile(marker))
+        start.assert_not_called()
+
     def test_phase_the_phase_file_is_gone_with_the_run(self):
         from unittest import mock
-        with tempfile.TemporaryDirectory() as tmp, mock.patch("sys.stdout", new=open(os.devnull, "w")):
+        with tempfile.TemporaryDirectory() as tmp, open(os.devnull, "w") as sink, mock.patch("sys.stdout", sink):
             rc, out = train._ship_run(tmp, "T-0001", "0" * 40, argv=["sh", "-c", 'echo "$FOREMAN_SHIP_PHASE_FILE"'])
         path = out.split()[0]
         self.assertEqual(rc, 0)
@@ -978,7 +1232,7 @@ class Grant(ShipCase):
         train._settle(self.p, tid, 0, self.COVERED, {"final": True})
         self.assertTrue(self.held(tid), "the running ship pushes these commits and spends the grant itself")
         train._settle(self.p, tid, 0, "nothing to ship: origin main already has HEAD's changes", {"final": True})
-        self.assertFalse(self.held(tid), "nothing left to push: the land's last ship still spends it")
+        self.assertTrue(self.held(tid), "T-5308: nothing pushed, so nothing spent: the grant stays for a hand ship")
 
     def test_grant_an_in_line_last_ship_a_running_ship_covers_leaves_the_grant(self):
         from unittest import mock
@@ -990,7 +1244,7 @@ class Grant(ShipCase):
         with mock.patch.object(train, "_sampo", return_value=(0, "nothing to ship: origin main already has HEAD's "
                                                                  "changes\n", "")):
             train._ship(self.p, False, self.repo)
-        self.assertFalse(self.held(tid))
+        self.assertTrue(self.held(tid), "T-5308: nothing pushed, so nothing spent")
 
     def test_grant_an_in_line_ship_goes_on_once_the_running_ship_is_done(self):
         from unittest import mock
@@ -1009,6 +1263,11 @@ class Grant(ShipCase):
 
 
 class Times(ShipCase):
+    STALL_CACHE_S = None  # T-4489: its lands run with the stall cache at its default, as a real one does
+
+    def test_times_runs_with_no_stall_cache_override_in_its_process_environment(self):  # T-4489
+        self.assertNotIn("FM_STALL_CACHE_S", os.environ)
+
     def test_times_land_lines_carry_their_time_and_the_summary_names_each_trains_minutes(self):
         self.open(9)
         self.lanes_ready(2)
@@ -1025,7 +1284,9 @@ class Times(ShipCase):
     def test_times_a_detached_land_logs_every_line_with_its_time(self):
         self.open(9)
         self.lanes_ready(1)
-        r = self.fm("lane", "land", "--bg")
+        # the land waits for its own ship unless bounded: under load the ship runs the whole suite, so bound it as the
+        # sibling land tests do, or the 120 s deadline below trips on a ship that is working, not stuck
+        r = self.fm("lane", "land", "--bg", env={"SAMPO_LAND_SHIP_WAIT_S": "90"})
         self.assertIn("started", r.stdout, r.stderr)
         log = os.path.join(self.p.dir, "land.log")
         until(lambda: os.path.exists(log) and "Land:" in open(log).read() and not train.landing(self.p), 120, "the land")
@@ -1062,7 +1323,171 @@ class Times(ShipCase):
         self.assertRegex(out, r"Last land: 2 lane\(s\) in 2 train\(s\); accept-to-pushed median [\d.]+ min", out)
         got = train.last_land(self.p)
         self.assertEqual(len(got["live"]), 2)
+        self.assertEqual(len(got["pushed"]), 2)
+        self.assertIn("accept-to-live median", out)
+        for merged, pushed in zip(sorted(got["live"]), sorted(got["pushed"])):
+            self.assertGreaterEqual(pushed, merged)
         self.assertGreaterEqual(statistics.median(got["live"]), 10 * 60 - 5)
+
+    def test_the_last_land_is_found_however_many_lines_the_ledger_has_since(self):  # T-13142
+        """A land older than the newest 3000 ledger lines still gives sampo status its land line (the fixed tail missed
+        it once a busy ledger grew past that)."""
+        c.log_event(self.p, "land_train", data={"land": "L-old", "lanes": ["T-1"], "gate_s": 60, "wait_s": 0})
+        for i in range(3100):
+            c.log_event(self.p, "filler", data={"i": i}, wait=False)
+        # A scan of 30,000 or 300,000 unrelated rows also finds this event. Require the indexed query.
+        from unittest import mock
+        with mock.patch.object(c, "ledger_tail", side_effect=AssertionError("unfiltered ledger read")), \
+                mock.patch.object(c, "ledger_events", wraps=c.ledger_events) as read:
+            got = train.last_land(self.p)
+        read.assert_called_once_with(self.p, ("land_train", "ship_done"))
+        self.assertIsNotNone(got, "the land is past the newest 3000 lines, and still the last land")
+        self.assertEqual((got["land"], got["lanes"], got["trains"]), ("L-old", 1, 1))
+
+
+class Gate(ShipCase):
+    """T-14147: a running ship's claim covers this ship only when it carries the same picks AND the same test command; any
+    other claim sends this ship to the wait (the cap is set low, so the wait ends in a refusal, not a hang)."""
+
+    def claim(self, head, test=None):
+        """A live claim of another process (a sleep), holding `head`, with the test command the claim's ship runs."""
+        holder = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        rec = {"pid": holder.pid, "ticks": c.proc_ticks(holder.pid), "started": round(time.time(), 1), "at": c.now(),
+               "head": head, "picks": [head], "task": "T-0001", "phase": ""}
+        if test is not None:
+            rec["test"] = test
+        meta = c.read_meta(self.p)
+        meta["ship_claim"] = rec
+        c.write_meta(self.p, meta)
+
+    def gate(self, head, test):
+        import argparse
+        from unittest import mock
+        from sampo import release
+        with mock.patch.dict(os.environ, {"FOREMAN_SHIP_TIMEOUT_S": "2"}):
+            return release._ship_gate(self.p, head, [head], "T-0002", argparse.Namespace(remote=None), test)
+
+    def head(self):
+        return self.git("rev-parse", "HEAD").strip()
+
+    def test_same_picks_and_same_test_command_is_covered(self):
+        head = self.head()
+        self.claim(head, test="sampo check")
+        self.assertEqual(self.gate(head, "sampo check"), "covered")
+
+    def test_same_picks_under_another_test_command_waits_and_is_not_covered(self):
+        head = self.head()
+        self.claim(head, test="sampo check")
+        with self.assertRaises(UsageError) as cm:  # the wait runs out: the ship is refused, it never reports "covered"
+            self.gate(head, "pytest -q")
+        self.assertIn("still running", str(cm.exception))
+
+    def test_a_claim_without_the_test_field_waits(self):
+        head = self.head()
+        self.claim(head, test=None)
+        with self.assertRaises(UsageError) as cm:
+            self.gate(head, "sampo check")
+        self.assertIn("still running", str(cm.exception))
+
+
+_WRAPPER = """import sys
+lib, main, pidfile = sys.argv[1:4]
+sys.path.insert(0, lib)
+from sampo import train
+train._ship_run(main, "T-1", "a" * 40, argv=["sh", "-c", 'echo $$ > "$0"; exec sleep 600', pidfile])
+"""
+
+
+def _pid_of(pidfile):
+    """The pid the wrapped child wrote, or None until it has written a whole number."""
+    try:
+        with open(pidfile) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _alive(pid):
+    """True while the pid runs (a zombie, whose parent is gone and nobody reaped it, counts as gone)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(") ", 1)[1][0] not in "ZX"
+    except (OSError, IndexError):
+        return False
+
+
+class ShipKill(unittest.TestCase):  # T-6657: a SIGKILLed ship wrapper takes its ship child with it (setpriv --pdeathsig)
+    @unittest.skipUnless(shutil.which("setpriv") and os.path.isdir("/proc/self"), "setpriv --pdeathsig is Linux's")
+    def test_sigkill_of_the_wrapper_kills_the_ship_child(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pidfile = os.path.join(tmp, "child.pid")
+        lib = os.path.dirname(os.path.dirname(os.path.abspath(train.__file__)))
+        wrapper = subprocess.Popen([sys.executable, "-c", _WRAPPER, lib, tmp, pidfile], cwd=tmp,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: wrapper.poll() is None and wrapper.kill())
+        child = until(lambda: _pid_of(pidfile), 60, "the ship child to start")
+        self.assertTrue(_alive(child))
+        os.kill(wrapper.pid, signal.SIGKILL)
+        wrapper.wait(timeout=30)
+        until(lambda: not _alive(child), 30, "the ship child to die with its wrapper")
+
+
+class LoadCodeIsFree(unittest.TestCase):  # T-4300: importing every module changes no state a process can see, and runs once
+    PROBE = r'''
+import atexit, glob, importlib, json, os, pkgutil, signal, sys, tempfile, threading
+root = sys.argv[1]
+def state():
+    m = os.umask(0); os.umask(m)
+    kids = []
+    for t in glob.glob("/proc/self/task/*/children"):
+        kids += open(t).read().split()
+    files = {}
+    for dp, dns, fns in os.walk(root):
+        for f in fns:
+            files[os.path.join(dp, f)] = os.lstat(os.path.join(dp, f)).st_size
+    return {"env": dict(os.environ), "cwd": os.getcwd(), "umask": m, "threads": threading.active_count(),
+            "kids": sorted(kids), "atexit": atexit._ncallbacks(), "excepthook": repr(sys.excepthook),
+            "signals": {str(s): repr(signal.getsignal(s)) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGCHLD,
+                                                                  signal.SIGPIPE, signal.SIGUSR1, signal.SIGALRM)},
+            "stdio": [repr(sys.stdin), repr(sys.stdout), repr(sys.stderr)], "files": files}
+sys.path.insert(0, sys.argv[2])
+import logging, concurrent.futures, multiprocessing, subprocess, tempfile, shutil  # stdlib: these register their own exit hooks
+before = state()
+import sampo
+per = []
+for m in pkgutil.walk_packages(sampo.__path__, "sampo.", onerror=lambda n: None):
+    if m.name.rpartition(".")[2].startswith("__"):
+        continue
+    a = atexit._ncallbacks()
+    try:
+        importlib.import_module(m.name)
+    except BaseException:
+        pass
+    if atexit._ncallbacks() != a:
+        per.append(m.name)
+from sampo import core as c
+after_first = state()
+c.load_code()
+after_second = state()
+print(json.dumps({"changed": [k for k in before if before[k] != after_first[k]], "per_module_atexit": per,
+                  "second_call_changed": [k for k in after_first if after_first[k] != after_second[k]]}))
+'''
+    def test_importing_every_module_changes_no_process_state_and_the_second_call_costs_nothing(self):
+        from sampo import core as c
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "home"))
+            os.makedirs(os.path.join(root, "fh"))
+            env = {"PATH": os.environ.get("PATH", ""), "HOME": os.path.join(root, "home"),
+                   "FOREMAN_HOME": os.path.join(root, "fh"), "LANG": "C.UTF-8"}
+            r = subprocess.run([sys.executable, "-I", "-c", self.PROBE, root, os.path.join(c.PLUGIN_ROOT, "lib")],
+                               capture_output=True, text=True, timeout=900, env=env, cwd=root)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(got["per_module_atexit"], [], "an import registered an exit hook")
+        self.assertEqual(got["changed"], [], "an import changed the process state")
+        self.assertEqual(got["second_call_changed"], [], "the second load_code call did work")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,14 @@
+{
+  "name": "dependency-blast-map",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the Python and JavaScript/TypeScript files that import a given file, with each import line, then the files that import those up to a given depth, with counts: the blast radius of changing that file.",
+  "examples": ["what imports pkg/util.py", "blast radius of changing this module", "which files depend on app/models.py up to 3 levels", "show the importers of this module and their importers up to 2 levels", "how many files would a change to utils.ts affect", "transitive dependents of this module, which files depend on it"],
+  "inputs": {"type": "object", "required": ["path"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.(py|js|mjs|cjs|ts|jsx|tsx)$", "description": "the Python or JavaScript/TypeScript file whose importers are wanted, relative to the worktree"},
+    "depth": {"type": "integer", "minimum": 1, "maximum": 10, "description": "how many levels of importers to follow (1 = direct importers only); default 2"}
+  }},
+  "files": ["**/*.py", "**/*.js", "**/*.mjs", "**/*.cjs", "**/*.ts", "**/*.jsx", "**/*.tsx"],
+  "creates": []
+}

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+import unittest
 
 from helpers import ForemanTestCase
 from test_hooks import HookCase
@@ -16,7 +17,7 @@ class _Base(ForemanTestCase):
         super().setUp()
         self.fm("init")
         self.tid = json.loads(self.fm("task", "new", "Cache the session token", "--type", "FEATURE", "--tier", "M",
-                                      "--ac", "it caches :: true", "--step", "do it",
+                                      "--ac", "it caches :: true", "--step", "work in notes.md",
                                       "--interpretation", "Reading 1: cache it. Reading 2: memoize it.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
 
 
@@ -132,6 +133,28 @@ class Bench(_Base):
         self.assertIn("(3 runs each)", shown.split("Measurements", 1)[1])
         self.fm("task", "finish", tid, "--audit", "read it")  # no --numbers: the bench is the numbers
 
+    def test_a_scratch_worktree_takes_no_other_worktrees_record_along(self):  # T-3309
+        import os
+        import shutil
+        import subprocess
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import cli
+        self._commit("pass\n")
+        tid = self._perf()
+        self.fm("focus", tid)
+        lane = self.repo + "-lane"  # its folder is away for a while, as on a disk that is not mounted
+        git = lambda *a: subprocess.run(["git", "-C", self.repo, *a], check=True, capture_output=True, text=True).stdout  # noqa: E731
+        git("worktree", "add", "-q", "--detach", lane)
+        shutil.rmtree(lane)
+        self.fm("task", "evidence", tid, "--step", "1", "--bench", "python3 work.py", "--repeat", "1")
+        with mock.patch.object(cli, "guard_stored"), mock.patch.object(cli.c, "load_briefs", return_value=[]), \
+                mock.patch.object(cli.c, "active_brief", return_value=None):
+            code, _ = cli._run_at(SimpleNamespace(root=self.repo, lane=None), "HEAD", "test -f work.py", 60)
+        self.assertEqual(code, 0)
+        left = [ln for ln in git("worktree", "list", "--porcelain").splitlines() if ln.startswith("worktree ")]
+        self.assertEqual([os.path.basename(ln) for ln in left], [os.path.basename(self.repo), os.path.basename(lane)])
+
     def test_a_failing_side_is_recorded_as_a_failure(self):
         self._commit("pass\n")
         tid = self._perf()
@@ -245,79 +268,18 @@ class Pipefail(_Base):
         self.assertNotEqual(c.run_command(None, "false | cat", pipefail=True)[0], 0)
 
 
-class EvidenceRedacts(HookCase):
-    """T-6300: a secret-named assignment in a command (KEY=… cmd) never reaches ledger.jsonl or the brief's evidence,
-    whichever writer records it: sampo task evidence --run, the hook's auto-evidence (as T-5686's events redact)."""
-    LEAK = "SECRET_TOKEN=x"  # a one-character value: the four-character floor in redact let it through
+def _fixture_runner(repo):
+    # Hook payloads below report this fixture's run. The criterion must name an existing runner.
+    path = os.path.join(repo, "plugin", "tests")
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, "run.py"), "w") as stream:
+        stream.write("import sys\nassert sys.argv[1:] == ['test_a']\n")
+    with open(os.path.join(path, "test_a.py"), "w") as stream:  # T-8612: the module the criterion names holds a test
+        stream.write("import unittest\n\n\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n")
 
-    def setUp(self):
-        super().setUp()
-        self.fm("init")
-        self.tid = self.task()  # its criterion 1 is `pytest`
-        self.ledger = os.path.join(self.project().dir, "ledger.jsonl")
 
-    def ledger_text(self):
-        with open(self.ledger, encoding="utf-8") as f:
-            return f.read()
-
-    def evidence_text(self):
-        return "\n".join(c.find_brief(self.project(), self.tid).evidence())
-
-    def test_a_cli_run_with_a_secret_assignment_is_stored_redacted(self):
-        self.fm("focus", self.tid)
-        self.fm("task", "evidence", self.tid, "--step", "1", "--run", f"{self.LEAK} true")
-        self.assertIn('"event": "evidence"', self.ledger_text())
-        self.assertNotIn(self.LEAK, self.ledger_text())
-        self.assertNotIn(self.LEAK, self.evidence_text())
-        self.assertIn("SECRET_TOKEN=[REDACTED]", self.evidence_text())
-
-    def test_the_hooks_auto_evidence_is_stored_redacted(self):
-        run = "python3 plugin/tests/run.py test_a"
-        self.fm("task", "ac", self.tid, "add", "suite passes", "--verify", run)
-        ok = {"stdout": "Ran 3 tests in 0.1s\n\nOK", "stderr": "", "interrupted": False}
-        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": f"{self.LEAK} {run}"},
-                                  "tool_response": ok})
-        self.assertIn('"auto": true', self.ledger_text())
-        self.assertNotIn(self.LEAK, self.ledger_text())
-        self.assertNotIn(self.LEAK, self.evidence_text())
-
-    def test_the_runner_evidence_of_a_verify_with_a_secret_is_stored_redacted(self):  # review: the runner writer
-        from sampo import hooks
-        tid = self.task("Ship the fix", steps=("fix",))  # a step the runner's red-step word doesn't name
-        run = f"{self.LEAK} python3 plugin/tests/run.py test_a"
-        self.fm("task", "ac", tid, "add", "suite passes", "--verify", run)
-        ok = {"stdout": "Ran 3 tests in 0.1s\n\nOK", "stderr": "", "interrupted": False}
-        p = self.project()
-        hooks._runner_evidence({"session_id": "sess-1", "tool_response": ok}, p, c.find_brief(p, tid), run)
-        self.assertIn('"auto": "runner"', self.ledger_text())
-        self.assertNotIn(self.LEAK, self.ledger_text())
-        self.assertNotIn(self.LEAK, "\n".join(c.find_brief(p, tid).evidence()))
-
-    def test_check_evidence_on_every_step_with_a_secret_is_stored_redacted(self):  # review: the check --evidence writer
-        from sampo import cli
-        p = self.project()
-        cmd = f"{self.LEAK} python3 plugin/tests/run.py test_a"
-        result = c.run_result(0, "Ran 3 tests\n\nOK")
-
-        def add(b, step, ac):
-            b.add_evidence(cmd, result, step=step, ac=ac, ran=True)
-        args = type("A", (), {"evidence": self.tid, "all_steps": True, "step": None, "ac": None})
-        cli._record_check(p, args, add, cmd, result)
-        self.assertIn('"event": "evidence"', self.ledger_text())
-        self.assertNotIn(self.LEAK, self.ledger_text())
-        self.assertNotIn(self.LEAK, self.evidence_text())
-
-    def test_a_secret_cut_by_the_hooks_200_character_limit_is_still_redacted(self):
-        """The hook cut the command to 200 characters before redacting it, so a token straddling the cut kept its head."""
-        run = "python3 plugin/tests/run.py test_a"
-        self.fm("task", "ac", self.tid, "add", "suite passes", "--verify", run)
-        token = "ghp_" + "A" * 36  # a GitHub token: the pattern needs 20 characters after its prefix
-        pad = "x" * 186  # the token starts at character 190 of "P='<pad> <token>'", so the cut at 200 splits it
-        cmd = f"P='{pad} {token}' {run}"  # an env prefix (_WRAP strips it), so the run still matches its criterion
-        ok = {"stdout": "Ran 3 tests in 0.1s\n\nOK", "stderr": "", "interrupted": False}
-        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_response": ok})
-        self.assertIn('"auto": true', self.ledger_text())
-        self.assertNotIn("ghp_A", self.ledger_text())
+class RedactionText(unittest.TestCase):
+    """Text-only checks. CLI, hook and ledger cases keep their full project in EvidenceRedacts."""
 
     def test_redact_covers_a_short_secret_assignment_and_no_other_key(self):
         self.assertEqual(c.redact_command("SECRET_TOKEN=x true"), "SECRET_TOKEN=[REDACTED] true")
@@ -371,6 +333,14 @@ class EvidenceRedacts(HookCase):
     def test_a_value_split_across_quotes_is_redacted_whole(self):  # T-6300 review
         self.assertEqual(c.redact_command('TOKEN=ab"cd ef" run'), "TOKEN=[REDACTED] run")
 
+    def test_a_token_split_by_empty_quotes_or_a_continuation_is_redacted_whole(self):  # T-6850 review: adversary
+        for text in ('echo ghp_AAAAAAAAAA""AAAAAAAAAAAAAAAAAAAAAAAAAA', 'echo ghp_AAAAAAAAAA"AAAAAAAAAAAAAAAAAAAAAAAAAA"',
+                     "echo ghp_AAAAAAAAAA\\\nAAAAAAAAAAAAAAAAAAAAAAAAAA"):
+            out = c.redact_command(text)
+            self.assertNotIn("AAAAAAAA", out, text)
+            self.assertIn("[REDACTED]", out)
+        self.assertEqual(c.redact_command('TOKEN=ab"cd ef" run'), "TOKEN=[REDACTED] run")  # a spaced quote is no splice
+
     def test_key_names_with_a_suffix_or_plural_are_redacted(self):  # T-6300 review: _1, _BASE, bare _KEY, plurals
         for text in ("API_KEY_1=abcd run", "OPENAI_KEY=abcd run", "DB_PASSWORDS=abcd run", "TOKEN_BASE=abcd run"):
             self.assertNotIn("abcd", c.redact_command(text), text)
@@ -383,21 +353,6 @@ class EvidenceRedacts(HookCase):
         self.assertEqual(c.redact_command("TOKEN+=x run"), "TOKEN+=[REDACTED] run")
         self.assertEqual(c.redact_command("API_TOKEN_VALUE=x run"), "API_TOKEN_VALUE=[REDACTED] run")
 
-    def test_the_ledger_writer_redacts_any_event_data(self):  # review: every event passes log_event's redact_obj
-        c.log_event(self.project(), "probe", task=self.tid, data={"cmd": f"{self.LEAK} true"})
-        self.assertIn('"event": "probe"', self.ledger_text())
-        self.assertNotIn(self.LEAK, self.ledger_text())
-
-    def test_a_long_check_command_finds_the_key_of_its_own_evidence_row(self):  # T-6300 review: keys past 200 characters
-        from sampo import cli
-        p = self.project()
-        cmd = "python3 plugin/tests/run.py " + "test_a " * 40  # over 200 characters, no secret
-        c.log_event(p, "evidence", task=self.tid, data={"step": 1, "cmd": cmd, "result": "exit 0"})
-        row = [json.loads(x) for x in self.ledger_text().splitlines() if '"event": "evidence"' in x][-1]
-        stored = row["data"]["cmd"]
-        self.assertGreater(len(stored), 200)
-        self.assertIn(stored, cli._ledger_keys(cmd))  # the warning's lookup keys hold the form the row was written in
-
     def test_a_secret_is_not_left_behind_by_the_next_assignment_or_a_long_name(self):  # T-6300 review
         text = c.redact_command("TOKEN=abc SIGNING_KEY=hunter2 python3 -c 'print(1)'")
         self.assertNotIn("abc", text)
@@ -407,70 +362,6 @@ class EvidenceRedacts(HookCase):
         self.assertEqual(c.redact_command("DBPASS=hunter2 run"), "DBPASS=[REDACTED] run")
         long_name = "A" * 70 + "_PASSWORD"
         self.assertEqual(c.redact_command(f'{long_name}="horse battery" run'), f"{long_name}=[REDACTED] run")
-
-    def test_every_ledger_cmd_is_written_through_cmd_for_log(self):  # T-6300: the class, not 22 instances
-        """A cut before the redact keeps the head of a secret that straddles the cut, and a redact then a cut by hand is
-        one more spelling to get wrong. Every "cmd" a dict carries (and the sig and do of a fixes `add`) is either a
-        plain name (log_event redacts it whole, uncut) or built by cmd_for_log: no fit, slice or redact of its own."""
-        import ast
-        lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "sampo")
-        bad, seen = [], 0
-
-        def callee(node):
-            f = node.func if isinstance(node, ast.Call) else None
-            return f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
-
-        def by_hand(value):  # a cut or a redact outside every cmd_for_log call in the value
-            if isinstance(value, ast.Call) and callee(value) == "cmd_for_log":
-                return False
-            if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Slice):
-                return True
-            if isinstance(value, ast.Attribute):  # T-6300 review: "cmd": args.run is a raw field read, never redacted
-                return True
-            if isinstance(value, ast.Call) and callee(value) in ("fit", "redact", "redact_command", "redact_local"):
-                return True  # T-6300 review: a redact of its own is a spelling to get wrong, as a cut is
-            # T-6300 review: a call's own callee (" ".join, c.fit) is no raw field: only its arguments are looked at
-            return any(by_hand(x) for x in ast.iter_child_nodes(value) if not (isinstance(value, ast.Call) and x is value.func))
-
-        # the one stored command that is raw on purpose: hooks' lastcmd file keeps up to 1000 characters for the report,
-        # which redacts them when it shows them (its docstring); no ledger line, a 0600 file in the state folder
-        # and report_oracle's case list: the command is run in the bwrap sandbox, never written; its report goes through
-        # cmd_for_log (replay.py's found line)
-        # custompanels._def_from: a panel's {"cmd": ARGV} is the argv the panel runs (custompanels.py:349), so it is stored
-        # raw in the user's def file, never a ledger line; redacting it would break the panel
-        raw_on_purpose = {("hooks.py", "_stamp_lastcmd"), ("replay.py", "report_oracle"), ("custompanels.py", "_def_from")}
-
-        def inside(node, parents):  # the name of the function a node sits in
-            while node is not None:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    return node.name
-                node = parents.get(id(node))
-            return ""
-
-        def template(node, parents):  # {"fmt": {"cmd": f'sampo task ac …'}}: a command to type, not one that ran
-            up = parents.get(id(node))
-            if isinstance(up, ast.Dict):
-                return any(v is node and isinstance(k, ast.Constant) and k.value == "fmt" for k, v in zip(up.keys, up.values))
-            return False
-
-        for name in sorted(os.listdir(lib)):
-            if not name.endswith(".py"):
-                continue
-            with open(os.path.join(lib, name), encoding="utf-8") as f:
-                tree = ast.parse(f.read())
-            parents = {id(k): n for n in ast.walk(tree) for k in ast.iter_child_nodes(n)}
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Dict):
-                    continue
-                up = parents.get(id(node))
-                keys = {"cmd"} | ({"sig", "do"} if callee(up) == "add" else set())
-                for k, v in zip(node.keys, node.values):
-                    if isinstance(k, ast.Constant) and k.value in keys and not template(node, parents):
-                        seen += 1
-                        if by_hand(v) and (name, inside(node, parents)) not in raw_on_purpose:
-                            bad.append(f"{name}:{v.lineno}")
-        self.assertGreater(seen, 30)  # the scan reads the writers: a rename of the key must not empty it
-        self.assertEqual(bad, [])
 
     def test_a_bare_secret_flag_whose_value_looks_like_a_path_is_still_redacted_unless_it_is_one(self):  # T-6300 review
         self.assertEqual(c.redact_command("tool --auth AbC/dEf+gh1234 run"), "tool --auth [REDACTED] run")
@@ -491,46 +382,6 @@ class EvidenceRedacts(HookCase):
         self.assertEqual(c.cmd_for_log("TOKEN=a\x1b[31mbc run", 80), "TOKEN=[REDACTED] run")  # plain first
         self.assertEqual(c.cmd_for_log(None, 10), "")
         self.assertLessEqual(len(c.cmd_for_log("y" * 500, 200)), 200)
-
-    def test_the_fixes_store_cuts_after_redacting_its_sig_do_and_cmd(self):  # T-6300: fixes.py cut first
-        from sampo import fixes
-        token = "ghp_" + "B" * 36
-        # each field's token starts a few characters before its cut (160 for the sig, 300 for the do and the cmd)
-        self.fm("fix", "add", f"{'s' * 140} {token}", "--do", f"{'d' * 280} {token}", "--run", f"{'c' * 280} {token}")
-        stored = []
-        for path in fixes.stores(self.project()):
-            if os.path.exists(path):
-                with open(path, encoding="utf-8") as f:
-                    stored.append(f.read())
-        self.assertTrue(stored and any("ddd" in t for t in stored), stored)
-        self.assertNotIn("ghp_B", "\n".join(stored))
-
-    def test_the_secret_vocabulary_is_one(self):  # T-6300: env names, --flags and JSON keys agree, sandbox.secret too
-        from sampo import sandbox
-        for name in ("PRIVATE_KEY", "DB_CREDENTIAL", "GPG_PASSPHRASE", "DB_PWD", "MYSQLPWD", "SSHPASS", "DBPASS", "TOKEN",
-                     "API_KEY", "NGROK_AUTHTOKEN", "CLIENT_SECRET"):
-            self.assertTrue(c.secret_name(name), name)
-        for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "SSH_AUTH_SOCK"):  # T-6300 review: not secrets for the ledger
-            self.assertFalse(c.secret_name(name), name)
-        # T-6300 review: the job's env scrub keeps its own, wider rule (sandbox.secret: a keyword anywhere in a name), so
-        # the ledger's narrower one doesn't reach it: DB_PASSWORDVALUE is still scrubbed from a job
-        for name in ("PRIVATE_KEY", "GPG_PASSPHRASE", "DB_PWD", "TOKEN", "API_KEY", "NGROK_AUTHTOKEN", "CLIENT_SECRET",
-                     "AWS_REGION", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DBUS_SESSION_BUS_ADDRESS", "DB_PASSWORDVALUE"):
-            self.assertTrue(sandbox.secret(name), name)
-        for name in ("PWD", "OLDPWD", "KEYBOARD", "MONKEY", "PASSIVE", "HOME"):
-            self.assertFalse(c.secret_name(name), name)
-            self.assertFalse(sandbox.secret(name), name)
-        for name in ("SECRETARY", "TOKENIZERS_PARALLELISM"):
-            self.assertFalse(c.secret_name(name), name)  # the ledger keeps a word that only starts with a keyword
-        # the same name in each spelling
-        for name, flag, key in (("PRIVATE_KEY", "--private-key", "private_key"), ("DB_CREDENTIAL", "--db-credential", "db_credential"),
-                                ("GPG_PASSPHRASE", "--gpg-passphrase", "gpg_passphrase"), ("DB_PASSWORD", "--db-password", "db_password")):
-            self.assertEqual(c.redact_command(f"{name}=abcd run"), f"{name}=[REDACTED] run")
-            self.assertEqual(c.redact_command(f"tool {flag} abcd run"), f"tool {flag} [REDACTED] run")
-            self.assertEqual(c.redact_command(f'{{"{key}": "abcd"}}'), f'{{"{key}": "[REDACTED]"}}')
-        self.assertEqual(c.redact_command('{"pwd": "/srv/x", "tokens": 1234}'), '{"pwd": "[REDACTED]", "tokens": 1234}')
-        long_name = "A" * 200 + "_TOKEN"
-        self.assertEqual(c.redact_command(f"{long_name}=abc run"), f"{long_name}=[REDACTED] run")
 
     def test_quoted_names_and_flags_of_every_shape_are_redacted(self):  # T-6300 review: adversary's shapes
         self.assertEqual(c.redact_command('env "MY_KEY"=hunter2 run'), 'env "MY_KEY"=[REDACTED] run')
@@ -597,15 +448,6 @@ class EvidenceRedacts(HookCase):
         for text in ("a_token" * 20000 + "= x", "--" + "token-" * 20000 + " x", "TOKEN=" + "'a" * 20000, "-e" * 20000 + "TOKEN"):
             c.redact_command(text)
         self.assertLess(time.monotonic() - started, 2.0)
-
-    def test_secret_kinds_names_patterns_and_the_pasted_secret_note_follows_it(self):  # T-6300: no shell form in the note
-        self.assertEqual(c.secret_kinds("run"), [])
-        self.assertEqual(c.secret_kinds("DB_PASSWORD=hunter2 run"), ["a password or secret value"])
-        self.assertEqual(c.secret_kinds("SECRET_TOKEN=x run"), [])  # a value under the keyword pattern's floor: redact takes it
-        self.assertEqual(c.secret_kinds("add a --password flag to the CLI"), [])  # prose, not a pasted secret
-        from sampo import hooks
-        self.assertIn("Pasted secret", hooks._secret_note("export DB_PASSWORD=hunter2"))
-        self.assertEqual(hooks._secret_note("add a --password flag to the CLI"), "")
 
     def test_review_shapes_short_passwords_bare_flags_prose_and_keyword_values(self):  # T-6300 review, round 2
         self.assertEqual(c.redact_command("mariadb -u root -psecret123 db"), "mariadb -u root -p[REDACTED] db")
@@ -718,15 +560,236 @@ class EvidenceRedacts(HookCase):
     def test_a_dotted_flag_name_with_a_short_value_is_redacted(self):  # T-6300 review: the flag rule stopped at the dot
         self.assertEqual(c.redact_command("tool --db.password=abc run"), "tool --db.password=[REDACTED] run")
 
+    def test_a_hyphenated_mariadb_or_mysql_tool_and_a_continuation_line_short_password_are_redacted(self):  # T-6300 review
+        self.assertEqual(c.redact_command("mariadb-dump -u root -p hunter2 shop"), "mariadb-dump -u root -p [REDACTED] shop")
+        self.assertEqual(c.redact_command("sshpass \\\n -p hunter2 ssh host"), "sshpass \\\n -p [REDACTED] ssh host")
+
+
+class EvidenceRedacts(HookCase):
+    """T-6300: a secret-named assignment in a command (KEY=… cmd) never reaches ledger.jsonl or the brief's evidence,
+    whichever writer records it: sampo task evidence --run, the hook's auto-evidence (as T-5686's events redact)."""
+    LEAK = "SECRET_TOKEN=x"  # a one-character value: the four-character floor in redact let it through
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = self.task()  # its criterion 1 is `pytest`
+        self.ledger = os.path.join(self.project().dir, "ledger.jsonl")
+
+    def ledger_text(self):
+        with open(self.ledger, encoding="utf-8") as f:
+            return f.read()
+
+    def evidence_text(self):
+        return "\n".join(c.find_brief(self.project(), self.tid).evidence())
+
+    def test_a_cli_run_with_a_secret_assignment_is_stored_redacted(self):
+        self.fm("focus", self.tid)
+        self.fm("task", "evidence", self.tid, "--step", "1", "--run", f"{self.LEAK} true")
+        self.assertIn('"event": "evidence"', self.ledger_text())
+        self.assertNotIn(self.LEAK, self.ledger_text())
+        self.assertNotIn(self.LEAK, self.evidence_text())
+        self.assertIn("SECRET_TOKEN=[REDACTED]", self.evidence_text())
+
+    def test_the_hooks_auto_evidence_is_stored_redacted(self):
+        _fixture_runner(self.repo)
+        run = "python3 plugin/tests/run.py test_a"
+        self.fm("task", "ac", self.tid, "add", "suite passes", "--verify", run)
+        ok = {"stdout": "Ran 3 tests in 0.1s\n\nOK", "stderr": "", "interrupted": False}
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": f"{self.LEAK} {run}"},
+                                  "tool_response": ok})
+        self.assertIn('"auto": true', self.ledger_text())
+        self.assertNotIn(self.LEAK, self.ledger_text())
+        self.assertNotIn(self.LEAK, self.evidence_text())
+
+    def test_the_runner_evidence_of_a_verify_with_a_secret_is_stored_redacted(self):  # review: the runner writer
+        from sampo import hooks
+        tid = self.task("Ship the fix", steps=("fix",))  # a step the runner's red-step word doesn't name
+        _fixture_runner(self.repo)
+        run = f"{self.LEAK} python3 plugin/tests/run.py test_a"
+        self.fm("task", "ac", tid, "add", "suite passes", "--verify", run)
+        ok = {"stdout": "Ran 3 tests in 0.1s\n\nOK", "stderr": "", "interrupted": False}
+        p = self.project()
+        hooks._runner_evidence({"session_id": "sess-1", "tool_response": ok}, p, c.find_brief(p, tid), run)
+        self.assertIn('"auto": "runner"', self.ledger_text())
+        self.assertNotIn(self.LEAK, self.ledger_text())
+        self.assertNotIn(self.LEAK, "\n".join(c.find_brief(p, tid).evidence()))
+
+    def test_check_evidence_on_every_step_with_a_secret_is_stored_redacted(self):  # review: the check --evidence writer
+        from sampo import cli
+        p = self.project()
+        cmd = f"{self.LEAK} python3 plugin/tests/run.py test_a"
+        result = c.run_result(0, "Ran 3 tests\n\nOK")
+
+        def add(b, step, ac):
+            b.add_evidence(cmd, result, step=step, ac=ac, ran=True)
+        args = type("A", (), {"evidence": self.tid, "all_steps": True, "step": None, "ac": None})
+        cli._record_check(p, args, add, cmd, result)
+        self.assertIn('"event": "evidence"', self.ledger_text())
+        self.assertNotIn(self.LEAK, self.ledger_text())
+        self.assertNotIn(self.LEAK, self.evidence_text())
+
+    def test_a_secret_cut_by_the_hooks_200_character_limit_is_still_redacted(self):
+        """The hook cut the command to 200 characters before redacting it, so a token straddling the cut kept its head."""
+        _fixture_runner(self.repo)
+        run = "python3 plugin/tests/run.py test_a"
+        self.fm("task", "ac", self.tid, "add", "suite passes", "--verify", run)
+        token = "ghp_" + "A" * 36  # a GitHub token: the pattern needs 20 characters after its prefix
+        pad = "x" * 186  # the token starts at character 190 of "P='<pad> <token>'", so the cut at 200 splits it
+        cmd = f"P='{pad} {token}' {run}"  # an env prefix (_WRAP strips it), so the run still matches its criterion
+        ok = {"stdout": "Ran 3 tests in 0.1s\n\nOK", "stderr": "", "interrupted": False}
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_response": ok})
+        self.assertIn('"auto": true', self.ledger_text())
+        self.assertNotIn("ghp_A", self.ledger_text())
+
+    def test_the_ledger_writer_redacts_any_event_data(self):  # review: every event passes log_event's redact_obj
+        c.log_event(self.project(), "probe", task=self.tid, data={"cmd": f"{self.LEAK} true"})
+        self.assertIn('"event": "probe"', self.ledger_text())
+        self.assertNotIn(self.LEAK, self.ledger_text())
+
+    def test_a_long_check_command_finds_the_key_of_its_own_evidence_row(self):  # T-6300 review: keys past 200 characters
+        from sampo import cli
+        p = self.project()
+        cmd = "python3 plugin/tests/run.py " + "test_a " * 40  # over 200 characters, no secret
+        c.log_event(p, "evidence", task=self.tid, data={"step": 1, "cmd": cmd, "result": "exit 0"})
+        row = [json.loads(x) for x in self.ledger_text().splitlines() if '"event": "evidence"' in x][-1]
+        stored = row["data"]["cmd"]
+        self.assertGreater(len(stored), 200)
+        self.assertIn(stored, cli._ledger_keys(cmd))  # the warning's lookup keys hold the form the row was written in
+
+    def test_the_run_ledgers_key_hides_shell_form_secrets_and_reuse_still_matches_it(self):
+        """T-10828 review (adversary, MEDIUM): the ran_green/ran_red record's whole-command key was c.redact(base), which
+        keeps the shell forms (`-p hunter2`, `-u user:pw`), so `sshpass -p hunter2 pytest` reached ledger.jsonl in plain
+        text. The key is redact_command's now, and the reuse that matches it (cli._green_reuse) spells it the same way."""
+        import inspect
+
+        from sampo import cli, hooks
+        self.assertNotIn("hunter2", c.redact_command("sshpass -p hunter2 python3 -m pytest"))
+        writer, reader = inspect.getsource(hooks._run_seen), inspect.getsource(cli._green_reuse)
+        # and spaced as the reader spaces it (review LOW: a double space was written as one key and read as another)
+        self.assertIn('key = c.redact_command(" ".join(base.split()))', writer, "the ledger key keeps shell-form secrets")
+        self.assertIn("want = c.redact_command(want)", reader, "reuse would no longer find the key it wrote")
+        # review MEDIUM: a redacted key is shared by every secret it hid, so a command carrying one is never reused
+        self.assertIn("[REDACTED]", c.redact_command("python3 -m pytest --password hunter2"))
+        self.assertIn('if "[REDACTED]" in want:', reader)
+
+    def test_every_ledger_cmd_is_written_through_cmd_for_log(self):  # T-6300: the class, not 22 instances
+        """A cut before the redact keeps the head of a secret that straddles the cut, and a redact then a cut by hand is
+        one more spelling to get wrong. Every "cmd" a dict carries (and the sig and do of a fixes `add`) is either a
+        plain name (log_event redacts it whole, uncut) or built by cmd_for_log: no fit, slice or redact of its own."""
+        import ast
+        lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "sampo")
+        bad, seen = [], 0
+
+        def callee(node):
+            f = node.func if isinstance(node, ast.Call) else None
+            return f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+
+        def by_hand(value):  # a cut or a redact outside every cmd_for_log call in the value
+            if isinstance(value, ast.Call) and callee(value) == "cmd_for_log":
+                return False
+            if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Slice):
+                return True
+            if isinstance(value, ast.Attribute):  # T-6300 review: "cmd": args.run is a raw field read, never redacted
+                return True
+            if isinstance(value, ast.Call) and callee(value) in ("fit", "redact", "redact_command", "redact_local"):
+                return True  # T-6300 review: a redact of its own is a spelling to get wrong, as a cut is
+            # T-6300 review: a call's own callee (" ".join, c.fit) is no raw field: only its arguments are looked at
+            return any(by_hand(x) for x in ast.iter_child_nodes(value) if not (isinstance(value, ast.Call) and x is value.func))
+
+        # the stored commands that are raw on purpose: report_oracle's case list: the command is run in the bwrap sandbox,
+        # never written; its report goes through cmd_for_log (replay.py's found line)
+        # custompanels._def_from: a panel's {"cmd": ARGV} is the argv the panel runs (custompanels.py:349), so it is stored
+        # raw in the user's def file, never a ledger line; redacting it would break the panel
+        # (T-6364: hooks._stamp_lastcmd is no longer exempt: its file is a state file, written through cmd_for_log)
+        raw_on_purpose = {("replay.py", "report_oracle"), ("custompanels.py", "_def_from")}
+
+        def inside(node, parents):  # the name of the function a node sits in
+            while node is not None:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    return node.name
+                node = parents.get(id(node))
+            return ""
+
+        def template(node, parents):  # {"fmt": {"cmd": f'sampo task ac …'}}: a command to type, not one that ran
+            up = parents.get(id(node))
+            if isinstance(up, ast.Dict):
+                return any(v is node and isinstance(k, ast.Constant) and k.value == "fmt" for k, v in zip(up.keys, up.values))
+            return False
+
+        for name in sorted(os.listdir(lib)):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(lib, name), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            parents = {id(k): n for n in ast.walk(tree) for k in ast.iter_child_nodes(n)}
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Dict):
+                    continue
+                up = parents.get(id(node))
+                keys = {"cmd"} | ({"sig", "do"} if callee(up) == "add" else set())
+                for k, v in zip(node.keys, node.values):
+                    if isinstance(k, ast.Constant) and k.value in keys and not template(node, parents):
+                        seen += 1
+                        if by_hand(v) and (name, inside(node, parents)) not in raw_on_purpose:
+                            bad.append(f"{name}:{v.lineno}")
+        self.assertGreater(seen, 30)  # the scan reads the writers: a rename of the key must not empty it
+        self.assertEqual(bad, [])
+
+    def test_the_fixes_store_cuts_after_redacting_its_sig_do_and_cmd(self):  # T-6300: fixes.py cut first
+        from sampo import fixes
+        token = "ghp_" + "B" * 36
+        # each field's token starts a few characters before its cut (160 for the sig, 300 for the do and the cmd)
+        self.teach(f"{'s' * 140} {token}", "--do", f"{'d' * 280} {token}", "--run", f"{'c' * 280} {token}")
+        stored = []
+        for path in fixes.stores(self.project()):
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    stored.append(f.read())
+        self.assertTrue(stored and any("ddd" in t for t in stored), stored)
+        self.assertNotIn("ghp_B", "\n".join(stored))
+
+    def test_the_secret_vocabulary_is_one(self):  # T-6300: env names, --flags and JSON keys agree, sandbox.secret too
+        from sampo import sandbox
+        for name in ("PRIVATE_KEY", "DB_CREDENTIAL", "GPG_PASSPHRASE", "DB_PWD", "MYSQLPWD", "SSHPASS", "DBPASS", "TOKEN",
+                     "API_KEY", "NGROK_AUTHTOKEN", "CLIENT_SECRET"):
+            self.assertTrue(c.secret_name(name), name)
+        for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "SSH_AUTH_SOCK"):  # T-6300 review: not secrets for the ledger
+            self.assertFalse(c.secret_name(name), name)
+        # T-6300 review: the job's env scrub keeps its own, wider rule (sandbox.secret: a keyword anywhere in a name), so
+        # the ledger's narrower one doesn't reach it: DB_PASSWORDVALUE is still scrubbed from a job
+        for name in ("PRIVATE_KEY", "GPG_PASSPHRASE", "DB_PWD", "TOKEN", "API_KEY", "NGROK_AUTHTOKEN", "CLIENT_SECRET",
+                     "AWS_REGION", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DBUS_SESSION_BUS_ADDRESS", "DB_PASSWORDVALUE"):
+            self.assertTrue(sandbox.secret(name), name)
+        for name in ("PWD", "OLDPWD", "KEYBOARD", "MONKEY", "PASSIVE", "HOME"):
+            self.assertFalse(c.secret_name(name), name)
+            self.assertFalse(sandbox.secret(name), name)
+        for name in ("SECRETARY", "TOKENIZERS_PARALLELISM"):
+            self.assertFalse(c.secret_name(name), name)  # the ledger keeps a word that only starts with a keyword
+        # the same name in each spelling
+        for name, flag, key in (("PRIVATE_KEY", "--private-key", "private_key"), ("DB_CREDENTIAL", "--db-credential", "db_credential"),
+                                ("GPG_PASSPHRASE", "--gpg-passphrase", "gpg_passphrase"), ("DB_PASSWORD", "--db-password", "db_password")):
+            self.assertEqual(c.redact_command(f"{name}=abcd run"), f"{name}=[REDACTED] run")
+            self.assertEqual(c.redact_command(f"tool {flag} abcd run"), f"tool {flag} [REDACTED] run")
+            self.assertEqual(c.redact_command(f'{{"{key}": "abcd"}}'), f'{{"{key}": "[REDACTED]"}}')
+        self.assertEqual(c.redact_command('{"pwd": "/srv/x", "tokens": 1234}'), '{"pwd": "[REDACTED]", "tokens": 1234}')
+        long_name = "A" * 200 + "_TOKEN"
+        self.assertEqual(c.redact_command(f"{long_name}=abc run"), f"{long_name}=[REDACTED] run")
+
+    def test_secret_kinds_names_patterns_and_the_pasted_secret_note_follows_it(self):  # T-6300: no shell form in the note
+        self.assertEqual(c.secret_kinds("run"), [])
+        self.assertEqual(c.secret_kinds("DB_PASSWORD=hunter2 run"), ["a password or secret value"])
+        self.assertEqual(c.secret_kinds("SECRET_TOKEN=x run"), [])  # a value under the keyword pattern's floor: redact takes it
+        self.assertEqual(c.secret_kinds("add a --password flag to the CLI"), [])  # prose, not a pasted secret
+        from sampo import hooks
+        self.assertIn("Pasted secret", hooks._secret_note("export DB_PASSWORD=hunter2"))
+        self.assertEqual(hooks._secret_note("add a --password flag to the CLI"), "")
+
     def test_a_prompt_note_names_a_pasted_secret_key_and_not_an_env_assignment(self):  # T-6300 review: no new note
         from sampo import hooks
         self.assertEqual(hooks._secret_note("run TOKEN=abc make"), "")
         self.assertEqual(hooks._secret_note("run DBPASS=hunter2 make"), "")
         self.assertIn("Pasted secret", hooks._secret_note('{"password": "hunter2 abc"}'))
-
-    def test_a_hyphenated_mariadb_or_mysql_tool_and_a_continuation_line_short_password_are_redacted(self):  # T-6300 review
-        self.assertEqual(c.redact_command("mariadb-dump -u root -p hunter2 shop"), "mariadb-dump -u root -p [REDACTED] shop")
-        self.assertEqual(c.redact_command("sshpass \\\n -p hunter2 ssh host"), "sshpass \\\n -p [REDACTED] ssh host")
 
     def test_a_secret_flag_with_a_version_suffix_is_redacted(self):  # T-6300 review: secret_name read only the V2 part
         self.assertEqual(c.redact_command("tool --token-v2=hunter2 run"), "tool --token-v2=[REDACTED] run")
@@ -741,3 +804,73 @@ class EvidenceRedacts(HookCase):
     def test_prose_written_with_redact_keeps_words_that_look_like_shell_forms(self):  # T-6300 review: assumption text
         prose = "assumed mysql -p is set and the sshpass -p flag is unused"
         self.assertEqual(c.fit(c.redact(prose), 300), prose)  # the prose writers take redact, never cmd_for_log
+
+
+class StateFilesRedact(HookCase):
+    """T-6347, T-6364: a planted token reaches no file in the project's state folder. Each writer that keeps a command
+    (evidence, the hooks' auto evidence, the affected-tests record, the fix recall store, the guard's lastcmd stamp) is
+    run with the token in its command, then every state file is searched for it. The pilot's fix answer is cut only
+    after it is redacted: a private key cut at the bound is no longer one, so its head would stay."""
+    TOKEN = "ghp_" + "A" * 36  # a GitHub token: redact's pattern, 20 characters after the prefix
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = self.task()
+        self.p = self.project()
+
+    def state_text(self):  # the project's folder and the shared state folder (fixes.py keeps its store there)
+        out = []
+        for top in (self.p.dir, c.state_dir()):
+            for root, _, names in os.walk(top):
+                for name in names:
+                    try:
+                        with open(os.path.join(root, name), encoding="utf-8") as f:
+                            out.append(f.read())
+                    except (OSError, UnicodeDecodeError):
+                        pass
+        return "\n".join(out)
+
+    def test_the_evidence_run_stores_no_token(self):  # cli.py: task evidence --run
+        self.fm("focus", self.tid)
+        self.fm("task", "evidence", self.tid, "--step", "1", "--run", f"echo {self.TOKEN}")
+        self.assertIn('"event": "evidence"', self.state_text())
+        self.assertNotIn(self.TOKEN, self.state_text())
+
+    def test_the_hooks_auto_evidence_stores_no_token(self):  # hooks.py: _auto_evidence
+        _fixture_runner(self.repo)
+        run = "python3 plugin/tests/run.py test_a"
+        self.fm("task", "ac", self.tid, "add", "suite passes", "--verify", run)
+        ok = {"stdout": "Ran 3 tests in 0.1s\n\nOK", "stderr": "", "interrupted": False}
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": f"P={self.TOKEN} {run}"},
+                                  "tool_response": ok})
+        self.assertIn('"auto": true', self.state_text())
+        self.assertNotIn(self.TOKEN, self.state_text())
+
+    def test_the_affected_tests_record_stores_no_token(self):  # ambient.py: _record and _write_pass
+        from sampo import ambient
+        ambient._record(self.p, f"P={self.TOKEN} python3 -m pytest -q", ["test_a"], 0, "1 passed")
+        self.assertNotIn(self.TOKEN, self.state_text())
+
+    def test_the_gate_flake_ledger_holds_no_token(self):  # T-6850: core.note_flakes keys a failing gate by its command
+        c.note_flakes(self.p, [(f"P={self.TOKEN} python3 -m pytest", 1, "FAILED test_a")], "tree-1")
+        self.assertIn("pytest", self.state_text())  # the ledger was written: the check below is not vacuous
+        self.assertNotIn(self.TOKEN, self.state_text())
+
+    def test_the_fix_recall_store_holds_no_token(self):  # fixes.py: on_failure and on_success
+        from sampo import fixes
+        fixes.on_failure(self.p, "sess-1", f"echo {self.TOKEN} && false", "boom")
+        fixes.on_success(self.p, "sess-1", f"echo {self.TOKEN} && true")
+        self.assertIn("echo", self.state_text())  # the store was written: the check below is not vacuous
+        self.assertNotIn(self.TOKEN, self.state_text())
+
+    def test_the_guard_lastcmd_stamp_holds_no_token(self):  # T-6364: hooks._stamp_lastcmd wrote the raw command
+        from sampo import hooks
+        hooks._stamp_lastcmd(self.p, self.tid, f"echo {self.TOKEN}")
+        self.assertNotIn(self.TOKEN, self.state_text())
+
+    def test_the_pilots_fix_answer_is_cut_only_after_redaction(self):  # T-6364: lanepilot _answer cut before it redacted
+        from sampo import lanepilot
+        # a key block whose end sits past the 20000-character slice: cut there, it is no key and its head would stay
+        text = "-----BEGIN PRIVATE KEY-----" + "M" * 19950 + "\n-----END PRIVATE KEY-----"  # pragma: allowlist secret
+        self.assertNotIn("BEGIN PRIVATE KEY", lanepilot._answer(text))

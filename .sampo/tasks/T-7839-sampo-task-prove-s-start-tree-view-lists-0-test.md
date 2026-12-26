@@ -10,7 +10,6 @@ source: discovered
 created: 2026-11-29T03:12:01Z
 updated: 2026-12-01T04:13:35Z
 asked: derived
-done_in: T-8305
 ---
 # Sampo task prove's start-tree view lists 0 test files, so a red-on-start proof of a new…
 ## Raw request
@@ -28,6 +27,4 @@ done_in: T-8305
 ## Verification evidence
 ## Log
 - 2026-11-29T03:12:01Z created
-- 2026-11-29T23:25:37Z batched into T-8305
-- 2026-12-01T04:13:35Z done in T-8305 (batch)
 ## Follow-ups captured

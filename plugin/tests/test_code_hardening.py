@@ -3,14 +3,19 @@ endpoints (and names resolving to one) are refused; a server's odd usage counts 
 that loads more than the guard is stopped; a read from inside a worker never creates a project."""
 import json
 import os
+import shutil
 import socket
+import subprocess
 import sys
+import tarfile
+import tempfile
 import types
 import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase, git_repo
 from test_code import CodeCase
+from sampo import core
 from sampo import smith
 from sampo import models
 
@@ -45,6 +50,7 @@ def model(url):
 class MetadataEndpoints(unittest.TestCase):
     def setUp(self):
         getattr(models, "_RESOLVED", {}).clear()  # T-1436: each test resolves afresh
+        self.addCleanup(models._RESOLVED.clear)
 
     def test_a_host_is_looked_up_once_a_minute_and_a_failed_lookup_isnt_kept(self):
         # T-1436: _check_url runs on every model call; each looked the host up again (up to 2 s on a slow resolver)
@@ -83,6 +89,91 @@ class MetadataEndpoints(unittest.TestCase):
             self.refused("https://meta.example.com/v1")
         with mock.patch.object(socket, "getaddrinfo", self.addrs("10.0.0.5")):
             models._check_url({"name": "x"}, "https://models.example.com/v1", None)
+
+    def test_keyed_requests_use_only_the_checked_addresses_and_keep_the_tls_name(self):
+        import io
+        from contextlib import nullcontext
+        host = "models.example.test"
+        ip = "192.0.2.3"
+        profile = dict(model(f"https://{host}:8443/v1"), key_env="FM_TEST_KEY")
+        for path, request in (
+                ("chat/completions", lambda: models.complete(profile, [], timeout=1)),
+                ("messages", lambda: models.complete(dict(profile, kind="anthropic"), [], timeout=1)),
+                ("embeddings", lambda: models.embed(profile, ["test"], timeout=1)),
+                ("systemone", lambda: models.systemone(profile, "test", ["a"], timeout=1))):
+            models._RESOLVED.clear()
+            sock = mock.MagicMock()
+            sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            with self.subTest(path=path), mock.patch.dict(os.environ, {"FM_TEST_KEY": "offline-fixture"}), \
+                    mock.patch.object(models, "timed_call", return_value=nullcontext()), \
+                    mock.patch.object(models, "note_refused"), \
+                    mock.patch.object(socket, "getaddrinfo", side_effect=[self.addrs(ip)(host),
+                                                                         self.addrs("169.254.169.254")(host)]) as lookup, \
+                    mock.patch.object(socket, "create_connection", return_value=sock) as dial, \
+                    mock.patch("ssl.SSLContext.wrap_socket", return_value=sock) as tls:
+                with self.assertRaises(models.ModelError) as error:
+                    request()
+                self.assertEqual(error.exception.status, 403)
+                lookup.assert_called_once()
+                self.assertEqual([x.args[0] for x in dial.call_args_list], [(ip, 8443)])
+                tls.assert_called_once_with(sock, server_hostname=host)
+                head = sock.sendall.call_args_list[0].args[0]
+                self.assertIn(f"POST /v1/{path} ".encode(), head)
+                self.assertIn(f"Host: {host}:8443\r\n".encode(), head)
+
+    def test_keyed_request_without_a_checked_answer_never_opens_a_connection(self):
+        profile = dict(model("https://missing.example.test/"), key_env="FM_TEST_KEY")
+        with mock.patch.dict(os.environ, {"FM_TEST_KEY": "offline-fixture"}), \
+                mock.patch.object(socket, "getaddrinfo", side_effect=socket.gaierror("absent")) as lookup, \
+                mock.patch.object(socket, "create_connection", side_effect=OSError("unexpected")) as dial:
+            with self.assertRaises(models.ModelError):
+                models.systemone(profile, "test", ["a"], timeout=1)
+            lookup.assert_called_once()
+            dial.assert_not_called()
+
+    def test_retry_and_address_failover_keep_the_same_checked_set_without_a_proxy(self):
+        import io
+        url = "https://models.example.test/v1/chat/completions"
+        ips = ("2001:db8::7", "192.0.2.7")
+        first, second = mock.MagicMock(), mock.MagicMock()
+        first.makefile.return_value = io.BytesIO(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n")
+        second.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+        with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.example.test:3128"}), \
+                mock.patch.object(socket, "getaddrinfo", side_effect=self.addrs(*ips)) as lookup, \
+                mock.patch.object(socket, "create_connection", side_effect=[OSError(), first, OSError(), second]) as dial, \
+                mock.patch("ssl.SSLContext.wrap_socket", side_effect=lambda sock, **kw: sock), \
+                mock.patch.object(models, "_sleep") as wait:
+            pin = models._check_url(model(url), url, "fixture")
+            models._RESOLVED.clear()  # a long queue wait can outlive the positive cache
+            self.assertEqual(models._post(url, {}, {}, 2, "fixture", pin), {})
+        lookup.assert_called_once()
+        wait.assert_called_once()
+        self.assertEqual([x.args[0] for x in dial.call_args_list], [(ip, 443) for ip in ips] * 2)
+
+    def test_a_key_pin_is_for_one_origin_and_never_retries_a_bad_certificate(self):
+        import ssl
+        url = "https://models.example.test/v1"
+        with mock.patch.object(socket, "getaddrinfo", side_effect=self.addrs("192.0.2.7")), \
+                mock.patch.object(socket, "create_connection") as dial, \
+                mock.patch("ssl.SSLContext.wrap_socket", side_effect=ssl.SSLCertVerificationError) as tls:
+            pin = models._check_url(model(url), url, "fixture")
+            for other in ("https://other.example.test/", "https://models.example.test:444/", "http://models.example.test/"):
+                with self.subTest(other=other), self.assertRaises(models.ModelError):
+                    models._post(other, {}, {}, 1, "fixture", pin)
+            dial.assert_not_called()
+            with self.assertRaises(models.ModelError):
+                models._post(url, {}, {}, 1, "fixture", pin)
+            dial.assert_called_once()
+            tls.assert_called_once_with(dial.return_value, server_hostname="models.example.test")
+            dial.return_value.close.assert_called_once()
+
+    def test_key_over_plain_http_requires_every_address_to_be_real_loopback(self):
+        with mock.patch.object(socket, "create_connection") as dial:
+            for host, ips in (("localhost", ["127.0.0.1", "192.0.2.7"]), ("0.0.0.0", []), ("[::]", [])):
+                with self.subTest(host=host), mock.patch.object(socket, "getaddrinfo", side_effect=self.addrs(*ips)), \
+                        self.assertRaises(models.ModelError):
+                    models._post(f"http://{host}/", {}, {}, 1, "fixture")
+            dial.assert_not_called()
 
     def test_a_lookup_that_fails_or_hangs_is_bounded_and_not_refused(self):
         with mock.patch.object(socket, "getaddrinfo", side_effect=socket.gaierror("no such name")):
@@ -203,6 +294,199 @@ class ReviewNits(ForemanTestCase):
         r = self.fm("state", cwd=folder, check=False, env={"FOREMAN_WORKER_OF": "fm-code-T-0001"})
         self.assertIn("worker of a sampo code run can't run `sampo init`", r.stderr)
         self.assertNotIn("run `fm init` here", r.stderr)
+
+
+class BareGitCalls(unittest.TestCase):
+    """T-14016: git runs through core.hardened_git (HARDEN_GIT, the config's drivers, no caller GIT_*). The bare
+    `["git", ...]` calls that predate it are counted here as a ceiling: a new one raises the count and fails."""
+
+    BARE_CEILING = 164  # the count now; lower it as a site moves onto core.git_argv or hardened_git, never raise it
+
+    def test_no_new_bare_git_call_appears_in_lib_sampo(self):
+        import glob
+        import re
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "sampo")
+        found = 0
+        for path in glob.glob(os.path.join(root, "*.py")):
+            with open(path, encoding="utf-8") as f:
+                found += len(re.findall(r'\["git"', f.read()))
+        self.assertLessEqual(found, self.BARE_CEILING, "a new bare git call: run it through core.hardened_git")
+
+    def planted(self):
+        """A repository whose config names programs, as a lane can write it, and the file they leave when git starts one."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        repo, mark, prog = (os.path.join(tmp, x) for x in ("repo", "mark", "prog"))
+        with open(prog, "w") as f:
+            f.write(f"#!/bin/sh\ntouch '{mark}'\ncat\n")
+        os.chmod(prog, 0o755)
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        os.makedirs(os.path.join(repo, "plugin"))
+        for name, text in ((".gitattributes", "* filter=planted\n"), ("plugin/x.py", "x = 1\n")):
+            with open(os.path.join(repo, name), "w") as f:
+                f.write(text)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "planted"], check=True)
+        for key, value in (("filter.planted.smudge", prog), ("log.showSignature", "true"), ("gpg.program", prog)):
+            subprocess.run([*git, "config", key, value], check=True)
+        return repo, mark
+
+    def test_no_archive_of_a_commit_starts_a_filter_that_the_config_names(self):
+        from sampo import lanes, redfirst
+        repo, mark = self.planted()
+        subprocess.run(["git", "-C", repo, "archive", "--format=tar", "HEAD"], check=True, capture_output=True)
+        self.assertTrue(os.path.exists(mark), "the control: a bare archive starts it")
+        os.remove(mark)
+        spool = redfirst._archive(repo, "HEAD", 60)
+        self.assertIsNotNone(spool)
+        with spool, tarfile.open(fileobj=spool) as t:
+            self.assertEqual(t.extractfile("plugin/x.py").read(), b"x = 1\n")
+        seen = []
+
+        def survivors(root, *a, **kw):
+            with open(os.path.join(root, "plugin", "x.py")) as f:
+                seen.append(f.read())
+            return dict(total=0, tried=0, survivors=[], skipped=[], stopped=False)
+        from sampo import cli
+        with mock.patch.object(lanes, "mutation_survivors", survivors), mock.patch.object(cli, "mutate"):
+            rep = lanes.land_mutation_report(None, types.SimpleNamespace(id="T-1"), repo, "HEAD", {}, env={"SAMPO_LAND_MUTATE": "on"})
+        self.assertEqual((seen, rep.get("error")), (["x = 1\n"], None))
+        self.assertFalse(os.path.exists(mark), "no filter was started")
+
+    def test_a_driver_whose_name_is_not_utf_8_is_switched_off_by_its_own_name(self):
+        from sampo import bench, lanepilot, redfirst
+        repo, mark = self.planted()
+        prog = os.fsencode(os.path.join(os.path.dirname(repo), "prog"))
+        name = b"f\xffx"
+        with open(os.path.join(repo, ".git", "config"), "ab") as f:
+            f.write(b'[filter "' + name + b'"]\n\tsmudge = ' + prog + b"\n\tclean = " + prog + b'\n[diff "' + name + b'"]\n\ttextconv = ' + prog
+                    + b'\n[branch "caf\xe9"]\n\tremote = origin\n')
+        with open(os.path.join(repo, ".gitattributes"), "wb") as f:
+            f.write(b"*.py filter=" + name + b" diff=" + name + b"\n")
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "commit", "-qam", "named"], check=True)
+        if os.path.exists(mark):
+            os.remove(mark)
+        subprocess.run([*git, "archive", "--format=tar", "HEAD"], check=True, capture_output=True)
+        self.assertTrue(os.path.exists(mark), "the control: a bare archive starts it")
+        os.remove(mark)
+        with open(os.path.join(repo, "plugin", "x.py"), "w") as f:
+            f.write("x = 2\n")
+        spool = redfirst._archive(repo, "HEAD", 60)
+        self.assertIsNotNone(spool, "and a branch whose name is no UTF-8 stops nothing")
+        spool.close()
+        self.assertFalse(os.path.exists(mark), "the archive started it")
+        self.assertIn("+x = 2", core.hardened_git(repo, ["diff", "--no-textconv"]).stdout)
+        self.assertIn("+x = 2", core.hardened_git(repo, ["diff"]).stdout, "and without that option, as with any name (T-15181)")
+        self.assertEqual(core.hardened_git(repo, ["add", "-A"]).returncode, 0)
+        os.remove(os.path.join(repo, "plugin", "x.py"))
+        self.assertEqual(bench._safe_git(repo, "checkout", "HEAD", "--", "plugin/x.py").returncode, 0)
+        self.assertFalse(os.path.exists(mark), "no call started it")
+        scan = lanepilot.Scan((set(), [".gitattributes"]))
+        self.assertIn("could not be listed to look for drivers: a name in git's output is not UTF-8", lanepilot._driver_problem(repo, scan),
+                      "the pilot works on no such lane at all")
+        other, _ = self.planted()
+        subprocess.run(["git", "-C", other, "config", "filter.a\u00a0b.smudge", "planted"], check=True)
+        with open(os.path.join(other, ".gitattributes"), "w", encoding="utf-8") as f:
+            f.write("*.py\tfilter=a\u00a0b\n")  # git splits at a tab and a space alone
+        self.assertIn("which the git config defines", lanepilot._driver_problem(other, scan))
+        with mock.patch.object(core, "_config_keys", return_value=None):
+            self.assertIn("couldn't list git's filter drivers", bench._safe_git(repo, "status").stderr)
+
+    def test_a_config_that_prints_past_the_cap_is_cut_and_its_git_is_killed(self):
+        """23 December: a test's git that never ended filled 24 GB through this read. A few files that include each other do the same."""
+        repo, _ = self.planted()
+        real, started = subprocess.Popen, []
+        much = "import sys\nfor _ in range(1024):\n    sys.stdout.buffer.write(b'x' * 65536)\n"  # 64 MB, so a read with no cap ends too
+
+        def popen(argv, **kw):
+            proc = real([sys.executable, "-c", much], **kw)
+            started.append(proc)
+            return proc
+        with mock.patch.object(subprocess, "Popen", popen):
+            self.assertIsNone(core._config_keys(repo, 60))
+        self.assertLess(started[0].returncode, 0, "killed at the cap, not read to its end")
+        folder = os.path.dirname(repo)
+        for i in range(1, 5):  # 8 * 8 * 8 * 8 times the one key of the last file
+            with open(os.path.join(folder, f"c{i}"), "w") as f:
+                f.write("".join(f"[include]\n\tpath = {folder}/c{i + 1}\n" for _ in range(8)))
+        with open(os.path.join(folder, "c5"), "w") as f:
+            f.write(f"[planted \"{'x' * 100}\"]\n\tkey = 1\n")
+        subprocess.run(["git", "-C", repo, "config", "include.path", os.path.join(folder, "c1")], check=True)
+        self.assertGreater(len(core._config_keys(repo, 60)), 4096)
+        with mock.patch.object(core, "CONFIG_NAMES_MAX", 100_000):
+            self.assertIsNone(core._config_keys(repo, 60))
+            self.assertIsNone(core.driver_args(repo), "a config that can't be read whole starts no git")
+            self.assertEqual(core.hardened_git(repo, ["status"]).returncode, 127)
+
+    def test_no_archive_starts_a_program_that_the_config_names_for_git_lfs_and_the_result_says_so(self):
+        import contextlib
+        import io
+        from sampo import bench, cli, lanes, redfirst
+        repo, mark = self.planted()
+        prog = os.path.join(os.path.dirname(repo), "prog")
+        bin_ = os.path.join(os.path.dirname(repo), "bin")
+        os.makedirs(bin_)
+        with open(os.path.join(bin_, "git-lfs"), "w") as f:  # as git-lfs does: it starts the extension that the config names
+            f.write("#!/bin/sh\n\"$(git config lfs.extension.mine.smudge)\" </dev/null\nexit 1\n")
+        os.chmod(os.path.join(bin_, "git-lfs"), 0o755)
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        with open(os.path.join(repo, ".gitattributes"), "w") as f:
+            f.write("*.py filter=lfs\n")
+        subprocess.run([*git, "commit", "-qam", "lfs"], check=True)
+        for key, value in (*((f"filter.lfs.{k}", v) for k, v in bench.LFS_DRIVER.items()), ("lfs.extension.mine.smudge", prog)):
+            subprocess.run([*git, "config", key, value], check=True)
+        with mock.patch.dict(os.environ, {"PATH": bin_ + os.pathsep + os.environ["PATH"]}):
+            subprocess.run(["git", "-C", repo, "archive", "--format=tar", "HEAD"], capture_output=True)
+            self.assertTrue(os.path.exists(mark), "the control: git-lfs starts it in a bare archive")
+            os.remove(mark)
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                spool = redfirst._archive(repo, "HEAD", 60)
+            self.assertIsNotNone(spool)
+            spool.close()
+            quiet = dict(total=0, tried=0, survivors=[], skipped=[], stopped=False)
+            with mock.patch.object(lanes, "mutation_survivors", return_value=quiet), mock.patch.object(cli, "mutate"):
+                rep = lanes.land_mutation_report(None, types.SimpleNamespace(id="T-1"), repo, "HEAD", {}, env={"SAMPO_LAND_MUTATE": "on"})
+        self.assertFalse(os.path.exists(mark), "nothing was started")
+        for text in (said.getvalue(), lanes._mutation_result(rep)):
+            self.assertIn("git-lfs was left out, so its files are pointers here", text)
+            self.assertIn("lfs.extension.mine.smudge", text)
+
+    def test_a_commit_that_is_read_for_its_review_starts_no_signature_program(self):
+        from sampo import commitreview
+        repo, mark = self.planted()
+        text = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], check=True, capture_output=True, text=True).stdout
+        head, _, body = text.partition("\n\n")
+        signed = f"{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n eA==\n -----END PGP SIGNATURE-----\n\n{body}"
+        sha = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], check=True, capture_output=True,
+                             text=True, input=signed).stdout.strip()
+        subprocess.run(["git", "-C", repo, "show", "--format=", sha], capture_output=True)
+        self.assertTrue(os.path.exists(mark), "the control: a bare show starts it")
+        os.remove(mark)
+        self.assertIn("+x = 1", commitreview._diff(repo, sha))
+        self.assertFalse(os.path.exists(mark))
+
+    def test_hardened_git_gives_bytes_where_they_are_asked_for(self):
+        repo, _ = self.planted()
+        got = core.hardened_git(repo, ["cat-file", "blob", "HEAD:plugin/x.py"], raw=True)
+        self.assertEqual((got.returncode, got.stdout), (0, b"x = 1\n"))
+        self.assertEqual(core.hardened_git(repo, ["hash-object", "--stdin"], raw=True, given=b"x = 1\n").stdout.strip(),
+                         core.hardened_git(repo, ["rev-parse", "HEAD:plugin/x.py"]).stdout.strip().encode())
+        with mock.patch.object(core, "lane_call", return_value=None):
+            for raw, kind in ((True, bytes), (False, str)):
+                got = core.hardened_git(repo, ["status"], raw=raw)
+                self.assertEqual((got.returncode, type(got.stdout), type(got.stderr)), (127, kind, kind))
+
+    def test_hardened_git_ignores_the_callers_git_variables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, other = os.path.join(tmp, "repo"), os.path.join(tmp, "other")
+            for d in (repo, other):
+                subprocess.run(["git", "init", "-q", d], check=True)
+            with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(other, ".git")}):
+                got = core.hardened_git(repo, ["rev-parse", "--git-dir"])
+        self.assertEqual((got.returncode, got.stdout.strip()), (0, ".git"))
 
 
 if __name__ == "__main__":

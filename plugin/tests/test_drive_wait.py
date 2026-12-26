@@ -4,14 +4,10 @@ once: 361 identical "Sampo drive: T-1331 …" blocks in one session, each a forc
 T-6705 supersedes the first rule for one case: a lone running builder with a queued task names that task (sampo focus)
 instead of waiting, so test_no_active_task_and_a_running_builder_names_the_queued_task replaces the T-3539 'never
 blocks' expectation. The other tests here keep the T-3539 rules."""
-import test_hooks
 from test_hooks import HookCase, parse
 
 
-class DriveWait(HookCase):
-    # the backdate helper lives on StopOnlyWaits (T-6311); a module reference, not a class import, so discovery
-    # does not run StopOnlyWaits' tests a second time here
-    backdate = test_hooks.StopOnlyWaits.backdate
+class DriveWait(HookCase):  # backdate comes from HookCase (T-6311), so the drive-wait tests reach it here
 
     def stop(self, msg="Waiting on the builders."):
         return parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": msg,
@@ -23,18 +19,18 @@ class DriveWait(HookCase):
         This replaces the T-3539 'never blocks' expectation, which the two rules cannot both keep."""
         self.fm("init")
         queued = self.task("Survey the field", type_="RESEARCH", focus=False)  # no builder lane takes it
-        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:fm-builder", "session_id": "sess-1"})
+        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:builder", "session_id": "sess-1"})
         out = self.stop()
         self.assertEqual(out.get("decision"), "block", out)
         self.assertIn(f"sampo focus {queued}", out["reason"])
         self.assertIn("a1", out["reason"], "the running builder is named")
-        self.hook("SubagentStop", {"agent_id": "a1", "agent_type": "sampo:fm-builder", "session_id": "sess-1"})
+        self.hook("SubagentStop", {"agent_id": "a1", "agent_type": "sampo:builder", "session_id": "sess-1"})
         self.assertEqual(self.stop("The builder returned.").get("decision"), "block", "nothing runs: the drive goes on")
 
     def test_no_active_task_offers_only_a_builder_lane_once(self):
         self.fm("init")
         small = self.task("Small fix", focus=False)
-        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:fm-builder", "session_id": "sess-1"})
+        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:builder", "session_id": "sess-1"})
         first = self.stop()
         self.assertEqual(first.get("decision"), "block")
         self.assertIn(f"sampo lane brief {small}", first["reason"], "a lane starts without a focus here")

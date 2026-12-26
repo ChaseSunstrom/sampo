@@ -5,19 +5,19 @@ a SIGABRT and only the stack for SIGUSR2, so that header is the proof that no SI
 import os
 import shutil
 import signal
-import subprocess
-import sys
 import tempfile
 import time
 import unittest
 
+from test_run_sigterm import _run, _sleeping
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-# the class runs in the scratch folder (its cwd is run.py's HERE); started marks that it is running
+# the class runs in the scratch folder (its cwd is run.py's HERE); kid.pid marks that it is running
 SLEEPER = ("import os, time, unittest\n"
            "class S(unittest.TestCase):\n"
            "    def test_s(self):\n"
-           "        open('started.tmp', 'w').close()\n"
-           "        os.replace('started.tmp', 'started')  # whole or absent, never read half-made\n"
+           "        with open('kid.tmp', 'w') as out: out.write(str(os.getpid()))\n"
+           "        os.replace('kid.tmp', 'kid.pid')  # whole or absent, never read half-made\n"
            "        time.sleep(120)\n")
 STACK = r"(?m)^(Current thread|Thread) 0x"
 
@@ -28,23 +28,9 @@ def _folder(d):
         f.write(SLEEPER)
 
 
-def _run(d, *args):
-    """run.py one class at a time as a subprocess in d, with its own times file and cache"""
-    env = dict(os.environ, FOREMAN_NO_TEST_CACHE="1", FM_TEST_TIMES=os.path.join(d, "times.json"),
-               XDG_CACHE_HOME=os.path.join(d, "cache"), FOREMAN_FORK_CLI="0")
-    return subprocess.Popen([sys.executable, os.path.join(d, "run.py"), "-j", "1", *args], cwd=d,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
-
-
-def _started(d, timeout=120):
-    end = time.time() + timeout
-    while not os.path.exists(os.path.join(d, "started")):
-        if time.time() > end:
-            raise AssertionError("the sleeping class never started")
-        time.sleep(0.1)
-
-
 class StacksNotAbort(unittest.TestCase):
+    RUNS_TEST_RUNNER = True
+
     def test_a_timed_out_class_gets_its_stacks_by_usr2_and_no_abort(self):  # timeout
         with tempfile.TemporaryDirectory() as d:
             _folder(d)
@@ -59,7 +45,7 @@ class StacksNotAbort(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             _folder(d)
             p = _run(d)
-            _started(d)
+            _sleeping(d, runner=p)
             p.send_signal(signal.SIGTERM)
             t0 = time.time()
             _, err = p.communicate(timeout=60)

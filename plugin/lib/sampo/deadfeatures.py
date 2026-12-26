@@ -62,8 +62,10 @@ def _declared(p, briefs):
         if b.status != "done" or (c.age_days(b.meta.get("updated")) or 0) > outcomes.WINDOW_DAYS + 5:
             continue
         sig = (b.section("Outcome").strip().splitlines() or [""])[0]
+        if not sig:
+            continue
         landed = outcomes.done_at(b)
-        if sig and (age := c.age_days(landed)) is not None and age <= outcomes.WINDOW_DAYS:
+        if (age := c.age_days(landed)) is not None and age <= outcomes.WINDOW_DAYS:
             out.append((b.id, b.title, sig, landed))
     if os.path.isfile(os.path.join(p.root, "plugin", "lib", "sampo", "outcomes.py")):  # Sampo's own repo
         out += list(outcomes.SEEDS)
@@ -72,7 +74,7 @@ def _declared(p, briefs):
 
 def _events(p, since, names):
     """The events a generic probe reads: the project's and the hooks' since an ISO time, plus the ledger's named events."""
-    ev = [e for e in c.global_events(since) if e.get("project") == p.slug or e.get("kind") == "inject"]
+    ev = outcomes.signal_events(p, since, tuple(sorted(names)))
     if names:
         ev += list(c.ledger_events(p, tuple(sorted(names)), since=since))
     return ev
@@ -96,20 +98,31 @@ def rank(rows):
     return sorted(rows, key=lambda r: (-r["score"], r["task"]))
 
 
-def dead_rows(p, briefs, now, extra=()):
+def dead_rows(p, briefs, now, extra=(), *, daily_limit=False):
     """The features with no real use in the window, worst first: [{task, title, signal, age_days, cost, score}]. A
     feature is judged when it landed LANDED_DAYS days or more ago (and within outcomes' window), its window is the last
     DEAD_DAYS days or its landing when that is later, and no 'Wire or retire' brief names it yet. extra: more
     (task, title, signal, landed) rows, the way a caller adds a feature the briefs don't hold."""
-    filed = [str(b.title) for b in c.load_briefs(p, include_archive=True) if str(b.title).startswith(FILED)]
     cand = []
     for tid, title, sig, landed in list(_declared(p, briefs)) + list(extra):
         age, m = _days(landed, now), outcomes.SIGNAL.match(sig)
         if age is None or age < LANDED_DAYS or age > outcomes.WINDOW_DAYS or not m:
             continue  # young, old, or a signal this can't read (a manual one is never called dead)
-        if any(f.startswith(FILED + tid + " ") for f in filed):  # a whole id: T-57 is not T-5710
-            continue
         cand.append((tid, title, sig, landed, age, m))
+    if not cand:
+        return []
+    # Read the archive once, only if a signal qualifies. The report still shows candidates
+    # on days when the self-check has already filed one.
+    filed = set()
+    for b in c.load_briefs(p, include_archive=True):
+        title = str(b.title)
+        if title.startswith(FILED):
+            if daily_limit and (age := _days(b.meta.get("created"), now)) is not None and age < 1:
+                return []
+            tid, sep, _ = title[len(FILED):].partition(" ")
+            if sep:
+                filed.add(tid)
+    cand = [row for row in cand if row[0] not in filed]
     if not cand:
         return []
     since = c.iso(now - DEAD_DAYS * DAY)
@@ -133,11 +146,11 @@ def hit(p, briefs, now, extra=()):
     filing made in the last day holds the check back, so a day files at most one (the brief the capture makes is the
     record, and a rerun finds it)."""
     from sampo.selfcheck import Hit
-    for b in c.load_briefs(p, include_archive=True):
-        age = _days(b.meta.get("created"), now) if str(b.title).startswith(FILED) else None
-        if age is not None and age < 1:  # a brief with no creation stamp holds nothing back
-            return None
-    rows = dead_rows(p, briefs, now, extra)
+    # A recent filing in the supplied listing also saves opening any closed task bodies.
+    if isinstance(briefs, (list, tuple)) and any(str(b.title).startswith(FILED)
+            and (age := _days(b.meta.get("created"), now)) is not None and age < 1 for b in briefs):
+        return None
+    rows = dead_rows(p, briefs, now, extra, daily_limit=True)
     if not rows:
         return None
     r = rows[0]

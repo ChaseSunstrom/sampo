@@ -3,7 +3,7 @@ words are logged on it and it's due back today, so fm next names it; no new task
 import datetime
 import json
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, future_revisit
 
 from sampo import core as c
 
@@ -14,7 +14,7 @@ class WakeDeferred(ForemanTestCase):
         self.fm("init")
         self.p = c.find_project(self.repo)
         self.fm("capture", "Export the weekly report as CSV")
-        self.fm("task", "defer", "T-0001", "no user wants it yet", "--until", "2099-01-01")
+        self.fm("task", "defer", "T-0001", "no user wants it yet", "--until", future_revisit())
 
     def test_a_matching_capture_wakes_the_deferred_task(self):
         r = self.fm("capture", "export weekly reports as a CSV, a customer asked")

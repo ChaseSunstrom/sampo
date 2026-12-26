@@ -15,6 +15,7 @@ from sampo import doctor, which
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = os.path.join(PLUGIN, "rules", "sampo.md")  # T-5048
+CHECKLIST = os.path.join(PLUGIN, "skills", "playbooks", "references", "review", "code-reviewer.md")  # T-3351
 TARGET = 6100  # chars by doctor's count: 300 under the 6400 cap
 
 # the phrase a user says -> a regex the `load` column of a which row must match (the verb the rules line named).
@@ -53,6 +54,21 @@ class RulesHeadroom(unittest.TestCase):
     def test_the_rules_text_is_at_most_6100_chars_by_doctors_count(self):
         self.assertLessEqual(rules_chars(), TARGET)
         self.assertLessEqual(TARGET + 300, doctor.RULES_CHARS_MAX)
+
+    def test_the_tier_line_names_every_tier_a_brief_can_carry(self):  # T-14124: the line had no room for the big ones
+        from sampo import core
+        with open(RULES, encoding="utf-8") as f:
+            line = next(ln for ln in f if ln.startswith("- Tiers:"))
+        missing = [t for t in core.TIERS if not re.search(rf"\b{t}\b", line)]
+        self.assertEqual(missing, [], line)
+
+    def test_a_behaviour_change_updates_its_prompts_too(self):  # T-3351: the rule line and the reviewer's checklist item
+        with open(RULES) as f:
+            rules = f.read()
+        with open(CHECKLIST) as f:
+            checklist = f.read()
+        self.assertIn("also updates the prompts, agent files, skills and help text", rules)
+        self.assertIn("Stale prompts and docs", checklist)
 
     def test_every_removed_pair_is_found_by_the_which_lookup(self):
         for phrase, verb in REMOVED.items():

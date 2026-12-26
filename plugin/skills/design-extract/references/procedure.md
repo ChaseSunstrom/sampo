@@ -6,12 +6,12 @@ SKILL.md is the stub for this skill and names this file; the six steps under Pro
 
 Three `sampo design` verbs, stdlib only, the same from Claude Code and a Smith (`sampo smith`) session. User-started (the skill
 listing has no room for another skill Claude starts itself); Claude reaches the verbs through the directions skill
-and the playbook `../playbooks/references/ui/type-and-colour.md`, which say when to run them.
+and the playbook `../../playbooks/references/ui/type-and-colour.md`, which say when to run them.
 
 - `sampo design extract PATHS` reads the CSS custom properties set in `:root`, `html`, `:host` and `@theme` (dark values
   from a `.dark`, `[data-theme]` or `prefers-color-scheme: dark` block, or `light-dark()`), plus the literal colours
   of a `tailwind.config`, and writes them as a table into the `## Tokens` section of `DESIGN.md` (at the repo root, or
-  `docs/DESIGN.md` when that is the one there; `--out FILE`, `--out -` prints). It replaces only that section, and adds
+  the DESIGN.md in the docs folder when that is the one there; `--out FILE`, `--out -` prints). It replaces only that section, and adds
   it after `## Knobs` when it is missing. Each colour gets its sRGB hex, and the known role pairs (text, muted text,
   border and accent on each surface; text on the accent and subtle fills) their WCAG contrast.
 - `sampo design contrast TOKENS.css [fg/bg[:need[,dark need]] ...]` proves pairs in light and dark on the hex the

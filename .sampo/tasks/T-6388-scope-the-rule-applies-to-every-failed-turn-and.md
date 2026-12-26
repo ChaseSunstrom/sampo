@@ -88,7 +88,6 @@ Reading 1 (chosen): every failed tool call and turn, and every repeated multi-ca
 - (audit edge) `fm audit run (findings deferred to T-7612)` → ok [tree 57770cff977d] (2026-11-28T07:47:40Z)
 ## Log
 - 2026-11-25T12:35:48Z created
-- 2026-11-25T12:50:23Z steer: reference run 5,771 transcripts, 11.5 GB, 105 s (one pass, byte prefilter). Rank a sequence only when it holds a Bash or sampo call (its top 14 were Read/Grep/Edit runs, nothing to automate); key a traceback class on its exception line, not 'Traceback'; keep each class's first and last date so a fixed class stops being filed. Filed from this run: evidence-traceback T-6391, lane-no-task T-6392, foreign-runner T-5093, cards-git-grep T-6161, lens-children-tools T-6161, park-fix-titles T-6187, design-lens-shots T-6187, headless-confinement T-6393; held as covered: rewrite ~T-3869, absent-tools ~T-5885, edit-hook-timeout ~T-4343, report-files ~T-5825, task-wait ~T-5230.
 - 2026-11-27T12:29:50Z planning pass: scope plugin/lib/sampo/repeats.py, plugin/tests/test_repeats.py
 - 2026-11-28T05:45:40Z lane: ~/.claude/foreman.lanes/T-6388 on foreman/T-6388
 - 2026-11-28T05:45:42Z focused

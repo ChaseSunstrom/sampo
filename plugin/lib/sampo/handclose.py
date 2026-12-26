@@ -14,7 +14,10 @@ the project has no checks, a live train has no post-merge suite, or the land mer
 changes is recorded as that (never as ok); a HIGH finding files one discovered FIX and the close still goes, with the
 FIX named in the audit line. A UI task's design lens is filled only when the task names a screenshot that exists (the
 builder's): the design reviewer reads each image (cli.design_shots), a look at the UI; with none, a review of the
-diff's text is no look at the UI, so it is not filled. What the closer cannot fill (a failing criterion: a gate run with
+diff's text is no look at the UI, so it is not filled. T-11475: a merged UI task with no run on the real surface is shot by
+the closer itself: each trunk page that shows its UI files (an HTML page, or the pages naming a stylesheet or script) is
+shot light and dark (concerns._shot_both), each shot is recorded as the run, and the design reviewer reads those shots;
+a page that cannot be shot is the one FIX. What the closer cannot fill (a failing criterion: a gate run with
 a red check, a design lens with no screenshot, a sensitive task's named lens group, a merged diff past the lens's read
 cap, or a part it could not produce) files one discovered FIX and the task stays open: never a lead line. A failed lens
 review (no verdict, a refusal, an exception) is waiting, not a defect: no FIX, no lead line, and the next land asks
@@ -42,9 +45,10 @@ from sampo import killsafe
 # the one rollback (SAMPO_HAND_CLOSE for the operator: core.mirror_env moves it here): 0, off, no or false turns the pass
 # off, and the land prints its leftovers as before
 HAND_CLOSE_ENV = "FOREMAN_HAND_CLOSE"  # (not SWITCH: test_core.SampoEnvNames reads module constants by name, and pilotsig.SWITCH is SAMPO_LANE_PILOT)
-OFF = ("0", "off", "no", "false")
+OFF = c.OFF_WORDS
 CLOSER_MAX = 2  # the closers that run at once, across every land (a slot lock each)
 PER_LAND_CAP = 4  # the hand closes one land starts; the rest wait for the next land
+# ponytail: the ceiling is BACKLOG_CAP closers per run, not a judgment: unchanged refusals past it wait for the next run
 BACKLOG_CAP = 10  # the open tasks one `fm lane closes` (no ID) works through; the rest wait for the next run
 LENS, MODEL = "intent", "haiku"
 INTENT_SECTIONS = ("Raw request", "Interpretation", "Acceptance criteria")  # the brief sections a review judges: a change to one is a new review
@@ -52,22 +56,29 @@ VERDICTS = ("ok", "changes needed")  # the lens answers a review cache holds; an
 HOW_CACHED = "fm lane closes (cached review of the merged diff)"
 HOW_FOUND = "fm lane closes (review of the merged diff asked for changes)"
 HOW_SHOTS = " (the screenshots the task names and the diff: the closer took no screenshot of its own)"
+HOW_TRUNK = " (the closer's own screenshots of trunk's pages, light and dark, and the diff)"  # T-11475: the shots it took
+SURFACE = "touches what the user looks at"  # T-11475: the close's leftover for a merged UI task with no run on the real surface
+TRUNK_PAGES = 4  # the trunk pages one task's UI files are shot through (a stylesheet's pages, not every page that links it)
+TRUNK_READ = 200000  # characters read of a trunk page when it is searched for a UI file's name
+SHOTS = "shots"  # under the project's state dir: the trunk shots of one task (concerns.visual_proof's folder)
 WORK = "handclose"  # under the project's state dir: reviews/<sha>.<lens>.json, slot locks, <ID>.json results, closer.log
 FAIL_TTL = 3600.0  # seconds a failed lens review of one merged diff stands: a later land within it is not paid for again
 FAIL_MAX = 3  # failed lens reviews of one merged diff before no more are paid for (a fix round changes the diff's sha)
 FAIL_RESET = 86400.0  # seconds after which a failure stamp is stale: its count starts again (a network back after days gets its review)
 SLOT_WAIT = 600.0  # seconds a closer waits for a slot before it gives its task up to the next land
 RUNNING_WAIT = SLOT_WAIT + 1800.0  # seconds a background closer's placeholder counts as running (no kill there: this is the bound given it), then as killed
-VERB_WAIT = 1800  # seconds a sync (FOREMAN_NO_BACKGROUND) closer may run; a sync land runs its closers one after another, so its worst wait is PER_LAND_CAP x VERB_WAIT (4 x 1800 s, about two hours)
+VERB_WAIT = 1800  # per foreground closer from launch, both a sync land and a sweep
+REAP_WAIT = 5  # seconds after ending the group, even a stuck kernel wait cannot block the sweep forever
 PASSES = 3  # fill-and-close rounds per closer: each close names the next missing part (an audit, then a lens, then a field)
 AUDIT_REASONS = ("no audit recorded", "predate the lane tip")  # the close's leftovers an intent review answers
 LENS_MISSING = re.compile(r"audit missing: --lens '([a-z]+):")  # a tier's lens group the close needs (a UI task's design)
 WNC, LOCK, DOCS = "why-not-caught missing", "no behaviour lock", "docs impact missing"
-REASONS = (*AUDIT_REASONS, WNC, LOCK, DOCS, "audit missing: --lens")  # every leftover the closer fills itself
+LESSON = "lesson missing"  # T-11474: the close's lesson gap, filled as the land fills its draftable lines (T-7908)
+REASONS = (*AUDIT_REASONS, WNC, LOCK, DOCS, LESSON, "audit missing: --lens", SURFACE)  # every leftover the closer fills itself
 FAILING = "failing (recorded)"  # the close's leftover for a criterion that failed on the lane
 RETRY = "retry on the next land: "  # a waiting reason's why carries it (a paused project, a busy lock, a failure within FAIL_TTL): no FIX, no lead line
 OWNED = (*REASONS, FAILING)  # every leftover the closer owns: filled, or filed as a FIX; none of them is a lead line
-RED_PARK = re.compile(r"criterion \d+ is red in")  # the land's park line for a criterion that failed on its own lane (train)
+RED_PARK = re.compile(r"criterion \d+(?: is red|'s check is broken \(it never ran a test\)) in")  # the land's park line for a criterion that failed on its own lane (train); T-6671: both kinds
 TASK_ID = re.compile(r"T-\d{1,9}")  # core's brief ids (T-<n>): never a path part such as '.' or '..'
 UNSTATED = "unknown: not stated by the builder (its report and trailers gave none; Sampo's hand closer, T-6187)"  # not 'none:': that claims there is nothing to say
 HIGH_SEVERITIES = ("CRITICAL", "HIGH")  # the findings that file a FIX (core's BLOCKING_SEVERITIES less MEDIUM, which stays in the audit line)
@@ -95,6 +106,35 @@ def landed(p, tid):
     return base, tip
 
 
+def own_range(main, base, tip, tid):
+    """(base, tip) of the merge that brought tid alone, when base..tip is a landing of several lanes: one merge there names
+    it ("Merge T-1: ..."). T-7768: the close measured and keyed every task's review by the whole train's diff (1.7 M
+    characters for a task of a few files), so no review could cover it. base..tip as given when no merge names the task."""
+    log = c._git(main, "log", "--first-parent", "--merges", "--format=%H %P\t%s", f"{base}..{tip}", timeout=120, fail=None) or ""
+    for row in log.splitlines():
+        shas, _, subject = row.partition("\t")
+        parts = shas.split()
+        if len(parts) == 3 and subject.startswith(f"Merge {tid}:"):
+            return parts[1], parts[0]
+    return base, tip
+
+
+def _read_ranges(p, main, base, tip, tid):
+    """The [(base, tip)] whose diffs the reviewer is given (cli.cmd_audit). When the task's lane branch is gone, that is each
+    of its landings, oldest first: a small fix that landed last must not pass the size guard while the reviewer reads an
+    earlier large landing and the fix falls in the cut tail (T-14150 review). Else own_range's, and also when none of the
+    landings is a "Merge T-N:" of its own: a commit that carries other lanes too is not this task's change."""
+    b = c.find_brief(p, tid)
+    branch = b.meta.get("lane_branch") if b else ""
+    if branch and c._git(main, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}", timeout=30, fail=None) is None:
+        landed = c.landed_change(main, b)
+        if landed and landed[2]:
+            said = c._git(main, "log", "--no-walk", "--format=%s", *(sha for sha, _ in landed[2]), timeout=120, fail=None)
+            if said is None or any(s.startswith(f"Merge {tid}:") for s in said.splitlines()):  # unread: all of them, never fewer
+                return [(parent, sha) for sha, parent in landed[2]]
+    return [own_range(main, base, tip, tid)]
+
+
 def _no_gate(p):
     """True when the project has no checks: lanes.merge then lands a lane on its criteria alone and runs no gate
     ('no gate ran'), and its lane_landed record says nothing about a gate."""
@@ -114,10 +154,124 @@ def _shots(p, tid):
     return cli.design_shots(p, b) if b is not None else []
 
 
-def _how(lens, how):
+def _trunk_pages(main, files, mapped=None):
+    """The trunk pages that show the task's user-facing files (repo paths, at most TRUNK_PAGES): an HTML file is its own
+    page; any other file (a stylesheet, a script) is shown by the HTML pages of trunk that name its file name as a whole
+    token. mapped(f), when given, names the page the project declares for f (meta visual_map, T-13004), which is then its
+    page. A path that resolves (a symlink included) outside the repo is never read or shot."""
+    root = os.path.realpath(main)
+
+    def inside(f):
+        if not f or f.startswith("/") or ".." in f.split("/"):
+            return False
+        real = os.path.realpath(os.path.join(main, f))
+        return real == root or real.startswith(root + os.sep)
+
+    def shown(f):
+        page = None if f.lower().endswith((".html", ".htm")) else mapped(f)
+        return page if page and os.path.isfile(os.path.join(main, page)) else f
+
+    if mapped:
+        files = list(dict.fromkeys(shown(f) for f in files if f))
+    pages = [f for f in files if inside(f) and f.lower().endswith((".html", ".htm")) and os.path.isfile(os.path.join(main, f))]
+    named = [re.compile(r"(?<![\w.-])" + re.escape(os.path.basename(f)) + r"(?![\w.-])")
+             for f in files if inside(f) and f not in pages]
+    if not named:
+        return pages[:TRUNK_PAGES]
+    listed = c.git_paths(c._git(main, "ls-files", "-z", "--", "*.html", "*.htm", timeout=60, fail=None))
+    if listed is None:  # decides which pages are shot: unreadable refuses, never "no trunk page names the file"
+        raise c.PolicyError("hand close: git could not list trunk's HTML pages to find the ones that show this change. Retry.")
+    for f in listed:
+        if len(pages) >= TRUNK_PAGES:
+            break
+        if f in pages or not inside(f):
+            continue
+        try:
+            with open(os.path.join(main, f), encoding="utf-8", errors="replace") as h:
+                text = h.read(TRUNK_READ)
+        except OSError:
+            continue
+        if any(rx.search(text) for rx in named):
+            pages.append(f)
+    return pages
+
+
+def _unshootable(main, files, pages, tip):
+    """'' when the pages are trunk's committed content, else why not: the closer shoots what trunk holds, never another
+    branch or a working copy with edits (T-11475 review). tip is the merged tip (None: not checked)."""
+    on_trunk = tip is None or c._git(main, "merge-base", "--is-ancestor", tip, "HEAD", timeout=60, proc=True).returncode == 0
+    if not on_trunk:
+        return "the main checkout is not at trunk's merged tip: the closer shoots trunk's committed pages, nothing was shot"
+    own = [f for f in files if f and not f.startswith("/") and ".." not in f.split("/")]
+    dirty = c._git(main, "status", "--porcelain", "--", *own, *pages, timeout=60, fail=None)
+    if dirty is None:
+        return "trunk's pages could not be read (git status): nothing was shot"
+    if dirty.strip():
+        return f"uncommitted edits to trunk's pages ({c.joinmore(pages, 3)}): the closer shoots committed content, nothing was shot"
+    return ""
+
+
+def _trunk_shots(p, main, tid, tip=None):
+    """(shots, why): the closer's own look at the merged UI (T-11475). Each trunk page that shows the task's UI files is shot
+    light and dark, as a builder's close shoots its own (concerns._shot_both), and each shot is recorded on the brief as the
+    run the surface gate reads. shots are the viewport PNGs this pass took; why names what could not be shot ('' when all of
+    them were)."""
+    from sampo import cli, concerns
+    b = c.find_brief(p, tid)
+    if b is None or not b.steps():
+        return [], "the task has no step to record a run on"
+    files = concerns.user_facing(p, b)
+    pages = _trunk_pages(main, files, lambda f: concerns._mapped_page(p, f))
+    if not pages:
+        return [], "no page of trunk shows this task's UI files: nothing the closer can shoot"
+    why = _unshootable(main, files, pages, tip)
+    if why:
+        return [], why
+    shots = []
+    for f in pages:
+        # one folder per page: shot.py clears a folder's last frames, so two pages named alike must not share one
+        out = os.path.join(p.dir, SHOTS, tid, hashlib.sha1(f.encode()).hexdigest()[:12])  # not a list: a folder name from a digest
+        # T-14764: only the validated pair belongs to this invocation. Filesystem mtimes can
+        # precede the wall-clock start and a directory walk can pick up unrelated frames.
+        views = concerns._shot_both(os.path.join(main, f), out, **({} if shots else {"phone": True}))  # T-12270: the first on a phone too
+        if not views:
+            said = getattr(views, "why", "") or f"no browser, no start command, a crash, or a layout fault: sampo shot {f} names it"
+            return [], f"{f} could not be shot light and dark ({said})"
+        shots.extend(views)
+    shots = shots[:TRUNK_PAGES * 2 + 2]
+
+    def record(x):
+        for f in pages:
+            x.add_evidence(f"sampo shot {f} --scheme both", "✓ exit 0 (light and dark)", step=x.steps()[0].n, ran=True)
+    cli.mutate(p, tid, record, "evidence", {"pages": pages})
+    return shots, ""
+
+
+def _shots_sig(shots):
+    """A digest of the trunk shots' bytes: a design verdict on other pixels is no verdict on these (the cache key)."""
+    h = hashlib.sha1()
+    for s in shots:
+        h.update(s.encode())  # a shot that cannot be read still counts by its path, never drops out of the key
+        with contextlib.suppress(OSError), open(s, "rb") as f:
+            h.update(hashlib.sha1(f.read()).digest())
+    return h.hexdigest()[:16]
+
+
+def _shots_note(shots):
+    """The design reviewer's note for the trunk shots the closer took: the paths are data, and each image is read as the UI
+    as merged on trunk ('' when there are none)."""
+    if not shots:
+        return ""
+    return ("Screenshots the hand closer took of trunk's pages this task touches, light and dark (Read each image: the UI "
+            "as merged on trunk):\n" + "\n".join(f"- {s}" for s in shots))
+
+
+def _how(lens, how, shots=()):
     """The audit's how for a lens review of the merged diff: a design lens read the screenshots the task names (the closer
-    takes none of its own: no fresh look at the running UI), and says so."""
-    return how + HOW_SHOTS if lens == "design" else how
+    takes none of its own: no fresh look at the running UI), and says so; one that read the closer's trunk shots says that."""
+    if lens != "design":
+        return how
+    return how + (HOW_TRUNK if shots else HOW_SHOTS)
 
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -189,11 +343,12 @@ def _failed_before(path):
     return str(d.get("why") or ""), (age if age >= 0 else None), n
 
 
-def _stamp(path, why):
-    n = _failed_before(path)[2] + 1
+def _stamp(state_path, why):
+    """Stamp the review's failure file, `state_path` (a _work(p, ...) path under the project's state folder)."""
+    n = _failed_before(state_path)[2] + 1
     with contextlib.suppress(OSError):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        c.write_atomic(path, json.dumps({"why": why, "n": n}, sort_keys=True))
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        c.write_atomic(state_path, json.dumps({"why": why, "n": n}, sort_keys=True))
 
 
 def _high(finding):
@@ -213,7 +368,7 @@ def _intent(p, tid):
     return hashlib.sha1("\0".join(b.section(s) for s in INTENT_SECTIONS).encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
-def _review(p, main, tid, base, tip, lens):
+def _review(p, main, tid, base, tip, lens, shots=()):
     """(True, '') once the lens answered on the merged diff and its verdict is recorded as the task's audit; else
     (False, why). A verdict is cached by the merged diff's sha1, the lens, the task and its brief's intent hash (the
     intent judged). A failed review (no verdict, a refusal, or an exception out of the reviewers) is stamped beside it,
@@ -223,9 +378,15 @@ def _review(p, main, tid, base, tip, lens):
     plain, so the closer files one FIX for it. A verdict asking for changes is recorded as that, never as ok: a HIGH or CRITICAL finding files one discovered FIX,
     named in the audit line; a MEDIUM or LOW one stays in that line only. The close may go on; a HIGH finding whose FIX
     can't be filed keeps the task open (False)."""
-    from sampo import auditrun, cli, contract, lanepilot
+    from sampo import auditrun, cli, contract, hitl, lanepilot
+    landed_tip = tip
+    ranges = _read_ranges(p, main, base, tip, tid)
+    base, tip = ranges[-1]
     sha = merged_diff_sha(main, base, tip)
-    text = merged_diff_text(main, base, tip) if sha else None  # the size guard's read: unread is never size 0 (T-6187 review)
+    parts = [merged_diff_text(main, *r) for r in ranges] if sha else [None]
+    if sha and len(ranges) > 1 and None not in parts:
+        sha = hashlib.sha1("".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
+    text = None if None in parts else "".join(parts)  # the size guard's read: unread is never size 0 (T-6187 review)
     if text is None:
         if _commits(main, base, tip):  # both commits are there: a git timeout on a loaded host, a wait for the next land
             return False, RETRY + "the merged diff base..tip could not be read now (git): the next land reads it again"
@@ -238,24 +399,29 @@ def _review(p, main, tid, base, tip, lens):
     if size > auditrun.NAMED_CAP["diff"]:
         return False, (f"the {lens} review reads {auditrun.NAMED_CAP['diff']} of {size} characters of the merged diff: "
                        "its unread tail is no review")
-    tree = _tree(main, tip)
+    tree = _tree(main, landed_tip)  # the audit is stamped with the tree that landed, not with the task's own merge
     # keyed by the task and its brief's intent: a land's tasks share one merged diff, but each task's review judges its own
     # brief as it reads now (T-6187 review: a changed intent or criteria is a new key, so no old 'ok' answers it)
-    key = f"{sha}.{lens}.{tid}.{_intent(p, tid)}"
+    key = f"{sha}.{lens}.{tid}.{_intent(p, tid)}" + (f".{_shots_sig(shots)}" if shots else "")  # T-11475: the shots it read too
     path = _work(p, "reviews", f"{key}.json")
     fail = _work(p, "reviews", f"{key}.fail.json")
     hit, fresh = _load(path, lens), False
     if hit is None:
         over = contract.over(p, freeze=False)  # auditrun.run refuses a paid review past an ended contract: a wait, never a failure
         if over:
-            return False, RETRY + f"the contract is over ({over}): the {lens} review waits; nothing was paid for"
+            return False, RETRY + f"{contract.stops(over)}: the {lens} review waits; nothing was paid for"
+        # T-10554: the review stage holds this paid review as it holds the pilot's. The yes to the lane's own commit covers it. No
+        # ask is filed: the lane has landed, so a late yes would name no commit, and a close by hand is the way on
+        b = c.find_brief(p, tid)
+        if b is not None and (asks := hitl.review_wait(p, b, b.meta.get("accepted_tip") or landed_tip, dry=True)):
+            return False, RETRY + f"{asks}: the {lens} review waits; nothing was paid for"
         why_then, age, n = _failed_before(fail)
         if n >= FAIL_MAX:  # a defect after FAIL_MAX failures: no more waiting, one FIX (_stuck), the task stays open
             return False, f"the {lens} review of this merged diff failed {n} times (FAIL_MAX), not paid for again: {why_then}"
         if age is not None and age < FAIL_TTL:
             return False, RETRY + f"the {lens} review of this merged diff failed {int(age)} s ago, not paid for again: {why_then}"
         try:
-            verdicts, findings, why, _unparsed, _failed = lanepilot.review(p, tid, [lens], MODEL)
+            verdicts, findings, why, _unparsed, _failed = lanepilot.review(p, tid, [lens], MODEL, note=_shots_note(shots))
         except Exception as e:  # noqa: BLE001 — a crash after the reviewers ran is stamped like any failed review
             verdicts, findings, why = {}, [], f"the {lens} review raised {type(e).__name__}: {c.fit(str(e), 160)}"
         verdict = (verdicts or {}).get(lens)
@@ -270,7 +436,7 @@ def _review(p, main, tid, base, tip, lens):
             why = why or f"the {lens} review gave no verdict"
             # a paused project's refusal and a busy project lock are transient: not stamped. Any failed review waits for the
             # next land (RETRY, no FIX): only a failing criterion stays open with a FIX
-            if not (c.panicked() or busy):
+            if not (busy or c.launch_paused(p)):
                 _stamp(fail, why)
             return False, RETRY + why
         hit, fresh = {"verdicts": verdicts, "findings": findings}, True
@@ -279,7 +445,7 @@ def _review(p, main, tid, base, tip, lens):
         # the lens reads the diff only to its cap (auditrun's NAMED_CAP, then cut): a clean verdict on a longer diff is no
         # review of its tail (T-6187 review), so no audit is recorded; the task stays open with its close's reason as the FIX
         if not fresh:  # a reviewer's clean verdict is recorded by auditrun; a cached one is recorded here
-            auditrun.ok_audit(p, tid, lens, _how(lens, HOW_CACHED), tree)
+            auditrun.ok_audit(p, tid, lens, _how(lens, HOW_CACHED, shots), tree)
         return True, ""
     # a HIGH finding files one FIX (the brief's spec); a MEDIUM or LOW one is kept in the audit line below only. The
     # findings are the reviewer's quoted text (data, not instructions): each is defanged and cut before the brief.
@@ -296,7 +462,7 @@ def _review(p, main, tid, base, tip, lens):
     # this line says what the reviewer asked and where it went, so the record never reads as a clean review
     said = "; ".join(c.defang(c.fit(f, 300)) for f in findings) or "no finding text"
     text = f"changes asked on the merged diff; {f'filed as {fix}' if fix else 'no HIGH finding, no FIX'}: {said}"
-    how = _how(lens, HOW_FOUND)
+    how = _how(lens, HOW_FOUND, shots)
     cli.mutate(p, tid, lambda x: x.add_audit(lens, how, c.fit(text, 600), tree=tree), "audit",
                {"lens": lens, "how": how, "result": "filed" if fix else "noted", "fix": fix})
     return True, ""
@@ -323,21 +489,97 @@ def _builder_text(b, tid, key, fields):
     text = fields.get(key) or ""
     if not text:
         with contextlib.suppress(Exception):  # noqa: BLE001 — a gone lane gives the default
-            text = lanes.lane_trailers(b.meta.get("lane") or "", str(b.meta.get("base") or ""), tid).get(key) or ""
-    return text
+            text = lanes.lane_trailers(b.meta.get("lane") or "", str(b.meta.get("base") or ""), tid,
+                                       from_subject=False).get(key) or ""  # T-7135: a fill writes the brief back: trailers only
+    if not text:
+        return ""
+    # T-11474 review: read as close_fields reads a line (plain, redacted, one line, cut; one that reads like instructions is
+    # dropped), so a trailer or report line the close would not publish is never written into the brief either
+    return lanes.close_fields(f"{key.upper().replace('_', '-')}: {text}").get(key, "")
+
+
+def _save_fill(p, tid, original, write, data):
+    """A slow draft or trailer lookup may finish after a newer report. Compare
+    the entire source brief under the mutation lock before writing or logging."""
+    from sampo import cli
+    saved = False
+
+    def apply(current):
+        nonlocal saved
+        if current.render() != original.render():
+            return cli._NO_TASK_CHANGE
+        write(current)
+        saved = True
+
+    cli.mutate(p, tid, apply, "close_field", {"via": "hand close", **data})
+    return saved
+
+
+def _draft_owed(p, tid, *, accepting=False):
+    """T-11328: the hand close drafts what the close owes and the brief lacks, as the finish does: core.close_fields_for
+    asks which owed fields are missing and the land's drafter writes each ('none: <why>' included). Each draft is written
+    into the brief's Close fields, which the close reads. A draft that fails leaves its field to the builder's line or the
+    UNSTATED default that _fill_wnc and _fill_docs write. Returns the kinds drafted."""
+    from sampo import lanes, train
+    b = c.find_brief(p, tid)
+    if b is None:
+        return []
+    report = "" if c.NOT_STORED_LOG in (b.section("Log") or "") else b.section(lanes.CLOSE_FIELDS)
+    drafter = train._Drafter(p, b, b.meta.get("lane") or "", str(b.meta.get("base") or ""), report, allow_none=True)
+    # Accept checks CHANGELOG before the merged close can attempt its fallback. Only request it
+    # with the other prose if every deterministic source failed. Respect a rejected report tail.
+    missing = (accepting and c.NOT_STORED_LOG not in (b.section("Log") or "")
+               and not train._title_changelog(b)
+               and not train._close_record(b, b.meta.get("lane") or "", tid)[0].get("changelog"))
+    drafted = lanes.close_fields(b.section(lanes.CLOSE_FIELDS), draft_missing_for=b, draft=drafter,
+                                 draft_changelog=missing)
+    if "changelog" in drafted:
+        line = drafted.pop("changelog")
+        if not line.strip().lower().startswith("none:"):
+            valid, why = lanes.close_line(line, "changelog", tid)
+            if valid and not why:
+                drafted["changelog"] = valid
+    # the line as the close reads it (plain, redacted, cut; a line that reads like instructions is dropped and not written)
+    kept = {k: lanes.close_fields(f"{k.upper().replace('_', '-')}: {v}").get(k, "") for k, v in drafted.items()}
+    kept = {k: v for k, v in kept.items() if v}
+    if not kept:
+        return []
+
+    def write(x):
+        x.set_section(lanes.CLOSE_FIELDS, lanes.close_with(x.section(lanes.CLOSE_FIELDS), kept))
+    return list(kept) if _save_fill(p, tid, b, write, {"field": ",".join(kept), "drafted": True}) else []
 
 
 def _fill_wnc(p, tid):
     """The missing why-not-caught: the builder's report line (the brief's Close fields), else the lane's trailer, else
     the UNSTATED 'unknown:' text (no add_trailers default exists for it: WHY-NOT-CAUGHT is never written for the builder).
     Written as the brief's own section, which the close reads first."""
-    from sampo import cli, lanes
+    from sampo import lanes
     b = c.find_brief(p, tid)
     if b is None:
         return False
     text = _builder_text(b, tid, "why_not_caught", lanes.close_fields(b.section(lanes.CLOSE_FIELDS)))
-    cli.mutate(p, tid, lambda x: x.set_section("Why not caught", c.redact(text or UNSTATED)), "close_field",
-               {"field": "why_not_caught", "via": "hand close", "default": not text})
+    _save_fill(p, tid, b, lambda x: x.set_section("Why not caught", c.redact(text or UNSTATED)),
+               {"field": "why_not_caught", "default": not text})
+    return True
+
+
+def _fill_lesson(p, tid):
+    """T-11474: the missing lesson: the builder's LESSON line (the brief's Close fields, else the lane's trailer), else the
+    UNSTATED 'unknown:' text. T-11328: the land's drafter line comes first from _draft_owed, so a lesson it drafted is
+    kept here, and a draft that failed falls to the builder's line. Written into the brief's Close fields, which the close
+    reads --lesson from (as _fill_docs), so a close refused for another gap keeps it."""
+    from sampo import lanes
+    b = c.find_brief(p, tid)
+    if b is None:
+        return False
+    fields = lanes.close_fields(b.section(lanes.CLOSE_FIELDS))
+    if fields.get("lesson"):  # T-11474 review: a lesson already kept (a refused close, T-7908) is not drafted again: no paid call
+        return True  # filled already: the close asks again, and only a gap the kept line does not answer comes back
+    text = _builder_text(b, tid, "lesson", fields)
+    value = c.redact(text or UNSTATED)
+    _save_fill(p, tid, b, lambda x: x.set_section(lanes.CLOSE_FIELDS, lanes.close_with(x.section(lanes.CLOSE_FIELDS), {"lesson": value})),
+               {"field": "lesson", "drafted": False, "default": not text})
     return True
 
 
@@ -345,22 +587,26 @@ def _fill_docs(p, tid):
     """The missing docs impact: the builder's DOCS line (the brief's Close fields, else the lane's trailers), else the
     same 'unknown:' default as the why-not-caught (no 'none:': that would attest there are no docs to update).
     Written into the brief's Close fields, which the close reads --docs from."""
-    from sampo import cli, lanes
+    from sampo import lanes
     b = c.find_brief(p, tid)
     if b is None:
         return False
     fields = lanes.close_fields(b.section(lanes.CLOSE_FIELDS))
     text = _builder_text(b, tid, "docs", fields)
     value = c.redact(text or UNSTATED)
-    cli.mutate(p, tid, lambda x: x.set_section(lanes.CLOSE_FIELDS, lanes.close_text({**fields, "docs": value})),
-               "close_field", {"field": "docs", "via": "hand close", "default": not text})
+    _save_fill(p, tid, b, lambda x: x.set_section(lanes.CLOSE_FIELDS, lanes.close_with(x.section(lanes.CLOSE_FIELDS), {"docs": value})),
+               {"field": "docs", "default": not text})
     return True
 
 
-def _waived(p, tid):
-    """True when the land merged this lane with its criteria's re-run waived (sampo lane merge --unverified, a
-    lane_unverified record): no gate run passed for it, so the close may not write a behaviour lock."""
-    return any(e.get("task") == tid for e in c.ledger_events(p, ["lane_unverified"]))
+def _waived(p, tid, tip):
+    """Only a successful direct landing can record this waiver. A lane_unverified event precedes
+    the attempted merge, which can fail or still run the configured train gates."""
+    for e in reversed(c.ledger_events(p, ["lane_landed"])):
+        d = e.get("data") or {}
+        if tid in (d.get("tasks") or []):
+            return bool(c.full_sha(tip) and d.get("tip") == tip and d.get("unverified") is True)
+    return False
 
 
 def _gate_runs(p, main, tid, tip):
@@ -368,32 +614,39 @@ def _gate_runs(p, main, tid, tip):
     task (its 'train' list), and the behind suite's record names only the tree it verified (no 'train' key: T-6187 review),
     so a record with no 'train' key counts on its tree alone. A record that skipped tests proves nothing here, and a live
     train's merge writes no such record: [] then."""
-    tree = _tree(main, tip)
+    tree = c.full_sha(_tree(main, tip))
+    if not tree:
+        return []
     out = []
     for e in c.ledger_events(p, ["check_run"]):
-        d = e.get("data") or {}
-        rows = d.get("results") or []
-        named = tid in (d.get("train") or []) if "train" in d else True
-        if tree and named and not d.get("skip_tests") and rows and tree.startswith(str(d.get("tree") or "\0")):
-            out.append(rows)
+        d = e.get("data")
+        if not isinstance(d, dict) or d.get("tree") not in (tree, tree[:12]) or d.get("skip_tests"):
+            continue
+        if "train" in d and (not isinstance(d["train"], list) or tid not in d["train"]):
+            continue
+        if d.get("results"):
+            out.append(d["results"])
     return out
 
 
 def _gate_passed(p, main, tid, tip):
-    """True when a gate run that merged this lane passed every check (no red row in any of its records)."""
-    return any(not any(r.get("exit") for r in rows) for rows in _gate_runs(p, main, tid, tip))
+    """The newest matching gate decides. An earlier green cannot hide a later failure."""
+    runs = _gate_runs(p, main, tid, tip)
+    return bool(runs) and c.check_rows_passed(runs[-1])
 
 
-def _no_lock_why(p, main, tid):
+def _no_lock_why(p, main, tid, tip):
     """Why no gate run stands behind this merge, as the 'none:' lock's text: the lane was merged --unverified, the project
     has no checks, or a live train has no post-merge suite (no test command: its merges land unverified); '' when a gate
     run was due (the one place these predicates live: _fill_lock and _lock_wait)."""
-    if _waived(p, tid):  # --unverified: the gate run was waived, so nothing passed
-        return "the land merged this lane unverified (sampo lane merge --unverified): no gate run passed for it"
-    if _no_gate(p):  # no checks: the land merged on its criteria alone and no gate ran
-        return "the project has no checks: the land merged this lane on its criteria alone and no gate ran"
-    if _live(p) and not _pm_suite(p, main):  # lanes.pm_record writes no verify record for it: nothing will judge it
+    if _live(p):  # a criteria waiver does not waive a configured post-merge suite
+        if _pm_suite(p, main):
+            return ""
         return "the live train has no post-merge suite (no test command): its merges land unverified and no gate ran"
+    if _waived(p, tid, tip):
+        return "the land merged this lane unverified (sampo lane merge --unverified): no gate run passed for it"
+    if _no_gate(p):
+        return "the project has no checks: the land merged this lane on its criteria alone and no gate ran"
     return ""
 
 
@@ -413,33 +666,76 @@ def _live(p):
     return c.read_meta(p).get("train_mode") == "live"
 
 
-def _verified(p, tid):
-    """A live merge's post-merge verify of tid: ('green', sha, partial) from its newest lane_verified record (the verify
-    passed on the merge sha; partial when it ran the shape modules and the affected tests, not the full suite), ('red',
-    sha, False) when the newest verdict on its merge is a red one (pm_done: a red suite or a conflict, and the merge is
-    reverted), else ('', '', False): the verify has not judged the merge yet."""
-    got = ("", "", False)
-    for e in c.ledger_events(p, ["lane_verified", "pm_done"]):
-        if e.get("task") != tid:
-            continue
+def _landing_sha(main, tid, tip, landing):
+    """A batch's tip is only its last merge. Find the unique first-parent subject for this member."""
+    base = c.full_sha(landing.get("base"))
+    tasks = landing.get("tasks")
+    if not base or not c.full_sha(tip) or tip != landing.get("tip") or not isinstance(tasks, list) or tasks.count(tid) != 1:
+        return ""
+    if len(tasks) == 1:
+        return tip
+    log = c._git(main, "log", "--first-parent", "--format=%H %s", f"{base}..{tip}", "--", timeout=30)
+    matches = [sha for line in log.splitlines() for sha, _, subject in [line.partition(" ")]
+               if subject.startswith(f"Merge {tid}:") and c.full_sha(sha)]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def _verified(p, main, tid, tip):
+    """Match the last landing, the task's own merge and its current post-merge record. A late verdict on
+    another attempt never decides this one. The text says which run supports the lock."""
+    from sampo import lanes
+    waiting = ("", "", "")
+    events = c.ledger_events(p, ["lane_landed", "lane_verified", "pm_done"])
+    verdicts = []
+    for e in reversed(events):
         d = e.get("data") or {}
-        if e.get("event") == "lane_verified":
-            got = ("green", str(d.get("sha") or ""), bool(d.get("partial")))
-        elif d.get("outcome") == "exception":
-            got = ("red", str(d.get("sha") or ""), False)
-    return got
+        if e.get("event") == "lane_landed" and tid in (d.get("tasks") or []):
+            sha = _landing_sha(main, tid, tip, d)
+            break
+        if e.get("task") == tid:
+            verdicts.append((e.get("event"), d))
+    else:
+        return waiting
+    row = lanes._pm_rec(p, sha) if sha else None
+    if not row or row.get("task") != tid or row.get("state") in ("pending", "running"):
+        return waiting
+    for kind, d in verdicts:
+        if kind == "pm_done" and d.get("sha") in (sha, sha[:12]) and d.get("outcome") == "exception":
+            return ("red", sha, "") if row.get("state") in ("red", "conflict", "kept", "reverted") else waiting
+        if kind != "lane_verified" or d.get("sha") != sha:
+            continue
+        if row.get("state") != "green" or lanes._pm_in_effect(main, sha) is not True:
+            return waiting
+        if os.path.isfile(os.path.join(p.dir, "run.require-proof")):
+            anchor = lanes._pm_anchor(p, main, {sha: row})
+            if not anchor or lanes._pm_anc(main, sha, anchor) is not True:
+                return waiting
+            proof = f"the full suite passed for the tree at {anchor[:12]}"
+        elif d.get("partial") or row.get("partial"):
+            proof = "the shape modules and the affected tests passed"
+        elif not lanes._whole_pass(row):
+            proof = "the verifier accepted this merge with limited evidence (no full-suite claim)"
+        elif source := c.full_sha(row.get("reused_from")):
+            proof = f"the verifier reused the same tree's full suite from {source[:12]}"
+        else:
+            tested = c.full_sha(row.get("covered_by") or sha)
+            if not tested or (tested != sha and lanes._pm_anc(main, sha, tested) is not True):
+                return waiting
+            proof = f"the full suite passed on {tested[:12]}"
+        return "green", sha, proof
+    return waiting
 
 
 def _lock_wait(p, main, tid, tip):
     """The reason a lock waits for the next land ('' when it can be filled or filed now): the tip's tree is unreadable (a
     git timeout), a non-live train's gate record is not there yet, or a live merge's post-merge verify has not judged it
     yet (the verify judges every live merge, so the wait ends: T-6187 review)."""
-    if _no_lock_why(p, main, tid):
+    if _no_lock_why(p, main, tid, tip):
         return ""
     if not _tree(main, tip):  # the gate run's proof reads the tree: unreadable now is a wait
         return "the merged tip's tree could not be read (git): the next land asks again"
     if _live(p):  # a live merge's gates are its post-merge verify: judged later, so not judged yet is a wait (red: a FIX)
-        if not _verified(p, tid)[0]:
+        if not _verified(p, main, tid, tip)[0]:
             return "the live train's post-merge verify has not judged this merge yet: the next land asks again"
         return ""
     if not _gate_runs(p, main, tid, tip):  # a record that is there and red is a FIX, in _fill_lock
@@ -455,12 +751,11 @@ def _fill_lock(p, main, tid, base, tip):
     verify judged it). A gate run with a red check, and a live merge its verify found red, return False (one FIX from
     _stuck): never a 'none:' claim that reads as no gate was needed (T-6187 review)."""
     from sampo import cli
-    why = _no_lock_why(p, main, tid)
-    state, sha, partial = _verified(p, tid) if not why and _live(p) else ("", "", False)
+    why = _no_lock_why(p, main, tid, tip)
+    state, sha, proof = _verified(p, main, tid, tip) if not why and _live(p) else ("", "", "")
     if state == "green":
-        ran = "the shape modules and the affected tests" if partial else "the full suite"
-        text = (f"the live train's post-merge verify ran {ran} on its merge {sha[:9]} of this lane (tip {tip[:9]}, base "
-                f"{base[:9]}) and they passed (its lane_verified record): the behaviour before the change held after it "
+        text = (f"the live train's post-merge verify accepted merge {sha[:12]} of this lane (tip {tip[:9]}, base "
+                f"{base[:9]}). Its lane_verified record and post-merge checks show {proof} "
                 "(Sampo's hand closer, T-6187)")
         cli.mutate(p, tid, lambda x: x.set_section("Behaviour lock", text), "close_field",
                    {"field": "behaviour_lock", "via": "hand close", "verify": sha[:12], "base": base[:12], "tip": tip[:12]})
@@ -492,13 +787,19 @@ def _fill(p, main, tid, why):
     # group is a verdict a cheap model must not stand in for (models advise, proof decides): those are not filled, the close
     # keeps them missing, and _stuck files one FIX for them (T-6187 review)
     lenses = [LENS] if any(r in why for r in AUDIT_REASONS) else []
-    if "design" in LENS_MISSING.findall(why) and _shots(p, tid):
+    # T-11475: a merged UI task with no run on the real surface gets the closer's own look at trunk's pages (shot light and
+    # dark, recorded as the run); the design lens then reads those shots. A page that cannot be shot is the closer's FIX.
+    trunk, surface_lead = _trunk_shots(p, main, tid, tip) if SURFACE in why else ([], "")
+    if "design" in LENS_MISSING.findall(why) and (trunk or _shots(p, tid)):
         lenses.append("design")
-    filled, lead = False, ""
+    filled = bool(_draft_owed(p, tid))  # T-11328: the close's own drafts first; the fills below take what is still missing
+    lead = ""
+    if LESSON in why:  # T-11474: the lesson needs no lane_landed record
+        filled = _fill_lesson(p, tid) or filled
     if (lenses or LOCK in why) and not (base and tip):
-        return False, RETRY + f"{c.fit(why, 300)}; no lane_landed record names it"
+        return filled, RETRY + f"{c.fit(why, 300)}; no lane_landed record names it"
     for lens in dict.fromkeys(lenses):
-        ok, rwhy = _review(p, main, tid, base, tip, lens)
+        ok, rwhy = _review(p, main, tid, base, tip, lens, shots=trunk if lens == "design" else ())
         filled = filled or ok
         if rwhy and (not lead or rwhy.startswith(RETRY)):  # a waiting reason outranks a FIX that could not be filed (no FIX for a failed review)
             lead = rwhy
@@ -510,6 +811,8 @@ def _fill(p, main, tid, why):
             lead = lead or RETRY + wait
         else:
             filled = _fill_lock(p, main, tid, base, tip) or filled
+    if SURFACE in why and not trunk and not lead:  # the page that could not be shot: one FIX, the task stays open (_stuck)
+        lead = surface_lead
     return filled, lead
 
 
@@ -535,7 +838,8 @@ def close_one(p, main, tid):
         if lead.startswith(RETRY):  # a waiting reason (a failed review, a busy lock, no lane_landed record): no FIX, no lead line; the next land asks again
             return {**res, "why": f"{why} ({lead[len(RETRY):]})", "lead": False}
         if not filled:  # what the closer could not fill: _stuck files one FIX for it and the task stays open
-            res["why"] = f"{why} ({lead})" if lead else why
+            # the closer's reason leads: _stuck cuts the text at 400 characters, and a long refusal would cut it off
+            res["why"] = f"{lead}; the close refused: {c.fit(why, 200)}" if lead else why
             break
     return _stuck(p, res, tid, res["why"])
 
@@ -578,6 +882,8 @@ def run_one(p, main, tid):
             else:
                 try:
                     res = close_one(p, main, tid)
+                    if not res.get("closed"):  # T-10418: the key after close_one's own writes (the brief it judged): the next
+                        res = {**res, "key": _refusal_key(p, tid)}  # pass sees the same key, not a change of its own making
                 except c.LockTimeout:  # another session holds the project lock (a mutate's wait ran out): waiting, not the lead's
                     res = _record(p, tid, "the project lock stayed busy (another session holds it): waiting for the next land",
                                   lead=False)
@@ -590,17 +896,17 @@ def run_one(p, main, tid):
     return res
 
 
-def _run_closer(argv, cwd):
+def _run_closer(argv, cwd, *, env=None):
     """One closer run to its end (a sync pass waits for it), in a session of its own: at VERB_WAIT the whole session is
     killed, not only the fm child, since the lens review's claude runs under it and would outlive a plain kill. Its
     output is not read: its result is its file."""
     proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
+                            start_new_session=True, env=env)
     try:
         proc.wait(timeout=VERB_WAIT)
     except subprocess.TimeoutExpired:
-        _kill_session(proc)
-        proc.wait()
+        _stop_closer(proc)
+        return 124
     except BaseException:  # a Ctrl-C or SIGTERM on a sync land: the closer's session dies with the land, not after it (T-6187 review)
         _kill_session(proc)
         raise
@@ -612,6 +918,15 @@ def _kill_session(proc):
     if isinstance(proc.pid, int) and proc.pid > 1:
         with contextlib.suppress(OSError):
             killsafe.killpg(proc.pid, signal.SIGKILL)  # the one kill site: a Popen this process started is registered there
+
+
+def _stop_closer(proc):
+    _kill_session(proc)
+    try:
+        proc.wait(timeout=REAP_WAIT)
+        return True
+    except (subprocess.TimeoutExpired, OSError):
+        return False
 
 
 def _slot(p, st):
@@ -635,6 +950,17 @@ def _write_result(p, tid, res):
         c.write_atomic(_work(p, tid + ".json"), json.dumps(res, sort_keys=True))
 
 
+def _clear_result(p, tid):
+    """A new closer must never inherit a previous closer's success."""
+    try:
+        os.unlink(_work(p, tid + ".json"))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        return f"the closer did not start because its previous result could not be cleared ({type(exc).__name__})"
+    return ""
+
+
 def _tried(p, tid):
     """When the closer last left its result for tid (0.0 when none stands): the land starts the one tried longest ago."""
     try:
@@ -652,17 +978,55 @@ def _read_result(p, tid):
     return d if isinstance(d, dict) else {}
 
 
-def backlog(p):
-    """Every task a landed record names that is still open, the one a closer tried longest ago (or never) first: the
-    BACKLOG_CAP cut of `sampo lane closes` then never leaves a task behind for good (the land's order, _tried)."""
-    seen, out = set(), []
+def _landed_pairs(p):
+    """T-10418: {task: (when its first lane_landed record was written, base, tip)} for every task a landed record names
+    (base and tip are the newest record's, as landed() reads them)."""
+    first, pairs = {}, {}
     for e in c.ledger_events(p, ["lane_landed"]):
-        for t in (e.get("data") or {}).get("tasks") or []:
-            if t and t not in seen:
-                seen.add(t)
-                out.append(t)
+        d = e.get("data") or {}
+        for t in d.get("tasks") or []:
+            if t:
+                first.setdefault(t, e.get("ts") or "")
+                pairs[t] = (d.get("base") or "", d.get("tip") or "")
+    return {t: (first[t], *pairs[t]) for t in first}
+
+
+def _refusal_key(p, tid, pair=None):
+    """T-10418: what a close is judged on: the brief's bytes, the lane's merged base and tip, and the screenshots the task
+    names that exist (a design lens becomes fillable when one appears). A refused close whose key is unchanged has nothing
+    new to judge; one whose key changed is judged again first."""
+    h = hashlib.sha1()
+    b = c.find_brief(p, tid)
+    try:
+        with open(b.path, "rb") as f:
+            h.update(f.read())
+    except (OSError, AttributeError):
+        pass  # no brief file: the key still names the tip and the screenshots
+    base, tip = (pair[1:] if pair else landed(p, tid))
+    h.update(f"{base}|{tip}|{sorted(_shots(p, tid))}".encode())
+    return h.hexdigest()
+
+
+def backlog(p):
+    """Every task a landed record names that is still open, in the order a sweep works them (T-10418): the tasks whose
+    refusal is new or whose brief, tip or screenshots changed since it, by their landing, oldest first. A refusal that
+    stands unchanged goes after them, the one tried longest ago first: it is listed, never dropped, so `--dry` and its
+    own closer still see it, and the BACKLOG_CAP cut of `sampo lane closes` rotates through them (_tried)."""
+    pairs = _landed_pairs(p)
     open_ids = {b.id for b in c.load_briefs(p) if b.status not in c.CLOSED}
-    return sorted((t for t in out if t in open_ids), key=lambda t: _tried(p, t))
+
+    def stale(t):
+        refused = _read_result(p, t)
+        return bool(refused) and not refused.get("closed") and refused.get("key") == _refusal_key(p, t, pairs[t])
+
+    marks = {t: stale(t) for t in pairs if t in open_ids}
+
+    def rank(t):
+        if marks[t]:
+            return (1, _tried(p, t), pairs[t][0])
+        return (0, pairs[t][0], _tried(p, t))
+
+    return sorted(marks, key=rank)
 
 
 LOG_MAX = 1 << 20  # bytes closer.log may reach before the next closer starts it afresh
@@ -717,17 +1081,26 @@ def after_land(p, main, got):
     cand = [t for t, w in got.get("hand", []) if eligible(w)]
     if not cand:
         return ""
-    if c.panicked():
+    if c.launch_paused(p):
         return f"  {len(cand)} hand close(s) wait: sampo is paused"
     cand.sort(key=lambda t: _tried(p, t))  # the one a land tried longest ago first: two left open don't block the rest
     chosen = cand[:_width(train, len(cand), PER_LAND_CAP)]  # the per-land cap: the rest wait for the next land
     sync = bool(os.environ.get("FOREMAN_NO_BACKGROUND"))
     kept = {t: line for t in cand if (line := _left_line(_read_result(p, t), time.time() - _tried(p, t)))} if not sync else {}  # the last closers'
     closed = filed = 0
+    started = []
     waiting = []  # a failed review or a merged lane with no lane_landed record: no FIX, no lead line; the digest names it
-    for tid in chosen:
-        with contextlib.suppress(OSError):
-            os.unlink(_work(p, tid + ".json"))
+    for index, tid in enumerate(chosen):
+        if c.launch_paused(p):
+            # A pause during the pass keeps the remaining results and handoff lines.
+            for t, reason in got["hand"]:
+                if t not in chosen[:index]:
+                    kept[t] = reason
+            chosen = chosen[:index]
+            break
+        if why := _clear_result(p, tid):
+            kept[tid] = why
+            continue
         if sync:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 _run_closer(_argv(tid), main)  # the main checkout: cmd refuses a lane, and a land may run inside one
@@ -751,8 +1124,9 @@ def after_land(p, main, got):
                                "started": True})
         try:
             with _log(p) as lf:
-                subprocess.Popen(_argv(tid), cwd=main, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
-                                 start_new_session=True)
+                c.reap_later(subprocess.Popen(_argv(tid), cwd=main, stdin=subprocess.DEVNULL, stdout=lf,
+                                              stderr=subprocess.STDOUT, start_new_session=True))  # T-15144: outlives its land
+                started.append(tid)
         except OSError as e:
             kept[tid] = f"Sampo's closer did not start ({type(e).__name__}): the close is left as it was"
     ids = set(cand)
@@ -763,7 +1137,9 @@ def after_land(p, main, got):
         tail += (f"; {len(waiting)} waiting for the next land (a review failed or no lane_landed record: "
                  f"sampo lane closes --dry says why): {', '.join(waiting)}")
     if not sync:
-        return (f"  Sampo is closing {len(chosen)} hand close(s) itself in the background ({', '.join(chosen)}){tail}: "
+        if not started:
+            return f"  No hand closer started{tail}"
+        return (f"  Sampo is closing {len(started)} hand close(s) itself in the background ({', '.join(started)}){tail}: "
                 "sampo lane closes --dry shows each one's last result")
     return (f"  Sampo closed {closed} of {len(chosen)} hand close(s) itself"
             f"{f'; {filed} filed as a discovered FIX' if filed else ''}{tail}")
@@ -778,13 +1154,67 @@ def _result_line(t, r):
     return f"left {CTRL.sub(' ', str(t))}: {CTRL.sub(' ', c.fit(str(r.get('why') or 'no reason given'), 600))}"
 
 
+def _sweep_closers(p, ids, main, width, tail):
+    """T-11609: bound each foreground closer from launch. A busy first slot cannot stall the other."""
+    queue, live, results, expired = list(ids), {}, {}, []
+    log = _work(p, "closer.log")
+    with c._verify_signals():
+        try:
+            while queue or live:
+                while queue and len(live) < width:
+                    if c.launch_paused(p):
+                        tail.append(f"{len(queue)} hand close(s) wait: sampo is paused")
+                        queue.clear()
+                        break
+                    tid = queue.pop(0)
+                    if why := _clear_result(p, tid):
+                        results[tid] = _record(p, tid, why)
+                        continue
+                    try:
+                        with _log(p) as lf:
+                            proc = subprocess.Popen(_argv(tid), cwd=main, stdin=subprocess.DEVNULL,
+                                                    stdout=subprocess.DEVNULL, stderr=lf, start_new_session=True)
+                            live[tid] = proc, time.monotonic() + VERB_WAIT
+                    except OSError as e:
+                        results[tid] = {"tid": tid, "closed": False, "why": f"the closer did not start ({type(e).__name__})"}
+                for tid, (proc, deadline) in list(live.items()):
+                    try:
+                        rc = proc.wait(timeout=0)
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() < deadline:
+                            continue
+                        expired.append(tid)
+                        why = f"the closer timed out after {VERB_WAIT:g} s"
+                        if not _stop_closer(proc):
+                            why += f" and could not be reaped in {REAP_WAIT} s"
+                            tail.append(f"{len(queue)} hand close(s) wait: {tid} could not be reaped")
+                            queue.clear()
+                        results[tid] = {"tid": tid, "closed": False, "why": why}
+                    else:
+                        results[tid] = _read_result(p, tid) or {"tid": tid, "closed": False,
+                                                              "why": f"the closer exited {rc} with no result (its errors: {log})"}
+                    del live[tid]
+                if live and (not queue or len(live) == width):
+                    left = min(end for _, end in live.values()) - time.monotonic()
+                    if left > 0:
+                        time.sleep(min(left, 0.25))
+        finally:
+            for proc, _ in live.values():
+                _stop_closer(proc)
+    if expired:  # sampo do prints only the last line of this step
+        tail.append(f"closers timed out after {VERB_WAIT:g} s: {', '.join(expired)}")
+    return [(tid, results[tid]) for tid in ids if tid in results]
+
+
 def cmd(p, args, main):
     """fm lane closes [ID] [--dry] (T-6187): the closer for one task (the process a land starts), or with no ID the
     backlog: the open tasks a landed record names, BACKLOG_CAP of them per run, CLOSER_MAX closers at once in the
     foreground. --dry lists them, each with its last closer's result, and runs nothing."""
     from sampo import cli, train
     if p.lane:
-        raise c.PolicyError(f"fm lane closes runs from the main checkout ({main}), not from inside a lane")
+        raise c.PolicyError(f"fm lane closes runs from the main checkout ({main}), not from inside a lane. Run `"
+                            f"{c.main_run(main, 'lane', 'closes', *([args.id] if getattr(args, 'id', None) else []))}`",
+                            then=c.main_run(main, 'lane', 'closes', *([args.id] if getattr(args, 'id', None) else [])))
     if not enabled():
         return cli.out(args, {"enabled": False}, f"{HAND_CLOSE_ENV} is off: the land prints its hand-close lines as before")
     tid = (getattr(args, "id", "") or "").strip()
@@ -794,6 +1224,7 @@ def cmd(p, args, main):
         r = _read_result(p, tid)
         return cli.out(args, {"id": tid, "result": r}, f"{tid}: " + (_result_line(tid, r) if r else "no closer has run"))
     if tid:
+        c.refuse_if_paused(p)
         res = run_one(p, main, tid)
         return cli.out(args, res, _result_line(tid, res))
     every = backlog(p)
@@ -804,25 +1235,6 @@ def cmd(p, args, main):
         lines = [f"{len(every)} open task(s) a landed record names:"] if every else ["no open task a landed record names"]
         lines += [f"  {t}: " + (_result_line(t, r) if r else "no closer has run") for t, r in rows]
         return cli.out(args, {"ids": every, "results": dict(rows)}, "\n".join(lines))
-    out, live, queue = [], [], list(ids)
-    width = _width(train, len(ids) or 1)
-    log = _work(p, "closer.log")
-    while queue or live:  # one closer process per task, at most width at once: the oldest is waited on first
-        while queue and len(live) < width:
-            t = queue.pop(0)
-            with contextlib.suppress(OSError):
-                os.unlink(_work(p, t + ".json"))
-            try:
-                with _log(p) as lf:  # the parent prints each result once; a child's errors go to the log
-                    live.append((t, subprocess.Popen(_argv(t), cwd=main, stdin=subprocess.DEVNULL,
-                                                     stdout=subprocess.DEVNULL, stderr=lf)))
-            except OSError as e:
-                out.append((t, {"tid": t, "closed": False, "why": f"the closer did not start ({type(e).__name__})"}))
-        if not live:
-            continue
-        t, pr = live.pop(0)
-        rc = pr.wait()
-        out.append((t, _read_result(p, t) or {"tid": t, "closed": False,
-                                              "why": f"the closer exited {rc} with no result (its errors: {log})"}))
+    out = _sweep_closers(p, ids, main, _width(train, len(ids) or 1), tail)
     lines = [_result_line(t, r) for t, r in out] or ["no open task a landed record names"]
     return cli.out(args, {"results": out}, "\n".join(lines + tail))

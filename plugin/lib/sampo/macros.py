@@ -1,6 +1,6 @@
 """T-3922: sampo do NAME runs a routine from plugin/macros/*.json: its steps are sampo verbs, run in order in this process,
 for the routines no verb owns. A routine is {"about": "...", "steps": [["lane", "recover", "--all"], ["lane", "land"]]}:
-1 to 3 steps, none of them `do`. It prints at most five lines (a header, then one line per step: the step's last output
+1 to 4 steps, none of them `do`. It prints at most five lines (a header, then one line per step: the step's last output
 line, or the refusal that stopped the routine). A file that doesn't load is skipped and named by --list, never run.
 T-3923: the routines reach a session's and a subagent's start (start_line), the by-hand note (by_hand, over calls), sampo
 mcp and Sampo Code (run_text: the same five lines sampo do prints)."""
@@ -11,12 +11,10 @@ import re
 from sampo import core as c
 
 DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "macros"))
-MAX_STEPS = 3
+MAX_STEPS = 4  # T-5750: the header and one line per step make the five lines sampo do prints
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
-START_MAX = 300  # T-3923: the start line's cap (one line, 300 characters or fewer)
-ABOUT_MAX = 60  # each routine's about, cut in the start line and the tool's menu
-START_ABOUT = 40  # T-5819: the about cut in the start line alone; every session start pays for that line (1000-byte cap)
-TAIL = 32  # room the start line keeps for its "+N more" tail
+START_MAX = 140  # session and subagent starts list names only. The menu keeps the descriptions.
+ABOUT_MAX = 60
 VERB = re.compile(r"[a-z][a-z0-9-]{0,30}")  # a sampo verb word: no flag, no path, no id
 ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 PY = re.compile(r"python3?(?:\.\d+)?")
@@ -38,8 +36,14 @@ def _check(name, body):
     if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
         raise ValueError(f'"steps" is a list of 1 to {MAX_STEPS} steps')
     for s in steps:
+        if isinstance(s, dict):  # T-10465: a card step, {"card": NAME, "inputs": {...}}: a card (a chain's) runs through callcards
+            if not isinstance(s.get("card"), str) or not NAME.match(s["card"]) or set(s) - {"card", "inputs"}:
+                raise ValueError('a card step is {"card": NAME, "inputs": {...}}: a card name and its inputs only')
+            if not isinstance(s.get("inputs", {}), dict):
+                raise ValueError('a card step\'s "inputs" is a JSON object')
+            continue
         if not isinstance(s, list) or not s or not all(isinstance(x, str) for x in s):
-            raise ValueError("each step is a list of strings: a sampo verb and its arguments")
+            raise ValueError("each step is a list of strings (a sampo verb and its arguments) or a card step object")
         if s[0] == "do":
             raise ValueError("a step may not run do (a routine runs verbs, not routines)")
     return {"about": about.strip(), "steps": steps}
@@ -65,30 +69,24 @@ def load(d=None):
     return routines, problems
 
 
-def _listed(routines, limit, about_max=ABOUT_MAX):
-    """(text, shown): the routines' names with their about lines, whole ones only, joined by "; " within limit."""
-    parts = []
-    for n in sorted(routines):
-        about = c.fit(" ".join(c.plain(routines[n]["about"]).split()), about_max)
-        part = f"{n} ({about})"
-        if len("; ".join(parts + [part])) > limit:
-            break
-        parts.append(part)
-    return "; ".join(parts), len(parts)
-
-
 def start_line(routines=None):
-    """T-3923: the line a session's and a subagent's start carry, 300 characters or fewer: the routines that fit, by name
-    and about, then how many did not; "" with no routine."""
+    """List whole routine names once. Descriptions are available on demand."""
     if routines is None:
         routines, _ = load()
     if not routines:
         return ""
-    head = "Sampo routines (sampo do NAME): "  # T-5819: shorter than T-3923's head, which a session paid for on every start
-    text, shown = _listed(routines, START_MAX - len(head) - TAIL, START_ABOUT)
-    more = len(routines) - shown
-    tail = ((("; " if text else "") + f"+{more} more (sampo do --list)") if more else "")
-    return c.fit(head + text + tail, START_MAX)
+    head, tail = "Sampo routines (sampo do NAME): ", " (sampo do --list)"
+    names = sorted(routines)
+    shown = []
+    for name in names:
+        left = len(names) - len(shown) - 1
+        more = f", +{left} more" if left else ""
+        if len(head + ", ".join(shown + [name]) + more + tail) > START_MAX:
+            break
+        shown.append(name)
+    if len(shown) < len(names):
+        shown.append(f"+{len(names) - len(shown)} more")
+    return head + ", ".join(shown) + tail
 
 
 def count_line(routines=None):
@@ -102,7 +100,14 @@ def menu(limit, routines=None):
     """T-3923: the routines' names and abouts for a tool's description, cut at limit characters; "" with none."""
     if routines is None:
         routines, _ = load()
-    return _listed(routines, limit)[0]
+    parts = []
+    for name in sorted(routines):
+        about = c.fit(" ".join(c.plain(routines[name]["about"]).split()), ABOUT_MAX)
+        part = f"{name} ({about})"
+        if len("; ".join(parts + [part])) > limit:
+            break
+        parts.append(part)
+    return "; ".join(parts)
 
 
 def _leading(words):
@@ -144,7 +149,7 @@ def by_hand(prev, cur, routines=None):
         routines, _ = load()
     seq = list(prev) + list(cur)
     for name in sorted(routines):
-        steps = [_leading(s) for s in routines[name]["steps"]]
+        steps = [_leading(s) if isinstance(s, list) else () for s in routines[name]["steps"]]  # a card step names no verb
         if not steps[0]:
             continue
         if len(steps) == 1:
@@ -157,10 +162,27 @@ def by_hand(prev, cur, routines=None):
     return ""
 
 
+def _card_step(step):
+    """T-10465: (rc, line, label) of one card step: its card call through callcards.call with the routine's origin and the
+    CLI's edit guard, so the call writes its own row and runs under the same write rules. A refused call's line is its
+    error, which names the failing step of a chain card."""
+    from sampo import callcards
+    root = c.git_root(os.getcwd()) or os.getcwd()
+    r = callcards.call(step["card"], dict(step.get("inputs", {})), root, origin="routine",
+                       guard=callcards.card_write_guard(root))
+    label = f"card {step['card']}"
+    if not r["ok"]:
+        return 1, (r.get("error") or r["status"]), label
+    facts = r.get("facts")
+    shown = "applied" if facts is None else c.fit(str(facts), 160)
+    return 0, shown, label
+
+
 def run_text(name, routines=None):
     """T-3923: (text, refused_at): a routine's run as the five lines at most that sampo do prints: the header, then a line
     per step (its last output line, or the refusal that stopped the routine). sampo mcp's do and Sampo Code's do serve
-    the same text. A name that is no routine raises cli.UsageError naming the registry."""
+    the same text. A name that is no routine raises cli.UsageError naming the registry. T-10465: a card step runs
+    through callcards (see _card_step) and is named "card NAME" in its line, like a verb step."""
     from sampo import cli
     from sampo import train
     if routines is None:
@@ -171,6 +193,14 @@ def run_text(name, routines=None):
                              f"{', '.join(sorted(routines)) or 'none'}")
     lines, refused = [f"do {name}: {len(r['steps'])} step(s)"], None
     for step in r["steps"]:
+        if isinstance(step, dict):
+            rc, out, label = _card_step(step)
+            if rc:  # the first refusal stops the routine; its reason is the line
+                refused = label
+                lines.append(f"  refused at {label}: {c.fit(c.plain(out), 300)}")
+                break
+            lines.append(f"  {label}: {c.fit(c.plain(out), 160)}")
+            continue
         rc, out, err = train._sampo(step)
         if rc:  # the first refusal stops the routine; its reason is the line
             refused = " ".join(step)

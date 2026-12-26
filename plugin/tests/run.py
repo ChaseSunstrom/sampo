@@ -4,10 +4,14 @@ test already gets its own FOREMAN_HOME and repo), so the gate waits for the slow
 Exit 1 on any failure, with each failing class's report.
 
   python3 plugin/tests/run.py [-j N] [-k PATTERN] [-p GLOB] [--load N] [NAME ...]
+
+Select a module with test_guard or one class with test_debug.Hypotheses.
+To run several together, supply separate names, e.g. test_debug test_guard test_guard_exec_vectors.
 """
 import argparse
 import ast
 import atexit
+import base64
 import builtins
 import concurrent.futures
 import contextlib
@@ -22,6 +26,7 @@ import re
 import shutil
 import signal
 import site
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +34,7 @@ import threading
 import time
 import unittest
 import warnings
+import zlib
 
 try:
     import fcntl
@@ -40,16 +46,127 @@ except ImportError:  # Windows: the run's own CPU goes uncounted
     resource = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# T-14540: remember the launcher before argument handling and runner setup.
+# Library callers may import once and invoke the suite in a different process.
+_STARTER = os.getppid() if __name__ == "__main__" else None
 
 
-def child_env(tmp):
+# Names a test may inherit though Sampo reads them: paths, a test's own isolation or knobs, an identity. Any other name that
+# Sampo reads is kept from every class: an operator switch (OPERATOR_SWITCHES), or a new one in no list (new_switches)
+HARNESS_ENV = set("""ABLATE PROFILE_INTERVAL AMBIENT_SYNC BENCH BENCH_SESSIONS CALLCARDS CALLS CARDS CGROUP CHECK_LOG CHROME CLAIMS_REMOTE CODE_ATTENDED
+DISK_FREE DOCKER DOCTOR_BENCH DOCTOR_BUILD FAULT_LANE GUARD_CASES HARNESS HOME HOOK_MODULES HOOK_ORIGIN HOOK_SLACK HOOK_STAGES HOST IDEAS_WARM IMAGE_TAG JEFF_HOME LANE_CHILD LEAD_SID MARATHON
+MCP_TIMEOUT NO_CARDS NO_LOCAL_MODELS NO_RIVAL NO_SESSION_LANES NOW ONEOFF PG_DIRS PILOT PILOT_ PILOT_CLAUDE PILOT_HEADLESS PILOT_LANE PILOT_VERB PLAN_TASK PLAYBOOKS PLAYWRIGHT PROJECT PY_CHILD
+RECORD_OUT RECORD_ROOT RELEASE_FM RIVAL_MARK SCOUT_CHANGELOG SCOUT_INSTALLED SCOUT_LATEST SCOUT_QUICK_ONLY SCRATCH_ROOT SECRETS SESSION_ID SKILLS
+CRATES_URL NATIVE_BIN NPM_URL PYPI_URL SKIP_TESTS SLOW_CLOSE_S SPEND_AS SPEND_TOWER STACK_AFTER STATE STATE_FALLBACK THREE TODAY TOWER_READONLY_EXAM WORKER_OF WORKER_SESSIONS WORKS
+CARGO_ROOT GENESIS_SEALED""".split())  # the last two are host paths (the cargo-lanes home, the sealed answer-key folder), read as paths only
+CODE_DIRS = ("lib", "hooks", "bin")  # the folders of the plugin whose code runs
+_NEW_SWITCHES = {}
+
+
+def new_switches(given=None):
+    """T-12264: the names set here (without their prefix) that a file of plugin/lib, hooks or bin reads and no list holds. A
+    new setting changed what every test did, or reddened trunk, until somebody sorted it by hand. It is now kept from the
+    tests from its first day. The library is read only when such a name is set, once a process."""
+    names = {k.split("_", 1)[1] for k in (os.environ if given is None else given) if k.startswith(("FOREMAN_", "SAMPO_"))}
+    names = frozenset(names - OPERATOR_SWITCHES - HARNESS_ENV)
+    if names and (HERE, names) not in _NEW_SWITCHES:
+        found, literal = set(), re.compile(r"""["'](?:FOREMAN|SAMPO)_([A-Z0-9_]+)["']""")
+        for sub in CODE_DIRS:
+            for d, _, files in os.walk(os.path.join(os.path.dirname(HERE), sub)):
+                for f in files:
+                    with contextlib.suppress(OSError, UnicodeDecodeError), open(os.path.join(d, f), encoding="utf-8") as fh:
+                        found |= names.intersection(literal.findall(fh.read()))
+        _NEW_SWITCHES[HERE, names] = found
+    return _NEW_SWITCHES.get((HERE, names), set())
+
+
+def child_env(tmp, cid=""):
     """A class's environment: its own TMPDIR, and local models hidden as on CI unless the caller set the switch
     (T-3229: the moons tests leaned on this box's Ollama embedders, passed here and failed on every CI run)."""
-    env = {k: v for k, v in os.environ.items() if not (k.startswith(("FOREMAN_", "SAMPO_")) and k.split("_", 1)[1] in OPERATOR_SWITCHES)  # T-3625
+    kept_out = OPERATOR_SWITCHES | new_switches()
+    env = {k: v for k, v in os.environ.items() if not (k.startswith(("FOREMAN_", "SAMPO_")) and k.split("_", 1)[1] in kept_out)  # T-3625
            and not k.startswith(override_prefixes())}  # T-4289: a test sets its own FM_STALL_ and kin, never its caller
+    # Tests construct profiles under their fixture HOME. The launcher's override would redirect
+    # all of them to one account, including replay, settings migration and repository trust.
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    # T-14694: nor its session or terminal pane: the same class then had another answer in a live session than in CI.
+    # A test about either sets its own.
+    for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID", "TMUX", "TMUX_PANE"):
+        env.pop(key, None)
+    # A standalone class may never import helpers, whose equivalent reset
+    # then comes too late for git init -C in a fixture.
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"):
+        env.pop(key, None)
     # T-9185: the class's scratch trees go in its own folder, never the real cache home's sampo-scratch-<uid>
-    return dict(env, TMPDIR=tmp, FOREMAN_NO_LOCAL_MODELS=os.environ.get("FOREMAN_NO_LOCAL_MODELS", "1"),
-                FOREMAN_SCRATCH_ROOT=os.path.join(tmp, "scratch"))
+    env = dict(env, TMPDIR=tmp, FOREMAN_NO_LOCAL_MODELS=os.environ.get("FOREMAN_NO_LOCAL_MODELS", "1"),
+               FOREMAN_AUTO_RANK="off",  # fixture captures must never call a model, including the CLI fallback
+               FOREMAN_SCRATCH_ROOT=os.path.join(tmp, "scratch"),
+               # T-13534: a class whose state is the real home (no FOREMAN_HOME of its own) keeps it read-only; a fallback
+               # copy of all of it (59 GB) into the class's TMPDIR filled /tmp. A test of the fallback pops this itself.
+               FOREMAN_STATE_FALLBACK="0")
+    # T-14276: nested fixture runners get a private run cache, even when the parent
+    # selected a shared timing file explicitly. The outer runner keeps its own paths.
+    env["RUNPY_PARENT_CACHE"] = _cache_base()
+    env["RUNPY_PARENT_DEFAULT_CACHE"] = os.path.expanduser("~/.cache")
+    env.pop("FM_TEST_TIMES", None)
+    pyc = pyc_prefix()  # T-9578: the children compile what this run reads; no .pyc from an earlier run is trusted
+    # A harness check must leave its checkout clean, even when a subprocess strips
+    # PYTHONPYCACHEPREFIX. Permit writes in BOOT itself only, to this fresh directory.
+    env.pop("RUNPY_PRIVATE_PYC", None)
+    env.pop("RUNPY_PYC", None)  # an outer run's
+    env.pop("RUNPY_GUARD_INDEX", None)
+    if (pyc and fcntl and not SANDBOX and _env("SAMPO_TEST_WARM") != "1"
+            and ".".join(cid.split(".")[:2]) in ("test_guard.GuardFriction", "test_guard.Batch6668")
+            and (fd := _guard_fd()) is not None):
+        env["RUNPY_GUARD_INDEX"] = str(fd)
+    env.pop("FM_RUN_STOP_ON_RED", None)  # T-14728: asked of this run, never of one a test starts
+    env.pop("FM_RUN_PROOF_FIRST", None)
+    env.pop("FM_RUN_PROOF_UNIT", None)
+    # T-14694: any run that carries the no-write flag, not a harness check alone: sampo check sets it (T-13855), and
+    # every class then compiled the same large modules again, inside the tests that measure time too.
+    if pyc and env.get("PYTHONDONTWRITEBYTECODE") == "1":
+        env["RUNPY_PRIVATE_PYC"] = pyc
+    # T-14719: helpers drops PYTHONPYCACHEPREFIX in each test, so the commands a test starts compiled every module again
+    # in a tree with no __pycache__. Their own start-up shim (helpers' KEY_SHIM) reads this name.
+    lib = os.path.join(os.path.dirname(HERE), "lib")
+    return dict(env, PYTHONPYCACHEPREFIX=pyc, RUNPY_PYC=f"{pyc}\n{lib}") if pyc else env  # a path can hold a ":"
+
+
+_PYC = {}  # T-9578: this run's bytecode folder, made on the first class and removed when the run ends
+_PYC_LOCK = threading.Lock()
+
+
+def pyc_prefix():
+    """T-9578: a .pyc is trusted by its source's mtime (to the second) and size alone: a same-length edit that keeps the
+    mtime of the text an earlier run compiled ran the old code, green, and its record named the new bytes, so the next
+    run skipped the class with 'Ran 0 tests'. Each run's children keep their bytecode in one folder of this run's own, so
+    they compile what they read from the text it holds. None when that folder can't be made: the children then use the
+    default cache, and the risk stays."""
+    with _PYC_LOCK:
+        if "dir" not in _PYC:
+            try:
+                # T-12837: inside this pass's own folder when it has one, so the bytecode goes with the pass
+                _PYC["dir"] = tempfile.mkdtemp(prefix=f"{TMP_PREFIX}{os.getpid()}-pyc-", dir=RUN_TMP)
+            except OSError as e:
+                _PYC["dir"] = None
+                sys.stderr.write(f"run.py: no bytecode folder this run ({e.strerror}): the children use the default cache\n")
+            else:
+                atexit.register(shutil.rmtree, _PYC["dir"], True)
+        return _PYC["dir"]
+
+
+def _guard_fd():
+    """No named index in a directory shared with the commands under test."""
+    with _PYC_LOCK:
+        if "guard" not in _PYC:
+            try:
+                _PYC["guard"] = tempfile.TemporaryFile()
+            except OSError:
+                _PYC["guard"] = None  # optional, the class can build its own in memory
+            else:
+                atexit.register(_PYC["guard"].close)
+        return _PYC["guard"].fileno() if _PYC["guard"] else None
 
 
 _OVERRIDES = None
@@ -77,26 +194,70 @@ def override_prefixes():
     return _OVERRIDES
 
 # T-3625: switches an operator sets for one run (either prefix); a test that needs one sets it itself
-OPERATOR_SWITCHES = {"LOAD_GATE", "LOAD_WAIT", "FULL_GATE", "SENTINEL", "SENTINEL_RUN", "SENTINEL_TREE", "NO_BACKGROUND",
+OPERATOR_SWITCHES = {"AHEAD_WAKE_S", "CLOSE_WORKERS", "LOAD_GATE", "LOAD_WAIT", "FULL_GATE", "SENTINEL", "SENTINEL_RUN", "SENTINEL_TREE", "NO_BACKGROUND",
                      "SLOT", "SLOTS", "SLOT_PRIORITY", "NO_SUITE_SLOT", "GATE_HELD", "GATE_WAIT", "SLOW_GATE", "INHIBITED",
-                     "DRIVE_TASK", "QUIET", "NO_NET", "NO_LINK", "CONFINE", "SMOKE_RUNNER", "UI_CACHE_S", "NO_TEST_CACHE",
+                     "DRIVE_TASK", "RUN_RECOVERY", "QUIET", "AUTO_RANK", "NO_NET", "NO_LINK", "CONFINE", "SMOKE_RUNNER", "UI_CACHE_S", "UI_MIN_BUILD_S", "UI_STALE_S", "UI_HEAVY_S", "UI_HEAVY_REFRESH", "BURN_SCAN_S", "FOLD_EVERY_S",
+                     "IGNORED_CACHE_S", "LAND_RED_SKIP_S", "DEFER_AS_TASK", "SECFIND_AS_TASK", "NO_TEST_CACHE",
                      "FAST",  # T-3571: SAMPO_FAST=0 sends every call past sampo-fast; test_fast_equiv needs it on
+                     "NO_PREFETCH",  # T-3589: SAMPO_NO_PREFETCH=1 turns off the land's next-batch check; never a test's
                      "CPU_BASE", "CPU_GATE", "CPU_FLOOR_S",  # T-3757: the train's CPU baseline is never a test's
                      "PILOT_SWEEP_MAX",  # T-6331: lanes one lane pilot --all sweep reviews at once (FOREMAN_ prefix either way)
                      "HAND_CLOSE",  # T-6187: 0 turns off the closer pass a land ends with; a land test never inherits it
-                     "SHAPE_RUNS"}  # T-4947: how many lanes' repo-shape stages run at once
+                     "SHAPE_RUNS",  # T-4947: how many lanes' repo-shape stages run at once
+                     "UNMETERED_MODEL_URL",  # pricing exemptions are operator choices and never inherited by tests
+                     "CC_CHANGELOG_URL"}  # T-3339: the Claude Code changelog mirror the landscape scan reads (outside.py)
 
 
 SLOT_ENV = "SAMPO_SLOT"  # T-3252: set in a class's children, so a run.py inside a slot never waits on its parent's pool
+OPERATOR_SWITCHES.add("NO_AUTOUPDATE")  # T-3882: isolated release fixtures control their own update switch.
+OPERATOR_SWITCHES.add("VERB_ID")  # the launcher accounts for the parent. Test fixtures start a fresh chain.
+OPERATOR_SWITCHES.add("TEST_WARM")  # T-12435: =1 forks each class from one warm worker (warmpool.py); a test sets its own
+OPERATOR_SWITCHES.add("WORKERS")  # T-11091: SAMPO_WORKERS=0 keeps a run off the remote test workers; no class sees it
+OPERATOR_SWITCHES.add("JUDGE_WINDOW_S")  # T-10780: seconds a land holds a judge lane for others to join its train; a test sets its own
+OPERATOR_SWITCHES.add("TASK")  # T-10567: task-layer caps and standing autonomy
+OPERATOR_SWITCHES.add("FIRST_REVIEW")  # T-10163: only a fixture may choose to relay review findings.
+OPERATOR_SWITCHES.add("SHADOW_MEASURE")  # T-14506: only the operator opts into additional local comparisons
+OPERATOR_SWITCHES.add("CHILD_ENV_ALLOWLIST")  # T-8173: opt-in in each synthetic child fixture.
+OPERATOR_SWITCHES.add("TEST_REPEAT_LOCAL")  # exact job IDs for this invocation only
+OPERATOR_SWITCHES.add("SPEND_OPERATION")  # the reservation a session runs under is never a test's (a fixture books its own).
+OPERATOR_SWITCHES.add("SPEND_NIGHT")  # nor is the night whose heartbeat runs the suite: a test's spend rows name no night.
+OPERATOR_SWITCHES.add("LOCAL_ONLY")  # Routing fixtures select their own policy and use fake transports.
+# A child test chooses its own scheduler, resource budgets, review scope, proof settings and external roots.
+OPERATOR_SWITCHES.update({"SUPERVISE", "IMPLIED", "LAND_WALL_S", "MERGE_PRIO", "NIGHT_EVERY_H", "REVIEW_PILOTS",
+                          "SPEC_GATES", "WORKER_SCOPE", "AUDIT_REVIEW", "EXAM_RUN", "PROOF_ORIGIN", "CONFIG_DIR",
+                          "FACTORY_BIND_ROOTS", "HOLD_FILING", "LAND_MUTATE", "LAND_MUTATE_SECONDS"})
+OPERATOR_SWITCHES.add("CAPTURE_IDLE")  # T-7427: the pool's idle diagnosis is opt-in
+OPERATOR_SWITCHES.add("LOOP_EVENT")  # T-5476: the suite can run inside an automation's entry; a test starts its own events
+OPERATOR_SWITCHES.add("MCP_WRITES")  # T-13192: only the user lets the MCP server write; a test sets its own
+OPERATOR_SWITCHES.add("LANE_TOKEN_BUDGET")  # a lane's token allowance is not a fixture's
+OPERATOR_SWITCHES.update({"LANE_MEMORY_PERCENT", "LANE_OOM_ADJ", "TERMINAL"})  # Worker limits and terminal theme belong to the operator.
+OPERATOR_SWITCHES.add("CHECK_WAIT")  # T-12601: seconds a criterion's check waits for the repo's check claim; a test sets its own
+OPERATOR_SWITCHES.add("CLOSE_PASS_S")  # train.py: the closes-only land's time budget in seconds; a test sets its own
+OPERATOR_SWITCHES.update({"MINE", "POSTMERGE_COVER"})  # T-11138: mining is opt-in. T-8470: set by a land for its own closes; a test sets its own
+OPERATOR_SWITCHES.add("UI_HEAVY_REFRESH")  # T-12968: marks the detached fm ui run that reads the heavy sections; a test sets it itself
+OPERATOR_SWITCHES.add("ROUTER_LOG")  # T-12969: the path of the local router's call log the pane's MODELS panel reads; a test sets its own
+OPERATOR_SWITCHES.add("UI_HEAVY_S") # T-12968: seconds the kept heavy sections may age before a refresh; a test sets its own
 OPERATOR_SWITCHES.add("LANE_PREVIEW_BUDGET_S")  # T-3268: the lane list preview's time budget; a test sets its own
+OPERATOR_SWITCHES.add("FACTORY_DATA")  # T-10519: the Factory's state folder; a test passes --data, never an operator's folder
+OPERATOR_SWITCHES.add("REQUIRE_FRAME_BUDGET")  # T-12432: 1 makes a host too busy to measure the frame intervals a miss, not a skip; a gate on an idle node sets it
 OPERATOR_SWITCHES.add("REMOTE_CAP")  # T-8900: slots per remote host for network calls; a test sets its own
 OPERATOR_SWITCHES.add("LAND_NICE")  # T-5527: the nice level a land or train lowers itself to; a test sets its own
 OPERATOR_SWITCHES.add("LAND_HANDOFF")  # T-5733: the land lock's descriptor a restart's exec hands on; a land sets it itself, never a test's
 OPERATOR_SWITCHES.add("PROVE_RED_T")  # T-6822: the cap on prove's red run of the start tree; a test sets its own
+OPERATOR_SWITCHES.add("LANE_MEM_WAIT")  # T-9085: seconds a lane new waits for memory (the runner sets 0); a test sets its own
+OPERATOR_SWITCHES.update({"SPAWN_MEM_GB", "SPAWN_LOAD_PER_CPU"})  # T-14453: admission tests set their own thresholds
+OPERATOR_SWITCHES.add("MEM_FLOOR_MB")  # T-9085: the MemAvailable floor a run waits under; a test sets its own
+OPERATOR_SWITCHES.add("MEM_PSI_BAR")  # T-9085: the memory pressure bar a run waits above; a test sets its own
+OPERATOR_SWITCHES.update({"STEWARD_RETRAIN", "STEWARD_CLOSES"})  # Never inherit training cadence or opt-in.
+OPERATOR_SWITCHES.add("DISK_TIDY")  # T-5316. A cleanup grant must never reach a test.
+OPERATOR_SWITCHES.add("DISK_HOLD")  # T-5081: =off lets one Rust builder lane through the disk hold; a test sets its own
 OPERATOR_SWITCHES.add("LOCAL_FIRST")  # T-6061: off sends every S lane to a Claude builder; a test sets its own
+OPERATOR_SWITCHES.add("RUN_BATCH")  # T-13178: shared builders are explicitly opt-in
+OPERATOR_SWITCHES.add("RUN_BLOCK")  # T-11454: 1 only in the runner's own task block (serve._fm); cli's block reason changes with it, so a test never inherits it
 OPERATOR_SWITCHES.add("NO_JOIN")  # T-4267: a run's own switch, never a test's
 OPERATOR_SWITCHES.add("SPAWN_TABLE")  # T-5835: =off turns the spawn table's fill and lookup refusal off; a test sets its own
 OPERATOR_SWITCHES.add("LANE_PILOT")  # T-5708: =off stops the detached lane pilots; a test of the pilot sets its own
+OPERATOR_SWITCHES.add("FAST_LAND")  # T-10630: =0 sends every land to the gated train; a test sets its own
 OPERATOR_SWITCHES.add("PILOT_MAIN")  # T-5706: the lane pilot's pinned main checkout; a headless run's, never a test's: a test sets its own
 OPERATOR_SWITCHES.add("NO_REEXEC")  # T-5735: stops a long-running loop's re-exec onto new code; a test of the re-exec sets its own
 OPERATOR_SWITCHES.add("PROCESS_TIER")  # T-5713: =off gives today's S, M and L tiers; a test that needs it sets it itself
@@ -106,8 +267,11 @@ OPERATOR_SWITCHES.add("TRAIN_PROBES")  # T-3770: a runner's probe switch is neve
 OPERATOR_SWITCHES.add("REDFIRST")  # T-6155: =off stops the plan-time red-test job; helpers sets it off and RedFirst sets it on
 OPERATOR_SWITCHES.add("REVIEW_DEPTH")  # T-5841: =full gives every review all five lenses; a test that needs it sets it itself
 OPERATOR_SWITCHES.add("EFFORT")  # T-6124: =off restores today's effort mapping; a test that needs it sets it itself
+OPERATOR_SWITCHES.add("HUNK_RESOLVER")  # T-5859: =off stops the train's local-model merge of small conflicts; a test sets its own
+OPERATOR_SWITCHES.update({"RETRIEVAL", "RETRIEVAL_EMBED"})  # T-10499: =bm25 stops the retrieval layer's embedder; the embedder's profile name; a test passes its own
 OPERATOR_SWITCHES.add("TOWER_GAP")  # T-3504: the tower-update push gap; a test that needs it sets it itself
 OPERATOR_SWITCHES.add("TEST_RUN_ID")  # T-4268: the check's id for its gate's record; a nested run in a class never gets it
+OPERATOR_SWITCHES.add("DIE_WITH_PARENT")  # T-5910: set on a local builder's child env so its whole run dies with the wrapper; a test never inherits it, a test of it sets its own
 OPERATOR_SWITCHES.add("RUN_ORIGIN")  # T-6006: who started this run (land, verify, ship, probe); a class's own run names its own
 OPERATOR_SWITCHES.add("CACHE_FULL")  # T-5482: a whole run skips its cached classes (the train and the behind verify set it); never a test's
 OPERATOR_SWITCHES.add("NO_LEAD")  # T-5771: the no-lead drill's switch (SAMPO_NO_LEAD=1); a drill test sets its own, a class never inherits it
@@ -115,6 +279,7 @@ OPERATOR_SWITCHES.add("HOLD_JOBS")  # T-5465: how many lane holds run at once; t
 OPERATOR_SWITCHES.add("SHAPE_BATCH_WALL_S")  # T-5380: a shape batch's wall in seconds; the operator's, a test passes its own
 OPERATOR_SWITCHES.update({"UNMERGED_MAX", "LAND_BACKLOG"})  # T-10336: the brief caps' env overrides; a test sets its own
 OPERATOR_SWITCHES.add("PILOT_FIX_ROUNDS")  # T-5707: FOREMAN_PILOT_FIX_ROUNDS=1 or 2 sets the lane pilot's fix rounds; a test sets its own
+OPERATOR_SWITCHES.add("ANDON_DECIDE")  # T-9007: record (default), on or off, what a stopped lane's question gets; a test sets its own
 OPERATOR_SWITCHES.add("BENCH_MIN_FREE_GB")  # T-3747: the operator's disk budget for bench builds; the low-disk test sets its own
 OPERATOR_SWITCHES.add("NO_COVERED")  # T-4288: the "Already covered?" note's switch; helpers set the tests' default, Covered its own
 OPERATOR_SWITCHES.add("WORKSET")  # T-6062: the explorer's off switch; helpers set the tests' default, WorkingSet its own
@@ -135,6 +300,7 @@ OPERATOR_SWITCHES.add("NO_CPU_IDLE")  # T-4988: helpers set it so no test idles 
 OPERATOR_SWITCHES.add("SLOT_LOW")  # T-4570: the post-merge verify's runs yield slots to waiting builders; never a test's
 OPERATOR_SWITCHES.add("AUTOMATIONS")  # T-6438: "draft" turns on the repo-profile nudge at SessionStart; a test sets its own
 OPERATOR_SWITCHES.add("NO_LEFTOVER_SCAN")  # T-4720: the test base sets it itself; a caller's never reaches a test of the scan
+OPERATOR_SWITCHES.add("NO_BOOK_CARDS")  # T-5094: the playbook notes' off switch; helpers set the tests' default
 OPERATOR_SWITCHES.add("CARGO_CAP_BYTES")  # T-4717: the operator's cap on the shared cargo cache; a test sets its own
 OPERATOR_SWITCHES.add("CARGO_FREE_FLOOR_BYTES")  # T-5874: the free-space floor that shrinks that cap; a test sets its own
 OPERATOR_SWITCHES.add("CARGO_SHARED")  # T-4717: the operator's off switch for the shared cargo target; a test sets its own
@@ -143,8 +309,26 @@ OPERATOR_SWITCHES.add("KNOWN_RED_MIN")  # T-4269: how long a red class's record 
 OPERATOR_SWITCHES.add("EVIDENCE_TREE")  # T-3536: the tree an evidence run started on, for the command it runs; a test never inherits it
 OPERATOR_SWITCHES.add("SESSION_SLOTS_DIR")  # T-5386: where an exam's endpoint session slots are locked; a slot test sets its own
 OPERATOR_SWITCHES.add("TEST_MEM_MB")  # T-6926: the per-process data cap of a run's classes; a nested run in a class sets its own
+# T-11509 (trunk red from the 2026-12-07 merges): the factory agent's hub and enrollment token (T-10510) would enroll a
+# test against a real hub, and the bus watcher's re-exec cursor (T-5199) is its own handoff: none ever reaches a class
+OPERATOR_SWITCHES.update({"FACTORY_HUB_URL", "FACTORY_ENROLLMENT_TOKEN", "WATCH_CURSOR"})
+OPERATOR_SWITCHES.add("RUN_UNIT")  # T-7051: FOREMAN_RUN_UNIT marks the run unit's own start (serve); a test never inherits it
 OPERATOR_SWITCHES.add("PLAN_RETRY")  # T-9691: FOREMAN_PLAN_RETRY sets the seconds before a planned head is planned again (serve.PLAN_RETRY); the tests set it low themselves, never inherit it
+OPERATOR_SWITCHES.add("START_WORKERS")  # T-12441: SAMPO_START_WORKERS sets the lane starts a run runs at once (serve.START_WORKERS); a test never inherits it
+OPERATOR_SWITCHES.add("OUTSIDE_EYES_MODEL")  # T-3490: =1 lets the hourly outside-eyes sweep ask a local model; a test sets its own
+# T-13430: a gated land's approval handoff (its pipe's descriptor, the ack, the approving pid) is a land's own, never a test's
+OPERATOR_SWITCHES.update({"LAND_APPROVAL_FD", "LAND_APPROVAL_ACK", "LAND_APPROVER"})
+OPERATOR_SWITCHES.add("UNATTENDED")  # T-10926: marks an unattended spawn (deny, don't prompt); a test of it sets its own
+OPERATOR_SWITCHES.add("MINE")  # T-11388: SAMPO_MINE=on starts the session-end miner; its tests switch it on themselves
+OPERATOR_SWITCHES.add("POSTMERGE_COVER")  # T-8470: a land marks its own check with it; a test never inherits it
+OPERATOR_SWITCHES.add("FENCE_EXEMPT")  # T-13242: the write fence's mark on its exempt CLI; the fence sets it, never a test's
 MEM_MB = 6144  # T-6926: the data cap of each process a class runs, in MB (a busy loop reached 38.7 GB and took the session)
+MEM_FLOOR_ENV = "SAMPO_MEM_FLOOR_MB"  # T-9085: a run waits for a CPU slot while MemAvailable is under this (0 is the default, not off)
+MEM_PSI_ENV = "SAMPO_MEM_PSI_BAR"  # T-9085: ... or while the memory full avg10 is over this (0 is the default, not off)
+MEM_FLOOR_MB = MEM_MB  # T-9085: one class's cap: a run starts only when one more class's memory fits (35 suites on 60 GB)
+MEM_PSI_BAR = 10.0  # T-9085: full avg10 of /proc/pressure/memory: every task stalled for a tenth of the last 10 s
+MEM_POLL = 1.0  # T-9085: a waiting run reads the memory at most this often
+MEM_SETTLE = 2.0  # T-9085: a run that waited for memory starts at most once per this many seconds (its memory must show first)
 CGROUP_ROOT = "/sys/fs/cgroup"
 LIVE_CLASSES = set()  # T-4538: the class processes running now (each leads its own session, so its pid is its group)
 PARENT_POLL_S = 1.0  # T-4538: how often a run checks that the process which started it is still alive
@@ -166,6 +350,79 @@ def mem_cap_mb():
         return max(0, int(_env("SAMPO_TEST_MEM_MB") or MEM_MB))
     except ValueError:
         return MEM_MB
+
+
+def _mem_number(name, default):
+    """T-9085: a finite number above 0 from the env; unset, bad, negative, 0, nan or inf: default. 0 is not an off switch
+    (review r5: a builder's SAMPO_MEM_FLOOR_MB=0 switched the gate off for its process tree); a nan or a typo's minus sign
+    would read as 0 and do the same."""
+    try:
+        value = float(_env(name) or default)
+    except ValueError:
+        return float(default)
+    return value if math.isfinite(value) and value > 0 else float(default)
+
+
+def mem_floor_default():
+    """T-9085: MEM_FLOOR_MB, but never over half the machine's MemTotal (an 8 GB laptop's floor is 4 GB, not a 6 GB one it
+    can never reach: every run would wait its whole wait); MEM_FLOOR_MB when /proc/meminfo can't be read."""
+    try:
+        with open("/proc/meminfo") as f:
+            total = next(int(x.split()[1]) for x in f.read().splitlines() if x.startswith("MemTotal:")) / 1024
+    except (OSError, ValueError, StopIteration):
+        return float(MEM_FLOOR_MB)
+    return min(float(MEM_FLOOR_MB), total / 2)
+
+
+def mem_floor():
+    """T-9085: SAMPO_MEM_FLOOR_MB in MB, the default floor when unset, bad or 0 (no setting turns the floor off; a floor of 1 MB
+    never trips, which is how the tests keep it quiet)."""
+    return _mem_number(MEM_FLOOR_ENV, mem_floor_default())
+
+
+def mem_bar():
+    """T-9085: SAMPO_MEM_PSI_BAR, MEM_PSI_BAR when unset, bad or 0 (a bar of 100 never trips: a full avg10 is at most 100)."""
+    return _mem_number(MEM_PSI_ENV, MEM_PSI_BAR)
+
+
+def psi_full_avg10(text):
+    """T-9085: the full avg10 of a /proc/pressure file's text (every task stalled), or None when it isn't there."""
+    for line in text.splitlines():
+        if line.startswith("full "):
+            try:
+                return float(next(x for x in line.split() if x.startswith("avg10=")).split("=", 1)[1])
+            except (StopIteration, ValueError):
+                return None
+    return None
+
+
+def mem_short(meminfo=None, psi=None, floor=None, bar=None):
+    """T-9085: why a run should not take a CPU slot now (MemAvailable under the floor, or the memory full avg10 over the
+    bar), or None. A run waits in cpu_slot while this is set; unreadable files never block. meminfo and psi may be the
+    text of /proc/meminfo and /proc/pressure/memory (the tests pass them)."""
+    floor = mem_floor() if floor is None else floor
+    bar = mem_bar() if bar is None else bar
+    if floor > 0:
+        try:
+            if meminfo is None:
+                with open("/proc/meminfo") as f:
+                    meminfo = f.read()
+            avail = next(int(x.split()[1]) for x in meminfo.splitlines() if x.startswith("MemAvailable:")) / 1024
+        except (OSError, ValueError, StopIteration):
+            avail = None
+        if avail is not None and avail < floor:
+            return f"{avail:.0f} MB available, floor {floor:.0f} MB"
+    if bar > 0:
+        try:
+            if psi is None:
+                with open("/proc/pressure/memory") as f:
+                    psi = f.read()
+        except OSError:
+            psi = ""
+        stall = psi_full_avg10(psi)
+        if stall is not None and stall > bar:
+            return f"memory full avg10 {stall:.1f} over {bar:g}"
+    return None
 
 
 def _cgroup_dir():
@@ -210,12 +467,14 @@ def _under(path, top):
 
 def slot_count():
     """T-3252: the CPUs every run.py on the machine shares: SAMPO_SLOTS, else the CPU count cut to the tightest cgroup
-    quota above this process (sampo cpu cap 50 on 16 CPUs gives 8)."""
+    quota above this process (sampo cpu cap 50 on 16 CPUs gives 8). T-5485 reserves one in eight
+    machine CPUs by default. A tighter quota already leaves that headroom."""
     try:
         return max(0, int(_env("SAMPO_SLOTS")))
     except (TypeError, ValueError):
         pass
     n, d = os.cpu_count() or 4, _cgroup_dir()
+    n = max(1, n - max(1, n // 8))
     while d and os.path.realpath(d).startswith(os.path.realpath(CGROUP_ROOT)):
         try:
             with open(os.path.join(d, "cpu.max")) as f:
@@ -230,8 +489,86 @@ def slot_count():
     return n
 
 
+def _say_memory(why, wait):
+    """T-9085: the memory wait's one line per run.py process (not one per class that waits for memory). T-9085 review r5:
+    it names the most the wait may last (wait seconds from now), so a silent-looking hour is said at its start."""
+    with _SAY_LOCK:
+        if not _MEM_SAID:
+            _MEM_SAID.append(True)
+            sys.stderr.write(f"run.py: waiting for memory, {why} (at most {wait:.0f} s)\n")
+            sys.stderr.flush()
+
+
+def _wait_exclusive(fd):
+    """T-14540: a blocking flock restarts after the signal handler returns.
+    Poll only on contention. Never enter a write without its lock on cancellation."""
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if ENDED:
+                raise SystemExit(128 + ENDED[0])
+            time.sleep(0.05)
+
+
+def _mem_admit(folder, stamp=True):
+    """T-9085: the memory gate lets one run that waited start per MEM_SETTLE. Under a lock on the folder's mem.admit file, a
+    fresh reading (not a cached one) must be clear and the file's mtime at least MEM_SETTLE old; the run then stamps it, so
+    the next waiter reads memory with that run's footprint in it. stamp=False only checks (T-9085 review r5: a slot run
+    stamps when it takes its slot, see cpu_slot's take, so a run that finds no slot starts nothing and holds no one off).
+    Returns None to start, else why not yet. Unlockable file: None (fails open, as an unreadable /proc does)."""
+    if not fcntl:
+        return None
+    try:
+        fd = os.open(os.path.join(folder, "mem.admit"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "r+") as f:  # O_NOFOLLOW: a symlink planted in the slot folder is refused, not written through
+            _wait_exclusive(f)
+            try:
+                st = os.fstat(f.fileno())
+                age = time.time() - st.st_mtime
+                if st.st_size and 0 <= age < MEM_SETTLE:  # an empty file was never stamped; a future stamp (clock set back) is not settling
+                    return f"a memory start {age:.1f} s ago is settling"
+                why = mem_short()
+                if why is None and stamp:
+                    f.seek(0)
+                    f.truncate()
+                    f.write("1")
+                    f.flush()
+                    os.utime(f.fileno())
+                return why
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+    except OSError:
+        return None
+
+
+def _slot_sleep(poll, deadline):
+    """Spread retries without extending the wait beyond its monotonic deadline."""
+    left = deadline - time.monotonic()
+    if left > 0:
+        time.sleep(min(left, poll * random.uniform(1, 5)))
+
+
+def _memory_wait(end, poll, folder=None):
+    """T-9085: a run with no slot (SAMPO_SLOTS=0, or a folder that isn't safely mine) waits while the machine is short of
+    memory, until the reading clears, `end` (a monotonic time) or the run is ended from outside. With a `folder` (the
+    pool's, which exists even when its slots are off) a run that waited starts through _mem_admit, one per MEM_SETTLE,
+    as a slotted one does; without one, runs this wait releases together are not spaced (the folder was unusable)."""
+    waited = False
+    while not ENDED and time.monotonic() < end:
+        why = mem_short()
+        if why is None and waited and folder:
+            why = _mem_admit(folder)
+        if why is None:
+            return
+        waited = True
+        _say_memory(why, max(0.0, end - time.monotonic()))
+        _slot_sleep(max(poll, MEM_POLL), end)  # T-9085: reads /proc at most every MEM_POLL, like cpu_slot
+
+
 @contextlib.contextmanager
-def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
+def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False, slot_cap=None, *, cwd=None):
     """T-3252: one of the machine's CPU slots, shared by every run.py on it (mine, each builder's, the ship's, the
     post-merge verify), held while the block runs: its number, or None when nested, off (SAMPO_SLOTS=0) or the wait ran
     out (the class then runs anyway: a slow run beats a hung one). A slot is a lock file, so the kernel frees it when
@@ -245,33 +582,96 @@ def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
     T-4570: `low` (the post-merge verify's runs, SAMPO_SLOT_LOW=1) leaves freed slots to a waiting ordinary run too: a
     waiting class holds a wait- marker (one per process), and a low class does not take a slot while one is there, for
     LOW_MAX seconds from the process's first yield (_builder_waiting), then competes as before. T-5050: a gate (a
-    priority run that is not small: its marker ends GATE_SUFFIX) is left freed slots for min(half the run's wait, GATE_MAX),
-    not defer_for(wait). Trade-off: a class that is neither small nor narrow and already holds a slot defers to a gate that
-    long, so under a deadline of D s it starts after D/2 at the latest (never NOT_STARTED by a gate), and a gate waiting past
-    GATE_MAX is shared again; a small or narrow run still takes the reserve's slots beside it at once."""
+    priority run that is not small: its marker ends GATE_SUFFIX) is left freed slots for the whole of the run's own wait (a
+    gate waiting 78 min starved after its first half hour: the cap was half a 3600 s wait), not defer_for(wait). Trade-off:
+    a class that is neither small nor narrow defers to a gate for its whole wait, but takes the reserve's slots (which a
+    gate never takes) once half its own wait is spent, so a gate never holds it NOT_STARTED past half its deadline; a small
+    or narrow run takes them beside a gate at once. T-11013: a land
+    run (origin land) holds a land- marker while any of its classes waits or runs (_land_enter), and an ordinary run (not
+    priority, not low) leaves the ordinary pool to it for LAND_MAX s from its first yield. A builder after
+    LAND_RESERVE_AFTER of the same land can take an idle reserve when no small priority run waits. Dead markers are removed."""
     n = slot_count()
     folder = _slot_folder() if n and not _env(SLOT_ENV) and fcntl else None
-    if not folder:  # nested, off, no flock (Windows) or a folder that isn't safely ours: run without one
+    now = time.monotonic()
+    mem_end = now + wait  # T-9085: the memory wait runs to the full wait, a small run's too (SMALL_WAIT is for the slot)
+    if not folder:  # nested, off, no flock (Windows) or a folder that isn't safely ours: run without one, after the memory
+        if not _env(SLOT_ENV):  # T-9085: a nested run's parent passed the memory gate; it waits for none (the class would sit)
+            _memory_wait(mem_end, poll, _slot_folder() if fcntl else None)  # the memory wait holds slotless runs as well
         yield None
         return
     fast, ordinary = lanes(n)
-    now, order, prio, mark = time.monotonic(), random.sample(ordinary, len(ordinary)), wants_priority(), None
-    end, defer, got, said = now + (min(wait, SMALL_WAIT) if small else wait), now + defer_for(wait), None, False
-    gate_defer = now + min(wait / 2, GATE_MAX)  # T-5050: a gate is deferred to far longer than a plain marker, still not to the end
+    order, prio, mark = random.sample(ordinary, len(ordinary)), _class_priority(folder), None  # T-9085: `now` (above) also times the memory wait
+    def slot_deadlines(t0):  # T-9085 review r5: the slot wait's deadlines, from t0 (now, or the moment memory cleared)
+        # T-13574: the caller's own bound (mem_end) caps each of them: a memory wait spends the deadline, and the slot
+        # wait after it does not start the whole wait again (a run at its --deadline waited 2x that, under load)
+        # T-3913: debit the worker queue only from the slot wait, never from the memory allowance above.
+        cap = SMALL_WAIT if slot_cap is None else min(SMALL_WAIT, slot_cap)
+        return (min(t0 + (min(wait, cap) if small else wait), mem_end), min(t0 + defer_for(wait), mem_end),
+                min(t0 if narrow else t0 + wait / 2, mem_end))
+    end, defer, reserve_at = slot_deadlines(now)
+    got, said = None, False
     told = False  # T-3421: this class wrote the process's one 'waiting' line, so it writes the 'got' line
     low, marked = low and not prio, False
     fair = fair_on()
     if fair:
         tidy_slots(folder, n)
     # T-4685: a narrow run takes the reserve's slots but the last after the pool's own, and without deferring to a priority
-    # waiter there (a gate draws on the ordinary slots alone, so it never wants the reserve)
-    extra = narrow_lane(n) if narrow and not small and not prio and not low else ()
+    # waiter there (a gate draws on the ordinary slots alone, so it never wants the reserve). T-5050: a run that is neither
+    # narrow nor small takes them too, but only beside a waiting gate and once half its own wait is spent: the gate keeps
+    # the pool's slots for its whole wait, and the run under a deadline is then never left NOT_STARTED beside it (T-3614)
+    extra = narrow_lane(n) if not small and not prio and not low else ()
+    land = is_land() and _land_enter(folder)  # T-11013: this land class is counted until it ends (the finally below)
+    ship = _env(PRIO_ENV) == SHIP_PRIO and not is_land()  # T-11038: a ship's class asks its priority again on every pass
+    mem_at, mem_why, mem_waited = None, None, False  # T-9085: the memory reading, taken at most every MEM_POLL seconds
+    slot_from = None  # T-9085 review r5: when memory cleared for this run (its slot wait starts then, not at `now`)
+
+    def take(names):  # T-9085 review r5: a run that waited for memory stamps mem.admit only as it takes a slot, under the lock
+        # its check reads under: a run that finds no slot starts nothing and holds no other run off for MEM_SETTLE
+        grabbed = _take(folder, names)
+        if grabbed and mem_waited and _mem_admit(folder) is not None:  # short or settling since the pass's reading: back
+            os.close(grabbed[1])
+            return None
+        return grabbed
     try:
         while True:
-            if small and (got := _take(folder, fast)):
+            if ship:  # T-11038: a land that starts while this class waits makes it an ordinary class (it yields to the land)
+                prio = _class_priority(folder)
+                if mark and not prio:
+                    _unmark(mark)
+                    mark = None
+            # T-9085: a run waits while the machine is short of memory: it takes no slot meanwhile (nor a reserve or
+            # express one), says why once, and starts when the reading clears; the wait's end still starts it (as above)
+            if mem_at is None or time.monotonic() - mem_at >= MEM_POLL:
+                mem_at, mem_why = time.monotonic(), mem_short()
+            if mem_why:
+                mem_waited = True
+                _say_memory(mem_why, wait)
+                if ENDED or time.monotonic() >= mem_end:
+                    break
+                _slot_sleep(poll, mem_end)
+                continue
+            # T-9085: a run that waited starts through _mem_admit, one per MEM_SETTLE on a fresh reading, so the waiters
+            # the reading cleared together do not all take a slot on the same stale 'clear'
+            if mem_waited and (mem_why := _mem_admit(folder, stamp=False)):
+                _say_memory(mem_why, wait)
+                if ENDED or time.monotonic() >= mem_end:
+                    break
+                _slot_sleep(poll, mem_end)
+                continue
+            if mem_waited and slot_from is None:  # T-9085 review r5: memory cleared: the slot wait runs from now
+                slot_from = time.monotonic()
+                end, defer, reserve_at = slot_deadlines(slot_from)
+            land_yield = not prio and not low and _land_yield(folder)
+            # A wide land cannot draw on the reserve. After a minute waiting, every builder competes
+            # for the same one idle spare, leaving the last for small checks. No extra slots or pods.
+            if (land_yield and _ORIGIN["v"] == "builder" and not wants_priority()
+                    and _land_reserve_due()
+                    and (spare := narrow_lane(n)[:1]) and not _prio_waiting(folder, reserve=True) and (got := take(spare))):
+                break
+            if small and not land_yield and (got := take(fast)):
                 break
             # T-4789: why this pass leaves a free slot alone (the closing line counts it), and one read of the folder for it
-            why, snap = None, {}
+            why, snap, gated = None, {}, False
             if not prio:
                 # T-4789: a run holding none yet defers only to a priority run that holds none either (its first slot goes
                 # first, T-3614); a gate holding slots leaves the others their first, else its marker held a stream of short
@@ -285,16 +685,18 @@ def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
                 # DEFER_MAX (a gate waiting 78 min drew 1/N of the freed slots after its first 5); it holds a marker only
                 # while it waits, and small and narrow runs still take their reserve's slots first, above and below
                 now_m, prio_w = time.monotonic(), _prio_waiting(folder)
-                gate_w = prio_w and _prio_waiting(folder, suffix=GATE_SUFFIX)
+                gate_w = gated = prio_w and _prio_waiting(folder, suffix=GATE_SUFFIX)
                 if not prio_w:
                     _DEFER["first"] = None
                 bounded = now_m < defer and (_DEFER["first"] is None or now_m < _DEFER["first"] + DEFER_MAX)
-                if prio_w and ((gate_w and now_m < gate_defer) or bounded) and (not fair or _holding() or _prio_first(folder, n, order, snap)):
+                if prio_w and ((gate_w and now_m < end) or bounded) and (not fair or _holding() or _prio_first(folder, n, order, snap)):
                     why = LEFT_PRIO
                     if _DEFER["first"] is None and not gate_w:  # a gate's wait spends no plain marker's bound
                         _DEFER["first"] = now_m
                 elif low and _builder_waiting(folder, order if fair else None, n, snap):
                     why = LEFT_LOW
+            if land_yield:
+                why = LEFT_LAND
             behind = bool(why)
             # T-4688: a run holding its share leaves a freed slot to a waiting run that holds less (a gate held all six for
             # 10+ minutes: each job that ended took the next at once, so a second run never found one free)
@@ -307,9 +709,9 @@ def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
             # holding none does not defer to a marker whose run holds a slot (the unmark let the other runs win 15 threads to
             # 3 for the rest)
             if not behind and not share:
-                if got := _take(folder, order):
+                if got := take(order):
                     break
-            if extra and (got := _take(folder, extra)):
+            if extra and not land_yield and (narrow or (gated and time.monotonic() >= reserve_at)) and (got := take(extra)):
                 break
             if not said and time.monotonic() - now >= SAY_WAIT:
                 said = True
@@ -317,7 +719,14 @@ def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
                     if not _SAID:
                         _SAID.append(True)
                         told = True
-                        sys.stderr.write(f"run.py: waiting for a CPU slot, {time.monotonic() - now:.0f} s\n")
+                        # T-13574: reuse this pass's lock snapshot. Keep paths and commands out of stderr.
+                        owners = _holders(folder, n, snap)
+                        pids = sorted({pid for pid in owners.values() if pid > 0})
+                        label = ", ".join(map(str, pids[:8])) or ("unknown" if owners else "none observed")
+                        if len(pids) > 8:
+                            label += f" (+{len(pids) - 8} more)"
+                        sys.stderr.write(f"run.py: waiting for a CPU slot, {time.monotonic() - now:.0f} s "
+                                         f"(holder PIDs {label})\n")
                         sys.stderr.flush()
             if _env(TRACE_ENV) == "1":  # T-4685: what this refusal read
                 _trace(folder, n, small, time.monotonic() - now, narrow)
@@ -328,7 +737,7 @@ def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
             elif not prio and not low and not marked:  # T-4570: an ordinary run waiting is what a low class yields to
                 marked = _wait_enter(folder, small and fair)  # the -s marker is T-4688's: fair off, the old rule
             began = time.monotonic()
-            time.sleep(poll * random.uniform(1, 5))  # spread the retries of many waiters
+            _slot_sleep(poll, end)
             if why and _free_slot(folder, n, order):  # T-4789: a slot is still free after the pass: the count is a lower bound
                 _left_add(why, began, time.monotonic())
     finally:
@@ -336,6 +745,8 @@ def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
             _wait_leave()
         if mark:
             _unmark(mark)
+        if land and not got:  # a land class that got no slot ends here; one that got one ends after its block
+            _land_leave()
     if not got:
         yield None
         return
@@ -346,25 +757,41 @@ def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
     if counted:
         _held_add(1)
     try:
+        # Keep the numeric first 32 bytes readable by older runners. The locked file alone
+        # carries the holder's location. No command, output or environment is recorded.
+        with contextlib.suppress(OSError, ValueError):
+            kind = "priority" if prio else "low" if low else "normal"
+            data = json.dumps([kind, os.path.abspath(cwd or os.getcwd())]).encode()
+            if len(data) <= 8192 and os.fstat(got[1]).st_mode & 0o077 == 0:
+                os.pwrite(got[1], str(os.getpid()).encode().ljust(32) + data, 0)
         yield got[0]
     finally:
+        with contextlib.suppress(OSError):
+            os.ftruncate(got[1], 0)
         os.close(got[1])  # closing it frees the slot
         if counted:
             _held_add(-1)
+        if land:  # T-11013: the land's marker goes once its last class has ended
+            _land_leave()
 
 
 EXPRESS = ("x0", "x1")  # T-4247: the express slots' lock files, beside the pool's "0".."N-1" in the same folder
 EXPRESS_CLASSES = 2  # T-4247: a run of at most this many classes may take an express slot
 DEFER_MAX = 300.0  # T-4247: a non-priority run leaves freed slots to a waiting priority run at most this long
 GATE_SUFFIX = "-g"  # T-5050: a waiting gate's prio- marker ends so (not a small run's): DEFER_MAX does not bound it
-GATE_MAX = 3600.0  # T-5050: what bounds a deferral to a gate instead: half the run's own wait, at most this (far above DEFER_MAX)
 _DEFER = {"first": None}  # T-4789: when this process first deferred to the priority waiter now there: its DEFER_MAX runs from
 # there, whichever class asks, and a pass that sees no priority waiter clears it (the next waiter gets its own)
 SMALL_WAIT = 20.0  # T-4536: a small run waits at most this long for a slot (express or pool), then runs with none
 SAY_WAIT = 5.0  # T-4536: a run that has waited this long writes one 'waiting for a CPU slot, N s' line to stderr
 _SAID, _SAY_LOCK = [], threading.Lock()  # T-4536: the line is said once per run.py process, whichever class waited first
+_MEM_SAID = []  # T-9085: the memory wait's line, once per run.py process (under _SAY_LOCK)
 # T-4789: the reasons a run leaves a free slot alone (the closing line counts the wall seconds of each) and their spans
 LEFT_SHARE, LEFT_PRIO, LEFT_LOW = "fair share", "a priority run", "the post-merge verify's yield"
+LEFT_LAND = "yielded to a land"  # T-11013: an ordinary run's reason for leaving a free slot to a land (the summary's words)
+LAND_RESERVE_AFTER = 60.0
+LAND_MAX = 600.0  # T-11013: an ordinary run yields to a live land- marker for this long from its first yield, then competes
+_LAND, _LAND_YIELD, _LAND_LOCK = {"n": 0, "mark": None}, {"first": None}, threading.Lock()  # T-11013: this process's land classes
+# and their one land- marker, and when its ordinary run's yield window began (None: not begun)
 LEFT_KEEP = 2048  # spans kept per reason before they are merged into their union (a long run polls tens of thousands of times)
 _LEFT, _LEFT_LOCK = {}, threading.Lock()
 
@@ -527,23 +954,40 @@ def small_selection(classes, jobs=(), times=None, parts=None):
     return sum(job_seconds(j, times or {}, parts or {}) for j in jobs) <= SMALL_WORK_S
 
 
-def _take(folder, names):
-    """A free slot among names (the pool's numbers, or EXPRESS): (its name, its locked fd), or None."""
+def _take(folder, names, *, strict=False):
+    """A free slot (name and locked fd), or None. A strict pool distinguishes contention from a broken lock."""
     for i in names:
+        path = os.path.join(folder, str(i))
         try:
-            fd = os.open(os.path.join(folder, str(i)), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        except OSError:
-            continue
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except OSError as exc:
+            # A Linux job can see the host pool through a read-only mount. flock still
+            # excludes host writers on that same inode. Only the optional PID stamp needs a write.
+            if exc.errno != errno.EROFS or not sys.platform.startswith("linux"):
+                if strict:
+                    raise
+                continue
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                if strict:
+                    raise
+                continue
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except OSError as exc:
             os.close(fd)
+            if strict and not isinstance(exc, BlockingIOError):
+                raise
             continue
         try:  # T-4688: a file the pool's tidy removed after this open is a lock on nothing: another run makes a new one
-            if os.stat(os.path.join(folder, str(i))).st_ino != os.fstat(fd).st_ino:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not os.path.samestat(os.lstat(path), info):
                 raise OSError
         except OSError:
             os.close(fd)
+            if strict:
+                raise
             continue
         with contextlib.suppress(OSError):  # T-4708: the holder's pid, for the trace where /proc/locks is not there (macOS)
             os.ftruncate(fd, 0)
@@ -739,23 +1183,31 @@ def tidy_slots(folder, n):
             os.close(fd)
 
 
-def slot_holders(folder, n):
+def slot_holders(folder, n, *, details=False):
     """T-4708: {slot name: holder pid} of the slots held now, from the slots' own state on any system: a shared flock try
     on each (it fails exactly while another open file holds the slot, and is let go at once) and the pid the holder wrote
     in the file (0 if unreadable). The slots are the pool's 0..n-1 and the express files that exist."""
     held = {}
     for i in (*range(n), *EXPRESS):
         try:
-            fd = os.open(os.path.join(folder, str(i)), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(os.path.join(folder, str(i)), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
         except OSError:
             continue
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except OSError:
+            pid, kind, cwd = 0, "unknown", ""
             try:
-                held[i] = int(os.pread(fd, 32, 0).decode() or 0)
-            except (OSError, ValueError):
-                held[i] = 0
+                raw = os.pread(fd, 8224 if details else 32, 0)
+                pid = int(raw[:32] or 0)
+                if details and len(raw) > 32:
+                    row = json.loads(raw[32:])
+                    if (isinstance(row, list) and len(row) == 2 and row[0] in ("normal", "low", "priority")
+                            and isinstance(row[1], str) and os.path.isabs(row[1])):
+                        kind, cwd = row
+            except (OSError, ValueError, RecursionError):
+                pass
+            held[i] = dict(slot=i, pid=pid, kind=kind, cwd=cwd) if details else pid
         os.close(fd)  # closing it lets go of a lock the try took
     return held
 
@@ -846,9 +1298,35 @@ def is_land(origin=None):
     return (origin or _ORIGIN["v"]) == "land"
 
 
+def yields_to_a_land():
+    """T-14081 (T-13065): whether a run's classes go to SCHED_IDLE, so a land's run beside them gets the CPU. Only a run that
+    sits at nice 19 already, as everything a background runner started does: the land it started sits there too and can't
+    raise itself, so nothing else tells the two apart (load 80 on 2026-12-12: the shape run was cut at its wall 18 times).
+    A run at a normal priority keeps it: at idle beside 80 busy processes its classes would run into their own limits."""
+    if is_land() or not hasattr(os, "sched_setscheduler") or not hasattr(os, "SCHED_IDLE"):
+        return False
+    try:
+        return os.getpriority(os.PRIO_PROCESS, 0) >= 19
+    except OSError:
+        return False
+
+
+SHIP_PRIO = "ship"  # T-11038: a ship's own suite (release.py's _suite_priority): priority, but it yields to a live land- marker
+
+
 def wants_priority():
-    """T-3614 + T-10676: whether this run takes freed slots first: SAMPO_SLOT_PRIORITY=1, or an origin of land."""
-    return _env(PRIO_ENV) == "1" or is_land()
+    """T-3614 + T-10676 + T-11038: whether this run takes freed slots first: SAMPO_SLOT_PRIORITY=1 or ship, or an origin of land."""
+    return _env(PRIO_ENV) in ("1", SHIP_PRIO) or is_land()
+
+
+def _class_priority(folder):
+    """T-11038: whether a class of this run takes freed slots first. A ship's suite class (SAMPO_SLOT_PRIORITY=ship, origin
+    not land) is priority only while no land- marker is live: beside a live land it is an ordinary class (it yields,
+    _land_yield, for LAND_MAX s from its first yield). Asked per class, so a land that starts mid-suite is seen by the
+    next class of the ship's suite."""
+    if not wants_priority():
+        return False
+    return not (_env(PRIO_ENV) == SHIP_PRIO and not is_land() and _prio_waiting(folder, "land-"))
 
 
 def _mark(folder, prefix="prio-", suffix=""):
@@ -941,11 +1419,13 @@ def _builder_waiting(folder, ordinary=None, n=0, snap=None):
     return True
 
 
-def _prio_waiting(folder, prefix="prio-", suffix=""):
+def _prio_waiting(folder, prefix="prio-", suffix="", *, reserve=False):
     """T-3614: whether a priority run waits for a slot (holds a prio- marker); a dead waiter's marker is removed.
-    T-4570: prefix wait- asks the same of ordinary waiting runs. T-5050: suffix GATE_SUFFIX asks it of a gate alone."""
+    T-4570: prefix wait- asks the same of ordinary waiting runs. T-5050: suffix GATE_SUFFIX asks it of a gate alone.
+    On the small reserve only, ignore wide priority gates. Their ordinary slots and priority stay intact."""
     try:
-        names = [x for x in os.listdir(folder) if x.startswith(prefix) and x.endswith(suffix)]
+        names = [x for x in os.listdir(folder) if x.startswith(prefix) and x.endswith(suffix)
+                 and not (reserve and x.endswith(GATE_SUFFIX))]
     except OSError:
         return False
     for name in names:
@@ -965,17 +1445,111 @@ def _prio_waiting(folder, prefix="prio-", suffix=""):
     return False
 
 
-def _slot_folder():
-    """The pool's folder, made if missing: None unless it's a real folder of mine that nobody else may write (a
-    squatted /tmp path or an unwritable XDG_RUNTIME_DIR runs the class without a slot)."""
+def _queued_ahead(folder, prefix):
+    """T-6737: the live markers of prefix (their waiters hold the marker's lock), for the suite wait's 'queued, N ahead'.
+    A dead waiter's marker is not counted; _prio_waiting still removes it when it looks."""
+    n = 0
+    try:
+        names = [x for x in os.listdir(folder) if x.startswith(prefix)]
+    except OSError:
+        return 0
+    for name in names:
+        try:
+            fd = os.open(os.path.join(folder, name), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            n += 1
+        finally:
+            os.close(fd)
+    return n
+
+
+def _land_enter(folder):
+    """T-11013: a class of this land run starts waiting or running: the process's one land- marker is made for the first
+    (locked for as long as the process holds it, so a dead land's file reads as dead). True: the caller _land_leave()s."""
+    with _LAND_LOCK:
+        _LAND["n"] += 1
+        if not _LAND["mark"]:
+            _LAND["mark"] = _mark(folder, "land-")
+    return True
+
+
+def _land_leave():
+    """T-11013: a class of the land run got its slot and ended, or gave up: the last one out removes the marker."""
+    with _LAND_LOCK:
+        _LAND["n"] -= 1
+        if _LAND["n"] <= 0 and _LAND["mark"]:
+            fd, path = _LAND["mark"]
+            _LAND["mark"] = None
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+            os.close(fd)
+
+
+def _land_yield(folder):
+    """T-11013: whether an ordinary run leaves its slots to a land: a live land- marker, while this process's window
+    (LAND_MAX from its first yield) is open. A pass that sees no land ends the window, so the next land gets its own."""
+    if not _prio_waiting(folder, "land-"):
+        with _LAND_LOCK:
+            _LAND_YIELD["first"] = None
+        return False
+    now = time.monotonic()
+    with _LAND_LOCK:
+        if _LAND_YIELD["first"] is None:
+            _LAND_YIELD["first"] = now
+        return now < _LAND_YIELD["first"] + LAND_MAX
+
+
+def _land_reserve_due():
+    """Charge a continuous land's grace once per process, including admission and successive classes."""
+    with _LAND_LOCK:
+        first = _LAND_YIELD["first"]
+        return first is not None and time.monotonic() - first >= LAND_RESERVE_AFTER
+
+
+def _pod_yields():
+    """T-13148: whether an ordinary class leaves a kith pod to a land: the local rule of cpu_slot (the same land window,
+    _land_yield, and the same priority and low checks), asked before each try at a pod (Pool.execute). A land never
+    yields, and no slot folder (SAMPO_SLOTS off, no flock) means no land is seen here."""
+    if not slot_count() or _env(SLOT_ENV) or not fcntl:
+        return False
+    folder = _slot_folder()
+    return bool(folder) and not _class_priority(folder) and not is_low() and _land_yield(folder)
+
+
+_USER_RUN_ROOT = "/run/user"
+
+
+def slot_path():
+    """Find the same pool for a login shell and a headless check. Never create a directory during inspection."""
     uid = getattr(os, "getuid", lambda: 0)()
-    folder = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), f"sampo-slots-{uid}")
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if not base and sys.platform.startswith("linux"):
+        # task finish may lack XDG_RUNTIME_DIR even while the desktop is using this pool.
+        # Respect explicit private runtimes, including fixtures, and never follow a user-dir symlink.
+        candidate = os.path.join(_USER_RUN_ROOT, str(uid))
+        try:
+            st = os.lstat(candidate)
+        except OSError:
+            pass
+        else:
+            if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and stat.S_IMODE(st.st_mode) == 0o700:
+                base = candidate
+    return os.path.join(base or tempfile.gettempdir(), f"sampo-slots-{uid}")
+
+
+def _slot_folder():
+    """Make the pool folder only for a runner. Refuse an unsafe or inaccessible folder."""
+    uid = getattr(os, "getuid", lambda: 0)()
+    folder = slot_path()
     try:
         os.makedirs(folder, mode=0o700, exist_ok=True)
         st = os.lstat(folder)
     except OSError:
         return None
-    import stat
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or st.st_mode & 0o022:
         return None
     return folder
@@ -1019,6 +1593,15 @@ def _lock_holder(fd):
         return h if isinstance(h, dict) else {}
     except (OSError, ValueError, TypeError):
         return {}
+
+
+def _pid_space():
+    """Which set of process ids this process counts in ('' when it can't be told): a sandbox has its own, so its pid 2 and
+    another sandbox's pid 2 are two processes."""
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return ""
 
 
 def _holder(fd):
@@ -1068,6 +1651,10 @@ def _watch_end(folder, stop):
             return
 
 
+class RecursiveSuite(Exception):
+    """A full suite cannot wait on the process that is waiting for this run."""
+
+
 @contextlib.contextmanager
 def suite_slot(until, rank=RANK_NORMAL):
     """T-3541: the machine's one full-suite slot, held while the block runs: three full suites at once (two builders'
@@ -1076,14 +1663,19 @@ def suite_slot(until, rank=RANK_NORMAL):
     SAMPO_NO_SUITE_SLOT=1 or no flock. The holder's pid, cwd, start and rank are in the lock file; the kernel frees the
     lock when the holder dies. T-6032: a ship-rank waiter asks a low-rank holder to end (_ask_to_end); a low-rank holder
     ends itself when asked (_watch_end), so a verify suite never holds the ship behind it for hours."""
+    outer_held, family = _SUITE["held"], None
     fd, ask_dir = None, None
     if not (_env(SLOT_ENV) or _env(SUITE_ENV) or not fcntl):
-        path = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "sampo", "suite.lock")
+        # Full runs in separate cache homes still compete for the same CPU slots.
+        # Keep suite-end-* requests out of the pool's suite-* waiter scan.
+        pool = _slot_folder() if slot_count() else None
+        root = pool or os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+        path = os.path.join(root, "suite" if pool else "sampo", "suite.lock")
         ask_dir = os.path.dirname(path)  # T-6032: end requests live beside the lock: the holder and a waiter share it
         with contextlib.suppress(OSError):
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    said, mark, asked, looked = 0.0, None, 0, 0.0
+    said, mark, asked, looked, queued = 0.0, None, 0, 0.0, False
     stop, watcher = threading.Event(), None
     off_end = None  # T-10676: when this waiter's stand-off for a waiting land suite ends (once per wait, from the first sight)
     try:
@@ -1101,6 +1693,19 @@ def suite_slot(until, rank=RANK_NORMAL):
                 if off:
                     raise BlockingIOError  # not tried: the lock is left as if held
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not off:  # a real contention, not a courtesy wait for a higher priority run
+                    if family is None:
+                        family = _family()
+                        if family is None:
+                            raise RecursiveSuite("run.py: process ancestry is unavailable while another full suite "
+                                                 "holds the lock. Retry after that suite exits.")
+                    held_by = _lock_holder(fd)
+                    pid, space = held_by.get("pid"), held_by.get("space")
+                    elsewhere = bool(space) and space != (_pid_space() or space)  # a number from another set names no ancestor
+                    if type(pid) is int and pid > 0 and pid in family and not elsewhere:
+                        raise RecursiveSuite(f"run.py: full suite blocked by its own ancestor or process (pid {pid}). "
+                                             "Run a named test or use a separate runtime for a test fixture.")
             except OSError:
                 pass
             else:
@@ -1110,7 +1715,7 @@ def suite_slot(until, rank=RANK_NORMAL):
                 with contextlib.suppress(OSError):
                     os.ftruncate(fd, 0)
                     os.pwrite(fd, json.dumps({"pid": os.getpid(), "cwd": os.getcwd(), "at": time.time(),
-                                              "rank": rank}).encode(), 0)
+                                              "rank": rank, "space": _pid_space()}).encode(), 0)
                 _SUITE["held"] = True
                 if rank == RANK_LOW:
                     watcher = threading.Thread(target=_watch_end, args=(ask_dir, stop), daemon=True)
@@ -1131,6 +1736,9 @@ def suite_slot(until, rank=RANK_NORMAL):
                 said = now
             if not mark:  # T-4789: the holder sees a full suite is queued behind it (it keeps its slots: _gate_held)
                 folder = _slot_folder() if fcntl else None
+                if folder and not queued:  # T-6737: the wait says once how many suites are queued ahead of it
+                    queued = True
+                    sys.stderr.write(f"run.py: queued, {_queued_ahead(folder, 'suite-')} ahead\n")
                 mark = _mark(folder, "suite-", LAND_SUFFIX if rank == RANK_LAND else "") if folder else None
             time.sleep(0.2)  # the next suite starts within 0.2 s of the slot freeing
         if mark:
@@ -1138,7 +1746,7 @@ def suite_slot(until, rank=RANK_NORMAL):
             mark = None
         yield
     finally:
-        _SUITE["held"] = False
+        _SUITE["held"] = outer_held
         stop.set()
         if watcher:
             watcher.join(2)
@@ -1155,7 +1763,8 @@ def skipped():
     return {x.strip() for x in os.environ.get("FOREMAN_SKIP_TESTS", "").split(",") if x.strip()}
 
 
-SPLIT_S = 5.0  # T-3166: a class whose last run took this long runs a job per test
+SPLIT_S = 5.0  # T-3166: minimum work to split a class into one job per test
+BUSY_SPLIT_S = 60.0  # even with a full queue, split classes this long or previously killed at their cap
 START_S = 0.3  # ... what each job's interpreter start-up costs, left out of a split class's work time
 # Classes seen slow (tonight's measurements): split with no times yet (a first run, a --shard), where every other class
 # stays one job (an interpreter per test of 1400 classes would swamp a 2-core runner).
@@ -1211,33 +1820,128 @@ def load_times():
     return got or {}
 
 
-def estimate(names, times, slots):
-    """T-4892: {seconds, known, slots}: what the selection `names` (modules, or Module.Class) is known to cost from
-    `times` (load_times: job id -> seconds), over `slots` CPU slots. A class run whole and, another time, split into its
-    tests has both kinds of key: it counts as the larger of the two. Classes with no record add nothing (known counts
-    the ones that do), so the caller never sizes below its own floor. One pass over the times."""
+def _retired_timings(text, jobs):
+    """The cold full estimate cannot import the suite. Only discount names absent from the
+    entire module, and methods of ordinary test classes with no inherited tests. Keep history
+    when the module generates tests or when a custom base might supply the method."""
+    # Decorators, dynamic imports and namespace updates can install cases without literal names.
+    dynamic = (r"(?m)^[ \t]*@|\b(?:load_tests|(?:__dict__|importlib|__import__)\b|"
+               r"import(?:\s|\\\n)*\*|(?:setattr|globals|locals|vars|exec|eval|type)\s*\()")
+    if not jobs or re.search(dynamic, text):
+        return set()
+    ordinary = set(re.findall(r"(?m)^class (\w+)\((?:unittest\.TestCase|ForemanTestCase|SampoTestCase)\):", text))
+    # Index identifiers once per timed module, never search its whole text per recorded test.
+    words = set(re.findall(r"\w+", text))
+    retired = set()
+    for job in jobs:
+        parts = job.split(".")
+        if len(parts) == 2 and parts[1] not in words:
+            retired.add(job)
+        elif len(parts) == 3 and (parts[1] not in words or (parts[1] in ordinary and parts[2] not in words)):
+            retired.add(job)
+    return retired
+
+
+def estimate(names, times, slots, tests_dir=None, *, cold_seconds=0, current=False):
+    """T-4892: {seconds, known, slots, unknown}: what the selection `names` (modules, or Module.Class) is known to cost
+    from `times` (load_times: job id -> seconds), over `slots` CPU slots. A class run whole and, another time, split into
+    its tests has both kinds of key: it counts as the larger of the two. T-4879: a class of a named module with no record
+    counts at the median recorded class's seconds (`unknown` says how many), so a hub selection of mostly unrecorded
+    classes is not sized from its few known ones (80 of 1,017 ran in the deadline, T-4921). `tests_dir`: where the
+    modules' files are (default: this file's folder). Only a full current checkout estimate can
+    discard retired names. Raw and named estimates keep the recorded history."""
     names = [n.replace("::", ".").rstrip(".") for n in names]  # T-5588: parse's "mod.Class." and `mod::Class` are Module.Class
     mods = {n for n in names if "." not in n}
     named = {n for n in names if "." in n}
+    declarations, recorded, retired = {}, {}, set()
+    if current:
+        for job in times:
+            recorded.setdefault(job.partition(".")[0], []).append(job)
+    if mods and (cold_seconds or any(job.partition(".")[0] in mods for job in times)):
+        base = tests_dir or os.path.dirname(os.path.abspath(__file__))
+        for m in sorted(mods):
+            try:
+                with open(os.path.join(base, m + ".py"), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue  # a module with no file here: nothing to count
+            declarations[m] = re.findall(r"(?m)^class (\w+)\(", text)
+            if m in recorded:
+                # Whole-class timings usually match the declarations we already read for cold costs.
+                # Only a missing class or a split method needs the conservative module scan.
+                known = set(declarations[m])
+                pending = [job for job in recorded[m] if job.partition(".")[2] not in known]
+                if pending:
+                    retired.update(_retired_timings(text, pending))
     per = {}
     for k, v in times.items():
         parts = k.split(".")
         cls = ".".join(parts[:2])
-        if parts[0] not in mods and cls not in named and k not in named:
+        if k in retired or (parts[0] not in mods and cls not in named and k not in named):
             continue
         w = per.setdefault(cls, [0.0, 0.0])
         if len(parts) <= 2:
             w[0] = max(w[0], float(v))
         else:
             w[1] += float(v)
-    return {"seconds": round(sum(max(a, b) for a, b in per.values()), 1), "known": len(per), "slots": slots}
+    values = [max(a, b) for a, b in per.values()]
+    total, unknown = sum(values), 0
+    if declarations and (values or cold_seconds):
+        unknown = sum(f"{m}.{cls}" not in per for m, classes in declarations.items() for cls in classes)
+        total += unknown * (cold_seconds or sorted(values)[len(values) // 2])
+    return {"seconds": round(total, 1), "known": len(per), "slots": slots, "unknown": unknown}
 
 
-def save_times(new):
+def _wide_slots(workers):
+    """A wide local run can start only ordinary jobs. A waiting job can otherwise
+    lose its slot to this run's next job for minutes, reordering even proof hints."""
+    n = slot_count() if fcntl and not _env(SLOT_ENV) else 0
+    return max(1, min(workers, n - reserved(n)) if n else workers)
+
+
+def _whole_cost(names, times, workers, *, discovered=False):
+    # A cold two-worker run took 9,604 s for 4,807 classes. Use that measured
+    # worker time only for classes with no recorded duration.
+    cold_seconds = 4
+    usable = {k: v for k, v in times.items() if math.isfinite(v) and v >= 0}
+    slots = _wide_slots(workers)
+    if not discovered:  # --estimate can count declarations without importing any test
+        return estimate(names, usable, slots, tests_dir=HERE, cold_seconds=cold_seconds, current=True)
+    if isinstance(names, dict):
+        # Keep discovery's exact membership. Splitting a nested test ID on dots would
+        # charge its enclosing class instead, or miss the method entirely.
+        costs = []
+        for cid, methods in names.items():
+            if any(j in usable for j in methods):
+                # A partial split still has to run the untimed methods. Use the scheduler's guesses.
+                split = sum(job_seconds(j, usable, names) for j in methods)
+                costs.append(max(usable.get(cid, 0), split))
+            elif cid in usable:
+                costs.append(usable[cid])
+        need = {"seconds": round(sum(costs), 1), "known": len(costs), "slots": slots}
+    else:
+        need = estimate(names, usable, slots)
+    need["unknown"] = max(0, len(names) - need["known"])
+    need["seconds"] += need["unknown"] * cold_seconds
+    return need
+
+
+def estimate_suite(times, workers):
+    """The whole run on this checkout, at the tighter of the requested width and shared CPU slots.
+    Reading filenames avoids importing or executing a test to plan its own deadline."""
+    names = [name[:-3] for name in os.listdir(HERE) if name.startswith("test") and name.endswith(".py")]
+    return _whole_cost(names, times, workers)
+
+
+def save_times(new, completed=()):
     """Merged into the file's, so a run of a few modules keeps the rest's; capped, newest kept."""
     path = times_path()
     with _cache_lock(path):  # T-4268: every worktree of the repo writes this file: the read-merge-write is one step
         d = load_times()
+        if completed:
+            # T-14276: a new whole-class observation supersedes its old split times.
+            # Otherwise estimate() can keep the sum of those times indefinitely.
+            d = {k: v for k, v in d.items() if k.rpartition(".")[0] not in completed}
         for k, v in new.items():
             d.pop(k, None)
             d[k] = round(v, 2)
@@ -1247,12 +1951,16 @@ def save_times(new):
 
 
 def _write_file(path, data):
+    _write_chunks(path, (data,))
+
+
+def _write_chunks(path, chunks):
     p = f"{path}.{os.getpid()}"
     try:
         with contextlib.suppress(OSError):
             os.unlink(p)  # a stale or planted one: O_EXCL below then never follows a symlink
         with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600), "wb") as f:
-            f.write(data)
+            f.writelines(chunks)
         os.replace(p, path)  # atomic: a run beside this one reads the old file or the new, never half
     except OSError:
         pass  # times only order the jobs, and the cache only saves reruns
@@ -1266,10 +1974,29 @@ NO_CACHE = "SAMPO_NO_TEST_CACHE"  # T-3502: =1 (or FOREMAN_NO_TEST_CACHE) runs e
 CACHE_FULL = "SAMPO_CACHE_FULL"  # T-3638: =1 lets a full run (no names) skip cached classes; only the post-merge verify sets it
 CLASS_IDS = True  # T-5588: names may be `module::Class` (parse): sampo check --affected reads this word to name classes
 SAMPLE = 0.1 # the share of cached classes rerun anyway: a file the coverage missed shows, and the cache is dropped
-STATE = ".sampo/"  # Sampo's synced task state: every sampo call writes it, no test reads it (each has its own home)
+# Sampo's synced task state is ".sampo/", spelt out at each use (guard review 6: a name bound to a state literal is judged
+# by the write rule's name exemption, which reflection may defeat; a literal in a predicate is no write). No test reads it.
 PRUNE_S = 14 * 86400  # a repo's cache unused this long (a removed lane's) is deleted
 KEEP = 3  # T-3593: records kept per class, newest first: main's code beside the lanes' that changed what it reads
 COVERED = {}  # T-3593: job id -> what its processes recorded (runcover.py's lines), filled by _run_one
+SPAWNS = {}  # T-5107: class job -> executable counts (including its forkcli calls)
+ATTEMPTS = []  # paid CPU and process starts include retries even if the lower count wins the gate
+TIMED_OUT = []  # T-14985: (job, seconds) of each job killed at its own time limit, a retry's kill included
+
+
+def timed_out():
+    """T-14985: what a run's record keeps of TIMED_OUT: the count and the seconds are whole, the list is capped."""
+    return {"n": len(TIMED_OUT), "s": round(sum(s for _, s in TIMED_OUT), 1), "jobs": [j for j, _ in TIMED_OUT[:20]]}
+
+
+def timeout_note(got):
+    """T-14985: the line that counts the jobs killed at their own time limit and the slot time they burned; "" with none."""
+    if not (isinstance(got, dict) and got.get("n")):
+        return ""
+    jobs = list(dict.fromkeys(got.get("jobs") or []))
+    return (f"{got['n']} killed at their own time limit after {got.get('s', 0) / 60:.1f} min of test slots: "
+            + ", ".join(jobs[:5]) + (", ..." if len(jobs) > 5 or got["n"] > len(got.get("jobs") or []) else ""))
+SPAWN_KINDS = ("git", "python", "fm", "hook", "bwrap", "other")
 CPU = {}  # T-3757: job id -> the CPU s its processes took (BOOT's file), filled by _run_one
 WAITED = {}  # T-4247: job id -> the s its class waited for a slot (run_one), not its run time: nothing else keeps it
 
@@ -1315,14 +2042,19 @@ def held_by_kind(recs, day):
 
 def show_known_red(a):
     """--known-red CLASS...: {class: age in s} as JSON of the named classes whose newest run record, inside the window, is
-    red on the inputs this tree gives (known_red's own rule). Runs nothing, takes no slot; `{}` and exit 3 outside git."""
+    red on the inputs this tree gives (known_red's own rule). Runs nothing, takes no slot; `{}` and exit 3 outside git.
+    With --known-red-tests: {class: [its failing tests]} instead, a class whose record can't list them all left out.
+    --known-red-identities includes normalized assertion digests and marks incomplete evidence for the train."""
     got = tree()
     if not got:
         print("{}")
-        sys.stderr.write("run.py: not in a git repository: no run records\n")
+        sys.stderr.write(f"run.py: {TREE_WHY.get('v') or 'not in a git repository'}: no run records\n")
         return 3
     try:
-        print(json.dumps(known_red(got[2], set(a.known_red), values(*got[:2]), known_red_window()), sort_keys=True))
+        tests = {}
+        identify = sampo_helper().failure_ids if a.known_red_identities else None
+        red = known_red(got[2], set(a.known_red), values(*got[:2]), known_red_window(), tests=tests, identify=identify)
+        print(json.dumps(tests if a.known_red_tests or identify else red, sort_keys=True))
     except Exception as e:  # a record that can't be read is no word on the class
         print("{}")
         sys.stderr.write(f"run.py: the run records were not read: {repr(e)[:200]}\n")
@@ -1436,7 +2168,7 @@ def show_reruns(a):
     names no commit, 3 outside git."""
     got = tree()
     if not got:
-        sys.stderr.write("run.py: --reruns: not in a git repository: no run cache\n")
+        sys.stderr.write(f"run.py: --reruns: {TREE_WHY.get('v') or 'not in a git repository'}: no run cache\n")
         return 3
     repo, blobs, common = got
     base = a.reruns
@@ -1450,7 +2182,12 @@ def show_reruns(a):
         return 2
     old = {path: " ".join(meta.split()[:1] + meta.split()[2:3]) for meta, _, path in (ln.partition("\t") for ln in rows if ln)}
     cache = cache_path(common)
-    out = reruns(repo, old, blobs, load_cache(cache)[1], load_times(), load_why(cache))
+    try:
+        recs = _counted(_read_cache(cache, None)[1])
+    except Exception:  # missing or corrupt: the run reruns every class too, so say so rather than report none
+        sys.stderr.write("run.py: --reruns: no usable run cache: every class reruns\n")
+        recs = {}
+    out = reruns(repo, old, blobs, recs, load_times(), load_why(cache))
     out["base"] = commit
     if a.json:
         print(json.dumps(out, indent=1, sort_keys=True))
@@ -1504,8 +2241,37 @@ def _cache_base():
     return os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
 
 
+def _runner_cache_base():
+    """Both the records and the coverage interpreter write and prune under this root."""
+    base = _cache_base()
+    parents = (os.environ.get("RUNPY_PARENT_CACHE"), os.environ.get("RUNPY_PARENT_DEFAULT_CACHE"))
+    # A fixture can normalize the inherited XDG root or unset it and fall back to
+    # the same user's home. Keep both roots read-only while respecting fixture homes.
+    if base in parents or any(p and os.path.realpath(p) == os.path.realpath(base) for p in parents):
+        base = os.environ.get("TMPDIR") or tempfile.gettempdir()
+    return base
+
+
 def _cache_dir():
-    return os.path.join(_cache_base(), "sampo", "run-cache")
+    return os.path.join(_runner_cache_base(), "sampo", "run-cache")
+
+
+def _keep_remote_red(cid, worker, text):
+    """A class red on a worker keeps its full output in the run cache's remote-red folder (one file per class and worker,
+    the last red wins), so the worker's failure can be read beside the same class's run here. Never raises. GR-1: masked as
+    a worker's words in a printed line are (workers.masked: secrets, addresses, token-shaped runs), and only the user reads
+    it; text that can't be masked is not written."""
+    try:
+        clean = sampo_helper().workers().masked(text)
+        folder = os.path.join(_cache_dir(), "remote-red")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        os.chmod(folder, 0o700)  # one an earlier run made wider
+        fd = os.open(os.path.join(folder, f"{cid}.{worker}.err"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with open(fd, "w", encoding="utf-8", errors="replace") as fh:
+            os.fchmod(fd, 0o600)
+            fh.write(clean)
+    except Exception:  # noqa: BLE001 - a copy for reading never fails the run
+        pass
 
 
 def repo_id(common):
@@ -1548,6 +2314,32 @@ def in_lane(here=None):
     except (OSError, subprocess.SubprocessError):
         return False
     return own != shared
+
+
+def _builder_selection(a, origin):
+    """T-11617. Only direct, unqualified builder runs may become named runs."""
+    if a.names or a.k or a.p or a.shard or a.whole or origin != "builder":
+        return
+    # A gate or evidence run can have the default CPU label "builder". Even
+    # without a timeout core.run_command supplies PYTHONDONTWRITEBYTECODE.
+    if (any(k in os.environ for k in ("CI", "FM_RUN_DEADLINE", "PYTHONDONTWRITEBYTECODE"))
+            or any(_env(k) for k in (RUN_ID_ENV, SLOT_ENV, CACHE_FULL, PRIO_ENV, "SAMPO_GATE_HELD",
+                                     "SAMPO_EVIDENCE_TREE", "SAMPO_FULL_GATE")) or not in_lane()):
+        return
+    branch = _git(HERE, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if not re.fullmatch(r"foreman/T-[0-9]+", branch):
+        return
+    helper = sampo_helper()
+    names = helper.builder_affected(HERE, branch.split("/")[1]) if helper else None
+    if names is None:
+        return
+    if not names:
+        raise ValueError("empty selection")
+    # Reuse the parser's exact module::Class handling. The named path takes
+    # normal CPU slots and writes a selected run, never a whole-suite receipt.
+    a.names = parse(names).names
+    sys.stderr.write(f"run.py: builder lane affected set ({len(names)}): "
+                     f"{', '.join(names[:8])}{' ...' if len(names) > 8 else ''} (--whole for the full suite)\n")
 
 
 def sample_rate(full):
@@ -1635,7 +2427,7 @@ def runs_dir(common):
 def tree_id(blobs):
     """The files' content alone (not HEAD or the tags, not Sampo's state, which every sampo call rewrites): a commit of
     what was tested is still that tree."""
-    return hashlib.sha1("".join(f"{p}\0{b}\n" for p, b in sorted(blobs.items()) if p[:1] != "\0" and not p.startswith(STATE)
+    return hashlib.sha1("".join(f"{p}\0{b}\n" for p, b in sorted(blobs.items()) if p[:1] != "\0" and not p.startswith(".sampo/")
                                 ).encode(errors="surrogateescape")).hexdigest()[:16]
 
 
@@ -1644,16 +2436,58 @@ def failures(cid, err):
     line (else the block's last), `text` the block's last TEXT_MAX characters; output with no block (an import error,
     a kill) is one entry with its last line."""
     out = []
-    for name, block in re.findall(r"(?m)^(?:FAIL|ERROR): (\w+) \([^\n]*\)\n-+\n(.*?)(?=\n=+\n|\n-+\nRan |\Z)", err, re.S):
+    for name, subtest, block in re.findall(r"(?m)^(?:FAIL|ERROR): (\w+) \([^)\n]*\)([^\n]*)\n-+\n(.*?)(?=\n=+\n|\n-+\nRan |\Z)", err, re.S):
         lines = [x for x in block.splitlines() if x.strip()]
         exc = next((x for x in lines if re.match(r"(?:[\w.]+\.)?\w*(?:Error|Exception|Failure|Interrupt)\b", x)), None)
-        out.append({"class": cid, "test": name, "first": (exc or (lines[-1] if lines else "")).strip()[:300],
-                    "text": block.strip()[-TEXT_MAX:]})
+        first = (exc or (lines[-1] if lines else "")).strip()
+        body = block.strip()
+        out.append({"class": cid, "test": name, "first": first[:300], "text": body[-TEXT_MAX:]})
+        if subtest.strip():
+            # T-15170: distinguish another failing case without persisting its parameters or label.
+            out[-1]["subtest"] = hashlib.sha256(subtest.strip().encode("utf-8", "replace")).hexdigest()
+        start = body.find(first)
+        if not first or start < 0:
+            out[-1]["incomplete"] = True
+        elif len(first) >= 300 or len(body) >= TEXT_MAX:
+            # At either display limit a reader cannot tell whether the record was clipped.
+            try:
+                helper = sampo_helper() if exc else None
+                if helper:
+                    out[-1]["assertion_sha256"] = helper.assertion_digest(body[start:], os.path.dirname(os.path.dirname(HERE)))
+                else:
+                    out[-1]["incomplete"] = True
+            except Exception:
+                out[-1]["incomplete"] = True
     if not out:
         tail = [x.strip() for x in err.splitlines() if x.strip() and not set(x.strip()) <= set("-=~^")]
         out.append({"class": cid, "test": "", "first": (tail[-1] if tail else "no output")[:300],
                     "text": err.strip()[-TEXT_MAX:]})
+        # T-15170: even a split job's method name cannot identify a crash with no exception block.
+        out[-1]["incomplete"] = True
+    if len(out) > PER_CLASS:
+        out[0].update(incomplete=True, more=True)
     return out[:PER_CLASS]
+
+
+def valid_job_index(jobs):
+    """Only complete, bounded runner IDs can narrow a diagnostic replay."""
+    return (isinstance(jobs, (tuple, list)) and 0 < len(jobs) <= 1024
+            and all(isinstance(n, str) and len(n) <= 256 and re.fullmatch(r"test_\w+(?:\.\w+){1,2}", n, re.ASCII)
+                    for n in jobs) and len(set(jobs)) == len(jobs))
+
+
+def record_partials(jobs):
+    """Job names only. Do not record a skip message or guess a method for a whole-class job."""
+    return {"n_partial": len(jobs), "partial_jobs": jobs} if valid_job_index(jobs) else {}
+
+
+def record_failures(entries, jobs=()):
+    """Keep tracebacks capped. Independently retain the runner's exact job IDs for targeted diagnosis.
+    Never synthesize selectors from exception text or publish a partial index."""
+    result = {"failed": entries[:FAILS_MAX], "failed_truncated": len(entries) > FAILS_MAX}
+    if valid_job_index(jobs):
+        result["failed_jobs"] = list(jobs)
+    return result
 
 
 def fail_entries(results, owner, cpu_red):
@@ -1666,7 +2500,7 @@ def fail_entries(results, owner, cpu_red):
             if not f["test"] and job != cid and job.startswith(cid + "."):
                 f["test"] = job[len(cid) + 1:]  # a kill or an import error of one test's job: that test
             out.append(f)
-    return out + [{"class": c, "test": "", "first": f"CPU over its margin (T-3757): {s:.1f} CPU s, {why}", "text": "",
+    return out + [{"class": c, "test": "", "first": _cost_failure(s, why), "text": "",
                    "own": True} for c, s, _, why in cpu_red]
 
 
@@ -1701,8 +2535,7 @@ def safe_entries(entries, redact):
     out = []
     for e in entries:
         e = dict(e)
-        own = e.pop("own", False)
-        if not own:
+        if not e.get("own"):  # retain the runner's cost marker for comparisons after serialization
             try:
                 e["first"], e["text"] = ((redact(e.get("first", ""))[:300], redact(e.get("text", ""))) if redact
                                          else ("", ""))
@@ -1712,14 +2545,96 @@ def safe_entries(entries, redact):
     return out
 
 
-def record_run(common, rec):
+def class_costs(owner, skip, joined, records, matches, drawn):
+    """T-6050: one cache decision per class, all local attempts charged, including splits and retries.
+    Each row holds [decision, measured CPU, local attempts, missing readings, remote jobs]. A class that
+    never started costs nothing here. Neither a sample nor a forced rerun of a matching key is a miss."""
+    rows = {c: ["hit", 0., 0, 0, 0] for c in skip}
+    rows.update({c: ["joined", 0., 0, 0, 0] for c in joined})
+
+    def row(job):
+        c = owner(job)
+        if c not in rows:
+            if records is None:
+                kind = "bypass"
+            elif c in matches:
+                kind = "sampled" if c in drawn else "forced"
+            else:
+                kind = "changed" if records.get(c) else "cold"
+            rows[c] = [kind, 0., 0, 0, 0]
+        return rows[c]
+
+    for job, secs, _ in ATTEMPTS:
+        entry = row(job)
+        entry[2] += 1
+        if _finite(secs) and secs >= 0:
+            entry[1] += secs
+        else:
+            entry[3] += 1
+    for job in REMOTE_RAN:
+        row(job)[4] += 1
+    return rows
+
+
+def class_spawns(owner):
+    """T-5107. One row per class with metered local starts, including splits and retries."""
+    rows = {}
+    for job, _, starts in ATTEMPTS:
+        if not all(k in starts for k in SPAWN_KINDS):
+            continue
+        row = rows.setdefault(owner(job), [0] * (1 + len(SPAWN_KINDS)))
+        row[0] += 1
+        for i, kind in enumerate(SPAWN_KINDS, 1):
+            row[i] += starts[kind]
+    return rows
+
+
+def valid_starts(row, attempts):
+    return (isinstance(row, list) and len(row) == 1 + len(SPAWN_KINDS)
+            and all(type(n) is int and 0 <= n <= 10**8 for n in row) and 0 < row[0] <= attempts)
+
+
+def record_run(common, rec, *, costs=None, starts=None):
     """The run's record written whole under its own name (atomic), then the folder pruned."""
     folder = runs_dir(common)
     with contextlib.suppress(OSError):
         os.makedirs(folder, exist_ok=True)
     wt = rec.get("worktree")
     tag = f"-w{hashlib.sha1(os.fsencode(wt)).hexdigest()[:8]}" if rec.get("whole") and wt else ""
-    _write_json(os.path.join(folder, f"{time.time_ns():020d}-{os.getpid()}{tag}.json"), rec)
+    path = os.path.join(folder, f"{time.time_ns():020d}-{os.getpid()}{tag}.json")
+    # A later gate can rely on this receipt. Sync the record before publishing it,
+    # then the directory before pruning older evidence. Class costs remain a cache.
+    tmp = f"{path}.{os.getpid()}"  # RUN_TEMP lets prune_runs reclaim interrupted writes
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(json.dumps(rec).encode())
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    if hasattr(os, "O_DIRECTORY"):
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    # T-6050: keep class costs out of the frequently scanned run records and the short CPU log.
+    # Only module/class identifiers from discovery. Never include argv, tracebacks or worktree paths.
+    if costs is not None and os.path.isfile(path):
+        with contextlib.suppress(Exception):  # optional diagnostics cannot change a result
+            if len(costs) <= 16384 and all(len(c) <= 200 and re.fullmatch(r"\w+(?:\.\w+)+", c, re.ASCII) for c in costs):
+                side = {"t": rec["t"], "origin": rec["origin"], "classes": costs}
+                if starts and isinstance(starts, dict):
+                    with contextlib.suppress(Exception):
+                        rows = {cid: row for cid, row in starts.items()
+                                if cid in costs and valid_starts(row, costs[cid][2])}
+                        if rows:
+                            side.update(spawn_kinds=SPAWN_KINDS, starts=rows)
+                _write_json(path + ".classes", side)
     prune_runs(folder)
 
 
@@ -1731,7 +2646,8 @@ def prune_runs(folder):
         names = os.listdir(folder)
     except OSError:
         return
-    recs = sorted(n for n in names if RUN_NAME.fullmatch(n))
+    paired = {n for n in names if RUN_NAME.fullmatch(n)}
+    recs = sorted(paired)
     keep, wholes = set(recs[-KEEP_RUNS:]), set()
     for n in reversed(recs):
         w = RUN_NAME.fullmatch(n).group(3)
@@ -1743,14 +2659,20 @@ def prune_runs(folder):
     for n in names:
         with contextlib.suppress(OSError):
             q = os.path.join(folder, n)
-            if n in recs and n not in keep:
+            if n in paired and n not in keep:
                 row = _pruned_row(q)  # read before it goes; a record measure can't use adds nothing
                 os.unlink(q)
                 if row:
                     day, kind, held = row
                     dk = folded.setdefault(day, {})
                     dk[kind] = dk.get(kind, 0.0) + held
-            elif RUN_TEMP.fullmatch(n) and now - os.lstat(q).st_mtime > TEMP_S:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(q + ".classes")
+            elif n.endswith(".classes") and n[:-8] not in paired and RUN_NAME.fullmatch(n[:-8]):
+                # A runner from an older checkout can prune the parent alone. Leave recent writes alone.
+                if now - os.lstat(q).st_mtime > TEMP_S:
+                    os.unlink(q)
+            elif RUN_TEMP.fullmatch(n.replace(".json.classes.", ".json.")) and now - os.lstat(q).st_mtime > TEMP_S:
                 os.unlink(q)
     _fold_rollup(folder, folded)
 
@@ -1821,6 +2743,25 @@ def _fold_rollup(folder, folded):
                     row[kind] = round(prev + s, 1)
                 rol[str(day)] = row
             _write_json(path, rol)
+
+
+def selection_key(a):
+    """T-6569: a digest of what a -k run selects (its -k, names, modules, shard and skip list); '' for a run with no -k.
+    A later run of the same tree reuses only a green record that carries this key."""
+    if not a.k:
+        return ""
+    what = [sorted(a.k), sorted(a.names), sorted(a.p or []), str(a.shard), sorted(skipped())]
+    return hashlib.sha256(json.dumps(what).encode()).hexdigest()
+
+
+def green_selection(common, key, content):
+    """T-6569: (the time, the tests) of the record that says the tree `content` was green for the selection `key`, or
+    None. Require the same tree before and after the run. Older records without an end tree cannot prove it."""
+    rec = last_record(common, tree=content)
+    if (rec and content and rec.get("selection_key") == key and rec.get("ok") and not rec.get("partial")
+            and rec.get("tree") == content == rec.get("tree_end") and (rec.get("ran") or 0) > 0):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(rec.get("t") or 0)), int(rec["ran"])
+    return None
 
 
 def last_record(common, tree=None, worktree=None, whole=None, run_id=None):
@@ -1908,18 +2849,20 @@ def red_inputs(failed_classes, results, owner, base, repo, blobs, value):
         texts = [COVERED.get(r[0]) for r in results if owner(r[0]) == cid]
         if not texts or None in texts:
             continue
-        paths = sorted(run_paths(base, texts, repo, blobs, READS.get(cid)))  # T-5484: the declared reads, as the cache's
+        paths = sorted(p for p in run_paths(base, texts, repo, blobs, READS.get(cid), cid)  # T-5484: the declared reads, as the cache's
+                       if not p.startswith(RAN))  # T-3939: no input, and KNOWN_PATHS_MAX counts them
         if len(paths) <= KNOWN_PATHS_MAX and all(len(p) <= KNOWN_PATH_LEN for p in paths):
             out[cid] = [digest(paths, value), paths]
     return out
 
 
-def known_red(common, cids, value, window, now=None):
+def known_red(common, cids, value, window, now=None, tests=None, identify=None):
     """T-4269: {class: age in s} for each of cids whose newest word in the repo's run records, within `window` s, is
     'red' on the inputs the current tree gives: the record's paths read on this tree (`value`) digest to the one the
     record kept (the digest the green cache keys on). A newer record naming the class red without inputs, or
     'cleared' (red once, then green on the same inputs: flaky), or on other inputs, ends the search: not known red.
-    Reads only the records inside the window, newest first; any it can't read is skipped."""
+    Reads only the records inside the window, newest first; any it can't read is skipped. `tests` (a dict) gets the failing
+    tests (class.test) that record names, for each such class whose list is whole: none cut off, none without a name."""
     now = time.time() if now is None else now
     out, left = {}, set(cids)
     if window <= 0 or not left:
@@ -1949,6 +2892,10 @@ def known_red(common, cids, value, window, now=None):
                     and len(got[1]) <= KNOWN_PATHS_MAX and all(isinstance(p, str) and len(p) <= KNOWN_PATH_LEN for p in got[1])
                     and digest(got[1], value) == got[0]):
                 out[cid] = max(0.0, now - t)
+                rows = [f for f in rec.get("failed") or [] if isinstance(f, dict) and f.get("class") == cid]
+                if tests is not None and not rec.get("failed_truncated") and 0 < len(rows) < PER_CLASS \
+                        and all(isinstance(r.get("test"), str) and r["test"] for r in rows):
+                    tests[cid] = identify(cid, rows) if identify else sorted({f"{cid}.{r['test']}" for r in rows})
     return out
 
 
@@ -1957,13 +2904,29 @@ def record_lines(rec):
     selection: <what was asked>)`."""
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(rec.get("t") or 0))
     if rec.get("ok"):
-        bits = [f"{rec.get('ran', 0)} tests"] + ([f"{rec['cached']} more green in the cache"] if rec.get("cached") else []) \
+        picked = [f"{rec['selected']} of {rec['of_tests']} tests selected"] if "selected" in rec else []  # T-4342
+        bits = [f"{rec.get('ran', 0)} tests"] + picked + ([f"{rec['cached']} more green in the cache"] if rec.get("cached") else []) \
             + ([f"joined {rec['joined']}"] if rec.get("joined") else [])  # T-5557: the classes another run's green vouched for
         return [f"green at {at} ({', '.join(bits)}{'; selection: ' + rec['selection'] if rec.get('selection') else ''})"]
     out = [f"red at {at}: {f['class']}{'.' + f['test'] if f.get('test') else ''}{': ' + f['first'] if f.get('first') else ''}"
            for f in rec.get("failed") or []]
+    if note := timeout_note(rec.get("timed_out")):  # T-14985: `sampo check` shows a red run's lines
+        out.append(note)
+    if rec.get("failed_truncated"):
+        jobs = rec.get("failed_jobs")
+        note = f"{len(jobs)} failed job IDs in --last --json" if jobs else "no complete job index"
+        out.append(f"failure details truncated, {note}")
     if rec.get("not_run"):
-        out.append(f"red at {at}: stopped at its deadline, {rec.get('n_not_run') or len(rec['not_run'])} classes not run")
+        count = rec.get("n_not_run") or len(rec["not_run"])
+        if count == rec.get("n_admission_stop"):
+            out.append(f"incomplete at {at}: worker or local admission deadline, {count} jobs not run")
+        else:
+            # A class can be split into many jobs. The not_run list is capped and cannot recover its owner count.
+            classes = rec.get("classes_not_run")
+            detail = f"{count} jobs not run"
+            if type(classes) is int and classes > 0:
+                detail = f"{classes} classes not run" + (f" ({count} jobs)" if count != classes else "")
+            out.append(f"red at {at}: stopped at its deadline, {detail}")
     return out or [f"red at {at}: no failure line recorded"]
 
 
@@ -2005,6 +2968,8 @@ def _decode(v, table):
     set, so a record reads as it was written (cpu, then pin, each only when there is one)."""
     cpu = v[3] if len(v) > 3 else None
     out = [v[0], int(v[1]), [table[i] for i in v[2]]]
+    if len(v) > 5 and v[5]:  # T-11385: a worker's green: the workers' names, after the cpu and the pin
+        return out + [cpu, bool(v[4]), list(v[5])]
     if len(v) > 4 and v[4]:
         return out + [cpu, True]
     return out + ([cpu] if cpu is not None else [])
@@ -2028,7 +2993,7 @@ def _read_cache(path, names):
         d = json.load(f)
     table = d.get("paths", [])
     recs = {c: [_decode(v, table) for v in vs] for c, vs in d["classes"].items() if names is None or c in names}
-    return int(d["gen"]), recs, {"why": d.get("why", {})}
+    return int(d["gen"]), recs, {"why": d.get("why", {}), "origins": d.get("origins", {})}
 
 
 def load_cache(path, names=None):
@@ -2053,7 +3018,7 @@ def migrate_cache(path):
                 if f.read(len(MAGIC)) == MAGIC:
                     return
             gen, recs, head = _read_cache(path, None)
-            _write_cache(path, gen, recs, head.get("why", {}))
+            _write_cache(path, gen, recs, head.get("why", {}), head.get("origins", {}))
         except Exception:  # a corrupt or missing file: nothing to migrate, the loads already read it as empty
             return
 
@@ -2064,6 +3029,16 @@ def load_why(path):
     try:
         why = _read_cache(path, [])[2].get("why", {})  # the header only (T-9091): no class is decoded
         return {str(c): str(w) for c, w in why.items()} if isinstance(why, dict) else {}
+    except Exception:
+        return {}
+
+
+def load_origins(path):
+    """{class id: origin} kept beside the records in the file's "origins" (T-8063): who started the run that wrote each
+    record (builder, land, verify, ship or probe); {} when none is kept or the file is unreadable."""
+    try:
+        origins = _read_cache(path, [])[2].get("origins", {})  # the header only (T-9091): no class is decoded
+        return {str(c): str(o) for c, o in origins.items()} if isinstance(origins, dict) else {}
     except Exception:
         return {}
 
@@ -2103,10 +3078,12 @@ def _cache_lock(path):
                 raise
             os.unlink(path + ".lock")
             fd = os.open(path + ".lock", flags, 0o600)
-        if fcntl:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        os.utime(path + ".lock", follow_symlinks=False)  # in use: another repo's save never prunes it from under its holder
     try:
+        if fd is not None:
+            if fcntl:
+                _wait_exclusive(fd)
+            with contextlib.suppress(OSError):
+                os.utime(path + ".lock", follow_symlinks=False)  # keep the lock fresh while held
         yield
     finally:
         if fd is not None:
@@ -2118,22 +3095,53 @@ def _pinned(r):
     return len(r) > 4 and bool(r[4])
 
 
+def _by_workers(r):
+    """T-11385: whose green a record is: "name:mark" of each worker, the mark of the trust it had then; [] for one from here."""
+    return list(r[5]) if len(r) > 5 and r[5] else []
+
+
+def _trust_now():
+    """T-11385: the "name:mark" that count at this moment. None does when the trust can't be read."""
+    try:
+        return {f"{name}:{mark}" for name, mark in sampo_helper().workers().trust_marks().items()}
+    except Exception:  # noqa: BLE001 — no sampo beside run.py, an older workers module, a damaged file
+        return set()
+
+
+def _counted(recs):
+    """T-11385: the records that may stand for a run now. A worker's green counts only under the very trust it was given in:
+    the cache is one repository's, a copy of it can come back, and the run that caught the worker may have died before it
+    dropped a record, so each reader asks for itself."""
+    if not any(_by_workers(r) for rs in recs.values() for r in rs):
+        return recs
+    live = _trust_now()
+    kept = {c: [r for r in rs if live.issuperset(_by_workers(r))] for c, rs in recs.items()}
+    return {c: rs for c, rs in kept.items() if rs}
+
+
 def _merge(old, v):
     """A class's records after a save of v, newest first (T-9091): v, then the old records it doesn't replace, KEEP of
     them ordinary. The trunk's pinned record stays where a lane's save leaves it (at the end, never evicted); a trunk's
     save (v pinned) demotes the old pinned record to an ordinary one."""
     trunk = _pinned(v)
+    if _by_workers(v):  # T-11385: the same inputs green here already: that record says more than a worker's
+        v = next((r for r in old if r[0] == v[0] and not _by_workers(r) and _pinned(r) == trunk), v)
     pins = [] if trunk else [r for r in old if _pinned(r)]
-    rest = [r[:4] if _pinned(r) else r for r in old if trunk or not _pinned(r)]
+    plain = lambda r: [*r[:4], False, r[5]] if _by_workers(r) else r[:4]  # noqa: E731
+    rest = [plain(r) if _pinned(r) else r for r in old if trunk or not _pinned(r)]
     rest = [r for r in rest if r[0] != v[0]][:KEEP if trunk else KEEP - 1]  # KEEP ordinary records, the pin beside them
-    first = [] if not trunk and any(r[0] == v[0] for r in pins) else [v]  # a lane whose record is the pin's: that one stays
+    # a lane whose record is the pin's: that one stays, but a worker's (T-11385: its trust may be over) stands for no other
+    first = [] if not trunk and any(r[0] == v[0] and _by_workers(r) in ([], _by_workers(v)) for r in pins) else [v]
     return first + rest + pins
 
 
 def _encode(r, table):
-    """One record in the file (T-9091): [digest, tests, [index of each path]] then cpu and the pin (True) when set."""
+    """One record in the file (T-9091): [digest, tests, [index of each path]] then cpu and the pin (True) when set, then
+    the names of the workers its green came from (T-11385)."""
     out = [r[0], int(r[1]), [table.setdefault(p, len(table)) for p in r[2]]]
     cpu = r[3] if len(r) > 3 else None
+    if _by_workers(r):
+        return out + [cpu, _pinned(r), _by_workers(r)]
     if _pinned(r):
         return out + [cpu, True]
     return out + ([cpu] if cpu is not None else [])
@@ -2158,42 +3166,100 @@ def _sweep_orphans(path):
                 pass  # a process we may not signal is alive
 
 
-def _write_cache(path, gen, recs, why):
+def _write_cache(path, gen, recs, why, origins=None):
     """The whole cache in layout 2 (T-9091), written atomically: MAGIC, a header line (gen, paths, why, and each class's
     byte range in the blobs after it), then one JSON blob per class. Under the caller's lock."""
-    _sweep_orphans(path)
-    table, index, blobs, off = {}, {}, [], 0
+    table, blobs = {}, {}
     for c, vs in list(recs.items())[-20000:]:
-        blob = json.dumps([_encode(r, table) for r in vs], separators=(",", ":")).encode()
+        blobs[c] = json.dumps([_encode(r, table) for r in vs], separators=(",", ":")).encode()
+    _write_blobs(path, gen, table, blobs, why, origins)
+
+
+def _write_blobs(path, gen, table, blobs, why, origins):
+    _sweep_orphans(path)
+    index, off = {}, 0
+    for c, blob in blobs.items():
         index[c] = [off, len(blob)]
-        blobs.append(blob)
         off += len(blob)
     kept = {c: w for c, w in why.items() if c in index}
-    head = json.dumps({"gen": gen, "paths": list(table), "why": kept, "index": index}, separators=(",", ":"))
-    _write_file(path, MAGIC + head.encode() + b"\n" + b"".join(blobs))
+    kept_o = {c: o for c, o in (origins or {}).items() if c in index}  # T-8063: who started the run that wrote each record
+    head = json.dumps({"gen": gen, "paths": list(table), "why": kept, "origins": kept_o, "index": index}, separators=(",", ":"))
+    _write_chunks(path, (MAGIC, head.encode(), b"\n", *blobs.values()))
 
 
-def save_cache(path, new, gen, why=None, trunk=False):
+def _save_metadata(head, new, why, origins):
+    def updated(field, additions):
+        old = head.get(field)
+        kept = {k: str(v) for k, v in old.items() if k not in new} if isinstance(old, dict) else {}
+        kept.update(additions or {})
+        return kept
+    return updated("why", why), updated("origins", origins)
+
+
+def _save_indexed(path, new, gen, why, origins):
+    """Update a small set of existing classes under the cache lock. Only copy opaque
+    records when their path IDs stay identical. A full save compacts the table again."""
+    if not new or len(new) > 64:
+        return False
+    try:
+        with open(path, "rb") as f:
+            if f.read(len(MAGIC)) != MAGIC:
+                return False
+            head = json.loads(f.readline())
+            index, paths = head["index"], head["paths"]
+            if (head["gen"] != gen or not 256 <= len(index) <= 20000 or not new.keys() <= index.keys()
+                    or not isinstance(paths, list)):
+                return False
+            table = {p: i for i, p in enumerate(paths)}
+            if len(table) != len(paths) or any(p not in table for v in new.values() for p in v[2]):
+                return False
+            blobs, end = {}, 0
+            size = os.fstat(f.fileno()).st_size - f.tell()
+            for cid, (offset, n) in index.items():
+                if offset != end or n <= 0 or end + n > size:
+                    return False
+                blob = f.read(n)
+                if len(blob) != n:
+                    return False
+                end += n
+                if cid in new:
+                    previous = [_decode(v, paths) for v in json.loads(blob)]
+                    rows = [_encode(v, table) for v in _merge(previous, new[cid])]
+                    blob = json.dumps(rows, separators=(",", ":")).encode()
+                blobs[cid] = blob
+            if end != size:
+                return False
+            kept, kept_o = _save_metadata(head, new, why, origins)
+    except (OSError, TypeError, ValueError, IndexError, KeyError, AttributeError, OverflowError, RecursionError):
+        return False
+    _write_blobs(path, gen, table, blobs, kept, kept_o)
+    return True
+
+
+def save_cache(path, new, gen, why=None, trunk=False, origins=None):
     """New records ({class id: [digest, tests, paths]}) merged into the file's under its lock, each first among its
     class's KEEP, newest 20000 classes kept; nothing when the cache was dropped since this run read it at gen (its
     records came from a cache found wrong). The other repos' caches unused for PRUNE_S go. why ({class id: cause},
     T-5484) is kept beside the records; a class's old cause goes when its record is replaced and why has none for it.
-    trunk (T-9091): the records are main's, pinned so a lane's saves never evict them (see _merge)."""
+    trunk (T-9091): the records are main's, pinned so a lane's saves never evict them (see _merge). origins ({class id:
+    origin}, T-8063) is kept the same way as why, so the misses can be counted by who started the run that wrote each record."""
     if trunk:
-        new = {c: [v[0], v[1], v[2], v[3] if len(v) > 3 else None, True] for c, v in new.items()}
+        new = {c: [v[0], v[1], v[2], v[3] if len(v) > 3 else None, True, *v[5:6]] for c, v in new.items()}
     with _cache_lock(path):
-        cur_gen, recs = load_cache(path)
-        if cur_gen != gen:
-            names = sorted(new)  # T-5484: say which classes' records were dropped (no behaviour change)
-            more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-            print(f"run cache: dropped the records of {', '.join(names[:5])}{more}: the cache changed during the run",
-                  file=sys.stderr)
-            return
-        kept = {c: w for c, w in load_why(path).items() if c not in new}
-        kept.update(why or {})
-        for c, v in new.items():
-            recs[c] = _merge(recs.get(c, []), v)
-        _write_cache(path, gen, recs, kept)
+        if not _save_indexed(path, new, gen, why, origins):
+            try:
+                cur_gen, recs, head = _read_cache(path, None)
+            except Exception:  # a missing or damaged cache only costs reruns
+                cur_gen, recs, head = 0, {}, {}
+            if cur_gen != gen:
+                names = sorted(new)  # T-5484: say which classes' records were dropped (no behaviour change)
+                more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+                print(f"run cache: dropped the records of {', '.join(names[:5])}{more}: the cache changed during the run",
+                      file=sys.stderr)
+                return
+            for c, v in new.items():
+                recs[c] = _merge(recs.get(c, []), v)
+            _write_cache(path, gen, recs, *_save_metadata(head, new, why, origins))
     folder = os.path.dirname(path)
     with contextlib.suppress(OSError):
         for name in os.listdir(folder):
@@ -2208,7 +3274,7 @@ def save_cache(path, new, gen, why=None, trunk=False):
 
 def _floor():
     try:
-        return max(0.0, float(os.environ.get(CPU_FLOOR) or 20))
+        return max(0.0, float(_env(CPU_FLOOR) or 20))
     except ValueError:
         return 20.0
 
@@ -2221,9 +3287,33 @@ def _median(xs):
 def _sn(x):
     """A CPU sample as (CPU s, the jobs it ran in, or None when not known): a split class's jobs each pay the
     interpreter and its fixtures again, so a sample compares only with samples of the same split."""
-    if isinstance(x, (list, tuple)) and len(x) == 2:
+    if isinstance(x, (list, tuple)) and len(x) in (2, 3):
         return float(x[0]), (int(x[1]) if isinstance(x[1], (int, float)) else None)
     return float(x), None
+
+
+def _sample(x):
+    """Keep the optional process count on new samples. Older pairs still compare on CPU."""
+    sample = list(_sn(x))
+    if isinstance(x, (list, tuple)) and len(x) == 3 and type(x[2]) is int and x[2] >= 0:
+        sample.append(x[2])
+    return sample
+
+
+def _spawn_over(history, current):
+    if len(_sample(current)) < 3:
+        return None
+    _, jobs, count = current
+    prev = _median([s[2] for x in history if len(s := _sample(x)) == 3 and s[1] == jobs])
+    if prev is not None and count > 2 * prev and count - prev > 20:
+        return f"{count} spawns, usual {prev} (over twice and more than 20 extra)"
+    return None
+
+
+def _cost_failure(s, why):
+    if " spawns, usual " in why:
+        return f"processes over their margin (T-5112): {why}"
+    return f"CPU over its margin (T-3757): {s:.1f} CPU s, {why}"
 
 
 def cpu_over(hist, now, budgets=None):
@@ -2244,6 +3334,8 @@ def cpu_over(hist, now, budgets=None):
             usual[cid] = m = _median(same)
             if s > CPU_RATIO * m and s - m > floor:
                 out.append((cid, s, m, f"{s / m:.1f}x its usual" if m else "its usual was 0"))
+            elif reason := _spawn_over(hist[cid], x):
+                out.append((cid, s, None, reason))
         elif not h and hist and s > max(4.5 * floor, budgets.get(cid) or 0):
             cap = max(4.5 * floor, budgets.get(cid) or 0)
             out.append((cid, s, None, f"a new class over {cap:g} CPU s"
@@ -2263,7 +3355,7 @@ def load_cpu(path):
     try:
         with open(path) as f:
             d = json.load(f)
-        return {"classes": {c: [list(_sn(x)) for x in v][-CPU_KEEP:] for c, v in d.get("classes", {}).items()
+        return {"classes": {c: [_sample(x) for x in v][-CPU_KEEP:] for c, v in d.get("classes", {}).items()
                             if isinstance(v, list)},
                 "seen": {c: str(v) for c, v in (d.get("seen") or {}).items()},
                 "days": {k: float(v) for k, v in (d.get("days") or {}).items()}}
@@ -2280,21 +3372,57 @@ def record_cpu(path, now):
     with _cache_lock(path):
         d = load_cpu(path)
         for cid, x in now.items():
-            s, n = _sn(x)
-            d["classes"][cid] = (d["classes"].get(cid, []) + [[round(s, 2), n]])[-CPU_KEEP:]
+            s, *other = _sample(x)
+            d["classes"][cid] = (d["classes"].get(cid, []) + [[round(s, 2), *other]])[-CPU_KEEP:]
             d["seen"][cid] = today
         gone = [c for c in d["classes"] if d["seen"].get(c, today) < old]
         for cid in gone:
             d["classes"].pop(cid, None)
             d["seen"].pop(cid, None)
-        d["days"][today] = round(sum(_median([s for s, _ in v]) for v in d["classes"].values() if v), 1)
+        d["days"][today] = round(sum(_median([x[0] for x in v]) for v in d["classes"].values() if v), 1)
         d["days"] = dict(sorted(d["days"].items())[-90:])
         _write_json(path, d)
 
 
+def partial_note(results, jobs=None):
+    """Carry unittest's partial successes through the aggregate OK footer for proof readers."""
+    skipped = expected = 0
+    for job, code, err, _, _ in results:
+        if code or not err:
+            continue
+        before = skipped + expected
+        for counts in re.findall(r"^OK \(([^()\r\n]+)\)\s*$", err, re.M):
+            for label, number in re.findall(r"\b(skipped|expected failures)=(\d+)", counts):
+                if label == "skipped":
+                    skipped += int(number)
+                else:
+                    expected += int(number)
+        if jobs is not None and skipped + expected > before:
+            jobs.append(job)
+    return (f"; skipped={skipped}" if skipped else "") + (f"; expected failures={expected}" if expected else "")
+
+
+def whole_green(results, owner, ids, parts):
+    """T-3502: ({class: its test count}, {class: [what each of its jobs recorded, None for a job nothing recorded]}) of
+    the classes that ran whole and green, none skipped, every test there and no part missing. T-5093: the judging is
+    this named function, which shared() counts in every class's record (a change to it reruns them all)."""
+    size, ran, cov = {}, {}, {}
+    for t in set(ids):
+        size[t.rsplit(".", 1)[0]] = size.get(t.rsplit(".", 1)[0], 0) + 1
+    for job, code, err, n, _ in results:  # a skip (skipUnless a browser) passes here, maybe not elsewhere
+        ok, m = ran.get(owner(job), (True, 0))
+        ran[owner(job)] = ok and code == 0 and not re.search(r"\b(?:skipped|expected failures)=\d", err), m + n
+        cov.setdefault(owner(job), []).append((REMOTE_COVER if job in REMOTE_RAN else COVERED).get(job))  # None: a job nothing recorded for
+    # T-11091: a pass on a worker whose reads did not come back is never cached. T-11385: one that sent them (REMOTE_COVER,
+    # only from a worker the user marked trusted) is judged like a class that ran here
+    remote = {owner(j) for j in REMOTE_RAN if j not in REMOTE_COVER}
+    return {c: n for c, (ok, n) in ran.items()
+            if ok and c not in remote and None not in cov[c] and n == size.get(c) == len(parts.get(c, ()))}, cov
+
+
 def class_cpu(results, owner):
     """T-3757: {class: [CPU s, jobs]} of the classes whose every job ran green and reported its CPU."""
-    got, bad = {}, set()
+    got, bad, counts, missing = {}, set(), {}, set()
     for job, code, *_ in results:
         cid = owner(job)
         if code != 0 or job not in CPU:
@@ -2302,13 +3430,34 @@ def class_cpu(results, owner):
         else:
             s, n = got.get(cid, (0.0, 0))
             got[cid] = (s + CPU[job], n + 1)
-    return {cid: [round(s, 2), n] for cid, (s, n) in got.items() if cid not in bad}
+            if job in SPAWNS:
+                counts[cid] = counts.get(cid, 0) + sum(SPAWNS[job].values())
+            else:
+                missing.add(cid)
+    return {cid: [round(s, 2), n] + ([] if cid in missing else [counts[cid]])
+            for cid, (s, n) in got.items() if cid not in bad}
 
 
 def drop_cache(path):
     """T-3502: the cache found wrong: emptied at the next generation, so a run that read it before can't save it back."""
     with _cache_lock(path):
         _write_cache(path, load_cache(path, names=())[0] + 1, {}, {})
+
+
+def drop_worker(path, name):
+    """T-11385: every record whose green the worker `name` gave goes (it called a class green that is red here), whatever
+    class it is of. The other records and the generation stay. Returns the classes that lost one."""
+    with _cache_lock(path):
+        try:
+            gen, recs, head = _read_cache(path, None)
+        except Exception:  # a missing or damaged cache holds no record to drop
+            return []
+        its = lambda r: any(w.partition(":")[0] == name for w in _by_workers(r))  # noqa: E731
+        gone = sorted(c for c, rs in recs.items() if any(map(its, rs)))
+        if gone:
+            kept = {c: [r for r in rs if not its(r)] for c, rs in recs.items()}
+            _write_cache(path, gen, {c: rs for c, rs in kept.items() if rs}, *_save_metadata(head, (), {}, {}))
+    return gone
 
 
 def drop_class(path, name):
@@ -2329,23 +3478,48 @@ def events_path(cache):
     return cache[:-len(".json")] + ".events.jsonl" if cache.endswith(".json") else cache + ".events.jsonl"
 
 
-def note_event(cache, kind, cid):
+def _event_sample(load=None):
+    at = int(time.time())
+    if load is None:
+        with contextlib.suppress(OSError):
+            load = load_per_cpu()
+    return at, round(float(load), 2) if load is not None else None
+
+
+def _flake_probe(go, job, cid, cache, load=None):
+    """Attribute an isolated recovery to the observed red, before the probe can change the host load."""
+    sample = _event_sample(load)
+    again = go(job)
+    if cache and again[1] == 0:
+        note_event(cache, "flake", cid, sample=sample)
+    return again, "?" if sample[1] is None else f"{sample[1]:.1f}"
+
+
+def note_event(cache, kind, cid, *, sample=None):
     """T-4274: one line in the cache's events file (the class, the time, the load per CPU) for a flake (a class the
     cache has green failed once and passed again) or a drop (it failed twice: the cache was emptied). A run's stderr
     is rarely kept, so until this nothing said how often the cache was lost, or to which class. Never fails a run."""
     path = events_path(cache)
-    line = json.dumps({"at": int(time.time()), "kind": kind, "class": cid, "load": round(float(load_per_cpu()), 2)})
+    at, load = _event_sample() if sample is None else sample
+    line = json.dumps({"at": at, "kind": kind, "class": cid, "load": load})
     with contextlib.suppress(OSError):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with _cache_lock(path):
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(fd, "r+") as f:
-                old = f.read().splitlines()
+            flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(os.open(path, flags, 0o600), "r+b") as f:
+                # Keep existing rows as bytes. A corrupt byte or interrupted append must not cost a run its verdict.
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
+                    return
+                raw = f.read()
+                old = raw.splitlines()
                 if len(old) >= EVENTS_KEEP:
                     f.seek(0)
                     f.truncate()
-                    f.write("".join(ln + "\n" for ln in old[-(EVENTS_KEEP - 1):]))
-                f.write(line + "\n")
+                    f.writelines(ln + b"\n" for ln in old[len(old) - EVENTS_KEEP + 1:])
+                elif raw and not raw.endswith(b"\n"):
+                    f.write(b"\n")
+                f.write((line + "\n").encode("utf-8"))
 
 
 NO_JOIN = "SAMPO_NO_JOIN"  # T-4267: =1 never joins a class another run is running, nor marks the ones this run runs
@@ -2475,14 +3649,15 @@ class Joins:
 
     def _live(self, m, c):
         """Whether the marker m is a run to wait for: running, its owner alive, younger than the class's limit."""
-        at = m.get("at") if isinstance(m.get("at"), (int, float)) else 0
-        return m.get("state") == "running" and pid_alive(m.get("pid"), m.get("ticks")) and time.time() - at < self.limit(c)
+        at = m.get("at")
+        return (m.get("state") == "running" and _finite(at) and 0 <= time.time() - at < self.limit(c)
+                and pid_alive(m.get("pid"), m.get("ticks")))
 
     def _good(self, m, c):
         """The tests of a green marker this run may take, else None: finished since this run began, the whole class,
         and what the owner's class read reads the same in this tree."""
         n, read, done = m.get("n"), m.get("paths", self.paths.get(c, [])), m.get("done")
-        if m.get("state") != "green" or not isinstance(done, (int, float)) or done < self.t0:
+        if m.get("state") != "green" or not _finite(done) or not self.t0 <= done <= time.time():
             return None
         if not isinstance(n, int) or isinstance(n, bool) or not self._fit(c, n):
             return None
@@ -2547,11 +3722,13 @@ class Joins:
             if self.state.get(c) != "mine" or c not in self.made or not all(j in self.got for j in self.jobs[c]):
                 return
             rs = [self.got[j] for j in self.jobs[c]]
-        green = all(r[1] == 0 and not re.search(r"\bskipped=\d", r[2]) for r in rs)
+        green = all(r[1] == 0 and not re.search(r"\b(?:skipped|expected failures)=\d", r[2]) for r in rs)
         read = None if not green else list(self.paths.get(c, [])) if self.read is None else self.read(self.jobs[c])
         with self.lock:
             if read is None:
-                self._say(c, "red")
+                reason = ("untracked_inputs" if green else "nonzero" if any(r[1] != 0 for r in rs)
+                          else "skip_or_expected_failure")
+                self._say(c, "red", reason=reason)
                 return
             cpu = class_cpu(rs, self.owner).get(c)
             self.pend[c] = {"n": sum(r[3] for r in rs), "read": read, "ids": self.ids.get(c),
@@ -2589,7 +3766,7 @@ class Joins:
                         self._say(c, "green", n=d["n"], sum=total, ids=d["ids"], **({"cpu": d["cpu"]} if "cpu" in d else {}),
                                   **({} if d["read"] == self.paths.get(c, []) else {"paths": d["read"]}))
                     else:
-                        self._say(c, "red")
+                        self._say(c, "red", reason="unconfirmed_inputs")
 
     def _fit(self, c, n):
         return self.want is None or self.want.get(c) == n  # a run that ran part of the class is not the class's result
@@ -2650,12 +3827,16 @@ def _git(cwd, *args, data=None):
                           check=True).stdout
 
 
+TREE_WHY = {}  # T-14174: why the last tree() call gave None, when it is more than "not in a git repository"
+
+
 def tree():
     """T-3502: (repo root, {path: "mode blob"}, the repo's shared git folder) of the files as they are on disk: the
     index's, a modified or untracked file hashed again; GIT_STATE: HEAD and the tags, hashed. None outside git. T-3593: the cache is the git folder's,
     so every worktree of the repo (a lane's, a train's scratch tree) reads and adds to one. T-3691: "\\0HEAD" HEAD's
     commit, "\\0ref:HEAD" its branch's full name, "\\0ref:refs/remotes/X/HEAD" a remote's default branch (both with
     the tags' and remote branches' names)."""
+    TREE_WHY.clear()
     try:
         repo = _git(HERE, "rev-parse", "--show-toplevel").strip()
         common = os.path.realpath(os.path.join(repo, _git(repo, "rev-parse", "--git-common-dir").strip()))
@@ -2670,6 +3851,7 @@ def tree():
             blobs.pop(f, None)  # deleted ones stay out
         live = [f for f in dirty if os.path.isfile(os.path.join(repo, f))]
         if any("\n" in f for f in live):
+            TREE_WHY["v"] = "a dirty file's name has a newline"  # T-14174: said by --reruns and --known-red, not a no-repo
             return None  # hash-object reads a path a line
         if live:
             hashed = _git(repo, "hash-object", "--stdin-paths", data="\n".join(live) + "\n").split()
@@ -2698,15 +3880,18 @@ def tree():
 
 def _roots(repo):
     """The repo's folder as git names it, resolved, and as this run.py reaches it, each ending in a separator."""
-    return sorted({os.path.join(r, "") for r in (repo, os.path.realpath(repo), os.path.dirname(os.path.dirname(HERE)))})
+    # The runner may surround a nested checkout. Strip the most specific prefix first.
+    roots = {os.path.join(r, "") for r in (repo, os.path.realpath(repo), os.path.dirname(os.path.dirname(HERE)))}
+    return sorted(roots, key=lambda path: (-len(path), path))
 
 
-def cover_python():
+def cover_python(cache=None):
     """T-3593: a venv whose python loads runcover.py (through a .pth) in every Python started with it, so each process
     records the repo files it reads; that python, or None where it can't be made (not POSIX, no runcover.py beside
-    run.py, a python that doesn't start). One per interpreter and runcover.py under the cache folder, outside /tmp,
-    which a job sandbox (bwrap --tmpfs /tmp) hides; made aside and renamed in, so a run sees it whole or not at all;
-    one no run used for PRUNE_S goes."""
+    run.py, a python that doesn't start). One per interpreter and runcover.py under the runner's cache root.
+    `cache` names another root: a class on a worker keeps its copy in its own folder there (COVER_BOOT).
+    A nested fixture keeps its own copy in scratch. Sandboxed runs skip this interpreter since they hide /tmp.
+    Install by rename so other runs see it whole. Prune copies unused for PRUNE_S."""
     src = os.path.join(HERE, "runcover.py")
     if os.name != "posix" or not os.path.isfile(src):
         return None
@@ -2715,7 +3900,7 @@ def cover_python():
            if os.path.isdir(p)]  # run.py's own packages (a venv's) stay importable
     with open(src, "rb") as f:
         key = hashlib.sha1(f"{real}\0{sys.version}\0{own}\0python python3\0".encode() + f.read()).hexdigest()[:16]
-    top = os.path.join(_cache_base(), "sampo", "run-py")
+    top = os.path.join(cache or _runner_cache_base(), "sampo", "run-py")
     d = os.path.join(top, key)
     py = os.path.join(d, "bin", "python3")
     try:
@@ -2765,7 +3950,11 @@ def _in_temp(path, roots):
     return fmtest(os.path.basename(tmp.rstrip(os.sep))) or fmtest(p[len(tmp):].split(os.sep, 1)[0])
 
 
-def covered(text, repo, blobs):
+RAN = "\0ran:"  # T-3939: "\0ran:x.py::f" in a record: the class ran f of a file it also read whole. No blob is named so:
+# its value never changes, so it says nothing of the inputs. map.ran_tests reads it to tell who ran an edited function
+
+
+def covered(text, repo, blobs, ran=None, away=False):
     """T-3593: the paths a class's recorded lines name, relative to the repo: its files (a module's source for its
     .pyc), its listed folders ('x/', './' the root), '*' for the whole tree. A file on disk that git doesn't see
     (ignored, or under .git/) and Sampo's task state are left out; a missing one stays, so creating it reruns.
@@ -2773,9 +3962,12 @@ def covered(text, repo, blobs):
     shadowing one later on sys.path goes unseen, and where an in-repo symlink points.
     T-3603: a module it ran is 'x.py::' (the file less its functions' bodies), a function it ran 'x.py::QUALNAME' and
     its module's 'x.py::'; a lambda's, a generator expression's or an annotation's outside any function counts as the
-    module's. A file it read whole stands for its parts; a .py it only stat'ed (T-5586) is its 'x.py::' too. Accepted gaps: output that depends on where in the file a
-    function is (a line number logged, not a traceback, which reads the file) and code read without being run
-    (f.__code__)."""
+    module's. A file it read whole stands for its parts; a .py it only stat'ed (T-5586) is its 'x.py::' too.
+    A function body edit alone leaves this stat-only dependency unchanged, even if the class used the file's
+    size or mtime. The 1-in-10 resample on ordinary cached runs helps catch that gap, logged line numbers and
+    code read through f.__code__. A traceback reads the file and therefore tracks the whole file.
+    `away` (T-11385): the class ran on a worker, whose copy holds no file git ignores and no task state: one it opened
+    that is here is a question whether it is there ('?x'), and _met_all's answer is no."""
     roots, out = _roots(repo), set()
     for ln in text.splitlines():
         kind, _, p = ln.partition(" ")
@@ -2786,7 +3978,8 @@ def covered(text, repo, blobs):
             top, _, name = p.partition("\0")
             if os.path.join(top, "") in roots:
                 out.add(("\0ref:" + name) if kind == "r" else "\0HEAD" + (":" + name if name else ""))
-            elif not _in_temp(top, roots):  # T-5484: a scratch repo the test built in the temp folder reads nothing of the tree
+            elif not _in_temp(top, roots):
+                # T-5484: a scratch repo the test built in the temp folder reads nothing of the tree.
                 out.update(("*", GIT_STATE))
             continue
         qual = None
@@ -2797,29 +3990,114 @@ def covered(text, repo, blobs):
         if root is None or kind not in ("f", "d", "s", "m", "c"):
             continue
         rel = p[len(root):].replace(os.sep, "/")
+        if away and (rel + "/").startswith(".sampo/"):
+            out.add("?" + rel)
+            continue
         if kind == "s":  # stat, exists, access: a file's content and mode, else whether it is there (review)
-            if rel and not rel.startswith(STATE):
-                # T-5586: a stat of a Python file reads its mode and size, not a function's body (recall's verb-docs stamp
-                # stats every module of the package): its module code and mode, so a body edit reruns only who ran it
+            if rel and not rel.startswith(".sampo/"):
+                # T-5586: a stat tracks mode and module-level code. A change confined to a function body
+                # invalidates the records of callers and whole-file readers. See the stat gap above.
                 out.add(rel + "::" if rel in blobs and rel.endswith(".py") else rel if rel in blobs else "?" + rel)
             continue
         if kind == "d":
-            if not (rel + "/").startswith(STATE):
+            if not (rel + "/").startswith(".sampo/"):
                 out.add(rel.rstrip("/") + "/" if rel else "./")
             continue
         if "__pycache__/" in rel and rel.endswith(".pyc"):
             with contextlib.suppress(ValueError):
                 rel = importlib.util.source_from_cache(rel)
-        if rel and not rel.startswith(STATE) and (rel in blobs or not os.path.lexists(os.path.join(repo, rel))):
+        if rel and not rel.startswith(".sampo/") and (rel in blobs or not os.path.lexists(os.path.join(repo, rel))):
             out.update([rel] if kind == "f" else [rel + "::", rel + "::" + qual] if qual else [rel + "::"])
-    return {p for p in out if p in blobs or "::" not in p or p.rpartition("::")[0] not in out}  # a part of a whole one
+        elif away and rel and not rel.startswith(".sampo/"):
+            out.add("?" + rel)
+    kept = {p for p in out if p in blobs or "::" not in p or p.rpartition("::")[0] not in out}  # a part of a whole one
+    if ran is not None:
+        ran.update(RAN + p for p in out - kept)
+    return kept
+
+
+SHARED_SEEDS = ("child_env", "digest", "red_inputs", "run_paths", "values", "whole_green", "_owner_of",
+                "UnitMemo.__init__", "UnitMemo._bucket", "UnitMemo.lookup", "UnitMemo.remember", "UnitMemo.save",
+                "Joins._good", "add_part", "_take_reads", "_rebase_page", "_met_all", "_counted")  # T-5093: record and judge code; T-11534: a class's judging method by its qualname;
+# T-14229: the part a class is judged by is added here, by the one def the judging and the scheduling both read
+_SHARED = {}  # T-5093: run.py's blob sha -> the names of its defs shared() counts
+
+
+def _owner_of(parts):
+    """T-5093: a job's class: the job itself when its class is split (a split class's job is one test), else the name
+    before its last dot. whole_green and red_inputs judge a class's jobs through it, so shared() counts this def."""
+    return lambda j: j if j in parts else j.rsplit(".", 1)[0]
+
+
+def _shared_defs(repo, rel, blob):
+    """T-5093: the names of run.py's own top-level defs every class's record counts: the seeds and the defs they call,
+    transitively (by name, from this run.py's bytes, verified against the blob as _units does). The bootstrap and
+    child_env are in the module part of run.py (BOOT is a constant there) and in child_env's closure. None when the
+    bytes can't be had: shared() then counts run.py whole, which over-counts (reruns classes) and never under-counts."""
+    mode, _, sha = blob.partition(" ")
+    if mode not in ("100644", "100755"):  # a symlink (120000) or a submodule: its bytes are not run.py's defs
+        return None
+    if sha not in _SHARED:
+        data = _blob_bytes(repo, rel, sha)
+        if data is None:
+            return None
+        try:
+            tree = ast.parse(data.decode("utf-8", "surrogateescape"))
+        except (SyntaxError, ValueError):  # conflict markers, a null byte, a symlink's link text: run.py counts whole
+            return None
+        defs = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        # T-11534: a method a counted def calls on self (self._good) is the class's own code: its qualname, by the
+        # method's bare name in any top-level class (an over-count at worst, never an under-count)
+        methods, quals = {}, {}
+        for c in tree.body:
+            if isinstance(c, ast.ClassDef):
+                for m in c.body:
+                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        methods.setdefault(m.name, []).append((f"{c.name}.{m.name}", m))
+                        quals[f"{c.name}.{m.name}"] = m
+        todo, out, seen = [("def", s) for s in SHARED_SEEDS], set(), set()
+        while todo:
+            kind, name = todo.pop()
+            if (kind, name) in seen:
+                continue
+            seen.add((kind, name))
+            if kind == "def":  # a seed: a top-level def, or a class's method by its qualname ("Joins._good")
+                found = [(name, defs[name])] if name in defs else [(name, quals[name])] if name in quals else []
+            else:
+                found = methods.get(name, [])
+            for qual, node in found:
+                out.add(qual)
+                todo += [("def", n.id) for n in ast.walk(node) if isinstance(n, ast.Name)]
+                todo += [("self", n.attr) for n in ast.walk(node) if isinstance(n, ast.Attribute)
+                         and isinstance(n.value, ast.Name) and n.value.id == "self"]
+        _SHARED[sha] = out
+    return _SHARED[sha]
 
 
 def shared(repo, blobs):
-    """T-3593: what every class depends on: run.py and the helpers beside it (helpers.py, forkcli.py, runcover.py)."""
+    """T-3593, T-5093: what every class depends on, as the units a record holds. runcover.py whole (the recorder runs
+    from the venv copy and records none of its own functions); forkcli.py whole (its server's worker runs a class's fm
+    calls in processes no class record sees); run.py's module part (BOOT, the constants) and the defs its bootstrap,
+    child_env and its record-reading and judging code call, and the methods those call on self (_shared_defs).
+    Scheduling, slot, join and report code and the other scripts beside run.py (bench_*.py, perf_bench.py,
+    speed_promises.py) count only through the lines a class's processes recorded; helpers.py, killguard.py and
+    cachecost.py too, by the functions they ran."""
     rel = os.path.relpath(os.path.realpath(HERE), os.path.realpath(repo)).replace(os.sep, "/")
-    return {f for f in blobs if f.startswith(rel + "/") and f.endswith(".py") and "/" not in f[len(rel) + 1:]
-            and not os.path.basename(f).startswith("test") and f[len(rel) + 1:] != "cachecost.py"}  # the report, not a run
+    out = {rel + "/" + f for f in ("runcover.py", "forkcli.py", "spawncount.py") if rel + "/" + f in blobs}
+    run = rel + "/run.py"
+    if run in blobs:
+        defs = _shared_defs(repo, run, blobs[run])
+        if defs is None:
+            out.add(run)  # the file whole: its bytes are unknown here
+        else:
+            out.add(run + "::")
+            out.update(run + "::" + n for n in defs)
+    # T-6430: override_prefixes() reads core.py's TEST_OVERRIDES from its text, so no class records that line: its module
+    # part is every class's, and an edit to the list reruns them all (a function's body in core.py is still its callers' only)
+    core = os.path.normpath(os.path.join(rel, "..", "lib", "sampo", "core.py")).replace(os.sep, "/")
+    if core in blobs:
+        out.add(core + "::")
+    return out
 
 
 def _yields(body):
@@ -2858,6 +4136,9 @@ def _own(tree):
     `if __name__ == "__main__":`, is a call that runs the def, so its caller's record holds it; its else branch and
     other tests run at import). A module that reads its own names (globals(), dir(), vars(), locals()) or imports
     `*` has none."""
+    # Only undecorated top-level functions can qualify. Test modules often define only classes.
+    if not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.decorator_list for n in tree.body):
+        return set()
     binds, loads = [], set()
     todo = [(n, True, False) for n in tree.body]  # a node, whether it binds a module name, whether its loads count
     while todo:
@@ -2917,12 +4198,99 @@ def _own(tree):
             and n.name not in _BY_UNITTEST and not (n.name.startswith("__") and n.name.endswith("__"))}
 
 
+def _sha1(s):
+    return hashlib.sha1(s.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _verb_units(tree):
+    """T-5098: a module-level `_build_parser` split per verb: {"_build_parser@VERB": hash}. A statement that is
+    `x = add("VERB", ...)` (or a bare call) starts VERB's part; the statements before the first one are every
+    verb's, as are those that register verbs some other way (a loop over a table: a verb it names is no part of its own,
+    so `_build_parser@` holds the builder's shared statements, which a verb not split out (`_build_parser@x`) takes).
+    A local helper that calls add() (t = tadd("plan")) registers the verb it names; one that only adds subcommands to the
+    current verb's parser (cli's tadd) is the current verb's part, as before."""
+    out = {}
+    for fn in tree.body:
+        if not (isinstance(fn, ast.FunctionDef) and fn.name == "_build_parser"):
+            continue
+        label, verb, owners = [], None, {}  # owners: the verb whose parser each name holds (its add()'s target, then what its statements bind); a bare add binds none
+        defs = {f.name for f in fn.body if isinstance(f, ast.FunctionDef)}  # a local helper may register a verb: t = tadd("plan")
+        # the helpers that call add() register the verb they name; the others (cli's tadd: tsp.add_parser) add subcommands to the current verb's parser
+        adds = {f.name for f in fn.body if isinstance(f, ast.FunctionDef) and any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "add" for n in ast.walk(f))}
+        for s in fn.body:
+            calls = [] if isinstance(s, ast.FunctionDef) else [
+                n for n in ast.walk(s) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "add"]
+            if calls:
+                direct = isinstance(s, (ast.Expr, ast.Assign)) and s.value is calls[0] and len(calls) == 1
+                arg = calls[0].args[0] if direct and calls[0].args else None
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    verb = arg.value
+                    label.append(verb)
+                    out.setdefault(f"{fn.name}@{verb}", "")
+                    if isinstance(s, ast.Assign):
+                        owners.update({t.id: verb for t in s.targets if isinstance(t, ast.Name)})
+                    continue
+                label.append("")  # a registration by name (a loop): every verb's
+                verb = ""  # and the statements that follow use its parser, no one verb's
+                owners.clear()
+            else:  # a statement that uses no verb's parser (an import, a table a loop reads) may be read by any verb's code
+                names = {n.id for n in ast.walk(s) if isinstance(n, ast.Name)}
+                registers = (isinstance(s, (ast.Expr, ast.Assign)) and isinstance(s.value, ast.Call)
+                             and isinstance(s.value.func, ast.Name) and s.value.func.id in defs
+                             and bool(s.value.args) and isinstance(s.value.args[0], ast.Constant))
+                owned = {owners[n] for n in names if n in owners}  # the verbs whose parsers this statement uses
+                if verb is None:
+                    label.append(None)
+                elif verb:  # a verb's: it registers on the current verb's parser, or uses one verb's parser (s, tsp, t, ...)
+                    who = verb if registers else (next(iter(owned)) if len(owned) == 1 else "")
+                    if registers and s.value.func.id in adds:  # a helper that calls add() registers the verb it names (t = tadd("plan")): its part, even with no direct add
+                        who = s.value.args[0].value
+                        out.setdefault(f"{fn.name}@{who}", "")
+                    label.append(who)
+                    if isinstance(s, ast.Assign):  # what it binds is that verb's parser now (none when shared)
+                        for t in s.targets:
+                            if isinstance(t, ast.Name):
+                                if who:
+                                    owners[t.id] = who
+                                else:
+                                    owners.pop(t.id, None)
+                else:
+                    label.append("")
+        # T-14174: a statement that binds a name a later verb's statement reads is every verb's: the reader's segment holds
+        # only the reading statement, so a change to the binding would reach the reader's digest through no one else. A
+        # name bound again (each verb's own s = add(...)) is read from its newest binding, so the look ends there.
+        targets = [{t.id for t in s.targets if isinstance(t, ast.Name)} if isinstance(s, ast.Assign) else set()
+                   for s in fn.body]
+        reads = [{n.id for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+                 | {n.target.id for n in ast.walk(s) if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)}
+                 for s in fn.body]
+        for i, bound in enumerate(targets):
+            if not label[i]:
+                continue
+            for j in range(i + 1, len(fn.body)):
+                if not bound:
+                    break
+                if label[j] != label[i] and bound & reads[j]:
+                    label[i] = ""
+                    break
+                bound = bound - targets[j]
+        dumps = [ast.dump(s) for s in fn.body]
+        for name in [k for k in out if k.startswith(fn.name + "@")]:
+            verb = name[len(fn.name) + 1:]
+            out[name] = _sha1("\n".join(d for d, lb in zip(dumps, label) if lb in (None, "", verb)))
+        out[f"{fn.name}@"] = _sha1("\n".join(d for d, lb in zip(dumps, label) if lb in (None, "")))
+    return out
+
+
 def units(data):
     """T-3603: a Python source's parts, ({function qualname: its hash}, the rest's hash), None when it doesn't
     parse. A function's body with its docstring (no code here reads a __doc__ it didn't call) and the functions and
     classes in it ("f.<locals>.g" is f's); the rest is the file with each body cut to whether it yields (a generator
     never started ran none of its body: turning one into a function reruns every class that ran its module). Neither
     holds line numbers or comments. A qualname defined twice (an if/else) is one part of both bodies.
+    T-5098: a module-level `_build_parser` is no one function's part: it is split per verb (_verb_units: `_build_parser@VERB`
+    for each verb, `_build_parser@` for the rest).
     T-5499: a module-level def that is only its name and signature (_own()) is no part of the rest: its part holds its
     signature too, so adding, removing or re-signing one moves its own part and no class that ran the module reruns
     for it; the rest keeps a note of each such def that yields. A method stays in its class's part of the rest.
@@ -2935,7 +4303,7 @@ def units(data):
             tree = ast.parse(data)
     except Exception:  # not Python: a syntax error, a null byte, too deep
         return None
-    funcs, own = {}, _own(tree)
+    funcs, own = _verb_units(tree), _own(tree)  # T-5098: before walk() cuts the builders' bodies
 
     def walk(body, prefix):
         for node in body:
@@ -2943,8 +4311,11 @@ def units(data):
                 b, name = node.body, prefix + node.name
                 head = (f"{type(node).__name__} {ast.dump(node.args)} {ast.dump(node.returns) if node.returns else ''} "
                         f"{[ast.dump(t) for t in getattr(node, 'type_params', ())]}" if id(node) in own else "")
-                funcs[name] = funcs.get(name, "") + "\0" + head + "\n".join(ast.dump(s) for s in b)
-                node.body = [ast.Expr(ast.Constant(_yields(b)))]
+                body_dump = "\n".join(ast.dump(s) for s in b)
+                funcs[name] = funcs.get(name, "") + "\0" + head + body_dump
+                # Both Yield and YieldFrom appear by node name in the dump we already need.
+                # A string or nested generator can match too, so still check its scope.
+                node.body = [ast.Expr(ast.Constant("Yield" in body_dump and _yields(b)))]
             elif isinstance(node, ast.ClassDef):
                 walk(node.body, prefix + node.name + ".")
             else:  # if, for, while, with, try, match: a def in them is the module's (or class's)
@@ -2955,31 +4326,115 @@ def units(data):
     walk(tree.body, "")
     tree.body = [ast.Expr(ast.Constant("yields " + n.name)) if id(n) in own and n.body[0].value.value else n
                  for n in tree.body if id(n) not in own or n.body[0].value.value]  # a stub: whether the def yields
-    h = lambda s: hashlib.sha1(s.encode("utf-8", "surrogateescape")).hexdigest()  # noqa: E731
-    return {q: h(s) for q, s in funcs.items()}, h(ast.dump(tree))
+    return {q: _sha1(s) for q, s in funcs.items()}, _sha1(ast.dump(tree))
 
 
 _UNITS = {}  # T-3603: blob -> units() of its bytes, for every values() of this run
 
 
-def _units(repo, rel, blob):
+def _blob_bytes(repo, rel, sha):
+    """A tree file's bytes at blob sha: from disk when they are that blob's, else from git; None if neither gives them."""
+    data = None
+    with contextlib.suppress(OSError):
+        with open(os.path.join(repo, rel), "rb") as f:
+            data = f.read()
+    if data is None or hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != sha:
+        data = None
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            data = subprocess.run(["git", "-C", repo, "cat-file", "blob", sha], capture_output=True, timeout=60,
+                                  check=True, env={k: v for k, v in os.environ.items()
+                                                   if not k.startswith("GIT_")}).stdout
+    return data
+
+
+class UnitMemo:
+    """Parsed function hashes for the next run of this repo. No source bytes or verdicts.
+    Key the file by runner, interpreter and cache generation, each entry by the bytes
+    _blob_bytes actually returned. Concurrent replacements can only lose work.
+    The checksum detects damage within the same trust boundary as the green records."""
+    LIMIT = 16 << 20
+
+    def __init__(self, path, gen):
+        self.path = path
+        self.stamp = f"{RUNNER_SUM}\0{sys.version}\0{gen}\0".encode()
+        self.rows, self.changed = {}, set()
+        # The control primes this cache. A reversal's temporary blobs are
+        # immediately discarded, so don't rewrite the index for each hunk.
+        self.enabled = all(hasattr(os, n) for n in ("O_NOFOLLOW", "O_NONBLOCK", "geteuid"))
+        self.read_only = self.enabled and _env("FM_RUN_STOP_ON_RED") == "1"
+
+    def _bucket(self, part):
+        # One file per leading hex digit. Load only requested parts, and rewrite
+        # at most one sixteenth of the original size limit for a single new blob.
+        if part in self.rows:
+            return self.rows[part]
+        rows = {}
+        try:
+            fd = os.open(f"{self.path}.{part}", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                st = os.fstat(fd)
+                limit = self.LIMIT // 16
+                if stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077:
+                    data = f.read(limit + 1)
+                    if len(data) <= limit and data[:32] == hashlib.sha256(self.stamp + data[32:]).digest():
+                        rows = {line[:64]: line[64:] for line in data[32:].splitlines()
+                                if len(line) > 64 and line.startswith(part.encode())}
+        except OSError:
+            pass
+        return self.rows.setdefault(part, rows)
+
+    def lookup(self, data):
+        if not self.enabled:
+            return None
+        key = hashlib.sha256(data).hexdigest().encode()
+        row = self._bucket(chr(key[0])).get(key)
+        if row is not None:
+            try:
+                funcs, rest = json.loads(row)
+                if (isinstance(funcs, dict) and all(isinstance(v, str) and re.fullmatch("[0-9a-f]{40}", v)
+                                                  for v in (*funcs.values(), rest))):
+                    return funcs, rest
+            except (TypeError, ValueError, RecursionError):
+                pass
+        return None
+
+    def remember(self, data, result):
+        if not self.enabled or self.read_only:
+            return
+        key = hashlib.sha256(data).hexdigest().encode()
+        part = chr(key[0])
+        self._bucket(part)[key] = json.dumps(result, separators=(",", ":")).encode()
+        self.changed.add(part)
+
+    def save(self):
+        for part in self.changed:
+            bucket = self.rows[part]
+            rows, size = [], 32
+            for key in reversed(bucket):
+                line = key + bucket[key] + b"\n"
+                if size + len(line) <= self.LIMIT // 16:
+                    rows.append(line)
+                    size += len(line)
+            if rows:
+                body = b"".join(reversed(rows))
+                _write_chunks(f"{self.path}.{part}", (hashlib.sha256(self.stamp + body).digest(), body))
+        self.changed.clear()
+
+
+def _units(repo, rel, blob, memo=None):
     """units() of a tree's file ("mode blob"): its bytes from disk when they are the blob's, else from git; None for a
     symlink or a submodule, or bytes git can't give (a dirty file a filter changed)."""
     mode, _, sha = blob.partition(" ")
     if mode not in ("100644", "100755"):
         return None
     if sha not in _UNITS:
-        data = None
-        with contextlib.suppress(OSError):
-            with open(os.path.join(repo, rel), "rb") as f:
-                data = f.read()
-        if data is None or hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != sha:
-            data = None
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                data = subprocess.run(["git", "-C", repo, "cat-file", "blob", sha], capture_output=True, timeout=60,
-                                      check=True, env={k: v for k, v in os.environ.items()
-                                                       if not k.startswith("GIT_")}).stdout
-        _UNITS[sha] = None if data is None else units(data)
+        data = _blob_bytes(repo, rel, sha)
+        parsed = memo.lookup(data) if data is not None and memo is not None else None
+        if data is not None and parsed is None:
+            parsed = units(data)
+            if parsed is not None and memo is not None:
+                memo.remember(data, parsed)
+        _UNITS[sha] = parsed
     return _UNITS[sha]
 
 
@@ -3003,24 +4458,35 @@ def _at_head(repo, commit, path):
 NAMED_BLIND = ("* browser ", "* page ")  # T-5484: a browser's launch, and the page a driver sent it (sampo.page)
 
 
-def run_paths(base, texts, repo, blobs, reads):
+def _module_files(cid, blobs):
+    """Review (T-14459): the test module file of class cid ('module.Class'), by its name in the tree: a declared
+    RUN_READS list replaces the whole tree, and without this the module's own source (a test-only change) left the
+    record's key unchanged. Over-counting a same-named file is safe; missing one is not."""
+    if cid.count(".") < 1:
+        return set()
+    name = cid.rsplit(".", 2)[-2] + ".py"
+    return {f for f in blobs if f[:1] != "\0" and (f == name or f.endswith("/" + name))}
+
+
+def run_paths(base, texts, repo, blobs, reads, cid="", away=False):
     """T-5484: the paths a class's record holds: base, and what each run's recorded lines name (covered()). The '*'
     (the whole tree) gives way to the class's RUN_READS only when every '*' its runs wrote is a named browser's or
     page's line (NAMED_BLIND): then the declared files, each tracked, a declared folder ('x/') with tracked files under
-    it. Anything else, an undeclared or untracked entry, no declaration, keeps the whole tree."""
+    it, and the class's own module file (_module_files). Anything else, an undeclared or untracked entry, no declaration,
+    keeps the whole tree."""
     out, named, pages = set(base), False, []
     for text in texts:
         lines = text.splitlines()
         named = named or any(ln.startswith(NAMED_BLIND) for ln in lines)
         pages += [ln[len("* page "):] for ln in lines if ln.startswith("* page ")]
-        out.update(covered("\n".join(ln for ln in lines if not ln.startswith(NAMED_BLIND)), repo, blobs))
+        out.update(covered("\n".join(ln for ln in lines if not ln.startswith(NAMED_BLIND)), repo, blobs, ran := set(), away), ran)
     if not named or "*" in out:
         return out
     if not reads:
         return out | {"*"}
     got = set()
     for e in reads:
-        if not isinstance(e, str) or not e or e.startswith(("/", STATE)) or ".." in e.split("/"):
+        if not isinstance(e, str) or not e or e.startswith(("/", ".sampo/")) or ".." in e.split("/"):
             return out | {"*"}
         if e.endswith("/"):
             files = {f for f in blobs if f.startswith(e) and f[:1] != "\0"}
@@ -3036,7 +4502,7 @@ def run_paths(base, texts, repo, blobs, reads):
         rel = _page_rel(url, roots)
         if rel is not None and rel not in got:
             return out | {"*"}
-    return out | got
+    return out | got | (_module_files(cid, blobs) if cid else set())
 
 
 def _page_rel(url, roots):
@@ -3055,7 +4521,43 @@ def _page_rel(url, roots):
     return full[len(root):].rstrip(os.sep).replace(os.sep, "/")
 
 
-def values(repo, blobs):
+def _unit_part(funcs, q):
+    """T-5098: a unit's hash for qualname q (None when it has none): its own part, else for a `name@verb` the name's
+    shared part `name@` (the verb isn't split out of the builder)."""
+    if q in funcs:
+        return funcs[q]
+    return funcs.get(q.partition("@")[0] + "@") if "@" in q else None
+
+
+def home_inputs():
+    """T-14394: standalone run.py and sampo.core agree on user roots and Git discovery above HOME.
+    Only the hashes leave memory. Ignore directory mtimes so an unrelated Git write does not evict every class.
+    """
+    # Direct reads distinguish cache inputs from environment assignments in a runner.
+    get = os.environ.get
+    roots = [get("HOME"), get("XDG_CONFIG_HOME"), get("XDG_DATA_HOME"), get("XDG_CACHE_HOME"),
+             get("XDG_STATE_HOME"), get("GIT_CEILING_DIRECTORIES"), get("GIT_CONFIG_GLOBAL"), get("GIT_CONFIG_NOSYSTEM")]
+    home = os.path.realpath(os.path.expanduser("~"))
+    markers = []
+    folder = home
+    while True:
+        try:
+            s = os.stat(os.path.join(folder, ".git"))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            markers.append((folder, e.errno))
+        else:
+            version = None if stat.S_ISDIR(s.st_mode) else (s.st_size, s.st_mtime_ns)
+            markers.append((folder, s.st_dev, s.st_ino, s.st_mode, version))
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    return json.dumps((roots, home, markers), separators=(",", ":"))
+
+
+def values(repo, blobs, unit_memo=None):
     """T-3593: what a recorded path is worth in a tree: a file its mode and blob ('' when gone), a folder ('x/') the
     names in it, '?x' whether x is a file, a folder or absent, '*' the whole tree's files (Sampo's task state left
     out), GIT_STATE HEAD and the tags. T-3603: 'x.py::QUALNAME' its function's body, 'x.py::' its mode and the rest
@@ -3069,7 +4571,7 @@ def values(repo, blobs):
                 memo[p] = _at_head(repo, blobs.get("\0HEAD", ""), p[6:]) if p.startswith("\0HEAD:") else blobs.get(p, "")
             elif p == "*":
                 memo[p] = hashlib.sha1("".join(f"{f}\0{b}\0" for f, b in sorted(blobs.items())
-                                               if not f.startswith(STATE) and f[:1] != "\0").encode("utf-8", "surrogateescape")).hexdigest()
+                                               if not f.startswith(".sampo/") and f[:1] != "\0").encode("utf-8", "surrogateescape")).hexdigest()
             elif p.endswith("/") or p.startswith("?"):
                 if not kids:
                     for f in blobs:
@@ -3084,10 +4586,13 @@ def values(repo, blobs):
             else:
                 rel, _, q = p.rpartition("::")
                 b = blobs.get(rel, "")
-                u = _units(repo, rel, b) if b else None
-                memo[p] = (b if u is None else u[0][q] if q in u[0] else
+                u = _units(repo, rel, b, unit_memo) if b else None
+                part = _unit_part(u[0], q) if u else None  # T-5098: a verb with no part of its own: the shared one
+                memo[p] = (b if u is None else part if part is not None else
                            f"{b.partition(' ')[0]} {u[1]}" if not q or q.rsplit(".", 1)[-1] == "__annotate__" else b)
         return memo[p]
+    # Snapshot once per tree, including the fresh reads before publishing joins and saving results.
+    value.home_inputs = home_inputs()
     return value
 
 
@@ -3107,11 +4612,32 @@ RUNNER_SUM = _runner_sum()
 
 def digest(paths, value):
     """T-3593: one hash of the paths' values (sorted paths), Python's version, --sandbox, the local-models switch and
-    the runner's own bytes (T-4897)."""
+    the runner's own bytes (T-4897) and the home environment (T-14394)."""
     h = hashlib.sha1(f"{sys.version}\0{bool(SANDBOX)}\0{os.environ.get('FOREMAN_NO_LOCAL_MODELS', '1')}\0{RUNNER_SUM}".encode())
+    context = getattr(value, "home_inputs", None)
+    h.update((context if isinstance(context, str) else home_inputs()).encode("ascii"))
     for p in paths:
         h.update(f"{p}\0{value(p)}\0".encode("utf-8", "surrogateescape"))  # T-3651: a name with a stray byte
     return h.hexdigest()
+
+
+def _matching_records(todo, recs, value):
+    """A class keeps its first matching green row, in newest-first order. Joining a running job
+    always uses the newest row's inputs, even if only an older green row matched. Both results
+    belong to this one snapshot. Recompute after a tree change."""
+    matches, latest = {}, {}
+    for cid in todo:
+        rows = recs.get(cid)
+        if not rows:
+            continue
+        paths = rows[0][2]
+        latest[cid] = digest(paths, value)
+        for row in rows:
+            key = latest[cid] if row[2] == paths else digest(row[2], value)
+            if row[0] == key:
+                matches[cid] = row
+                break
+    return matches, latest
 
 
 def work_time(secs):
@@ -3119,16 +4645,67 @@ def work_time(secs):
     return round(max(0.0, sum(secs) - START_S * len(secs)), 2)
 
 
-def plan(todo, parts, whole, times):
-    """T-3166: the jobs for these classes, longest first. A class that may be split (not in whole) is, once its work
-    took SPLIT_S or more last time (or, never timed, when SEEDED names it): its tests become jobs."""
+def plan(todo, parts, whole, times, *, workers=0, timeout=480):
+    """Keep short classes together if other classes already fill the local pool. A method job starts a fresh
+    interpreter and repeats every process-local fixture. Preserve the narrow run's fan-out and cold shard order."""
+    threshold = SPLIT_S
+    if workers > 0 and len(todo) >= 2 * workers:
+        # Long outliers themselves split. Bound their contribution so one stale timing can't make everything serial.
+        work = sum(min(seconds, BUSY_SPLIT_S) for cid in todo
+                   if math.isfinite(seconds := times.get(cid, 0)) and seconds > 0)
+        threshold = max(SPLIT_S, min(BUSY_SPLIT_S, timeout / 4, work / workers))
     jobs = []
     for cid in todo:
         ids = parts.get(cid, [])
-        split = cid not in whole and len(ids) > 1 and (times[cid] >= SPLIT_S if cid in times else cid.rsplit(".", 1)[-1] in SEEDED)
+        split = cid not in whole and len(ids) > 1 and (times[cid] >= threshold if cid in times else cid.rsplit(".", 1)[-1] in SEEDED)
         jobs += ids if split else [cid]
 
     return sorted(jobs, key=lambda j: -job_seconds(j, times, parts))  # stable: ties keep the biggest-class-first order
+
+
+def _reader_order(jobs, parts, times, owner, recs, unit, promoted=None):
+    """T-6673: prefer a quick reader of the reversed function over an unrelated
+    long fixture. A stale header or record can cost time, never select or skip a test."""
+    if not unit or len(unit) > 512 or "::" not in unit:
+        return jobs
+    readers = {cid for cid, rows in recs.items() if rows and unit in rows[0][2]}
+    if not readers:
+        return jobs
+
+    # A widely read function can cover hundreds of jobs. Promote at most
+    # four and only one per class. Keep the original order for every other job.
+    seen, priority = set(), {}
+    candidates = (j for j in jobs if owner(j) in readers)
+    for job in sorted(candidates, key=lambda j: job_seconds(j, times, parts)):
+        cid = owner(job)
+        if cid not in seen:
+            seen.add(cid)
+            priority[job] = len(priority)
+            if len(priority) == 4:
+                break
+    if promoted is not None:
+        promoted.update(priority)
+    return sorted(jobs, key=lambda j: priority.get(j, len(priority)))
+
+
+def _proof_order(jobs, parts, hints, promoted=None):
+    """T-14728: prefer the task's checks to unrelated slow jobs. Never change membership or split a fixture."""
+    if not hints or len(hints) > 2048:
+        return jobs
+    wanted = [h.partition(":") for h in hints.split()
+              if re.fullmatch(r"test_\w+(?:\.\w+){0,2}(?::\w+)?|:\w+", h, re.ASCII) and ("." in h or ":" in h)]
+    if not wanted or len(wanted) > 16:
+        return jobs
+
+    def preferred(job):
+        # A literal :word uses run.py's -k substring rule after selection.
+        return any((not name or tid == name or tid.startswith(name + ".")) and word in tid
+                   for tid in parts.get(job, (job,)) for name, _, word in wanted)
+
+    matches = {job for job in jobs if preferred(job)}
+    if promoted is not None:
+        promoted.update(matches)
+    return sorted(jobs, key=matches.__contains__, reverse=True)
 
 
 def job_seconds(j, times, parts):
@@ -3136,16 +4713,95 @@ def job_seconds(j, times, parts):
     if j in times:
         return times[j]
     if j in parts:  # a whole class never timed: half a second a test
-        return 0.5 * len(parts[j])
+        return 0.5 * max(1, len(parts[j]))
     c = j.rsplit(".", 1)[0]  # a test never timed: its class's average
-    return times[c] / len(parts[c]) if c in times and c in parts else 0.5
+    return times[c] / max(1, len(parts[c])) if c in times and c in parts else 0.5
 
 
-def classes(patterns, k, hit=None, names=(), ids=None, parts=None, whole=None):
+def _named(name, tid, via=()):
+    """T-6138: whether a module name (or `module.Class.`) argument names the test id tid. A test_ name matches whole
+    dotted parts, so `test_live` no longer pulls in test_live_page's or test_readme_claims.test_live_sources_are_found's
+    tests; any other name keeps the substring match. via: the `module.Class.` prefixes _imported_classes gave the name
+    (T-14269), whose tests carry the imported class's module as their id."""
+    if any(tid.startswith(v) for v in via):
+        return True
+    if not name.startswith("test"):
+        return name in tid
+    return tid == name or tid.startswith(name if name.endswith(".") else name + ".")
+
+
+def _imported_classes(names):
+    """T-14269: a test_ module argument that defines no TestCase class of its own (test_canary: e.g. `from test_lane_train
+    import PipelineCanary`) names the classes it imports. Their test ids carry the defining module, so the name matched
+    nothing, and the repo-shape canary's check failed as 'no test matches' on every close's ablation scratch tree. A module
+    with classes of its own is unchanged, so a sibling's base class it imports does not join its run."""
+    out = {}
+    for n in names:
+        m = sys.modules.get(n) if n.startswith("test") and "." not in n else None
+        if m is None:
+            continue
+        cases = [v for v in vars(m).values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
+        if not any(v.__module__ == m.__name__ for v in cases):
+            out[n] = tuple(f"{v.__module__}.{v.__name__}." for v in cases)
+    return out
+
+
+def verified_modules(results, owner):
+    """Whole verify runs only. An empty, failed or partial job disqualifies the
+    module, including an alias that selected the same class via a re-export."""
+    ran, incomplete = set(), set()
+    for result in results:
+        job, code, _, count, _ = result
+        cid = owner(job)
+        ran.add(cid)
+        if code or not count or partial_note([result]):
+            incomplete.add(cid)
+    direct = {cid.partition(".")[0] for cid in ran}
+    direct.difference_update(cid.partition(".")[0] for cid in incomplete)
+    modules = {key for key, mod in tuple(sys.modules.items()) if re.fullmatch(r"test_\w+", key)
+               and getattr(mod, "__file__", None) == os.path.join(HERE, key + ".py")}
+    good = ran - incomplete
+    for name, cases in _imported_classes(modules - direct).items():
+        if cases and all(cid.rstrip(".") in good for cid in cases):
+            direct.add(name)
+    return sorted(direct & modules)
+
+
+def _by_module(names, via=None):
+    """Index dotted test names once. Only substring patterns can match in any module. During discovery an
+    import-only module also needs to count as a hit for the test classes it re-exports."""
+    groups, broad = {}, []
+    for name in dict.fromkeys(names):
+        if not name.startswith("test"):
+            broad.append(name)
+            continue
+        modules = {name.partition(".")[0]}
+        if via:
+            modules.update(alias.partition(".")[0] for alias in via.get(name, ()))
+        for module in modules:
+            groups.setdefault(module, []).append(name)
+    if broad:
+        for group in groups.values():
+            group.extend(broad)
+    return lambda tid: groups.get(tid.partition(".")[0], broad)
+
+
+class DiscoveryError(Exception):
+    """A requested test module could not be loaded."""
+
+
+def add_part(parts, cid, tid):
+    """T-14229: a class's part (one test id each) for the judging (whole_green) and the scheduling alike: the one place a
+    part is added. A TestCase imported under two names is walked twice, and is one part."""
+    if tid not in parts.setdefault(cid, []):
+        parts[cid].append(tid)
+
+
+def classes(patterns, k, hit=None, names=(), ids=None, parts=None, whole=None, picked=None):
     """Every test class id (module.Class) discover would run, biggest first so the long ones start early; hit (a set)
     gets each -k pattern or name that matched a test. T-1994: with names and -k both, a test matches one of each.
     ids (a list) gets every test id walked, before any filter. T-3166: parts (a dict) gets each class's matching
-    test ids, and whole (a set) the classes that keeps_whole."""
+    test ids, and whole (a set) the classes that keeps_whole. picked (a list) gets each test id the -k and names keep."""
     sys.path.insert(0, HERE)
     counts, skip, hit = {}, skipped(), set() if hit is None else hit
 
@@ -3157,10 +4813,26 @@ def classes(patterns, k, hit=None, names=(), ids=None, parts=None, whole=None):
             if skip and (t.id().rsplit(".", 1)[-1] if type(t).__name__ == "_FailedTest"  # a module that won't import
                            else type(t).__module__) in skip:
                 continue
+            tid = t.id()
+            if type(t).__name__ == "_FailedTest":
+                # Discovery stores the original traceback on a synthetic test
+                # whose id begins with unittest.loader, not the requested module.
+                module = t._testMethodName
+                if not names or any(n.partition(".")[0] == module for n in names):
+                    detail = str(t._exception).strip()
+                    if len(detail) > 3000:
+                        detail = detail[:1800] + "\n...\n" + detail[-1100:]
+                    raise DiscoveryError(f"cannot load {module}: {_class_stderr(detail)}")
+                continue
             if ids is not None:
-                ids.append(t.id())
-            if (not k or any(x in t.id() for x in k)) and (not names or any(x in t.id() for x in names)):
-                hit.update(x for x in (*k, *names) if x in t.id())
+                ids.append(tid)
+            patterns_hit = [x for x in k if x in tid] if k else ()
+            if k and not patterns_hit:
+                continue
+            matches = [x for x in candidates(tid) if _named(x, tid, via.get(x, ()))] if names else ()
+            if not names or matches:
+                hit.update(patterns_hit)
+                hit.update(matches)
                 cid = f"{type(t).__module__}.{type(t).__name__}"
                 if isinstance(getattr(type(t), "CPU_BUDGET_S", None), (int, float)):  # T-3757
                     BUDGETS[cid] = float(type(t).CPU_BUDGET_S)
@@ -3168,12 +4840,80 @@ def classes(patterns, k, hit=None, names=(), ids=None, parts=None, whole=None):
                 if isinstance(reads, (list, tuple)):
                     READS[cid] = list(reads)
                 counts[cid] = counts.get(cid, 0) + 1
-                if parts is not None and t.id() not in parts.setdefault(cid, []):  # an imported TestCase is walked twice
-                    parts[cid].append(t.id())
+                if picked is not None:  # T-4342: K of M tests selected
+                    picked.append(tid)
+                if parts is not None:
+                    add_part(parts, cid, tid)
                 if whole is not None and keeps_whole(t):
                     whole.add(cid)
-    for pattern in dict.fromkeys(patterns):
-        walk(unittest.TestLoader().discover(HERE, pattern=pattern))  # not the shared one: unittest -k filters it
+    # A proof can name many modules. Filter one discovery walk by exact filenames,
+    # independently of the small-job reservation. Substrings and unknown names
+    # still require broad discovery. A -k filter only narrows a named selection.
+    loader = unittest.TestLoader
+    if names and patterns == ["test*.py"]:
+        modules = {n.partition(".")[0] for n in names}
+        if all(re.fullmatch(r"test_\w+", mod) and os.path.isfile(os.path.join(HERE, mod + ".py"))
+               for mod in modules):
+            selected = {mod + ".py" for mod in modules}
+            if len(modules) <= 8:
+                # Existing small selections pass the exact filename to load_tests.
+                patterns = sorted(selected)
+            else:
+                class NamedLoader(unittest.TestLoader):
+                    depth = 0
+
+                    def discover(self, *args, **kwargs):
+                        self.depth += 1
+                        try:
+                            return super().discover(*args, **kwargs)
+                        finally:
+                            self.depth -= 1
+
+                    def _match_path(self, path, full_path, pattern):
+                        if self.depth != 1 or pattern != "test*.py":  # nested discovery belongs to load_tests
+                            return super()._match_path(path, full_path, pattern)
+                        return path in selected
+
+                loader = NamedLoader
+    # not the shared loader: unittest -k filters it. Every pattern is discovered first: the imports it makes are what
+    # _imported_classes reads (T-14269)
+    # T-14258, T-14262: -B prevents writes but still reads old timestamp caches. Discover from
+    # source under an empty prefix so a same-size edit cannot leave a class off the schedule.
+    with tempfile.TemporaryDirectory(prefix=f"{TMP_PREFIX}{os.getpid()}-discovery-") as fresh:
+        original = sys.pycache_prefix, sys.dont_write_bytecode
+        # Importing helpers installs a 1 MiB floor and 100% pressure bar for
+        # fixtures. The controller must keep its real limits between classes,
+        # including when importing core mirrors SAMPO_ names to FOREMAN_.
+        # Literal environment keys let a worker verify exactly what can change.
+        floor = os.environ.get("SAMPO_MEM_FLOOR_MB")
+        bar = os.environ.get("SAMPO_MEM_PSI_BAR")
+        old_floor = os.environ.get("FOREMAN_MEM_FLOOR_MB")
+        old_bar = os.environ.get("FOREMAN_MEM_PSI_BAR")
+        try:
+            sys.pycache_prefix, sys.dont_write_bytecode = fresh, True
+            suites = [loader().discover(HERE, pattern=pattern) for pattern in dict.fromkeys(patterns)]
+        finally:
+            sys.pycache_prefix, sys.dont_write_bytecode = original
+            if floor is None:
+                os.environ.pop("SAMPO_MEM_FLOOR_MB", None)
+            else:
+                os.environ["SAMPO_MEM_FLOOR_MB"] = floor
+            if bar is None:
+                os.environ.pop("SAMPO_MEM_PSI_BAR", None)
+            else:
+                os.environ["SAMPO_MEM_PSI_BAR"] = bar
+            if old_floor is None:
+                os.environ.pop("FOREMAN_MEM_FLOOR_MB", None)
+            else:
+                os.environ["FOREMAN_MEM_FLOOR_MB"] = old_floor
+            if old_bar is None:
+                os.environ.pop("FOREMAN_MEM_PSI_BAR", None)
+            else:
+                os.environ["FOREMAN_MEM_PSI_BAR"] = old_bar
+    via = _imported_classes(names)
+    candidates = _by_module(names, via)
+    for suite in suites:
+        walk(suite)
     return sorted(counts, key=lambda c: -counts[c])
 
 
@@ -3193,6 +4933,8 @@ def annotations(cid, err):
 
 
 NOT_STARTED = "run.py: not started: the run reached its --deadline (T-1809)\n"
+ADMISSION_STOP = "run.py: not started: worker or local admission deadline reached (T-3913)\n"
+UNSTARTED = (NOT_STARTED, ADMISSION_STOP)
 TMP_PREFIX = "fmtest-"  # not fm-: fm tidy reads ~/.claude/projects/-tmp-fm-* as its own claude -p runs' folders
 
 
@@ -3204,6 +4946,19 @@ TMP_PREFIX = "fmtest-"  # not fm-: fm tidy reads ~/.claude/projects/-tmp-fm-* as
 # Without fork or the prctl (not Linux) the class counts itself and the children it waited for.
 BOOT = """\
 import ctypes, os, signal, sys, unittest
+# T-6673: consume the private fixture location before a class can spawn commands.
+_guard = os.environ.pop('RUNPY_GUARD_INDEX', None)
+if _guard is not None:
+    _guard = int(_guard)
+    os.set_inheritable(_guard, False)
+_lib = os.path.join(os.path.dirname(os.environ.get('RUNPY_TESTS') or os.getcwd()), 'lib')
+if (sys.pycache_prefix and os.environ.get('PYTHONPYCACHEPREFIX') == sys.pycache_prefix
+        and os.environ.get('RUNPY_PYC') == sys.pycache_prefix + chr(10) + _lib):
+    sys._sampo_run_pyc = sys.pycache_prefix
+    if _guard:
+        sys._sampo_guard_index = _guard
+if os.environ.pop('RUNPY_PRIVATE_PYC', '') == sys.pycache_prefix and sys.pycache_prefix:
+    sys.dont_write_bytecode = False  # keep PYTHONDONTWRITEBYTECODE for every new interpreter
 try:
     ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 except Exception:
@@ -3213,6 +4968,11 @@ if sys.argv[1] != '0' and os.getppid() != int(sys.argv[1]):
 import faulthandler  # T-7361: the timeout's stacks come by SIGUSR2, which dumps and goes on (SIGABRT made a core)
 faulthandler.register(signal.SIGUSR2, all_threads=True)
 _cpu = os.environ.pop('RUNPY_CPU', '')
+if os.environ.pop('RUNPY_IDLE', '') == '1':  # T-13065: yields_to_a_land said so; what the class starts inherits it
+    try:
+        os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+    except (AttributeError, OSError):
+        pass
 try:  # T-6926: the class and what it starts get RUNPY_MEM MB of data a process and dump no core (T-7361: 1 does not stop a piped core_pattern's helper; no SIGABRT is sent)
     import resource
     _mem = int(os.environ.pop('RUNPY_MEM', '') or 0) << 20
@@ -3319,11 +5079,14 @@ if _cpu:
             _put(_cpu + '.rss', max(me.ru_maxrss, them.ru_maxrss))  # T-6926
         atexit.register(_alone)
 sys.path.insert(0, os.environ.get('RUNPY_TESTS') or os.getcwd())  # the tests folder, not whatever folder the class starts in
+if _cpu and os.path.isfile(os.path.join(sys.path[0], 'spawncount.py')):
+    import spawncount
+    spawncount.start(_cpu + '.spawns')
 try:
     import killguard  # T-5900: a stubbed Popen's pid must never reach killpg(1): refuse it for every class, plain unittest too
     killguard.install()
 except ModuleNotFoundError as e:  # run.py copied alone into a scratch folder: toy classes only (test_killguard pins the file)
-    if e.name != 'killguard':
+    if e.name != 'killguard' or os.path.isfile(os.path.join(sys.path[0], 'killguard.py')):  # beside it: a real failure
         raise
 unittest.main(module=None, argv=['python -m unittest', *sys.argv[2:]])
 """
@@ -3339,28 +5102,567 @@ def sandboxed(argv, tmp, env):
     return sampo_helper().sandboxed(argv, tmp, env, HERE)  # T-9185: in _run_sampo.py (SANDBOX is set only with it)
 
 
-def run_one(cid, k, timeout=480, deadline=None, small=False, joins=None, narrow=False):
+WORKER_POOL = []  # T-11091: [the run's remote workers (sampo.workers.Pool)] while a big run has any, else empty
+WORKER_GATE = []  # [a semaphore of the local slots' size]: with workers the pool has more threads than local slots
+WORKER_POLL_S = 0.25
+WORKER_MIN_CLASSES = 8  # a run of fewer classes would not repay a tree sync
+
+
+def _wants_pool(n, wmod):
+    """T-11618: a run of WORKER_MIN_CLASSES or more classes uses the workers; with workers first on (sampo workers first
+    on) any run with a class does, so a builder's one-class run leaves this machine's CPU to the agents too."""
+    if n >= WORKER_MIN_CLASSES:
+        return True
+    try:
+        return n > 0 and bool(wmod.first_on())
+    except Exception:  # noqa: BLE001 — an older workers module or an unreadable registry: the floor, as before
+        return False
+REMOTE_RAN = set()  # the classes whose result came from a worker: their seconds are another machine's, never the history's
+# T-11385: a trusted worker's green joins the run cache as one from here does, for the class records what it reads there too.
+REMOTE_COVER = {}  # job -> what its processes recorded there, in this tree's paths. Apart from COVERED: no joins marker reads it
+REMOTE_BY = {}  # job -> the name of the worker whose green this run counts, trusted or not
+REMOTE_TRUST = {}  # job -> "name:mark", the trust its reads came under: the record keeps it
+RECHECK_RATE = 0.02  # the share of those greens that run here too. The first of a run always does
+RECHECKED = []  # the jobs of this run that did
+CAUGHT = set()  # the workers that called a class green that is red here, twice: none of their greens is kept
+DOUBTED = {}  # job -> (the worker's name, its open doubt's key): red here twice, but on a loaded machine (LOAD_BAR)
+ALONE = set()  # the job that is looked at once more for that, by itself and on this machine
+LOOKED = set()  # the jobs that were
+READS_MAX = 64 << 20  # a longer read set (unpacked) is not taken, and the class is not cached
+READS_LINE = "sampo-reads "
+TAKE_BACK = 'the lead gives it a new trust: sampo workers trust %s --why "<what you found>"'
+PAGE_CUT = 200  # runcover.py writes no more of a page's address: one this long may be cut, so it names no file for certain
+# Runs before a class on a worker, once: it starts the class again under the interpreter that records (cover_python), as a
+# class here is started, so its child processes record too. Without that only the class's own process did, and a green would
+# have been kept without what a `sampo` it started had read. When it can't be made the class runs unrecorded.
+COVER_BOOT = """\
+import os, sys
+_rel = os.environ.pop('RUNPY_COVER_REL', None)
+if _rel is not None:
+    import subprocess
+    _here, _own = os.getcwd(), os.environ.get('TMPDIR') or ''
+    _root = _here[:len(_here) - len(_rel)].rstrip(os.sep) if _rel and _here.endswith(os.sep + _rel) else '' if _rel else _here
+    try:
+        _p = subprocess.run([sys.executable, '-B', '-c', 'import run, sys; print(run.cover_python(sys.argv[1]) or "")',
+                             os.path.join(_own, 'cover')], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=60) if _root and _own else None
+        _py = _p.stdout.strip() if _p and _p.returncode == 0 else ''
+    except (OSError, subprocess.SubprocessError):
+        _py = ''
+    if _py and os.path.isfile(_py):
+        # for the new process alone: this one, when it records already, would write its own restart down as one it can't follow
+        os.execve(_py, [_py, *sys.orig_argv[1:]],
+                  dict(os.environ, RUNPY_COVER=os.path.join(_own, '.runcover'), RUNPY_COVER_ROOTS=os.path.join(_root, ''),
+                       PATH=os.path.dirname(_py) + os.pathsep + os.environ.get('PATH', os.defpath)))
+"""
+
+
+def _recheck_due(job):
+    """T-11385: whether a worker's green that is to be kept runs here too: the run's first one, then RECHECK_RATE of them.
+    A worker that lies is so found by a sample, and a lie that the sample missed goes with its name (drop_worker)."""
+    if RECHECKED and random.random() >= RECHECK_RATE:
+        return False
+    RECHECKED.append(job)
+    return True
+
+
+def _look_alone(results, once):
+    """T-11385: the results after one more look, alone and here, at each class of DOUBTED: a loaded machine fails classes the
+    code did not (T-4442), and an honest worker must not be lost to that. Green: the doubt is settled, the trust stays.
+    Red with the load gone: the worker is caught. Red under load again, or no look at all: nothing is proved, so the doubt
+    stays open, which keeps none of its greens and lets it run classes, until the lead gives it a new trust."""
+    while DOUBTED:
+        cid, (name, key) = DOUBTED.popitem()
+        LOOKED.add(cid)
+        res = None
+        if os.environ.get("FOREMAN_LOAD_RERUN") != "0" and not ENDED:
+            ALONE.add(cid)
+            try:
+                res = once(cid)
+            finally:
+                ALONE.discard(cid)
+        if res is None or res[1] < 0 or res[2] in (*UNSTARTED, DEFERRED) or deadline_stop(res) or ended_stop(res):
+            said = "could not be looked at alone"
+        elif res[1] == 0:
+            results = [res if r[0] == cid else r for r in results]
+            with contextlib.suppress(OSError):  # unwritten, the doubt stays: classes run again for nothing, no more
+                sampo_helper().workers().settle(name, key)
+            sys.stderr.write(f"run.py: {cid} passed alone: its reds here were the load's, worker {name} keeps its trust\n")
+            continue
+        elif (lp := load_per_cpu()) <= LOAD_BAR:
+            CAUGHT.add(name)
+            for pool in WORKER_POOL:
+                pool.catch(name, f"called {cid} green, red here")
+            sys.stderr.write(f"run.py: {cid}: worker {name} called it green and it is red here alone too: none of its greens "
+                             f"is kept until {TAKE_BACK % name}\n")
+            continue
+        else:
+            said = f"is red alone too, on a machine still loaded ({lp:.1f} per CPU)"
+        sys.stderr.write(f"run.py: {cid} {said}: worker {name} still runs classes, its greens are not kept until {TAKE_BACK % name}\n")
+    return results
+
+
+def _redo_caught(results, again):
+    """T-11385: the results with every green of a worker that was caught run once more. It takes no more classes
+    (Pool.distrust), so another worker or this machine does; if that worker is caught in turn, its greens follow. In a run
+    that is being ended a job comes back as not run, never as the caught worker's green."""
+    _caught_elsewhere()
+    while redo := [r[0] for r in results if r[0] in REMOTE_RAN and REMOTE_BY.get(r[0]) in CAUGHT]:
+        sys.stderr.write(f"run.py: running the {len(redo)} other jobs again that {', '.join(sorted(CAUGHT))} called green\n")
+        for j in redo:
+            REMOTE_RAN.discard(j)
+            for kept in (REMOTE_COVER, REMOTE_BY, REMOTE_TRUST):
+                kept.pop(j, None)
+        fresh = {r[0]: r for r in again(redo)}
+        results = [fresh.get(r[0], r) for r in results]
+        _caught_elsewhere()
+    return results
+
+
+def _caught_elsewhere():
+    """T-11385: a run beside this one caught a worker whose greens this run counts: they are no better here."""
+    for name in {REMOTE_BY.get(j) for j in REMOTE_RAN} - CAUGHT - {None}:
+        with contextlib.suppress(Exception):  # no sampo beside run.py or an older one: no worker either
+            if why := sampo_helper().workers().distrusted(name):
+                CAUGHT.add(name)
+                for pool in WORKER_POOL:
+                    pool.leave(name, why)
+
+
+def rebase_reads(text, there, here):
+    """T-11385: recorded lines (runcover.py) with the folder `there` named `here`. Only a path that begins a line after its
+    kind is meant, and never a folder whose name merely starts as `there` does."""
+    return re.sub(r"(?m)^([fdsmcrh] )" + re.escape(there.rstrip("/")) + r"(?=[/\0]|$)", lambda m: m[1] + here.rstrip("/"), text)
+
+
+def _rebase_page(url, there, own, root, here):
+    """T-11385: a page's address on the worker as the one it has here: a file of the copy as this tree's, one the class made
+    in its own folder as a temp file. None for any other page, for nobody here can say what it stands for."""
+    from urllib.parse import quote, unquote, urlsplit
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "file" or parts.netloc not in ("", "localhost") or len(url) >= PAGE_CUT:
+        return None
+    path = os.path.normpath(unquote(parts.path)) if parts.path.startswith("/") else ""
+    for old, new in ((own, here), (there, root)):
+        old = old.rstrip("/")
+        if (path + "/").startswith(old + "/"):
+            return "file://" + quote(new.rstrip("/") + path[len(old):])
+    return None
+
+
+def _take_reads(err, args, root):
+    """T-11385: (the output without its last line when that holds the class's reads, the reads in this tree's paths). None
+    for the reads when none came, or when they are not this attempt's: the line is bound to `args`, as the receipt is."""
+    body, _, last = err.rstrip().rpartition("\n")
+    if not last.startswith(READS_LINE):
+        return err, None
+    body += "\n"
+    blob, _, bound = last[len(READS_LINE):].partition(" ")
+    if hashlib.sha256((repr(args) + blob).encode()).hexdigest() != bound:
+        return body, None
+    try:
+        unpack = zlib.decompressobj()
+        head, _, text = unpack.decompress(base64.b64decode(blob, validate=True), READS_MAX).partition(b"\n")
+        there, own = json.loads(head)
+        if not unpack.eof or not all(isinstance(d, str) and os.path.isabs(d) and len(d) > 1 for d in (there, own)):
+            return body, None
+    except (ValueError, TypeError, zlib.error):
+        return body, None
+    # the class's own temp folder there is named as one here is, so that a scratch repo in it is known as one (_in_temp)
+    here = os.path.join(os.path.realpath(tempfile.gettempdir()), TMP_PREFIX + "0-worker")
+    lines = rebase_reads(rebase_reads(text.decode("utf-8", "surrogateescape"), there, root), own, here).split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("* page "):
+            try:
+                url = _rebase_page(line[len("* page "):], there, own, root, here)
+            except ValueError:
+                url = None
+            if url is None:
+                return body, None
+            lines[i] = "* page " + url
+    return body, "\n".join(lines)
+
+
+def _met_all(repo, blobs, sent):
+    """T-11385: a check of one record's paths: whether a worker's class met everything they stand for. Its copy has the
+    tracked files less those that never leave this machine, and no git state of this tree. A class that passed there because
+    something was not in the copy has no word on the tree here: a file it asked for, a folder that lacks a name (one of a file
+    git ignores too), or git's state. One held by the whole tree read what nobody can list: it is never kept."""
+    def up(p):  # p and the folders above it
+        while p:
+            yield p
+            p = p.rpartition("/")[0]
+    there = {x for p in sent for x in up(p)}
+    hidden = {p for p in blobs if p[:1] != "\0" and not p.startswith(".sampo/") and p not in there}
+    lacking = {(x.rpartition("/")[0] or ".") + "/" for p in hidden for x in up(p) if x not in there}
+
+    def met(paths):
+        for p in paths:
+            if p.startswith(RAN):
+                continue
+            if p[:1] == "\0" or p == "*" or p in lacking or p.partition("::")[0] in hidden:
+                return False
+            if p[-1:] == "/" and p[:1] != "?":
+                try:
+                    names = set(os.listdir(os.path.join(repo, p))) - {"__pycache__"} - ({".git"} if p == "./" else set())
+                except OSError:
+                    return False
+                if any((p if p != "./" else "") + n not in there for n in names):
+                    return False
+            if p[:1] == "?" and p[1:].rstrip("/") not in there and os.path.lexists(os.path.join(repo, p[1:])):
+                return False  # it asked whether something is there: not in the copy, but here
+        return True
+    return met
+ROUTED_LOCAL = {}  # T-12429: class -> why a browser class ran here (no live worker reports a headless Chrome); the run's record keeps it
+
+
+def cleared_classes(results, owner, known):
+    """Previously red classes that ran here and passed every scheduled part."""
+    if not known:
+        return []
+    ran = {}
+    for job, code, *_ in results:
+        cid = owner(job)
+        if cid in known:
+            ran[cid] = ran.get(cid, True) and code == 0
+    return sorted(cid for cid, ok in ran.items() if ok)
+
+
+def split_failures(failed):
+    """Partition in report order without searching the potentially very long list of stopped jobs."""
+    real, stopped = [], []
+    for result in failed:
+        if result[2] in UNSTARTED or deadline_stop(result) or ended_stop(result):
+            stopped.append(result)
+        else:
+            real.append(result)
+    return real, stopped
+
+
+def timed_results(results, seen, parts):
+    """The seconds a run adds to the timing history: {class: seconds} of the results that ran on this machine. A killed
+    class (negative rc) counts as slow, so the next run splits it instead of killing it again (T-3338); a class a worker
+    ran is left out (T-11091: its seconds are another machine's)."""
+    timer = lambda r: r[1] < 0 and "killed (T-1808)" in r[2]  # noqa: E731  # not a deadline kill or a SIGKILL
+    return {r[0]: max(r[4], BUSY_SPLIT_S if r[0] in parts else SPLIT_S) if timer(r) else r[4]
+            for r in results if (r[1] >= 0 or timer(r)) and r[2] not in UNSTARTED and (r[0] in seen or r[0] in parts)
+            and r[0] not in REMOTE_RAN}
+
+
+def _run_remote(pool, lease, cid, k, timeout, deadline, est=None):
+    """T-11091: the class on a worker, run as _run_one runs it here (same BOOT, same deadline and cap). A green result
+    in the same shape as a local one, or None: the worker lost it or the class was red there, and the caller runs it here.
+    T-11383: est (its seconds here, None if none) is what the worker's speed record learns from."""
+    t0 = time.time()
+    if deadline is not None:
+        if deadline - t0 < 1:
+            lease.nofree = True  # not sent: no time left, so no red there either
+            return None
+        timeout = min(timeout, round(deadline - t0))
+    # T-11385: bind a worker's reply to this attempt and its actual selectors. A valid summary
+    # from another invocation can otherwise pass a red class. This detects stale or mixed-up
+    # results, not a malicious host. Remove the challenge before running the ordinary BOOT.
+    args = [os.urandom(16).hex(), "-q", cid, *[a for x in k for a in ("-k", x)]]
+    receipt = "sampo-receipt " + hashlib.sha256(repr(args).encode()).hexdigest()
+    wmod = sampo_helper().workers()
+    mark = COVER_PY and wmod.trust_marks().get(lease.name)  # read before the class starts: a trust given later is not its
+    record = bool(mark)
+    boot = (COVER_BOOT if record else "") + """\
+import atexit, hashlib, os, sys
+def _reply(bound=repr(sys.argv[2:]), cover=os.environ.get('RUNPY_COVER')):
+    # T-11385: what the class read, before the receipt. Only the record COVER_BOOT began in this class's own folder: one
+    # inherited from a run around the worker holds another class's reads, and its line would hide the summary.
+    if cover and cover == os.path.join(os.environ.get('TMPDIR') or '', '.runcover'):
+        try:
+            import base64, json, zlib
+            with open(cover, 'rb') as f:
+                blob = json.dumps([os.environ['RUNPY_COVER_ROOTS'], os.path.dirname(cover)]).encode() + bytes([10]) + f.read()
+            blob = base64.b64encode(zlib.compress(blob)).decode()
+            print('sampo-reads ' + blob, hashlib.sha256((bound + blob).encode()).hexdigest(), file=sys.stderr)
+        except Exception:
+            pass  # unrecorded: the class is not cached
+    print("sampo-receipt " + hashlib.sha256(bound.encode()).hexdigest(), file=sys.stderr)
+atexit.register(_reply)
+del sys.argv[2]
+# T-14723: every transport runs in the tests directory with a new, private
+# TMPDIR per class. Resolve both paths there, never on the sending machine.
+import os
+_pyc = os.path.join(os.environ['TMPDIR'], 'pyc')
+os.mkdir(_pyc, 0o700)
+_lib = os.path.join(os.path.dirname(os.environ.get('RUNPY_TESTS') or os.getcwd()), 'lib')
+sys.pycache_prefix = _pyc
+os.environ['PYTHONPYCACHEPREFIX'] = _pyc
+os.environ['RUNPY_PYC'] = _pyc + chr(10) + _lib
+if os.environ.get('PYTHONDONTWRITEBYTECODE') == '1':
+    os.environ['RUNPY_PRIVATE_PYC'] = _pyc
+""" + BOOT
+    pyargs = ["-X", "faulthandler", "-c", boot, "0", *args]
+    # T-13148: a land retries a full pod sooner, and an ordinary class yields to a live land there (_pod_yields)
+    env = wmod.class_env(SLOT_ENV, mem_cap_mb(), operator=OPERATOR_SWITCHES | new_switches())
+    if record:
+        env["RUNPY_COVER_REL"] = pool.rel
+    r = pool.execute(lease, pyargs, env, timeout, est=est, land=is_land(), yields=_pod_yields)  # its names in workers.py
+    if r.rc == wmod.NO_SLOT:  # the box's slots were all busy (another run's): the class runs here, unmarked
+        lease.nofree = True
+        return None
+    if getattr(lease, "deadline_cut", False) is True:
+        sys.stderr.write(f"run.py: {cid}: worker {lease.name} reached the suite deadline, incomplete\n")
+        return cid, -9, f"run.py: {cid} still running at the run's deadline (worker): killed (T-1809)\n", 0, r.seconds
+    if r.lost and ENDED:  # T-14703: this run was stopped from outside and took its remote classes with it: not the box's loss
+        lease.nofree = True
+        return None
+    if r.lost:  # T-11382: the reason the worker gave (no path, no address) goes to this line, the health file and the run's line
+        why = r.why or "lost a class"
+        sys.stderr.write(f"run.py: {cid}: worker {lease.name} lost it: {why}: running it here\n")
+        pool.suspect(lease, why)
+        return None
+    if r.rc != 0:  # T-14389: the red's reason (its failing tests and exception types, no path) goes to this run's output
+        why = wmod.red_reason(r.err) or f"exit {r.rc}"
+        sys.stderr.write(f"run.py: {cid}: red on worker {lease.name}: {why}: running it here\n")
+        _keep_remote_red(cid, lease.name, r.err)  # the worker's full output, for comparing it with this machine's run
+        return None
+    err, _, returned = r.err.rstrip().rpartition("\n")
+    if returned != receipt:
+        if re.fullmatch(r"sampo-receipt [0-9a-f]{64}", returned):
+            pool.suspect(lease, "reply for a different test invocation")
+        sys.stderr.write(f"run.py: {cid}: worker {lease.name} sent no matching receipt: running it here\n")
+        return None
+    err, reads = _take_reads(err + "\n", args, pool.root) if record else (err + "\n", None)
+    # T-11819: a wrapper can exit successfully without running the class. Require one unambiguous
+    # unittest summary. Truncation, nested runs or a transport trailer get a fresh verdict here.
+    m = re.search(r"(?m)^Ran ([1-9][0-9]{0,7}) tests? in [0-9]+(?:\.[0-9]+)?s\r?\n\r?\n"
+                  r"OK(?: \((?:skipped=[0-9]+(?:, expected failures=[0-9]+)?|expected failures=[0-9]+)\))?\s*\Z", err)
+    if not m or re.search(r"(?m)^(?:Ran [0-9]+ tests?|FAILED|ERROR|FAIL)\b", err[:m.start()]):
+        sys.stderr.write(f"run.py: {cid}: worker {lease.name} sent no clear passing summary: running it here\n")
+        return None
+    REMOTE_BY[cid] = lease.name
+    if reads is not None:  # T-11385
+        REMOTE_COVER[cid], REMOTE_TRUST[cid] = reads, f"{lease.name}:{mark}"
+    return cid, 0, err, int(m.group(1)), time.time() - t0
+
+
+def _browser_job(job):
+    """Class owners of browser sessions, including borrowed fixtures and split methods.
+    Keep local dispatch independent of the remote worker's cold library call-graph scan.
+    BrowserSlots checks this list against the checkout's browser fixtures."""
+    cid = ".".join(job.split(".", 2)[:2])
+    return (cid.startswith("test_factory_ui.Looks") and cid != "test_factory_ui.LooksFiles") or cid in {
+        "test_factory_ui.Page", "test_factory_ui_views.Page", "test_factory_design.Gallery",
+        "test_factory_agentapi.AgentConsole", "test_factory_agentapi.AgentAPI", "test_factory_web.ServedShot", "test_factory_hostile.InTheBrowser",
+        "test_factory_settings_ui.SettingsPage", "test_factory_settings_ui.SettingsBrowser",
+        "test_art_card_pair.Check", "test_board_mount.ExtraMount", "test_board_slots.Slots", "test_critique.InABrowser",
+        "test_design_lint.OverflowGate", "test_design_surfaces.Xray", "test_design_works.Rendered",
+        "test_flow.InABrowser", "test_fmshot.Diff", "test_fmshot.InABrowser", "test_lanes.DomSvgBoxExtraction",
+        "test_library.ShaderLooks", "test_live_net_kit.Network", "test_live_page.Page", "test_motion_verify.Sample",
+        "test_panels.Project", "test_panels.TreatmentContrast", "test_panels_html.Browser", "test_perf_bench.Bench",
+        "test_readme.LaunchGuard", "test_readme.Diagram", "test_readme_figures.Rendered", "test_scene_verify.Soak",
+        "test_shot.FullPage", "test_shot.ConsoleErrors", "test_showcase.Renders", "test_showpieces.CityBrowser",
+        "test_live_offkit.KitViews", "test_showpieces.OneFileBrowser", "test_showpieces.GraphBrowser",
+        "test_site.Header", "test_site_build.CardsPage", "test_site_build.WorksPage",
+        "test_site_hero.Session", "test_site_landing.Landing", "test_site_sections.Built", "test_site_sections.ProvingLayout",
+        "test_small_cards.ExamplesRendered", "test_smoke.SmokeInABrowser", "test_smoke_profiles.ProfilesInABrowser",
+        "test_stories.InABrowser",
+    }
+
+
+def _browser_limit():
+    return max(1, min(3, usable_cpus(_cgroup_dir()) // 4))
+
+
+def _local_place(gate, deadline, wait_until):
+    """Local fallback and browser admission share the remaining job and queue budgets."""
+    remaining = deadline - time.time() if deadline is not None else 3600.0
+    if wait_until is not None:
+        remaining = min(remaining, wait_until - time.monotonic())
+    if ENDED or remaining <= 0 or (deadline is not None and deadline - time.time() < 1):
+        return False
+    return gate.acquire(timeout=remaining)
+
+
+def _local_browser(cid, deadline, wait_until, busy):
+    """Local dispatch only. A remote attempt spends no browser place on this host.
+    Keep the original job and queue deadlines, including on a fallback to local execution."""
+    if not fcntl or not _browser_job(cid):
+        return None, ""
+    start = time.monotonic()
+    until = start + (deadline - time.time() - 1 if deadline is not None else 3600)
+    limited = wait_until is not None and wait_until < until
+    folder = _slot_folder()
+    if folder is None:
+        return None, ADMISSION_STOP
+    names = tuple(f"browser{i}" for i in range(_browser_limit()))
+    end = wait_until if limited else until
+    while not ENDED and time.monotonic() < end:
+        try:
+            slot = _take(folder, names, strict=True)
+        except OSError:
+            return None, ADMISSION_STOP
+        if slot:
+            break
+        if busy is not None:
+            busy()
+            busy = None
+        _slot_sleep(0.02, end)
+    else:
+        slot = None
+    got = time.monotonic()
+    WAITED[cid] = WAITED.get(cid, 0.0) + got - start
+    WAIT_SPANS.append((start, got))
+    if slot:
+        return slot[1], ""
+    return None, NOT_STARTED if ENDED or (deadline is not None and not limited) else ADMISSION_STOP
+
+
+def run_one(cid, k, timeout=480, deadline=None, small=False, joins=None, narrow=False, est=None, *, local_lead=False):
     """T-3252: the class runs in one of the machine's CPU slots; waiting for it counts against neither its timeout nor
     its recorded time, and the run's deadline still applies once it starts. T-4247: small (the run's selection is at
-    most EXPRESS_CLASSES classes) lets it take an express slot; the seconds it waited are kept in WAITED."""
-    if ENDED:  # T-4399: ended from outside: not started, so no slot, no join marker and no 'red' for a class that never ran
+    most EXPRESS_CLASSES classes) lets it take an express slot; the seconds it waited are kept in WAITED.
+    T-11091: with workers, a class first tries a free worker slot (waiting for a local slot by polling for either); one
+    lost to a worker or red there reruns here, and a pass here that was red there marks the worker suspect. T-11383: a
+    worker is tried only when its expected finish beats the local queue's (Pool.take); est is the class's local seconds."""
+    # Match _run_one's one-second floor before touching any marker, slot or worker.
+    if ENDED or (deadline is not None and deadline - time.time() < 1):
         return cid, 1, NOT_STARTED, 0, 0.0
-    wait = max(0.0, deadline - time.time()) if deadline is not None else 3600.0
-    t = time.monotonic()
-    with cpu_slot(wait, small=small, low=is_low(), narrow=narrow) as slot:
-        got = time.monotonic()
-        WAITED[cid] = WAITED.get(cid, 0.0) + got - t
-        WAIT_SPANS.append((t, got))  # T-4582: kept apart for the wall-clock wait (list.append is atomic across threads)
-        try:
-            if joins and not joins.start(cid):  # T-4267: another run is running this class on these inputs: wait for it later
-                return cid, 0, DEFERRED, 0, 0.0
+    pool = WORKER_POOL[0] if WORKER_POOL else None
+    started, gate, lease, there = False, None, None, False
+    wait_until = vouched = None  # vouched: a worker's green that runs here too (T-11385)
+    if pool is not None:
+        gate = WORKER_GATE[0]
+        # The operator supplies exact IDs. Keep admission, deadlines and the real local result.
+        repeat_here = cid in ALONE or cid in (_env("SAMPO_TEST_REPEAT_LOCAL") or "").split(",")
+        held = False
+        began = time.monotonic()
+        # T-3913: one queue budget across worker selection, busy-box retries and local slots.
+        wait_until = began + SMALL_WAIT if small else None
+        while not ENDED and (deadline is None or deadline - time.time() >= 1):
+            poll = WORKER_POLL_S
+            if wait_until is not None:
+                poll = min(poll, wait_until - time.monotonic())
+                if poll <= 0:
+                    break
+            if not (local_lead or repeat_here) and (lease := pool.take(cid, est, time.monotonic() - began)) is not None:
+                if hasattr(lease, "wait_until"):
+                    lease.wait_until, lease.deadline = wait_until, deadline
+                break
+            if not repeat_here and getattr(pool, "first", False) and pool.serves(cid):  # T-11509: workers first: no local slot while a worker may take it
+                time.sleep(poll)
+                continue
+            if gate.acquire(timeout=poll):
+                held = True
+                break
+        if held and repeat_here:
+            sys.stderr.write(f"run.py: {cid} runs here: " + ("it is looked at once more alone\n" if cid in ALONE else
+                                                             "same worker failure and local pass in both prior runs\n"))
+        elif held and (why := pool.browser_reason(cid)):  # T-12429: a browser class routed here says why
+            ROUTED_LOCAL[cid] = why  # kept in the run's record (record_run), not only on stderr
+            sys.stderr.write(f"run.py: {cid} runs here: {why}\n")
+        if lease is not None:
+            try:
+                if joins and not joins.start(cid):
+                    return cid, 0, DEFERRED, 0, 0.0
+                started = True
+                res = _run_remote(pool, lease, cid, k, timeout, deadline, est)
+            finally:
+                lease.release()
+            if res is not None:  # T-11091 review 4 F1: no joins.done here, so no green marker under the local tree's digest
+                REMOTE_RAN.add(cid)
+                if cid not in REMOTE_COVER or not _recheck_due(cid):
+                    return res
+                vouched = res
+            there = res is None and not lease.nofree  # sent there and not run for want of a slot: a red there is the worker's to answer for
+            if wait_until is not None and hasattr(lease, "wait_until"):
+                wait_until = lease.wait_until  # excludes time actually running the remote class
+            held = _local_place(gate, deadline, wait_until)
+        gate = gate if held else None
+
+    def yield_place():
+        nonlocal gate
+        gate.release()
+        gate = None
+
+    def compared(slot):
+        """T-11385: the class here beside the worker's green. A green or a second red here is this run's result. A look that
+        was cut short says nothing: the worker's green stands for this run and is not kept."""
+        red = key = None
+        load = 0.0  # the highest at a red: past LOAD_BAR two reds are a doubt, not a catch (_look_alone settles it)
+        wmod = sampo_helper().workers()
+        for _ in range(2):
             res = _run_one(cid, k, timeout, deadline, slot)
-            if joins:
+            if res[1] < 0 or res[2] in UNSTARTED or deadline_stop(res) or ended_stop(res):
+                REMOTE_COVER.pop(cid, None)
+                if red is None:
+                    return vouched
+                res = red  # red here once and no second word: red it is. No proof, but its trust stays off with the doubt
+                sys.stderr.write(f"run.py: {cid}: worker {lease.name} called it green, it was red here once and could not be "
+                                 f"looked at again: its greens are not kept until {TAKE_BACK % lease.name}\n")
+                break
+            if res[1] == 0:
+                if key:
+                    with contextlib.suppress(OSError):  # unwritten, the doubt stays: classes run again for nothing, no more
+                        wmod.settle(lease.name, key)
+                break
+            load = max(load, load_per_cpu())
+            if red is not None and load > LOAD_BAR:
+                DOUBTED[cid] = lease.name, key
+                sys.stderr.write(f"run.py: {cid}: worker {lease.name} called it green and it is red here twice, on a loaded "
+                                 f"machine ({load:.1f} per CPU): it is looked at once more alone\n")
+            elif red is not None:
+                CAUGHT.add(lease.name)
+                pool.distrust(lease, f"called {cid} green, red here")
+                sys.stderr.write(f"run.py: {cid}: worker {lease.name} called it green and it is red here, twice: none of its "
+                                 f"greens is kept until {TAKE_BACK % lease.name}\n")
+            else:
+                with contextlib.suppress(OSError):
+                    key = wmod.doubt(lease.name, f"{cid} was red here after its green there, and not looked at twice")
+            red = res
+        for kept in (REMOTE_COVER, REMOTE_BY, REMOTE_TRUST):
+            kept.pop(cid, None)
+        REMOTE_RAN.discard(cid)
+        return res
+
+    browser, stop = None, ""
+    try:
+        if not ENDED and (pool is None or gate is not None) and (deadline is None or deadline - time.time() >= 1):
+            # A contended browser must not occupy the last place for ordinary local work.
+            local = gate
+            browser, stop = _local_browser(cid, deadline, wait_until, yield_place if local is not None else None)
+            if not stop and local is not None and gate is None and _local_place(local, deadline, wait_until):
+                gate = local
+        # Worker selection, remote work and both local gates share one deadline.
+        wait = deadline - time.time() if deadline is not None else 3600.0
+        if stop or ENDED or wait < 1 or (pool is not None and gate is None):
+            if vouched is not None:  # T-11385: no place here to look again: green for this run, and not kept
+                REMOTE_COVER.pop(cid, None)
+                return vouched
+            reason = stop or (NOT_STARTED if ENDED or wait < 1 else ADMISSION_STOP)
+            res = cid, 1, reason, 0, 0.0
+            if started and joins:
                 joins.done(res)
             return res
-        finally:
-            if slot is not None:  # T-4570: the slot-seconds this class took, for the run's record
-                HELD[cid] = HELD.get(cid, 0.0) + time.monotonic() - got
+        t = time.monotonic()
+        options = {} if wait_until is None else {"slot_cap": max(0.0, wait_until - t)}
+        with cpu_slot(wait, small=small, low=is_low(), narrow=narrow, **options) as slot:
+            got = time.monotonic()
+            WAITED[cid] = WAITED.get(cid, 0.0) + got - t
+            WAIT_SPANS.append((t, got))  # T-4582: kept apart for the wall-clock wait (list.append is atomic across threads)
+            try:
+                if joins and not started and not joins.start(cid):  # T-4267: another run is running this class on these inputs: wait for it later
+                    return cid, 0, DEFERRED, 0, 0.0
+                res = _run_one(cid, k, timeout, deadline, slot) if vouched is None else compared(slot)
+                if joins and res is not vouched:
+                    joins.done(res)
+                if there and res[1] == 0:  # red there, green here: the class is this worker's; a lost one was marked already
+                    if pool.remote_red(lease, cid):
+                        sys.stderr.write(f"run.py: {cid} was red on worker {lease.name}, green here: it stays here on that worker\n")
+                return res
+            finally:
+                if slot is not None:  # T-4570: the slot-seconds this class took, for the run's record
+                    HELD[cid] = HELD.get(cid, 0.0) + time.monotonic() - got
+    finally:
+        if browser is not None:
+            os.close(browser)
+        if gate is not None:
+            gate.release()
 
 
 # T-4720: ending what a test left running. The same reading and ending is in plugin/lib/sampo/lanes.py (proc_table,
@@ -3492,8 +5794,8 @@ def proc_facts(pids, proc=None):
         for fd in (0, 1, 2) if not tty else ():
             with contextlib.suppress(OSError):
                 tty = tty or _terminal(os.readlink(f"{d}/fd/{fd}"))
-        try:
-            same = mine is None or os.readlink(d + "/ns/mnt") == mine
+        try:  # T-6380: as lanes.py's copy: an unreadable namespace of this process proves no pid ours (fail closed)
+            same = mine is not None and os.readlink(d + "/ns/mnt") == mine
         except OSError:
             same = False
         facts[pid] = (tty, same, stat[stat.find("(") + 1:stat.rfind(")")])
@@ -3541,11 +5843,12 @@ def holders(match, table=None, facts=None, fds=False, ns=False, note=None):
                 continue
     if not found:
         return []
-    got = (proc_facts if facts is None else facts)(sorted(found))
+    ordered = [(pid, found[pid]) for pid, _ in table if pid in found]  # the table's order, as lanes.holders names them
+    got = (proc_facts if facts is None else facts)([pid for pid, _ in ordered])
     if got is None:
         return []
     out = []
-    for pid, path in sorted(found.items()):
+    for pid, path in ordered:
         tty, same, comm = got.get(pid, (False, True, ""))  # a pid with no entry is gone
         if ns and not same:
             continue
@@ -3586,6 +5889,8 @@ def end_procs(find, grace=3.0, poll=0.1, sleep=time.sleep, kill=None):
 
 
 OWN_FOLDERS = set()  # T-4720: the class folders this run made and still holds (their lock is ours, so held() reads True)
+RUN_TMP = None  # T-12837: this pass's own folder in the temp root (fmtest-<pid>-run-…): every folder the pass makes (a class's,
+# its bytecode's) is inside it, and the whole of it ends with the pass. None when there is none: folders go in the temp root.
 
 
 def clear_folder(tmp, deep=False, lock=None):
@@ -3610,6 +5915,8 @@ def end_run(base=None):
     base = base or tempfile.gettempdir()
     prefixes = tuple({os.path.join(b, f"{TMP_PREFIX}{os.getpid()}-") for b in (base, os.path.realpath(base))})
     own = {os.path.realpath(d) for d in OWN_FOLDERS} | set(OWN_FOLDERS)
+    if RUN_TMP:  # T-12837: the pass's own folder is ours too: whatever its processes hold ends with the pass
+        own.update((RUN_TMP, os.path.realpath(RUN_TMP)))
 
     def mine(p):
         for pre in prefixes:
@@ -3620,6 +5927,30 @@ def end_run(base=None):
 
     with contextlib.suppress(Exception):
         end_procs(lambda: holders(mine, fds=True))
+
+
+@contextlib.contextmanager
+def run_parent():
+    """T-12837: this pass's own folder in the temp root, made before the pass and removed after it: what the pass makes in
+    the shared temp root is this one folder, and it ends with the pass however the pass ends (a kill leaves the folder
+    named for the dead pid, which the next run's sweep removes). With no folder (the maker failed) the pass goes on as
+    before, its folders made in the temp root directly."""
+    global RUN_TMP
+    try:
+        RUN_TMP = tempfile.mkdtemp(prefix=f"{TMP_PREFIX}{os.getpid()}-run-")
+    except OSError as e:  # T-3236: a pass without a folder still runs; its classes fail by name if the maker stays failed
+        sys.stderr.write(f"run.py: no run folder this pass ({e.strerror}): the run's folders go in the temp root\n")
+        yield
+        return
+    _PYC.pop("dir", None)  # T-9578: an earlier pass of this process compiled into the folder that went with its parent
+    lock = hold(RUN_TMP)  # T-4728: a sweep of another pid namespace keeps a folder a live run sits in, however its pid reads
+    try:
+        yield
+    finally:
+        if lock:
+            lock.close()
+        folder, RUN_TMP = RUN_TMP, None
+        shutil.rmtree(folder, ignore_errors=True)  # T-12837: the pass's folders go with the pass, whatever is still in them
 
 
 def _last_line(r):
@@ -3642,6 +5973,102 @@ def default_deadline(classes, cap):
     return SHORT_RUN_S if classes <= SHORT_RUN_CLASSES else max(8 * cap, 600)
 
 
+def whole_deadline(classes, times, workers, cap):
+    """Size only an unbudgeted full run. A class-to-methods dict supplies exact IDs after discovery.
+    Keep the usual class timers, margin and one-day sizing cap when given only class names too."""
+    floor = default_deadline(len(classes), cap)
+    if len(classes) <= SHORT_RUN_CLASSES:
+        return floor
+    need = _whole_cost(classes, times, workers, discovered=True)
+    return max(floor, math.ceil(min(86400, 1.5 * need["seconds"] / need["slots"])))
+
+
+def _proof_head(jobs, promoted, workers, pool, end):
+    """Give a likely witness a short start before remote leases that outlive a confirmed failure."""
+    head = []
+    if not promoted or pool is None or getattr(pool, "first", False) or end - time.time() < 30:
+        return head
+    for job in jobs[:min(4, workers)]:
+        if job not in promoted:
+            break
+        head.append(job)
+    return head if len(head) < len(jobs) else []
+
+
+def _browser_submit(ex, go, mixed):
+    """Limit a wave's browser workers without filling the executor with semaphore waiters.
+    One Chrome family per test interpreter, even for split methods. Use the same executor
+    and admission path, with a separate result for every job (including a raised exception)."""
+    from collections import deque
+    limit = _browser_limit()
+    if mixed:  # leave a thread for ordinary jobs while browser slots are held by another runner
+        limit = min(limit, max(1, ex._max_workers - 1))
+    pending, lock, active = deque(), threading.Lock(), 0
+
+    def drain():
+        nonlocal active
+        while True:
+            with lock:
+                if not pending:
+                    active -= 1
+                    return
+                job, result = pending.popleft()
+            if result.set_running_or_notify_cancel():
+                try:
+                    result.set_result(go(job))
+                except BaseException as error:
+                    result.set_exception(error)
+
+    def submit(job):
+        nonlocal active
+        future = concurrent.futures.Future()
+        with lock:
+            pending.append((job, future))
+            if active >= limit:
+                return future
+            active += 1
+        ex.submit(drain)
+        return future
+
+    return submit
+
+
+def _submit_jobs(ex, go, jobs, owner, head=()):
+    """Measure live latency before other jobs in this wave can compete for the host.
+
+    Keep the same executor, admission, deadline, result order and verdicts. Use the
+    owning class so a split benchmark still measures one job at a time.
+    """
+    # A sibling can exhaust the cgroup's CPU quota between two animation frames even
+    # when host load is low. Measure the frame budgets in the same quiet window.
+    gallery = "test_factory_design.Gallery"
+    frame_jobs = {gallery, gallery + ".test_the_frame_budget_at_phone_width",
+                  gallery + ".test_the_light_follows_the_pointer_inside_the_frame_budget"}
+    quiet = {}
+    for i, job in enumerate(jobs):
+        if owner(job) == "test_speed_promises.Live" or job in frame_jobs:
+            quiet[i] = ex.submit(go, job)
+            quiet[i].result()
+
+    # One browser can go straight to run_one. It still needs its shared slot, as do the quiet jobs above.
+    browsers = {job for i, job in enumerate(jobs) if i not in quiet and _browser_job(job)}
+    browser = _browser_submit(ex, go, len(browsers) < len(jobs) - len(quiet)) if len(browsers) > 1 else None
+
+    def submit(job):
+        if browser and job in browsers:
+            return browser(job)
+        return ex.submit(go, job)
+
+    if head:
+        # The quiet jobs above retain their own window. A green or slow leader
+        # cannot hold the rest of the queue for more than four seconds.
+        for i, job in enumerate(head):
+            if i not in quiet:
+                quiet[i] = submit(job)
+        concurrent.futures.wait(list(quiet.values()), timeout=4)
+    return [(job, quiet[i] if i in quiet else submit(job)) for i, job in enumerate(jobs)]
+
+
 def progress_lines(pairs, owner, out):
     """T-4479: one line as each class finishes (its last job's: 'run.py: progress: N of M classes finished'), so a
     caller that streams the run sees it move; the results themselves keep their order (the caller reads them after)."""
@@ -3649,15 +6076,46 @@ def progress_lines(pairs, owner, out):
     left = {}
     for j, _ in pairs:
         left[owner(j)] = left.get(owner(j), 0) + 1
-    secs, done = {}, 0
-    for fut in concurrent.futures.as_completed(jobs):
+    secs, pending, done = {}, set(), 0
+    stopped, deferred = set(), set()
+    last = time.monotonic()
+    for returned, fut in enumerate(concurrent.futures.as_completed(jobs), 1):
         c = owner(jobs[fut])
-        secs[c] = secs.get(c, 0.0) + fut.result()[4]
+        result = fut.result()
+        secs[c] = secs.get(c, 0.0) + result[4]
+        # A shutdown drains the queue with placeholder results. Use the final report's
+        # classification even when the last result for a split happens to be green.
+        if result[2] == DEFERRED:
+            deferred.add(c)
+        elif result[1]:
+            _, cut = split_failures([result])
+            if cut:
+                stopped.add(c)
+            else:
+                pending.add(c)  # load retries can still change the final verdict
         left[c] -= 1
+        now = time.monotonic()
         if left[c] == 0:
-            done += 1
-            out.write(f"run.py: progress: {done} of {len(left)} classes finished (last: {c}, {secs[c]:.0f} s)\n")
+            note = " [nonzero exit, verdict pending]" if c in pending else ""
+            if c in stopped or c in deferred:
+                if not note:
+                    continue  # one summary for the whole queue
+                out.write(f"run.py: progress: incomplete class {c}{note}\n")
+            else:
+                done += 1
+                out.write(f"run.py: progress: {done} of {len(left)} classes finished (last: {c}, {secs[c]:.0f} s){note}\n")
             out.flush()
+            last = now
+        elif now - last >= 30:
+            # One large split can keep every worker busy for minutes. Report
+            # actual returns only. The class and suite verdicts are still pending.
+            out.write(f"run.py: progress: {returned} of {len(jobs)} jobs returned (last split: {c})\n")
+            out.flush()
+            last = now
+    if stopped or deferred:
+        out.write(f"run.py: progress: {done} of {len(left)} classes finished "
+                  f"({len(stopped)} stopped, {len(deferred - stopped)} deferred)\n")
+        out.flush()
 
 
 def rerun_hint(deadline):
@@ -3683,10 +6141,67 @@ def _wait_class(p, timeout):
                 raise
 
 
+WARM = {}  # T-12435: the run's warm worker pool (warmpool.py), made on the first class when SAMPO_TEST_WARM=1
+WARM_LOCK = threading.Lock()
+
+
+def warm_pool():
+    """T-12435: this run's warm worker pool, or None: SAMPO_TEST_WARM=1 turns it on (off by default); a sandboxed class
+    (its own namespace) and a covered class (the venv's python) are always started the plain way; run.py copied without
+    warmpool.py has none."""
+    if _env("SAMPO_TEST_WARM") != "1" or SANDBOX or COVER_PY:
+        return None
+    with WARM_LOCK:
+        if "pool" not in WARM:
+            try:
+                # Only the helper that shipped with this runner can implement its fork protocol.
+                # A copied runner may still see an unrelated checkout on PYTHONPATH.
+                path = os.path.join(HERE, "warmpool.py")
+                if not stat.S_ISREG(os.lstat(path).st_mode):
+                    raise ImportError("no local worker helper")
+                spec = importlib.util.spec_from_file_location("warmpool", path)
+                warmpool = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(warmpool)
+                WARM["pool"] = warmpool.Pool()
+            except (ImportError, OSError):
+                WARM["pool"] = None
+        return WARM["pool"]
+
+
+def warm_start(args, env, errf):
+    """T-12435: the class started as a fork of the warm worker (the same BOOT, the same argv after it, stdout and stdin
+    on /dev/null, stderr in errf), as a Popen-shaped handle; None when there is no pool or the worker cannot be reached
+    (the caller then starts the class with Popen, so a pool failure never fails a class)."""
+    pool = warm_pool()
+    if pool is None:
+        return None
+    try:
+        return pool.spawn(["0", *args], env, HERE, errf.fileno(), BOOT)
+    except Exception as e:
+        sys.stderr.write(f"run.py: the warm worker did not start the class (T-12435), starting it the plain way: {e}\n")
+        return None
+
+
+def _class_stderr(text):
+    """T-14489: leave nested timing reports readable, but reserve control lines for the parent."""
+    return re.sub(r"(?m)^(?=run\.py: (?:\S+ still running |stopped at its deadline|ended from outside \()|INCOMPLETE \(|  not run class: )",
+                  "[test output] ", text)
+
+
+HOME_LEAK = "HOME/.git appeared while running"
+
+
+def _absent_home_git():
+    """Track the inherited home, never a HOME the child substitutes. Never remove anything."""
+    path = os.path.abspath(os.path.expanduser("~/.git"))
+    return None if os.path.lexists(path) else path
+
+
 def _run_one(cid, k, timeout, deadline, slot):
     """T-1808: a class still running after timeout s is killed and fails by name, with every thread's stack
     (faulthandler's stacks on SIGUSR2, T-7361); its own session, so a child holding the pipes dies with it. T-1809: the run's
     deadline (an epoch) shortens that, and a class not started by then fails as NOT_STARTED."""
+    home_git = _absent_home_git()
     t0 = time.time()
     why = f"still running after {timeout}s: killed (T-1808)"
     if ENDED:  # T-4399: the run was ended from outside: this class is not started
@@ -3699,7 +6214,8 @@ def _run_one(cid, k, timeout, deadline, slot):
             why = f"still running at the run's deadline ({timeout}s in): killed (T-1809)"
     extra = [a for x in k for a in ("-k", x)]
     try:
-        tmp = tempfile.mkdtemp(prefix=f"{TMP_PREFIX}{os.getpid()}-")  # T-2019: whatever the class leaks goes with it
+        # T-2019: whatever the class leaks goes with it; T-12837: inside this pass's own folder when it has one
+        tmp = tempfile.mkdtemp(prefix=f"{TMP_PREFIX}{os.getpid()}-", dir=RUN_TMP)
     except OSError as e:  # T-3236: /tmp out of space or inodes fails this class by name, not the whole run
         return cid, 1, f"run.py: couldn't make the class's temp folder: {e}\n", 0, 0.0
     OWN_FOLDERS.add(tmp)
@@ -3707,9 +6223,11 @@ def _run_one(cid, k, timeout, deadline, slot):
     try:  # T-4728: an exception before the class runs (the lock, the env, the spawn) leaks neither the lock nor the folder
         lock = hold(tmp)  # a sweep from another run (or pid namespace) never takes a folder a class is running in
         argv, env = [sys.executable, "-X", "faulthandler", "-c", BOOT, "0" if SANDBOX else str(os.getpid()), "-q", cid,
-                     *extra], child_env(tmp)
+                     *extra], child_env(tmp, cid)
         env[SLOT_ENV] = "none" if slot is None else str(slot)  # T-3442: with no slot too, its runs never queue again
         env["RUNPY_CPU"] = os.path.join(tmp, ".runcpu")  # T-3757: what the class's processes cost, written as it exits
+        if yields_to_a_land():
+            env["RUNPY_IDLE"] = "1"
         env["RUNPY_TESTS"] = os.path.dirname(os.path.abspath(__file__))  # T-5900: where BOOT finds killguard
         cap = mem_cap_mb()
         if cap:  # T-6926: BOOT caps each of the class's processes at this much data
@@ -3725,8 +6243,11 @@ def _run_one(cid, k, timeout, deadline, slot):
         # when the class does.
         errf = open(os.path.join(tmp, ".runerr"), "wb")
         try:
-            p = subprocess.Popen(argv, cwd=HERE, stdout=subprocess.DEVNULL, stderr=errf, stdin=subprocess.DEVNULL,
-                                 start_new_session=True, env=env)
+            p = warm_start(argv[6:], env, errf)  # T-12435: SAMPO_TEST_WARM=1 forks the class from the warm worker
+            if p is None:
+                guard = env.get("RUNPY_GUARD_INDEX")
+                p = subprocess.Popen(argv, cwd=HERE, stdout=subprocess.DEVNULL, stderr=errf, stdin=subprocess.DEVNULL,
+                                     start_new_session=True, env=env, pass_fds=(int(guard),) if guard else ())
         finally:
             errf.close()
     except BaseException:
@@ -3749,6 +6270,8 @@ def _run_one(cid, k, timeout, deadline, slot):
         kill_group(p.pid)
         p.wait()
         tail = f"\nrun.py: {cid} {why}\n"
+        if why.endswith("(T-1808)"):  # T-14985: its own limit, not the run's deadline or an outside end
+            TIMED_OUT.append((cid, round(time.time() - t0, 1)))
     else:  # passed or failed on its own: what it left in its process group goes now (no subreaper to sweep it on macOS)
         kill_group(p.pid)
     finally:
@@ -3757,13 +6280,20 @@ def _run_one(cid, k, timeout, deadline, slot):
             with contextlib.suppress(OSError), open(os.path.join(tmp, ".runcover"), encoding="utf-8",
                                                     errors="surrogateescape") as f:
                 COVERED[cid] = f.read()
+        CPU.pop(cid, None)
+        SPAWNS.pop(cid, None)
         with contextlib.suppress(OSError, ValueError), open(os.path.join(tmp, ".runcpu")) as f:
             CPU[cid] = float(f.read())
+        with contextlib.suppress(OSError, ValueError, TypeError), open(os.path.join(tmp, ".runcpu.spawns")) as f:
+            counts = json.load(f)
+            if isinstance(counts, dict):
+                SPAWNS[cid] = {k: max(0, int(counts.get(k, 0))) for k in SPAWN_KINDS}
         rss = 0
+        ATTEMPTS.append((cid, CPU.get(cid), SPAWNS.get(cid, {})))
         with contextlib.suppress(OSError, ValueError), open(os.path.join(tmp, ".runcpu.rss")) as f:
             rss = int(float(f.read()))  # T-6926: the peak RSS of its largest process (KB; bytes on macOS)
         with contextlib.suppress(OSError), open(os.path.join(tmp, ".runerr"), encoding="utf-8", errors="replace") as f:
-            tail = f.read() + tail  # T-4758: read before the folder goes
+            tail = _class_stderr(f.read()) + tail  # T-4758: read before the folder goes
         clear_folder(tmp, lock=lock)  # T-4720: what a class's git hook left running in it ends first; T-4728: then the lock
         OWN_FOLDERS.discard(tmp)
     if cap and p.returncode:  # T-6926: a class that failed at its memory cap says so, with its peak and the knob
@@ -3772,8 +6302,16 @@ def _run_one(cid, k, timeout, deadline, slot):
             tail += (f"\nrun.py: {cid} over its memory cap ({cap} MB of data a process, SAMPO_TEST_MEM_MB; 0 turns it "
                      f"off): peak RSS {mb} MB (T-6926)\n")
     err = tail
-    m = re.search(r"Ran (\d+) tests?", err)
-    return cid, p.returncode, err, int(m.group(1)) if m else 0, time.time() - t0  # killed: negative
+    # An assertion can quote another run, even a complete report. Count this child's
+    # final unittest summary only. An interrupted child may have no summary.
+    totals = re.findall(r"(?m)^-{10,}\r?\nRan ([0-9]{1,9}) tests? in [0-9]+(?:\.[0-9]+)?s\r?\n\r?\n"
+                        r"(?:OK|FAILED)\b", err)
+    count = int(totals[-1]) if totals else 0
+    if home_git and os.path.lexists(home_git):
+        # A concurrent class may also have seen this transition. Report the
+        # observation without attributing authorship or retrying it away.
+        return cid, 1, err + f"\nrun.py: {HOME_LEAK} {cid} (T-14474)\n", count, time.time() - t0
+    return cid, p.returncode, err, count, time.time() - t0  # killed: negative
 
 
 def kill_group(pid):
@@ -3800,23 +6338,40 @@ def kill_orphans():
             sys.stderr.flush()
 
 
+_WATCHING = []  # T-14535: the watch of the starter is armed (watch_parent's once-per-run mark)
+
+
 def watch_parent(poll=PARENT_POLL_S):
     """T-4538: a run whose starter has exited (a check killed mid-run; nobody reads its result) ends now, its classes
     with it, so their CPU slots are freed. A run started detached on purpose sets SAMPO_KEEP_ORPHAN=1 and keeps going.
     The starter is compared with the one at startup, not with pid 1: a subreaper adopts an orphan, not init."""
-    if _env("SAMPO_KEEP_ORPHAN"):
+    if _env("SAMPO_KEEP_ORPHAN") or _WATCHING:
         return
-    parent = os.getppid()
+    _WATCHING.append(True)  # T-14535: armed once per run, whichever of the suite's paths calls first
+    parent = _STARTER if _STARTER is not None else os.getppid()
 
     def watch():
         while True:
             time.sleep(poll)
             if os.getppid() != parent:
-                kill_orphans()
-                end_run()  # T-4720: atexit does not run after os._exit
-                os._exit(1)
+                _starter_gone()
 
     threading.Thread(target=watch, daemon=True, name="run-parent-watch").start()
+
+
+_MARKERS_BEFORE = None  # main's snapshot while its run is active
+
+
+def _starter_gone():
+    """T-7682: os._exit skips main's leak check. A closed stderr pipe must never keep the orphan alive."""
+    before = _MARKERS_BEFORE
+    try:
+        kill_orphans()
+        end_run()  # T-4720: atexit does not run after os._exit
+        if before is not None:
+            _report_moved(before)
+    finally:
+        os._exit(1)
 
 
 RUNLOCK = ".runlock"
@@ -3828,10 +6383,13 @@ def hold(folder):
     this temp root (its pid reads as dead, or as another process's), a lock does."""
     if fcntl is None:
         return None
+    f = None
     try:
         f = open(os.path.join(folder, RUNLOCK), "w")
         fcntl.flock(f, fcntl.LOCK_EX)
     except OSError:
+        if f:  # T-14213: a lock that could not be taken is closed here, not left open until the garbage collector
+            f.close()
         return None
     return f
 
@@ -3851,6 +6409,27 @@ def held(folder):
     return False
 
 
+def _runs_as_us(pid):
+    """T-13534: whether pid is a process of this user, by its real uid in /proc. Where /proc can't say, no: the lock decides,
+    and a live run always holds its lock."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("Uid:"):
+                    return int(line.split()[1]) == os.getuid()
+    except (OSError, ValueError, IndexError):
+        pass
+    return False
+
+
+def _our_folder(path):
+    """T-13534: whether the folder is this user's own (its owner is this uid); one that can't be stat'ed is not."""
+    try:
+        return os.lstat(path).st_uid == os.getuid()
+    except OSError:
+        return False
+
+
 def sweep(base=None):
     """T-2019: a run killed before its cleanup leaves its classes' temp dirs; the next run removes dead runs' ones.
     T-4728: dead means its pid is gone and nobody holds its lock; a removal is only ever a real folder directly under the
@@ -3867,11 +6446,15 @@ def sweep(base=None):
             continue
         try:
             os.kill(int(m.group(1)), 0)
+            if not _runs_as_us(int(m.group(1))) and _our_folder(path) and not held(path):  # T-13534: a pid that signals but
+                dead.append(path)  # is no process of this user (kthreadd on this box) can't be this user's run: the lock decides
         except ProcessLookupError:
             if not held(path):  # T-4728: a held folder is a live run's, so nothing in it is a leftover (T-4720)
                 dead.append(path)
-        except PermissionError:
-            pass  # alive, someone else's
+        except PermissionError:  # T-13534: the pid is no process this host can signal (a sandboxed run's pid 2 on the host, or
+            # another user's): the lock decides, as for a pid that is gone. Another user's folder is never ours to remove.
+            if _our_folder(path) and not held(path):
+                dead.append(path)
         except (OverflowError, ValueError):
             pass  # a name whose number is no pid (a folder of ours can't be one): not a leftover
     if dead:  # T-4720: one read for all of them; a hook that outlived its run must not loop on in a removed folder
@@ -3882,8 +6465,117 @@ def sweep(base=None):
             shutil.rmtree(d, ignore_errors=True)
 
 
+# T-12837: the names the test folders of these prefixes are made under (a fixture's, a class's, a run's leftovers). A bare
+# "tmp" is not here: any tool's tempfile.mkdtemp() folder would match it, and only the fixtures that made one are fixed.
+STALE_PREFIXES = ("sampo-kith", "sweb", "run-test-cache", "kith-os", "kithd", "deliv", "fmtest-times")
+STALE_S = 6 * 3600  # T-12837: a folder this old under one of those names is a leftover of a run that is not around
+
+
+def sweep_stale(base=None):
+    """T-12837: the test folders the known prefixes left in the shared temp root go at a run's start: an entry (folder or
+    file) of this user whose name starts with one of STALE_PREFIXES and whose mtime is older than STALE_S is removed, so a
+    RAM-backed /tmp does not fill with earlier runs' folders (3.3 GB of them helped OOM-kill the local engine). As sweep's
+    rules: never a link, never a name that resolves elsewhere, and a folder a live run holds stays however old (T-4728).
+    Returns the removed paths."""
+    base = base or tempfile.gettempdir()
+    root = os.path.realpath(base)
+    cutoff = time.time() - STALE_S
+    gone = []
+    for name in os.listdir(base):
+        if not name.startswith(STALE_PREFIXES):
+            continue
+        path = os.path.join(base, name)
+        if os.path.islink(path) or os.path.dirname(os.path.realpath(path)) != root or not _our_folder(path):
+            continue
+        try:
+            if os.stat(path).st_mtime >= cutoff:
+                continue  # younger than 6 h: somebody's working folder, however the name reads
+            if os.path.isdir(path) and held(path):
+                continue  # a live run's lock (T-4728): not a leftover
+        except OSError:
+            continue  # gone or unreadable in the race: nothing to sweep
+        gone.append(path)
+    dirs = [d for d in gone if os.path.isdir(d)]
+    if dirs:  # a folder a process of this user is in, or holds a file in, is in use (another tool's too): it stays, and
+        # nothing is killed here (sweep's end_procs is for a dead run's own hooks, not for a name that only looks like one)
+        try:
+            busy = [d for d in dirs if holders(under(d), fds=True)] if holders(under(*dirs), fds=True) else []
+        except Exception:
+            busy = dirs  # the read failed: no folder is judged a leftover
+        gone = [p for p in gone if p not in busy]
+    for p in gone:
+        if os.path.isdir(p):  # rmtree on a file does nothing, however it is asked: a file (a listing, a times record) unlinks
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                os.unlink(p)
+    return gone
+
+
+DISK_FLOOR_GB = 9  # T-13538: the watchdog's train floor, also for standalone runner copies
+
+
+def fixture_requirements(classes):
+    """Use the fixtures discovery already loaded. A missing capability changes placement only."""
+    need = (DISK_FLOOR_GB * 10**9 + 1023) // 1024  # disk_refusal uses decimal GB, a pod reports df -Pk
+    floors, fixtures = {}, {}
+    for cid in classes:
+        module, _, name = cid.rpartition(".")
+        loaded = sys.modules.get(module)
+        if loaded is None:
+            continue
+        cls = vars(loaded).get(name)
+        if getattr(cls, "RUNS_TEST_RUNNER", False) is True:
+            floors[cid] = need
+        required = set()
+        if getattr(cls, "NEEDS_BWRAP", False) is True:
+            required.add("bwrap")
+        if getattr(cls, "NEEDS_VAR_TMP", False) is True:
+            required.add("var_tmp")
+        if vars(loaded).get("USES_WORKER_TEMP") is True:
+            required.add("worker_temp")
+        if required:
+            fixtures[cid] = frozenset(required)
+    return floors, fixtures
+
+
+def disk_refusal():
+    """Check each filesystem used by the runner after sweeping abandoned scratch folders. Never create a cache here."""
+    for label, root in (("test scratch", tempfile.gettempdir()), ("test cache", _cache_base()), ("checkout", HERE)):
+        path = os.path.abspath(root)
+        while True:
+            try:
+                free = shutil.disk_usage(path).free
+            except FileNotFoundError:
+                parent = os.path.dirname(path)
+                if parent == path:
+                    break
+                path = parent
+                continue
+            except OSError:
+                break  # An unavailable reading gives no evidence that this disk is full.
+            if free < DISK_FLOOR_GB * 10**9:
+                # Same prefix as doctor. The merge train classifies this as a machine hold before blaming any lane.
+                return (f"FAIL  disk                 {free // 10**6} MB free on {label}, below the {DISK_FLOOR_GB} GB "
+                        "test floor. No tests started. Check sampo tidy and retry after freeing space.")
+            break
+    return ""
+
+
 def slowest(results, n):
     return ", ".join(f"{'.'.join(c.split('.')[1:][-2:])} {s:.0f}s" for c, _, _, _, s in sorted(results, key=lambda r: -r[4])[:n])
+
+
+def runtime_refusal_note(failed, owner):
+    """A single hint for the common T-14631 signature. A pretty-printed failure can wrap before the paths."""
+    jobs = {cid for cid, _, err, _, _ in failed if "no folder of ours to run children in" in err
+            and "(/run, /tmp can be written by someone else or is not ours)" in err}
+    if len(jobs) < 2:
+        return ""
+    classes = len({owner(job) for job in jobs})
+    return (f"run.py: shared child directory refusal across {len(jobs)} jobs in {classes} "
+            f"{'class' if classes == 1 else 'classes'}. Check whether /run changed during the suite "
+            "and whether the fixture has a trusted cache outside /tmp.\n")
 
 
 def summary_notes(results, elapsed, deadline):
@@ -3897,7 +6589,9 @@ def summary_notes(results, elapsed, deadline):
     unstarted = sum(r[2] == NOT_STARTED for r in results)
     if unstarted:
         notes.append(f"::error title=run.py::{unstarted} classes never started: the run reached its {deadline}s deadline")
-    broke = [f"{r[0]} (exit {r[1]})" for r in results if r[1] != 0 and r[2] != NOT_STARTED]
+    if queued := sum(r[2] == ADMISSION_STOP for r in results):
+        notes.append(f"::error title=run.py::{queued} classes never started: worker or local admission deadline reached")
+    broke = [f"{r[0]} (exit {r[1]})" for r in results if r[1] != 0 and r[2] not in UNSTARTED]
     if broke:  # T-1911: one line naming them all, should a class's own annotations go missing
         notes.append(f"::error title=run.py::{len(broke)} classes failed: {', '.join(broke)}"[:1000])
     return notes
@@ -3946,7 +6640,11 @@ def load_room(n, cpus=None, load=None, spinners=None):
 def parse(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     # T-3252: the pool bounds this run's workers; T-4531: this run gets only the CPUs it may use (cgroup cap, affinity)
-    ap.add_argument("-j", type=int, default=min(slot_count(), usable_cpus(_cgroup_dir())) or usable_cpus(_cgroup_dir()))
+    # Nested classes inherit one admission and never enter cpu_slot themselves. Giving each
+    # the host-wide default would multiply that one slot by the entire pool again.
+    cpus = usable_cpus(_cgroup_dir())
+    jobs = 1 if _env(SLOT_ENV) else min(slot_count() or cpus, cpus)
+    ap.add_argument("-j", type=int, default=jobs)
     ap.add_argument("-k", action="append", default=[], help="only tests whose id contains this (repeatable)")
     ap.add_argument("-p", action="append", help="module glob, as unittest discover's -p (repeatable; default "
                                                 "test*.py)")  # T-0389: a second -p replaced the first
@@ -3960,6 +6658,8 @@ def parse(argv=None):
     ap.add_argument("--shard", metavar="K/N",
                     help="run only the Kth of N interleaved slices of the classes (T-1842: CI splits the suite "
                          "across N jobs; biggest-first order keeps the slices even)")
+    ap.add_argument("--whole", action="store_true", help="keep a direct unnamed builder run on the full suite "
+                    "instead of its lane's affected set")
     ap.add_argument("--sandbox", action="store_true", help="run each class in Sampo's job sandbox (T-3222): the repo "
                     "read-only, only its own temp folder writable, no network; plain, with a note, where it can't run")
     ap.add_argument("--last", action="store_true", help="print the newest record of a run written from this worktree (red: "
@@ -3977,8 +6677,11 @@ def parse(argv=None):
     ap.add_argument("--known-red", action="append", metavar="CLASS", help="print, as JSON, {class: age in s} of the named "
                     "classes (test_x.Class, repeatable) the run records show red on this tree's inputs now, and run "
                     "nothing (T-5912: the land skips a leftover whose close failed only on these)")
+    ap.add_argument("--known-red-identities", action="store_true", help="with --known-red: compare recorded assertions by digest")
+    ap.add_argument("--known-red-tests", action="store_true", help="with --known-red: print {class: [its failing tests]} instead, "
+                    "so an excuse covers only the tests trunk is red on")
     ap.add_argument("--estimate", action="store_true", help="print, as JSON, the recorded seconds of the named modules' "
-                                                            "classes and the CPU slots (T-4892); runs nothing")
+                                                            "classes and CPU slots (no names estimates the whole suite). Runs nothing")
     ap.add_argument("--reruns", nargs="?", const="HEAD", metavar="BASE", help="print which cached classes the edit BASE..this "
                     "worktree (default HEAD) makes stale and why (a function they ran, a module part, a file read whole, "
                     "a folder, the whole tree), per cause their classes and last seconds; with --json as JSON; runs "
@@ -4013,20 +6716,29 @@ def parse(argv=None):
 
 
 def _marker_paths():
-    """T-4941: the state-fallback markers the real home would hold (the operator's XDG_STATE_HOME, else ~/.local/state),
-    one for each name Sampo's fallback uses."""
-    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    return [os.path.join(base, d, ".foreman-state.json") for d in ("foreman", "sampo")]
+    """Watch the native fallbacks and the exported home (also available to a standalone runner)."""
+    helper = sampo_helper()
+    dirs = helper.marker_dirs() if helper else []
+    if not dirs or not os.environ.get("XDG_STATE_HOME"):
+        base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+        dirs.extend(os.path.join(base, d) for d in ("foreman", "sampo"))
+    return [os.path.join(d, ".foreman-state.json") for d in dict.fromkeys(dirs)]
 
 
 def real_markers():
-    """T-4941: {path: (size, mtime_ns, first bytes)} for each real-home marker that exists now."""
+    """T-4941: snapshot marker entries without following links or blocking on a FIFO in a shared temp dir."""
     out = {}
     for path in _marker_paths():
         try:
-            st = os.stat(path)
-            with open(path, "rb") as f:
-                out[path] = (st.st_size, st.st_mtime_ns, f.read(4096))
+            st = os.lstat(path)
+            out[path] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            if stat.S_ISREG(st.st_mode):
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    if stat.S_ISREG(os.fstat(fd).st_mode):
+                        out[path] += (os.read(fd, 4096),)
+                finally:
+                    os.close(fd)
         except OSError:
             pass
     return out
@@ -4035,15 +6747,27 @@ def real_markers():
 def main():
     """T-4941: a run that creates or changes a real-home state-fallback marker (a test leaking into the machine's own
     state, the way T-3914's did) fails, and says which."""
-    before = real_markers()
-    code = _run_main()
+    global _MARKERS_BEFORE
+    before = _MARKERS_BEFORE = real_markers()
+    try:
+        home_git = _absent_home_git()
+        code = _run_main()
+        if home_git and os.path.lexists(home_git):  # includes discovery and child setup
+            sys.stderr.write(f"run.py: {HOME_LEAK} this suite (T-14474)\n")
+            code = code or 1
+        moved = _report_moved(before)
+        return code or int(bool(moved))
+    finally:
+        _MARKERS_BEFORE = None
+
+
+def _report_moved(before):
+    """Report state marker changes on normal completion and when the starter goes away."""
     after = real_markers()
     moved = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
     for p in moved:
         sys.stderr.write(f"run.py: the real state-fallback marker {p} was {'created' if p not in before else 'removed' if p not in after else 'changed'} by this run (T-4941): a test leaked into the real home\n")
-    if moved and not code:
-        return 1
-    return code
+    return moved
 
 
 def _run_main():
@@ -4056,8 +6780,8 @@ def _run_main():
         import killguard  # T-5900: the runner's own killpg calls (a hung class, a leftover) take a real pid or raise
         killguard.install()
     except ModuleNotFoundError as e:  # run.py copied alone into a scratch folder (test_check_paths): toy classes only
-        if e.name != "killguard":
-            raise
+        if e.name != "killguard" or os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "killguard.py")):
+            raise  # killguard.py beside run.py: a failed import is a real one, not a missing copy (T-7560)
     a = parse()
     ap = a
     if a.last:  # T-4268: a reader: no slot, no sweep, no test
@@ -4069,7 +6793,8 @@ def _run_main():
     if a.reruns:  # T-10675: a reader too: what an edit makes stale in the run cache
         return show_reruns(a)
     if a.estimate:  # T-4892: a reader: what the named selection is known to cost, for the check that sizes its deadline
-        print(json.dumps(estimate(a.names, load_times(), slot_count())))
+        need = estimate(a.names, load_times(), slot_count()) if a.names else estimate_suite(load_times(), a.j)
+        print(json.dumps(need))
         return 0
     return _with_end_handlers(_suite, a)  # T-4399: the readers above return with the default signals (a kill ends them)
 
@@ -4078,38 +6803,57 @@ def _suite(a):
     """a suite run (the readers were answered in main): its classes, its report, its exit code. T-9091: the whole suite
     (no names, -k or -p) takes its CPU slot before _suite_run reads the cache or imports a test module, and holds it to
     the end; a named run takes its classes' slots as they start."""
-    # the wait's bound: the run's deadline (a full suite's class count is not known yet), half of it at most
-    bound = a.deadline if a.deadline is not None else int(os.environ.get("FM_RUN_DEADLINE") or 0) \
-        or default_deadline(SHORT_RUN_CLASSES + 1, round(a.timeout))
-    if a.names or a.k or a.p:
-        # T-9091: a named run takes a CPU slot before _suite_run imports the modules and loads the cache; the slot is
-        # given back once the load is done (the classes take their own slots as they start). Its wait is bounded by the
-        # run's deadline like a full suite's, so a busy host cannot hold it past the run's own limit.
-        gate = contextlib.ExitStack()
-        small = bool(a.names) and not a.p and len(set(a.names)) <= EXPRESS_CLASSES  # T-4247: as narrow_lane bounds it
-        with gate:
-            gate.enter_context(cpu_slot(wait=bound / 2, small=small))
-            return _suite_run(a, gate)
-    origin = (_env(ORIGIN_ENV) or "builder").strip()  # read before _suite_run takes it out of the environment
-    if origin not in ORIGINS:
-        origin = "other"
-    with suite_slot(time.time() + bound / 2, suite_rank(origin)):
-        return _suite_run(a)
-
-
-def _suite_run(a, gate=None):
-    """gate: an ExitStack holding the CPU slot a named run took before this call (T-9091); released after the load."""
-    ap = a
-    watch_parent()  # T-4538: a run whose starter is gone ends with its classes
-    run_id = _env(RUN_ID_ENV)  # T-4268: the check's id for this gate: kept for the record, out of every class's environment
-    for k in (RUN_ID_ENV, "FOREMAN_" + RUN_ID_ENV[len("SAMPO_"):]):
-        os.environ.pop(k, None)
+    watch_parent()  # T-14535: armed before any slot wait, so a starter that dies while this run queues ends it there too
+    # The external timer is already running. Count admission once, even when this selection is entirely cached.
+    started = time.time(), time.monotonic()
     origin = (_env(ORIGIN_ENV) or "builder").strip()  # T-6006: who started this run; out of every class's environment too
     for k in (ORIGIN_ENV, "FOREMAN_" + ORIGIN_ENV[len("SAMPO_"):]):
         os.environ.pop(k, None)
     if origin not in ORIGINS:
         origin = "other"  # an unknown starter is metered, never trusted to skip a class
     _ORIGIN["v"] = origin  # T-10676: the slot rank follows it (cpu_slot, slot_kind), read where the env is gone
+    # the wait's bound: the run's deadline (a full suite's class count is not known yet), half of it at most
+    bound = a.deadline if a.deadline is not None else int(os.environ.get("FM_RUN_DEADLINE") or 0) \
+        or default_deadline(SHORT_RUN_CLASSES + 1, round(a.timeout))
+    try:
+        _builder_selection(a, origin)
+    except Exception as exc:
+        sys.stderr.write(f"run.py: no test matches the builder lane affected set ({type(exc).__name__}). "
+                         "Name tests explicitly or request --whole.\n")
+        return 2
+    with run_parent():  # T-12837: the pass runs inside its own folder in the temp root, which ends with the pass
+        if a.names or a.k or a.p:
+            # T-9091: a named run takes a CPU slot before _suite_run imports the modules and loads the cache; the slot is
+            # given back once the load is done (the classes take their own slots as they start). Its wait is bounded by the
+            # run's deadline like a full suite's, so a busy host cannot hold it past the run's own limit.
+            gate = contextlib.ExitStack()
+            small = bool(a.names) and not a.p and len(set(a.names)) <= EXPRESS_CLASSES  # T-4247: as narrow_lane bounds it
+            with gate:
+                gate.enter_context(cpu_slot(wait=bound / 2, small=small, low=is_low(), narrow=is_narrow(a.names, a.k, a.p)))
+                return _suite_run(a, started, gate)
+        try:
+            with suite_slot(started[0] + bound / 2, suite_rank(origin)):
+                return _suite_run(a, started)
+        except RecursiveSuite as exc:
+            sys.stderr.write(f"{exc}\n")
+            return 2
+
+
+def _suite_run(a, started, gate=None):
+    """gate: an ExitStack holding the CPU slot a named run took before this call (T-9091); released after the load."""
+    ap = a
+    t0, queued = started
+    admitted = time.monotonic()
+    admission_s = admitted - queued
+    WAITED.clear()
+    WAITED["admission"] = admission_s
+    WAIT_SPANS[:] = [(queued, admitted)]
+    HELD.clear()
+    watch_parent()  # T-4538: a run whose starter is gone ends with its classes
+    run_id = _env(RUN_ID_ENV)  # T-4268: the check's id for this gate: kept for the record, out of every class's environment
+    for k in (RUN_ID_ENV, "FOREMAN_" + RUN_ID_ENV[len("SAMPO_"):]):
+        os.environ.pop(k, None)
+    origin = _ORIGIN["v"]
     if any(re.search(r"\s", k) for k in a.k + a.names):  # T-0357: '-k "a or b"' matched nothing and failed only at the end
         ap.error("-k matches a substring of test ids; repeat -k for each pattern (-k test_guard -k test_cli)")
     if a.sandbox:
@@ -4119,13 +6863,32 @@ def _suite_run(a, gate=None):
             SANDBOX.append(why)
         else:
             sys.stderr.write(f"run.py: --sandbox: not available here ({why}); running plain\n")
-    t0 = time.time()
+    key = selection_key(a)  # T-6569: a builder's -k run reuses its tree's green record of the same selection
+    key_tree = tree() if key and origin == "builder" and (_env(NO_CACHE) or "0") == "0" and _where() else None
+    if key_tree:
+        seen = green_selection(_where()[1], key, tree_id(key_tree[1]))
+        if seen:  # the evidence reader takes this as a green run: the "more green" count and the OK line it reads
+            at, ran = seen
+            sys.stderr.write(f"\nRan 0 tests in 0.0s (reused: green at {at} for this -k selection; {ran} more green in the cache)\n"
+                             "\nOK\n"
+                             "run.py: reused a green run of this tree and selection (FOREMAN_NO_TEST_CACHE=1 runs it)\n")
+            return 0
     sweep()
+    sweep_stale()  # T-12837: the test folders the known prefixes left older than 6 h go at the run's start
+    if why := disk_refusal():
+        sys.stderr.write(why + "\n")
+        return 75  # temporary machine refusal, no test result
     atexit.register(end_run)  # T-4720: what this run's class folders still hold when it ends
     hit, ids = set(), []
-    parts, whole = {}, set()
-    todo = classes(a.p or ["test*.py"], a.k, hit, a.names, ids, parts, whole)
+    parts, whole, picked = {}, set(), []
+    try:
+        todo = classes(a.p or ["test*.py"], a.k, hit, a.names, ids, parts, whole, picked)
+    except DiscoveryError as exc:
+        sys.stderr.write(f"run.py: {exc}\n")
+        return 1
     missing = [n for n in a.names if n not in hit]
+    if a.k and not a.names:  # T-8128: a -k pattern that matches no test selects nothing, as an unmatched name does
+        missing += [p for p in a.k if p not in hit]  # (beside a matching -k, it passed unseen)
     if missing:  # T-1287: a name that matches nothing (a test file that doesn't exist) fails, not passes unseen
         fold = lambda s: s.lower().replace("_", "")  # noqa: E731
         near = dict.fromkeys(seg for i in ids if any(n in i for n in missing) for seg in i.split(".")
@@ -4152,7 +6915,10 @@ def _suite_run(a, gate=None):
     saved = 0.0  # the CPU s the reused classes cost when they ran (from the cache's cpu field), what this run did not spend
     # T-3757: the train's gate and the post-merge verify name a baseline; out of the environment too, so no class or
     # child run compares or records. Not for -k or a shard (part of the suite).
-    cpu_base, cpu_gate = os.environ.pop(CPU_BASE, ""), os.environ.pop(CPU_GATE, "") not in ("", "0")
+    cpu_base, cpu_gate = _env(CPU_BASE) or "", (_env(CPU_GATE) or "0") != "0"
+    for name in (CPU_BASE, CPU_GATE):
+        os.environ.pop(name, None)
+        os.environ.pop("FOREMAN_" + name[6:], None)
     cpu_base = "" if a.k or a.shard else cpu_base
     hist, cached_cpu, cpu_red = (load_cpu(cpu_base)["classes"] if cpu_base else {}), {}, []
     skip, drawn, got, ident, joined = {}, set(), None, {}, {}
@@ -4160,11 +6926,16 @@ def _suite_run(a, gate=None):
         got = tree()
     rtree, end_tree = got, None  # T-4268: the tree the cache read, for the record: a run that read none records no content id
     if got:
-        cache, value = cache_path(got[2]), values(*got[:2])
+        cache = cache_path(got[2])
         COVERED.clear()
+        for kept in (REMOTE_COVER, REMOTE_BY, REMOTE_TRUST, RECHECKED, CAUGHT, DOUBTED, LOOKED):
+            kept.clear()
         migrate_cache(cache)  # T-9091: a layout-1 file becomes layout 2 once, so the load below decodes only this run's classes
         gen, recs = load_cache(cache, names=set(todo))  # T-9091: only the classes this run may reuse are decoded
-        rec = {c: r for c in todo for r in recs.get(c, ())[::-1] if r[0] == digest(r[2], value)} if a.names or reuse else {}
+        recs = _counted(recs)  # T-11385: before any use of them: the match, the newest row, a join's identity
+        unit_memo = UnitMemo(cache + ".units", gen)
+        value = values(*got[:2], unit_memo)
+        rec, latest = _matching_records(todo, recs, value) if a.names or reuse else ({}, {})
         hits = {c: r[1] for c, r in rec.items()}
         drawn = {c for c in hits if random.random() < sample_rate(incr)}  # T-5588: none in a lane, unless the full gate
         skip = {c: n for c, n in hits.items() if c not in drawn}
@@ -4184,7 +6955,7 @@ def _suite_run(a, gate=None):
             cached_cpu = {c: s for c, s in known.items() if c in skip}
         todo = [c for c in todo if c not in skip]
         if (_env(NO_JOIN) or "0") == "0":  # T-4267: what a class would read, by its newest record, on this tree: its inputs' identity
-            ident = {c: digest(recs[c][0][2], value) for c in todo if recs.get(c)}
+            ident = {c: latest[c] if c in latest else digest(recs[c][0][2], value) for c in todo if recs.get(c)}
         if skip:
             sys.stderr.write(f"run.py: skipped {len(skip)} classes green at the same code; "
                              "FOREMAN_NO_TEST_CACHE=1 runs them\n")
@@ -4192,15 +6963,22 @@ def _suite_run(a, gate=None):
             named = sorted(skip)  # T-6006: the second run of a class says it was reused, and for whom
             sys.stderr.write(f"run.py: reused from a green run at the same code ({origin}): {', '.join(named[:NAMED_MAX])}"
                              + (f", +{len(named) - NAMED_MAX} more" if len(named) > NAMED_MAX else "") + "\n")
+        unit_memo.save()
         if not SANDBOX and (py := cover_python()):
             COVER_PY.append(py)
             sys.executable = py  # every Python run.py starts records, a fork server it starts (T-3572) too
             os.environ["RUNPY_COVER_ROOTS"] = os.pathsep.join(_roots(got[0]))  # what runcover.py records
     if gate is not None:  # T-9091: the slot covered the imports and the load above; the classes below take their own
         gate.close()
-    owner = lambda j: j if j in parts else j.rsplit(".", 1)[0]  # noqa: E731  (a split class's job is one test)
+    owner = _owner_of(parts)  # T-5093: the def shared() counts; a split class's job is one test
     times = {} if a.shard else load_times()  # a shard's slice must not depend on this machine's last run
-    todo = plan(todo, parts, whole, times)  # T-3166: jobs, a big class's tests apart
+    scheduled = todo  # Classes still due after cache reuse, before splitting into qualified method IDs.
+    todo = plan(scheduled, parts, whole, times, workers=a.j, timeout=a.timeout)
+    promoted = set()
+    if not a.shard and _env("FM_RUN_STOP_ON_RED") == "1":
+        if got:
+            todo = _reader_order(todo, parts, times, owner, recs, os.environ.get("FM_RUN_PROOF_UNIT"), promoted)
+        todo = _proof_order(todo, parts, os.environ.get("FM_RUN_PROOF_FIRST"), promoted)
     known = {}  # T-4269: class -> age (s) of the record that shows it red on these inputs; those jobs go first, none is dropped
     if got:
         try:
@@ -4222,17 +7000,18 @@ def _suite_run(a, gate=None):
     if forkcli and SANDBOX:  # a sandboxed class can't reach a server outside its sandbox
         os.environ.pop(forkcli.SHARED, None)
     elif forkcli:
-        forkcli.share()  # stopped and waited for at exit, so the run's rusage counts its forked calls
+        forkcli.share(pyc_prefix())  # stopped and waited for at exit, so the run's rusage counts its forked calls
     try:
         import helpers  # T-3338: lazily, after classes() put the tests folder on sys.path
         busy = helpers.busy_factor()
     except ImportError:  # a copy of run.py alone (test_check_paths) has no helpers
         busy = 1
     cap = round(a.timeout * busy)  # a loaded host's class runs slower; the deadline still clamps
-    # T-3338 review: --deadline, else the gate's (core.run_command sets FM_RUN_DEADLINE under its own timeout), else
-    # 8 class timers: the scaled timers never outlast the caller's, so a kill names the class
-    dl = a.deadline if a.deadline is not None else int(os.environ.get("FM_RUN_DEADLINE") or 0) \
-        or default_deadline(len({owner(j) for j in todo}), cap)
+    # T-3338: explicit budgets and the gate's own deadline always win.
+    dl = a.deadline if a.deadline is not None else int(os.environ.get("FM_RUN_DEADLINE") or 0)
+    if a.deadline is None and not dl:
+        dl = (default_deadline(len({owner(j) for j in todo}), cap) if a.names or a.k or a.p or a.shard
+              else whole_deadline({cid: parts.get(cid, []) for cid in scheduled}, times, a.j, cap))
     unasked = a.deadline is None and not os.environ.get("FM_RUN_DEADLINE")  # T-4262: the run's own default, not asked for
     a.deadline, end = dl, t0 + dl
     # T-3541: the whole suite (the gate: no names, -k or -p) waits for any other on the machine, at most half its deadline
@@ -4248,7 +7027,7 @@ def _suite_run(a, gate=None):
         def read(jobs):  # what a class's jobs read in this run, as its cache record would name it; None: unrecorded
             texts = [COVERED.get(j) for j in jobs]
             return None if None in texts else sorted(run_paths(  # T-5484: as the cache's record names them
-                base, texts, *got[:2], READS.get(owner(jobs[0])) if jobs else None))
+                base, texts, *got[:2], READS.get(owner(jobs[0])) if jobs else None, owner(jobs[0]) if jobs else ""))
 
         def fresh():  # the tree's values now; None when it can't be read or is another repo's
             again = tree()
@@ -4256,12 +7035,42 @@ def _suite_run(a, gate=None):
         joins = Joins(cache, ident, value, owner, todo, times, {c: len(parts.get(c, ())) for c in ident},
                       {c: recs[c][0][2] for c in ident}, read, fresh, t0,
                       ids={c: selection_digest(parts.get(c, ())) for c in ident})  # T-4446: which tests, not how many
-    with slot, burn(a.load), concurrent.futures.ThreadPoolExecutor(max(1, a.j)) as ex:
+    pool = None
+    if (todo and not ENDED and end - time.time() >= 1 and not _env(SLOT_ENV) and not a.sandbox
+            and (wmod := sampo_helper() and sampo_helper().workers()) and _wants_pool(len(todo), wmod)):
+        try:  # T-11091: a registry and a health file read, no network: workers warm in the background
+            pool = wmod.open_pool(HERE, deadline=max(60.0, end - time.time()))  # its containers last to the run's deadline
+        except Exception as e:
+            sys.stderr.write(f"run.py: no workers this run: {repr(e)[:160]}\n")
+    if pool is not None:
+        pool.scratch_kb, pool.fixture_needs = fixture_requirements(parts)
+        WORKER_POOL[:] = [pool]
+        WORKER_GATE[:] = [threading.BoundedSemaphore(max(1, a.j))]
+    via = _imported_classes(a.names)  # T-14269: an import-only module's class child filters on the classes it imports
+    child_filters = _by_module(p for n in a.names for p in via.get(n) or (n,))
+    # T-14607: a pooled short run has one SMALL_WAIT per job. Extra threads
+    # for potential remote slots can time out at WORKER_GATE behind this very
+    # run's local jobs when the workers are warming or decline the class.
+    # Queue the excess before admission. Each job still tries the workers,
+    # and time in the executor queue still costs the same suite deadline.
+    width = max(1, a.j) + (pool.capacity() if pool and not small else 0)
+    if pool is None and not (small or narrow):
+        width = _wide_slots(a.j)
+    with slot, burn(a.load), concurrent.futures.ThreadPoolExecutor(width) as ex:
         told, told_lock = set(), threading.Lock()  # T-4269: the known-red classes whose second red was said (once each)
 
+        head = _proof_head(todo, promoted, a.j, pool, end)
+
+        def execute(c, *, confirm=False):
+            kwargs = {"local_lead": True} if c in head else {}
+            # Confirmation needs a second execution of this job. Never join
+            # another run's green or let a deferred marker erase the first red.
+            return run_one(c, a.k or child_filters(c), cap, end, small, None if confirm else joins, narrow,
+                           est=times.get(c), **kwargs)
+
         def go(c):  # T-1994: the class is in a named module, so -k alone
-            r = run_one(c, a.k or a.names, cap, end, small, joins, narrow)
-            if (known and r[1] != 0 and owner(r[0]) in known and r[2] not in (NOT_STARTED, DEFERRED)
+            r = execute(c)
+            if (known and r[1] != 0 and owner(r[0]) in known and r[2] not in (*UNSTARTED, DEFERRED)
                     and not deadline_stop(r) and not ended_stop(r)):
                 with told_lock:  # red again on the inputs its record had it red on: said now, not at the end
                     first = owner(r[0]) not in told
@@ -4272,8 +7081,38 @@ def _suite_run(a, gate=None):
                 sys.stderr.write(f"run.py: known red again: {f['class']}{'.' + f['test'] if f['test'] else ''}"
                                  f"{': ' + f['first'] if f['first'] else ''}\n")
             return r
-        futs = [(j, ex.submit(go, j)) for j in todo]
-        if _env("FM_RUN_PROGRESS"):  # T-4479: a held run (sampo check --hold) prints a line as each class finishes
+
+        finish = go
+        confirmed_red = threading.Event()
+        unconfirmed = {}
+
+        def go_until_red(c):
+            """T-14728: only a second completed red can end a proof. If a different
+            class already confirmed its failure, keep the first red for diagnostics."""
+            first = finish(c)
+            if first[1] <= 0 or first[2] in (*UNSTARTED, DEFERRED) or deadline_stop(first) or ended_stop(first):
+                return first
+            # run_one also returns NOT_STARTED if an outside stop raced the first answer.
+            again = execute(c, confirm=True)
+            if again[2] in (*UNSTARTED, DEFERRED) or deadline_stop(again) or ended_stop(again):
+                if confirmed_red.is_set():
+                    return first
+                # Preserve the observed red separately. A failed-class line on an
+                # interrupted run is proof of a mutation, which one flake cannot give.
+                with told_lock:
+                    unconfirmed[first[0]] = first[1]
+                if again[2] == DEFERRED:
+                    return c, 1, NOT_STARTED, 0, 0.0
+                return again
+            if again[1] > 0 and not ENDED:
+                confirmed_red.set()
+                sys.stderr.write(f"run.py: {again[0]} failed twice: this run stops at its first failing class\n")
+                ENDED.append(signal.SIGTERM)
+            return again
+        if _env("FM_RUN_STOP_ON_RED") == "1":
+            go = go_until_red
+        futs = _submit_jobs(ex, go, todo, owner, head)
+        if _env("FM_RUN_PROGRESS") == "1":  # T-4479: a held run (sampo check --hold) prints a line as each class finishes
             progress_lines(futs, owner, sys.stderr)
         results = [f.result() for _, f in futs]
         if joins:
@@ -4287,8 +7126,35 @@ def _suite_run(a, gate=None):
                     joins.take(over)
                     joined = {c: n for c, n in joined.items() if c not in over}
                     cached_cpu.update({c: s for c, s in known.items() if c in joined})
-                results += list(ex.map(go, [j for j in todo if owner(j) in theirs and owner(j) not in joined]))
-        retried = set()
+                remaining = [j for j in todo if owner(j) in theirs and owner(j) not in joined]
+                results += [f.result() for _, f in _submit_jobs(ex, go, remaining, owner)]
+
+        def without_the_caught():
+            """T-11385: this run's results with no word left of a worker that lost its trust: the doubts looked at alone, the
+            greens of a caught one run again, and what was skipped on its word run after all. -> the classes that ran."""
+            nonlocal results, skip, cached_cpu, todo
+            fresh = set()
+
+            def again(jobs):
+                fresh.update(map(owner, jobs))
+                return [f.result() for _, f in _submit_jobs(ex, go, jobs, owner)]
+            while True:
+                fresh.update(map(owner, DOUBTED))
+                results = _redo_caught(_look_alone(results, go), again)
+                if DOUBTED:  # the redo brought a new one
+                    continue
+                still = _counted({c: [rec[c]] for c in skip}) if got else skip
+                if not (stale := [c for c in skip if c not in still]):
+                    return fresh
+                sys.stderr.write(f"run.py: running {len(stale)} classes after all: they were skipped on the word of a worker that "
+                                 "is trusted no more\n")
+                skip = {c: n for c, n in skip.items() if c in still}
+                cached_cpu = {c: v for c, v in cached_cpu.items() if c not in stale}
+                more = plan(stale, parts, whole, times, workers=a.j, timeout=a.timeout)
+                todo = todo + more
+                results += again(more)
+        without_the_caught()
+        retried = {r[0] for r in results if HOME_LEAK in r[2]} | LOOKED
         for i, r in enumerate(results):  # T-3936: a cap-kill on a loaded host runs once more alone, the pool drained
             if r[1] < 0 and "killed (T-1808)" in r[2] and (lp := load_per_cpu()) > LOAD_BAR:
                 again = go(r[0])
@@ -4300,27 +7166,25 @@ def _suite_run(a, gate=None):
         for i, r in enumerate(results):  # T-4442: a class red while the host is past the bar runs once more alone: a
             # loaded host fails timing-sensitive classes the code did not (T-4358: 16 of 17 green alone). The drawn
             # classes have their own rerun below, a cap-kill had its, and a deadline's cut is not a failure.
-            if (r[1] != 0 and r[0] not in retried and owner(r[0]) not in drawn and r[2] != NOT_STARTED
+            if (r[1] != 0 and r[0] not in retried and owner(r[0]) not in drawn and r[2] not in UNSTARTED
                     and not deadline_stop(r) and not ended_stop(r) and not ENDED and os.environ.get("FOREMAN_LOAD_RERUN") != "0"
                     and (lp := load_per_cpu()) > LOAD_BAR):  # FOREMAN_LOAD_RERUN=0: a red class is never run twice
-                again = go(r[0])
+                # No cache read (-k, FOREMAN_NO_TEST_CACHE) means no events file either.
+                again, shown = _flake_probe(go, r[0], owner(r[0]), cache if got else None, lp)
                 if again[1] == 0:
                     results[i] = again
-                    if got:  # no cache read (-k, FOREMAN_NO_TEST_CACHE): no events file either
-                        note_event(cache, "flake", r[0])
-                    sys.stderr.write(f"run.py: {r[0]} load flake: failed once, passed alone (load {lp:.1f} per CPU)\n")
+                    sys.stderr.write(f"run.py: {r[0]} load flake: failed once, passed alone (load {shown} per CPU)\n")
         bad = [r[0] for r in results if r[1] != 0 and owner(r[0]) in drawn  # a deadline's stop says nothing of it
-               and r[2] != NOT_STARTED and not deadline_stop(r) and not ended_stop(r) and not ENDED]
+               and r[2] not in UNSTARTED and not deadline_stop(r) and not ended_stop(r) and not ENDED]
         for i, r in enumerate(results):  # T-4274: red on code the cache has green is a flake (a loaded host fails the
-            if r[0] in bad:              # timing-sensitive classes) far more often than a file the coverage missed:
-                again = go(r[0])         # it runs once more, the pool drained, before the cache is blamed
+            if r[0] in bad and HOME_LEAK not in r[2]:  # timing-sensitive classes) far more often than a file the coverage missed:
+                again, shown = _flake_probe(go, r[0], owner(r[0]), cache)
                 if again[1] == 0:
                     results[i] = again
                     bad.remove(r[0])
-                    note_event(cache, "flake", r[0])
                     sys.stderr.write(f"run.py: {r[0]} failed once and passed again on code the cache has green (load "
-                                     f"{load_per_cpu():.1f} per CPU): a flake, the cache stands\n")
-                elif again[2] == NOT_STARTED or deadline_stop(again) or ended_stop(again):
+                                     f"{shown} per CPU): a flake, the cache stands\n")
+                elif again[2] in UNSTARTED or deadline_stop(again) or ended_stop(again):
                     bad.remove(r[0])  # the deadline's or the end's stop says nothing of the cache; the first red stands
         if bad and not ENDED:  # T-3502 (T-4399: an ended run's reds say nothing of the cache): green in the cache at this code, red twice now: the cache is wrong, so nothing it said holds
             # T-9091: only the red classes' own records go; the other classes skipped here are green at this code still
@@ -4330,15 +7194,27 @@ def _suite_run(a, gate=None):
             sys.stderr.write(f"run.py: {', '.join(sorted({owner(b) for b in bad}))} failed though the cache had it green "
                              "at the same code: its records dropped" + (f"; running the {len(skip)} classes it skipped\n"
                                                                        if skip else ", the cache's other records stand\n"))
-            more = plan(list(skip), parts, whole, times)  # the cache is wrong for what it skipped too: they run now
-            results += list(ex.map(go, more))
+            more = plan(list(skip), parts, whole, times, workers=a.j, timeout=a.timeout)
+            results += [f.result() for _, f in _submit_jobs(ex, go, more, owner)]
             todo, skip, got, cached_cpu = todo + more, {}, None, {}
         now = class_cpu(results, owner)
         if cpu_base and (redo := [c for c, *_ in cpu_over(hist, {**cached_cpu, **now}, BUDGETS) if c in now]):
-            # T-3757: a busy machine inflates CPU time too, so a class over its margin runs once more and the lower
-            # count stands
-            again = class_cpu(list(ex.map(go, [r[0] for r in results if owner(r[0]) in redo])), owner)
-            now.update({c: min(now[c], again[c], key=lambda x: x[0]) for c in redo if c in again})
+            # T-3757: remeasure once. T-5112: CPU and process counts must come from the
+            # same run. Taking separate minima can pass a class that failed both attempts.
+            recheck = [r[0] for r in results if owner(r[0]) in redo]
+            again = class_cpu([f.result() for _, f in _submit_jobs(ex, go, recheck, owner)], owner)
+            for cid in redo:
+                if cid in again:
+                    # Only compare complete measurements of the same job split.
+                    before, after = now[cid], again[cid]
+                    if len(before) != len(after) or before[1] != after[1]:
+                        continue
+                    history = hist.get(cid, ())
+                    if after[0] <= before[0] or (_spawn_over(history, before) and not _spawn_over(history, after)):
+                        now[cid] = after
+        if fresh := without_the_caught():  # T-11385: the reruns above can catch a worker too: before anything is counted
+            now = {**{c: v for c, v in now.items() if c not in fresh},
+                   **{c: v for c, v in class_cpu(results, owner).items() if c in fresh}}
         over = cpu_over(hist, {**cached_cpu, **now}, BUDGETS) if cpu_base else []
         if over and not cpu_gate:  # the post-merge verify: what landed is shown, and becomes the new usual
             sys.stderr.write("".join(f"run.py: CPU over its margin, not gated: {c} took {s:.1f} CPU s, {why}\n"
@@ -4346,48 +7222,55 @@ def _suite_run(a, gate=None):
         cpu_red = over if cpu_gate else []
     # T-4269: a class its record had red on these inputs that now passes in every job it ran: a flaky one. The run's
     # exit follows the results alone; the record says 'cleared' so the next run does not take it for red again.
-    flaky = sorted(c for c in known if (js := [r for r in results if owner(r[0]) == c]) and all(r[1] == 0 for r in js))
+    flaky = cleared_classes(results, owner, known)
     for c in flaky:
         sys.stderr.write(f"run.py: was red, now green on the same inputs: {c} (flaky?)\n")
     if got:  # T-3502: each class that ran whole and green, none skipped, recorded with what it read (T-3593)
-        size, ran, cov = {}, {}, {}
-        for t in set(ids):
-            size[t.rsplit(".", 1)[0]] = size.get(t.rsplit(".", 1)[0], 0) + 1
-        for job, code, err, n, _ in results:  # a skip (skipUnless a browser) passes here, maybe not elsewhere
-            ok, m = ran.get(owner(job), (True, 0))
-            ran[owner(job)] = ok and code == 0 and not re.search(r"\bskipped=\d", err), m + n
-            cov.setdefault(owner(job), []).append(COVERED.get(job))  # None: a job nothing recorded for
-        new = {c: n for c, (ok, n) in ran.items()
-               if ok and None not in cov[c] and n == size.get(c) == len(parts.get(c, ()))}
+        new, cov = whole_green(results, owner, ids, parts)
         again = end_tree = tree() if new else None  # a file edited while the run ran: its class ran the old code or the new
         if again and again[0] == got[0]:
             base, after = shared(*got[:2]), values(*again[:2])
-            paths = {c: sorted(run_paths(base, cov[c], *got[:2], READS.get(c))) for c in new}
-            new = {c: [digest(paths[c], value), n, paths[c], *([now[c]] if c in now else [])] for c, n in new.items()}
+            names = {}  # T-11385: class -> the workers its jobs' greens came from, each with the mark of its trust then
+            for j in REMOTE_RAN & REMOTE_COVER.keys():
+                names.setdefault(owner(j), set()).add(REMOTE_TRUST.get(j, ""))
+            paths = {c: sorted(run_paths(base, cov[c], *got[:2], READS.get(c), c, away=c in names)) for c in new}
+            if names:
+                met = _met_all(*got[:2], WORKER_POOL[0].sent() if WORKER_POOL else ())
+                new = {c: n for c, n in new.items() if c not in names or met(set(paths[c]) - set(base))}
+            new = {c: [digest(paths[c], value), n, paths[c],
+                       *([now.get(c), False, sorted(names[c])] if c in names else [now[c]] if c in now else [])]
+                   for c, n in new.items()}
             new = {c: r for c, r in new.items() if digest(r[2], after) == r[0]}
+            new = {c: r for c, (r,) in _counted({c: [r] for c, r in new.items()}).items()}  # T-11385: asked again, last thing
             if new:
-                save_cache(cache, new, gen, causes(cov, new), trunk=not in_lane())  # T-9091: main's records are pinned  # T-5484: why each whole-tree record reruns always
+                save_cache(cache, new, gen, causes(cov, new), trunk=not in_lane(), origins={c: origin for c in new})  # T-9091: main's records are pinned; T-5484: why each whole-tree record reruns always; T-8063: and its origin
+        for w in sorted(CAUGHT):  # T-11385: what it called green before this run goes too
+            if gone := drop_worker(cache, w):
+                sys.stderr.write(f"run.py: worker {w}: the records of its greens dropped ({len(gone)} classes)\n")
     if joins:
         joins.close()  # the last greens said; the markers of classes it never finished go
+    if got:
+        unit_memo.save()  # the last background flush can compute more hashes
     if not a.shard:
         seen = set(ids)
         # T-3338: a killed class (negative rc) counts as slow, so the next run splits it instead of killing it again
-        timer = lambda r: r[1] < 0 and "killed (T-1808)" in r[2]  # noqa: E731  # not a deadline kill or a SIGKILL
-        new = {r[0]: max(r[4], SPLIT_S) if timer(r) else r[4]
-               for r in results if (r[1] >= 0 or timer(r)) and r[2] != NOT_STARTED and r[0] in seen | set(parts)}
+        new = timed_results(results, seen, parts)
         for cid, js in parts.items():  # a split class's work, so the next run still knows if it is slow
             if js and all(j in new for j in js):
                 new[cid] = work_time([new[j] for j in js])
         if a.k:  # a -k run ran part of each class: its time is no class's
             new = {j: s for j, s in new.items() if j not in parts}
         if new:
-            save_times(new)
+            completed = {cid for cid, code, err, n, _ in results
+                         if cid in new and cid in parts and code == 0 and n == len(parts[cid]) > 0
+                         and not re.search(r"\b(?:skipped|expected failures)=\d", err)}
+            save_times(new, completed)
     failed = [r for r in results if r[1] != 0]
     if cpu_base and not failed and not cpu_red and now:  # T-3757: a green run is the next usual
         record_cpu(cpu_base, now)
     ci = os.environ.get("GITHUB_ACTIONS")  # T-1223: a run's log needs a login; its annotations are public
     for cid, _, err, _, _ in failed:
-        if err == NOT_STARTED:
+        if err in UNSTARTED:
             continue  # one line for all of them, below
         sys.stderr.write(f"\n==== {cid}\n{err}")
         if ci:
@@ -4395,82 +7278,156 @@ def _suite_run(a, gate=None):
     if ENDED:  # T-4399: one line says the end was an outside kill, what was killed and what was not started
         sys.stderr.write(f"\nrun.py: {ENDED_TEXT} ({signal.Signals(ENDED[0]).name}) after {time.time() - t0:.0f} s: "
                          "the classes still running were killed, the classes not started were not run\n")
+    for job, code in unconfirmed.items():
+        sys.stderr.write(f"run.py: unconfirmed failure: {job} (exit {code}), confirmation did not finish\n")
+    queued = [r[0] for r in failed if r[2] == ADMISSION_STOP]
+    if queued:
+        sys.stderr.write(f"\nrun.py: not started (worker or local admission deadline): {', '.join(queued)}\n")
     late = [r[0] for r in failed if r[2] == NOT_STARTED]
     if late:  # review: outside CI too, which classes the deadline left out
         why_late = ENDED_TEXT if ENDED else f"the run's {a.deadline}s deadline"
         sys.stderr.write(f"\nrun.py: not started ({why_late}): {', '.join(late)}\n")
+    if rtree:  # T-4275: only a run that read this cache reports its recent flaky classes
+        with contextlib.suppress(Exception):  # optional diagnostics never change the verdict
+            if (helper := sampo_helper()) and (note := helper.flaky_note(events_path(cache))):
+                sys.stderr.write("\n" + note)
     if ci:
         print("\n".join(summary_notes(results, time.time() - t0, a.deadline)), flush=True)
     total = sum(r[3] for r in results)
     cached = f"; {sum(skip.values())} more green in the cache" if skip else ""  # T-3502: core._SOME_TESTS reads it
+    partial_jobs = []
+    partial = partial_note(results, partial_jobs)
+    cached += partial
     cached += joined_note(joined, joins.want if joins else {})  # T-4267: so does it; T-4406: which classes, this run's count
     cached += f"; flaky {len(flaky)} (red before on these inputs, green now)" if flaky else ""  # T-4269
     slow = slowest(results, 3)
+    if TIMED_OUT:
+        sys.stderr.write(f"\nrun.py: {timeout_note(timed_out())}\n")
     if skipped():
         sys.stderr.write(f"\nleft out (FOREMAN_SKIP_TESTS): {', '.join(sorted(skipped()))}")
     for cid, s, usual, why in cpu_red:  # T-3757: a red class like any other, so the train's probes narrow to it
-        sys.stderr.write(f"\n==== {cid}\nrun.py: CPU over its margin (T-3757): {s:.1f} CPU s, {why}"
+        sys.stderr.write(f"\n==== {cid}\nrun.py: {_cost_failure(s, why)}"
                          + (f" ({usual:.1f} s)" if usual is not None else "") + "\n")
     # T-3936: a class the deadline cut is 'not run', never 'failed': the host was slow, nothing regressed
-    stopped = [r for r in failed if r[2] == NOT_STARTED or deadline_stop(r) or ended_stop(r)]
-    real = [r for r in failed if r not in stopped]
-    names = [r[0] for r in real] + [c for c, *_ in cpu_red if c not in {r[0] for r in real}]
-    said = ", ".join(names[:5]) + (f", +{len(names) - 5} more" if len(names) > 5 else "")
+    real, stopped = split_failures(failed)
+    cut_off = {r[0] for r in stopped}
+    names = [r[0] for r in real]
+    failed_ids = set(names)
+    names.extend(c for c, *_ in cpu_red if c not in failed_ids)
+    # Split jobs retain their exact method ids for reruns. CPU overages already name the class.
+    owners = list(dict.fromkeys(owner(j) if j in failed_ids else j for j in names))
+    classes_failed = len(owners)
+    # Only collapse the footer when several jobs share an owner. Keep every rerun ID above it.
+    preview = owners if classes_failed < len(names) else names
+    said = ", ".join(preview[:5]) + (f", +{classes_failed - 5} more" if classes_failed > 5 else "")
+    spawns = {k: sum(row.get(k, 0) for _, _, row in ATTEMPTS) for k in SPAWN_KINDS}
+    starts = "spawns " + " ".join(f"{k}={v}" for k, v in spawns.items())
     me = resource.getrusage(resource.RUSAGE_SELF) if resource else None
-    spent = sum(CPU.values()) + (me.ru_utime + me.ru_stime if me else 0)  # T-3757: the classes' own count, and run.py's
+    spent = sum(secs or 0 for _, secs, _ in ATTEMPTS) + (me.ru_utime + me.ru_stime if me else 0)  # T-3757: the classes' own count, and run.py's
     try:  # T-4268: the run's record, red or green, for `run.py --last` and the check's naming of what failed; never the
         # run's result (not for a test's own run.py in a slot, nor outside git)
         if not _env(SLOT_ENV) and (where := _where()):
             entire = not (a.names or a.k or a.p or a.shard or skipped())  # else a selection: its green says less
             sel = " ".join(sys.argv[1:]) + (f" (left out: {', '.join(sorted(skipped()))})" if skipped() else "")
-            end_tree = end_tree or (tree() if rtree else None)  # the tree after the run: a test may leave a file
+            # A builder's -k selection bypasses the class cache. It still needs its own final read.
+            start_tree = rtree or key_tree
+            end_tree = end_tree or (tree() if start_tree else None)
+            start_id = tree_id(start_tree[1]) if start_tree else ""
+            end_id = tree_id(end_tree[1]) if end_tree else ""
             ents = fail_entries(real, owner, cpu_red)
             red = _redactor()
             ents = safe_entries(ents, red if any(e["text"] or e["first"] for e in ents if not e.get("own")) else None)
             # T-4446: argv and the selection hold a test name or a token pasted by mistake: through the redactor, or not kept
             shown = (lambda s: red(s) if red else "")
             made = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "t": round(time.time(), 3),
-                    "worktree": where[0], "tree": tree_id(rtree[1]) if rtree else "",
-                    "tree_end": tree_id(end_tree[1]) if end_tree else "", "run_id": run_id or "",
+                    "worktree": where[0], "tree": start_id, "tree_end": end_id, "run_id": run_id or "",
                     "argv": [shown(x) for x in sys.argv[1:]], "whole": entire,
-                    "selection": "" if entire else shown(sel.strip()),
+                    "selection": "" if entire else shown(sel.strip()), "partial": bool(partial),
                     "ok": run_ok(failed, cpu_red, total, skip, joined, ENDED), "ran": total,  # T-4446: joined is green
                     "cached": sum(skip.values()), "joined": len(joined),  # T-5557: a run whose every class was joined is green
-                    "n_failed": len(names), "n_not_run": len(stopped), **slot_fields(t0, time.time()),
+                    "n_failed": len(names), "n_not_run": len(stopped), "admission_s": round(admission_s, 3),
+                    "n_admission_stop": len(queued),
+                    **({"selected": len(picked), "of_tests": len(ids)} if a.k else {}),  # T-4342: K of M selected
+                    **({"selection_key": key} if key and start_id and start_id == end_id else {}),  # T-6569
+                    **slot_fields(t0, time.time()),
                     "classes": len({owner(r[0]) for r in results}),  # T-4491: the deadline line says 'N of M classes ran'
+                    "classes_failed": classes_failed,
                     "classes_not_run": len({owner(r[0]) for r in stopped}),
-                    "failed": ents[:FAILS_MAX],
+                    **record_failures(ents, names), **record_partials(partial_jobs),
+                    **({"timed_out": timed_out()} if TIMED_OUT else {}),
+                    **({"unconfirmed": dict(list(unconfirmed.items())[:NOT_RUN_MAX])} if unconfirmed else {}),
                     "not_run": [r[0] for r in stopped][:NOT_RUN_MAX],
-                    # T-4253: the slowest finished classes, named on the deadline line with the still-running ones
-                    "slow": [[r[0], round(r[4], 1)] for r in sorted(results, key=lambda r: -r[4])[:3]],
-                    "origin": origin, "cpu_s": round(spent, 2), "saved_cpu_s": round(saved, 2),  # T-6006
-                    "reused": sorted(skip)[:NAMED_MAX * 8]}
+                    # T-4253: the slowest finished classes, named on the deadline line beside the still-running ones. T-7692: a
+                    # class the deadline killed has its full time but did not finish: it was named on both lists
+                    "slow": [[r[0], round(r[4], 1)] for r in sorted(results, key=lambda r: -r[4]) if r[0] not in cut_off][:3],
+                    "spawns": spawns, "origin": origin, "cpu_s": round(spent, 2), "saved_cpu_s": round(saved, 2),  # T-6006
+                    "reused": sorted(skip)[:NAMED_MAX * 8],
+                    "routed_local": dict(sorted(ROUTED_LOCAL.items())[:NAMED_MAX * 8])}  # T-12429: browser classes that ran here, and why
+            if origin == "verify" and entire and made["ok"] and not (skip or joined or stopped or queued):
+                with contextlib.suppress(Exception):  # no module proof means a fresh run at close
+                    made["verified_modules"] = verified_modules(results, owner)
             if rtree:  # T-4269: what each red class read, so a later run on the same inputs knows it red; and the flaky ones
                 made["inputs"] = red_inputs([e["class"] for e in ents if not e.get("own")], real, owner,
                                             shared(*rtree[:2]), *rtree[:2], value)
                 made["cleared"] = flaky
-            record_run(where[1], {**made, "lines": record_lines(made)})  # the lines too: a caller prints them as they are
+            per_class_starts = costs = None
+            with contextlib.suppress(Exception):  # T-6050: preserve the original lookup even after a resample invalidation
+                costs = class_costs(owner, skip, joined, recs if rtree and (a.names or reuse) else None,
+                                    rec if rtree else {}, drawn)
+                per_class_starts = class_spawns(owner)
+            try:
+                record_run(where[1], {**made, "lines": record_lines(made)}, costs=costs, starts=per_class_starts)
+            finally:  # T-4268: a failed receipt still consumed CPU. Keep both cost reports independent.
+                with contextlib.suppress(Exception):  # CPU telemetry can never take down a test run
+                    if helper := sampo_helper():
+                        helper.record_cost(made)
+                try:  # T-6006: its own message: a CPU log that can't be written never reads as a lost run record
+                    log_cpu(where[1], {k: made.get(k) for k in ("t", "origin", "cpu_s", "saved_cpu_s", "ran", "cached", "ok", "whole",
+                                                                "worktree", "tree", "run_id", "admission_s", "waited_wall_s",
+                                                                "n_failed", "n_not_run", "n_admission_stop")}
+                            | {"reused": len(skip), "wall_s": round(time.time() - t0, 1)})
+                except Exception as e:
+                    sys.stderr.write(f"run.py: the CPU log was not written (T-6006): {repr(e)[:200]}\n")
             if entire:  # T-9091: the hit rate over the newest runs, before and after the change, read from the folder
                 sys.stderr.write(hit_line(runs_dir(where[1])) + "\n")
-            try:  # T-6006: its own message: a CPU log that can't be written never reads as a lost run record
-                log_cpu(where[1], {k: made.get(k) for k in ("t", "origin", "cpu_s", "saved_cpu_s", "ran", "cached", "ok", "whole",
-                                                            "worktree", "tree", "run_id")}
-                        | {"reused": len(skip), "wall_s": round(time.time() - t0, 1)})
-            except Exception as e:
-                sys.stderr.write(f"run.py: the CPU log was not written (T-6006): {repr(e)[:200]}\n")
     except Exception as e:
         sys.stderr.write(f"run.py: the run's record was not written (T-4268): {repr(e)[:200]}\n")
+    if note := runtime_refusal_note(real, owner):
+        sys.stderr.write("\n" + note)
     sys.stderr.write("".join(f"\n  failed class: {n}" for n in names) + ("\n" if names else ""))  # T-3397: all of them, one per line
+    if WORKER_POOL and (line := WORKER_POOL[0].summary()):  # T-11091: by worker name, never an address
+        sys.stderr.write(f"\nrun.py: {line}\n")
+    if WARM.get("pool"):  # T-12435: the warm worker's one line, then it ends (its atexit and its starter check cover the rest)
+        if line := WARM["pool"].summary():
+            sys.stderr.write(f"\nrun.py: {line}\n")
+        WARM["pool"].close()
+    if WORKER_POOL:
+        WORKER_POOL[0].close()  # each box's container, copy and lease of this run go now (atexit and the time limit cover the rest)
+    if skip:  # T-6134: each cached class's recorded count, one line before the Ran line that carries the total
+        sys.stderr.write("\ncached (recorded counts, not rerun): " + ", ".join(f"{k} {n}" for k, n in sorted(skip.items()))
+                         + "\n")
+    # T-14607: retain the timeout sentinel for callers, but keep the real
+    # cause visible in the tail when admission alone cut a short run.
+    admission = bool(queued) and len(queued) == len(stopped)
+    why = "worker or local admission deadline" if admission else "deadline"
+    incomplete = f"INCOMPLETE ({why}, suite limit {a.deadline}s)" if admission else "INCOMPLETE (stopped at its deadline)"
+    if unconfirmed:
+        incomplete = "INCOMPLETE (unconfirmed failure)"
     sys.stderr.write(f"\nRan {total} tests in {time.time() - t0:.1f}s ({len(todo)} jobs, {a.j} at a time; "
-                     f"slowest: {slow}; cpu {spent:.1f} s{slot_notes(WAITED, WAIT_SPANS, left_now(), time.time() - t0)}){cached}\n\n"
-                     f"{f'FAILED ({len(names)} classes: {said})' if names else 'INCOMPLETE (ended from outside)' if ENDED else 'INCOMPLETE (stopped at its deadline)' if stopped else 'OK' if total or skip or joined else 'NO TESTS RAN'}\n")
+                     f"slowest: {slow}; {starts}; cpu {spent:.1f} s{slot_notes(WAITED, WAIT_SPANS, left_now(), time.time() - t0)}){cached}\n\n"
+                     f"{f'FAILED ({classes_failed} classes: {said})' if names else 'INCOMPLETE (ended from outside)' if ENDED else incomplete if stopped else 'OK' if total or skip or joined else 'NO TESTS RAN'}\n")
     if stopped:
-        sys.stderr.write(f"not run ({ENDED_TEXT if ENDED else 'deadline'}): {len(stopped)}\n"
+        sys.stderr.write(f"not run ({ENDED_TEXT if ENDED else why}): {len(stopped)}\n"
                          + "".join(f"  not run class: {r[0]}\n" for r in stopped))
-        if unasked and not ENDED:  # T-4262: the rerun line a short run's default needs
+        if unasked and not ENDED and not queued:  # T-4262: the rerun line a short run's default needs
             sys.stderr.write(rerun_hint(a.deadline))
     if ENDED:  # T-4399: the exit code says how the run ended (143 SIGTERM, 130 SIGINT, as the shell's own), never 124
         return 128 + ENDED[0]
+    if unconfirmed and not names:
+        # 125 keeps a single red distinct from host timeouts and outside
+        # signals. core.incomplete_check rejects it as reversal evidence.
+        sys.stderr.write("run.py: unconfirmed failure, confirmation did not finish\n")
+        return 125
     # T-2944: stopped at its own deadline with nothing really failed: exit 124 and say so last, so a caller (the
     # sentinel's re-verify) reads a busy machine, not a regression
     if stopped and not names:

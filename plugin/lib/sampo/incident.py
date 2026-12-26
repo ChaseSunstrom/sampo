@@ -145,8 +145,8 @@ def gaps(p, b, closing=False):
     return out
 
 
-def safe_gaps(p, b, closing=False):
-    """gaps for the close gates; a reader that breaks must not stop a close: it fails open and logs where hooks' errors go."""
+def safe_gaps(p, b, closing=False, *, strict=False):
+    """Log unreadable incident checks. A strict close also requires a verdict."""
     try:
         return gaps(p, b, closing)
     except Exception:
@@ -156,7 +156,7 @@ def safe_gaps(p, b, closing=False):
             hooks.log_error("fmincident.gaps", traceback.format_exc())
         except Exception:
             pass
-        return []
+        return c.close_reader_failure("incident", strict)
 
 
 def scope(b):

@@ -30,7 +30,11 @@ class BuilderMark(ForemanTestCase):
         b = c.find_brief(self.p, "T-0001")
         b.meta["lane"] = os.path.join(self.tmp, "worktrees", f"agent-{AGENT}")
         c.save_brief(self.p, b)
-        self.pl = {"agent_type": "sampo:fm-builder", "agent_id": AGENT, "cwd": self.repo}
+        tip = mock.patch("sampo.lanes.return_tip", return_value="a" * 40)  # these lanes are names only, with no git to read
+        tip.start()
+        self.addCleanup(tip.stop)
+        self.tip = tip
+        self.pl = {"agent_type": "sampo:builder", "agent_id": AGENT, "cwd": self.repo}
 
     def returned(self):
         return c.find_brief(self.p, "T-0001").meta.get("builder_returned")
@@ -44,6 +48,7 @@ class BuilderMark(ForemanTestCase):
 
     def test_the_return_stamps_the_lane_tip_it_returned_at_and_a_resume_clears_it(self):
         # T-6305 round 3: the return records the lane's tip; the pilot's later commits are judged from it by ancestry
+        self.tip.stop()
         lane = c.find_brief(self.p, "T-0001").meta["lane"]
         subprocess.run(["git", "init", "-q", lane], check=True)
         subprocess.run(["git", "-C", lane, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
@@ -54,6 +59,75 @@ class BuilderMark(ForemanTestCase):
         self.assertEqual(c.find_brief(self.p, "T-0001").meta.get("returned_tip"), head)
         hooks._mark_builder(dict(self.pl), False)  # a resumed builder: the return's stamps go with it
         self.assertIsNone(c.find_brief(self.p, "T-0001").meta.get("returned_tip"))
+
+    def test_a_return_whose_head_does_not_read_is_left_pending_with_its_checks_kept(self):  # T-14444
+        self.tip.stop()
+        lane = c.find_brief(self.p, "T-0001").meta["lane"]
+        subprocess.run(["git", "init", "-q", lane], check=True)  # no commit: git can't name a HEAD
+        hooks._mark_builder(dict(self.pl, last_assistant_message="Done. Nothing to claim."), True)
+        meta = c.find_brief(self.p, "T-0001").meta
+        self.assertIsNone(meta.get("builder_returned"), "a return with no commit gives the review nothing to judge")
+        self.assertIsNone(meta.get("returned_tip"))
+        self.assertTrue(meta.get("report_refusals"), "what the report was refused for is not lost with the stamp")
+        self.assertIn("T-0001: the lane's HEAD can't be read", self.log())
+
+    def test_a_pending_return_keeps_its_leases_and_one_failed_read_is_retried(self):  # T-14444
+        from sampo import bus
+        with c.lock(bus._dir()):
+            data = bus._leases()
+            bus._claim(data, self.p, "builder-session", "T-0001", "edited.py", "*", 600, by="edit")
+            bus._write_leases(data)
+        with mock.patch("sampo.lanes.return_tip", return_value=""):
+            hooks._mark_builder(self.pl, True)
+        self.assertIsNone(self.returned())
+        self.assertEqual([v["file"] for v in bus._leases().values()], ["edited.py"], "the lane is not handed on yet")
+        with mock.patch("sampo.lanes.return_tip", side_effect=["", "b" * 40]):
+            hooks._mark_builder(self.pl, True)
+        self.assertTrue(self.returned())
+        self.assertEqual(bus._leases(), {})
+
+    def test_a_stopped_builder_stays_stopped_until_somebody_resumes_it(self):  # T-6947
+        def seen(kind, **more):
+            hooks._event({"kind": kind, "session_id": "s-1", "agent_id": AGENT, **more})
+            running, stopped = {}, set()
+            hooks._running("s-1", builders=running, stopped=stopped)
+            return AGENT in running, AGENT in stopped
+        self.assertEqual(seen("subagent_start", agent_type="sampo:builder"), (True, False))
+        self.assertEqual(seen("subagent_stop"), (False, True))
+        hooks._event({"kind": "bg_start", "session_id": "s-1", "id": "shell1"})  # another job of its session starts
+        self.assertEqual(seen("subagent_stop"), (False, True))
+        self.assertEqual(seen("bg_start", agent=True), (True, False), "SendMessage to it is a real resume")
+
+    def test_a_restart_is_labelled_in_the_ledger_and_a_first_start_is_not(self):  # T-8825: 1 of 2 counts read it as no return
+        for returned in (False, True, False):
+            hooks._mark_builder(dict(self.pl), returned)
+        rows = [e["data"] for e in c.ledger_events(self.p, ("builder_mark",))]
+        self.assertEqual([(r["returned"], r.get("restart", False)) for r in rows],
+                         [(False, False), (True, False), (False, True)])
+
+    def test_a_report_claim_with_no_test_node_is_refused_at_the_return_and_a_resume_clears_it(self):
+        # T-8683: the return reads the builder's last message; an uncited claim is a refusal kept on the task (verify_gaps
+        # reaches the next prompt, report_refusals names it), and a resume drops it with the other return stamps
+        lane = c.find_brief(self.p, "T-0001").meta["lane"]
+        subprocess.run(["git", "init", "-q", lane], check=True)
+        subprocess.run(["git", "-C", lane, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+                        "-m", "the builder's work"], check=True)
+        pl = dict(self.pl, last_assistant_message="Done.\nClaims:\n- the parser accepts an empty string ->\n")
+        hooks._mark_builder(pl, True)
+        meta = c.find_brief(self.p, "T-0001").meta
+        self.assertTrue(meta.get("report_refusals"), "an uncited claim is refused")
+        self.assertTrue(any(x.startswith("report :: ") for x in meta.get("verify_gaps") or []), meta.get("verify_gaps"))
+        hooks._mark_builder(dict(self.pl), False)
+        self.assertIsNone(c.find_brief(self.p, "T-0001").meta.get("report_refusals"))
+
+    def test_a_return_with_no_claims_block_is_refused_but_still_returns(self):  # T-8683: every brief asks for one
+        lane = c.find_brief(self.p, "T-0001").meta["lane"]
+        subprocess.run(["git", "init", "-q", lane], check=True)
+        hooks._mark_builder(dict(self.pl, last_assistant_message="Done. Nothing to claim."), True)
+        meta = c.find_brief(self.p, "T-0001").meta
+        refusals = meta.get("report_refusals") or []  # this task is a FIX, so its class, edge and sibling lines are due too
+        self.assertTrue(any("no Claims block" in x for x in refusals), refusals)
+        self.assertTrue(self.returned())
 
     def test_the_mark_lands_while_another_process_holds_the_lock(self):
         holder = subprocess.Popen([sys.executable, "-c", HOLD, os.path.join(self.p.dir, ".lock"), "2"],
@@ -99,8 +173,8 @@ class BuilderMark(ForemanTestCase):
         with mock.patch.object(cli, "mutate", side_effect=AssertionError("locked for a no-op")):
             hooks._mark_builder(self.pl, True)  # already marked: nothing to write
 
-    def test_a_fixers_start_and_stop_mark_its_lane_task_too(self):  # T-5681 review: the editing set, not fm-builder alone
-        fixer = dict(self.pl, agent_type="sampo:fm-fixer")
+    def test_a_fixers_start_and_stop_mark_its_lane_task_too(self):  # T-5681 review: the editing set, not builder alone
+        fixer = dict(self.pl, agent_type="sampo:fixer")
         hooks._mark_builder(fixer, True)
         self.assertTrue(self.returned())
         hooks._mark_builder(fixer, False)

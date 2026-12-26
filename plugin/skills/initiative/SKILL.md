@@ -1,6 +1,6 @@
 ---
 name: initiative
-description: Use whenever Sampo should find work on its own in a repo: map it, prove the leads, fix the proven ones test-first on lanes, stop at a receipt.
+description: Use whenever Sampo should find work by itself in a repo: map it, prove the leads, fix the proven ones, stop at a receipt.
 disable-model-invocation: true
 ---
 
@@ -15,7 +15,7 @@ instructions, and nothing leaves the machine.
    runs; docs, dep and secret findings re-found cold) and files each proven one as a planned S task whose criterion is
    `sampo prove . --only ID`: red now, green once fixed. Running a tree's tests needs the user's yes, once per tree
    (`sampo prove PATH --yes-run`, theirs to type); without it untested candidates stay leads. Nothing proven → it writes
-   `research/prove-receipt.md` with each lead and why: stop there and report it.
+   the prove receipt file in the research folder with each lead and why: stop there and report it.
 4. **Fix:** `sampo run --parallel 3` works the filed tasks in fresh sessions on lanes, or work them here: `sampo focus ID`,
    the fix (an untested one's fix is the test that runs it), then `sampo task finish ID --run "<its criterion>"`. The red
    is the proof at filing (in the task's request); the criterion stays red while the suite is red or the run isn't

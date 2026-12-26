@@ -481,6 +481,46 @@ class CiCause(ForemanTestCase):  # T-2518: one open FIX per failing cause, not o
             return "FAILED tests/test_exam.py::LanesKind\n1 classes failed: test_exam.LanesKind (exit 1)\n"
         return gh
 
+    def test_trial_keys_follow_failure_causes_across_runs(self):
+        from sampo import ci, trials
+        from unittest import mock
+        self.fm("init")
+        p = c.find_project(self.repo)
+
+        def key(run_id, tail, jobs):
+            run = {"databaseId": run_id, "workflowName": "ci", "url": f"https://github.com/o/r/actions/runs/{run_id}"}
+            with mock.patch.object(ci, "_tail", return_value=(tail, "log tail")):
+                b = ci._join_or_brief(p, run, "main", jobs)
+            trial = b.meta.get("trigger_key")
+            self.assertTrue(trial)
+            self.fm("task", "drop", b.id, "fixed in fixture")
+            return trial
+
+        first = key(8, "2 classes failed: test_x.A, test_y.B", ["test-1"])
+        other = key(9, "1 classes failed: test_z.C", ["test-1"])
+        self.assertNotEqual(first, other)
+        self.assertEqual(first, key(10, "2 classes failed: test_y.B, test_x.A", ["test-2"]))
+        self.assertNotEqual(key(11, "failed", ["lint"]), key(12, "failed", ["build"]))
+        unnamed = key(13, "failed", [])  # T-14179: an unnamed failure is keyed per run, never on the shared branch:workflow key
+        self.assertNotEqual(unnamed, trials.key_hash("ci:main:ci"))
+        self.assertNotEqual(unnamed, key(14, "failed", []))
+        sightings = [e["data"]["key"] for e in c.ledger_events(p, ["trigger_seen"]) if e["data"]["trigger"] == "ci"]
+        self.assertEqual((sightings.count(first), sightings.count(other)), (2, 1))
+
+    def test_a_budget_join_never_changes_the_first_failure_identity(self):
+        from sampo import ci, triggers
+        from unittest import mock
+        self.fm("init")
+        p = c.find_project(self.repo)
+        with mock.patch.object(ci, "_tail", return_value=("failed", "log tail")):
+            b = ci._join_or_brief(p, {"databaseId": 8}, "main", ["lint"])
+            with mock.patch.object(triggers, "row", return_value={"route": "muted"}):
+                joined = ci._join_or_brief(p, {"databaseId": 9}, "main", ["test"])
+        self.assertEqual(b.id, joined.id)
+        stored = c.find_brief(p, b.id)
+        self.assertEqual(stored.meta["ci_jobs"], "main|lint")
+        self.assertEqual(stored.meta["trigger_key"], b.meta["trigger_key"])
+
     def test_the_same_failing_classes_on_new_runs_and_shards_join_one_open_fix(self):
         from sampo import ci
         from sampo import core as c

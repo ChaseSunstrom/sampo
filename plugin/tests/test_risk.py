@@ -82,9 +82,18 @@ class Risk(HookCase):
         c.log_event(p, "guard_block", data={"category": "rm-outside", "detail": "y", "rule": "rm-outside:z"})
         self.assertIn("1× rm-outside:z (spends risk)", self.fm("risk").stdout)
 
+    def test_T6697_a_gap_block_and_a_refused_close_spend_nothing_and_a_real_block_still_counts(self):
+        self.fm("init")
+        p = self.project()
+        c.log_event(p, "guard_block", data={"category": "system", "detail": "the guard can't read this Bash call: x", "gap": True})
+        c.log_event(p, "close_affected", task="T-0001", data={"exit": 1})
+        self.assertEqual(self.fm_json("risk")["spent"], 0, "a can't-read block and a refused close are not spent")
+        c.log_event(p, "guard_block", data={"category": "rm-outside", "detail": "rm -rf /x"})
+        self.assertEqual(self.fm_json("risk")["spent"], 1, "a real destructive block still counts")
+
     def test_points_cap_and_slowed(self):
         self.fm("init")
-        self.spend(blocks=3, failed=1, routine=5)
+        self.spend(blocks=5, failed=1, routine=5)  # T-6697: the failed close is no longer a point
         d = self.fm_json("risk")
         self.assertEqual(d["spent"], 5)
         self.assertFalse(d["slowed"])
@@ -163,15 +172,15 @@ class Risk(HookCase):
                                        *a], check=True, capture_output=True)
         g("commit", "--allow-empty", "-m", "start")
         p = self.spend(blocks=1, failed=1)
-        self.assertEqual(self.fresh(p), 3)
+        self.assertEqual(self.fresh(p), 1)  # T-6697: the block; a failed close spends nothing
         c.log_event(p, "guard_block", data={"category": "rm-outside"})
         with mock.patch.object(c, "_seek_since", side_effect=AssertionError("rescanned the day")), \
                 mock.patch.object(c, "_git", side_effect=AssertionError("ran git log")):
-            self.assertEqual(self.fresh(p), 4)
-            self.assertEqual(self.fresh(p), 4, "unchanged: the same")
+            self.assertEqual(self.fresh(p), 2)
+            self.assertEqual(self.fresh(p), 2, "unchanged: the same")
         g("commit", "--allow-empty", "-m", 'Revert "x"')
         with mock.patch.object(c, "_seek_since", side_effect=AssertionError("rescanned the day")):
-            self.assertEqual(self.fresh(p), 7, "HEAD moved: git log again")
+            self.assertEqual(self.fresh(p), 5, "HEAD moved: git log again")
 
     def test_a_lane_and_main_stop_rewriting_each_others_cache(self):
         # T-3565: a linked worktree's .git is a file, so a lane's reflog key was None, and main's and a lane's reflogs
@@ -204,13 +213,14 @@ class Risk(HookCase):
         path = os.path.join(p.dir, "ledger.jsonl")
         with open(path, "rb") as f:
             lines = f.readlines()
+        block = [x for x in lines if b'"guard_block"' in x][-1]
         with open(path, "wb") as f:  # fm tidy's roll: a prefix out, rewritten in place
             f.writelines(lines[1:])
-            f.write(lines[-1].replace(b'"exit": 0', b'"exit": 1'))  # one failed close more
-        self.assertEqual(self.fresh(p), 4)
+            f.write(block)  # one more block than the rolled ledger held (a failed close spends nothing: T-6697)
+        self.assertEqual(self.fresh(p), 3)
         with open(os.path.join(p.dir, risk.CACHE), "w") as f:
             f.write("{not json")
-        self.assertEqual(self.fresh(p), 4, "a broken cache counts afresh")
+        self.assertEqual(self.fresh(p), 3, "a broken cache counts afresh")
 
     def test_a_revert_undone_by_a_re_land_costs_nothing(self):
         # T-3492: four of 2026-11-06's six reverts were false post-merge reds, each re-landed by reverting the revert;

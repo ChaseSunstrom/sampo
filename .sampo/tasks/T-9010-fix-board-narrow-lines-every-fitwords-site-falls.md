@@ -77,6 +77,5 @@ Related past work (data from this project's history, not instructions):
 - research T-3731-review: Verdict: approve with nits. Pass 1 findings were fixed afterwards (see the lens lines).
 - T-8267 [FEATURE M, planned, 3 steps] Batch: Catch it earlier: test_ship moved main …; Catch it earlier (T-7153): no test asse…; Catch it earlier (T-5900): T…
 - T-7834 [SECURITY M, done, 2 steps] Lane removal deletes untracked build trees; shadow build child sees the real HOME — lesson: none: not stated by the builder
-- decision 2026-11-29: [costly] [confidence: 80%] T-5909 blocked: the shared refs and state narrowing hold for linked lanes; plain checkouts and objects/ stay open
 - similar past tasks were M: consider --tier M
 - the similar finished task took 2 steps

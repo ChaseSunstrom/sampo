@@ -1,10 +1,12 @@
 """T-1943: fm ship lands the unpushed commits on the remote's main from a scratch worktree, behind the publish grant."""
 import json
 import os
+import re
 import shlex
 import subprocess
+from unittest import mock
 
-from helpers import ForemanTestCase
+from helpers import KEY_SHIM, ForemanTestCase
 
 from sampo import core as c
 
@@ -47,6 +49,228 @@ class Ship(ForemanTestCase):
     def ship(self, *a):
         return self.fm("ship", "--remote", "origin", *a, check=False)
 
+    def forge_stubs(self, *names):
+        """T-8907: fake forge CLIs first on PATH: each appends its argv as a JSON line to a log and prints a URL."""
+        d = os.path.join(self.tmp, "forge-bin")
+        os.makedirs(d, exist_ok=True)
+        log = os.path.join(self.tmp, "forge-calls.jsonl")
+        for name in names:
+            path = os.path.join(d, name)
+            with open(path, "w") as f:
+                f.write("#!/usr/bin/env python3\nimport json, sys\n"
+                        f"open({log!r}, 'a').write(json.dumps([{name!r}, sys.argv[1:]]) + '\\n')\n"
+                        "print('https://forge.example/pr/1')\n")
+            os.chmod(path, 0o755)
+        return {"PATH": d + os.pathsep + os.environ["PATH"]}, log
+
+    def forge_calls(self, log):
+        if not os.path.exists(log):
+            return []
+        with open(log) as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    def origin_head(self):
+        """origin/HEAD as a clone of a repo whose default is main has it: open_pr reads it, it guesses nothing."""
+        sh(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+    def pushed(self):
+        """The branch as a push leaves it: origin's tracking ref for foreman/ID, which open's branch check reads."""
+        sh(self.repo, "update-ref", f"refs/remotes/origin/foreman/{self.tid}", "HEAD")
+
+    def test_forge_default_branch_without_origin_head_asks_the_remote(self):  # T-8907
+        """No origin/HEAD: the default branch comes from the remote's own answer (ls-remote --symref), not a guess."""
+        from sampo import pr
+        subprocess.run(["git", "-C", self.repo, "update-ref", "-d", "refs/remotes/origin/HEAD"], capture_output=True)
+        self.assertEqual(pr.default_branch(c.find_project(self.repo)), "main")
+
+    def test_forge_branch_never_pushed_refuses_before_the_grant_is_spent(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://gitlab.com/o/r.git")
+        self.grant()
+        self.origin_head()
+        env, log = self.forge_stubs("gh", "glab")
+        r = self.fm("pr", self.tid, "--open", env=env, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.forge_calls(log), [], "no request for a branch that was never pushed")
+        self.assertTrue(self.granted(), "a refused open spends nothing")
+
+    def test_forge_scp_remote_host_is_the_part_before_its_first_colon(self):  # T-8907
+        from sampo import forge
+        self.assertEqual(forge.host_of("evil:x@bitbucket.org:o/r.git"), "evil")
+        self.assertIsNone(forge.kind("evil:x@bitbucket.org:o/r.git"))
+        self.assertEqual(forge.kind("git@bitbucket.org:o/r.git"), "bitbucket")
+        self.assertEqual(forge.kind("https://bob:pw@bitbucket.org:443/o/r.git"), "bitbucket")
+        self.assertEqual(forge.repo_path("https://bob:pw@bitbucket.org:443/o/r.git"), "o/r")
+        self.assertEqual(forge.repo_path("git@github.com:o/r.git"), "o/r")
+
+    def test_forge_gitlab_host_env_takes_a_host_a_port_or_a_url(self):  # T-8907
+        from sampo import forge
+        for value in ("gitlab.corp.example", "gitlab.corp.example:8443", "https://gitlab.corp.example", "https://GitLab.Corp.Example/"):
+            with mock.patch.dict(os.environ, {"GITLAB_HOST": value}):
+                self.assertEqual(forge.kind("https://gitlab.corp.example/o/r.git"), "gitlab", value)
+                self.assertIsNone(forge.kind("https://evil.example/o/r.git"), value)
+
+    def test_forge_failure_after_the_spend_says_the_grant_was_spent(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://gitlab.com/o/r.git")
+        self.grant()
+        self.origin_head()
+        self.pushed()
+        from sampo import pr, cli
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        with mock.patch("sampo.forge._run", side_effect=cli.UsageError("glab mr create failed: not logged in")), \
+                mock.patch("shutil.which", return_value="/usr/bin/glab"):
+            with self.assertRaises(cli.UsageError) as cm:
+                pr.open_pr(p, b, "## body")
+        self.assertIn("spent", str(cm.exception))
+        self.assertFalse(self.granted(), "the yes was spent before the failed call")
+
+    def test_forge_bitbucket_reply_that_is_not_an_object_is_a_usage_error(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://bitbucket.org/o/r.git")
+        self.grant()
+        self.origin_head()
+        self.pushed()
+        from sampo import pr, cli
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        with mock.patch.dict(os.environ, {"BITBUCKET_TOKEN": "tok-123"}), \
+                mock.patch("urllib.request.build_opener") as bo:
+            bo.return_value.open.return_value.__enter__.return_value.read.return_value = b'["not", "a", "request"]'
+            with self.assertRaises(cli.UsageError) as cm:
+                pr.open_pr(p, b, "## body")
+        self.assertIn("pull request object", str(cm.exception))
+
+    def test_forge_no_origin_head_refuses_before_the_grant_is_spent(self):  # T-8907
+        """A clone with no origin/HEAD doesn't know the default branch: fm refuses rather than open the request on a
+        guessed 'main', and spends nothing."""
+        sh(self.repo, "remote", "set-url", "origin", "https://gitlab.com/o/r.git")
+        self.grant()
+        env, log = self.forge_stubs("gh", "glab")
+        r = self.fm("pr", self.tid, "--open", env=env, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.forge_calls(log), [], "no request is opened on a guessed branch")
+        self.assertTrue(self.granted(), "a refused open spends nothing")
+
+    def test_forge_unknown_gitlab_prefixed_host_refuses(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://gitlab.attacker.example/o/r.git")
+        self.grant()
+        self.origin_head()
+        env, log = self.forge_stubs("gh", "glab")
+        r = self.fm("pr", self.tid, "--open", env=env, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.forge_calls(log), [], "the title and body never reach a host that isn't GitLab")
+        self.assertTrue(self.granted(), "a refused open spends nothing")
+
+    def test_forge_bitbucket_path_with_dot_segments_refuses_before_the_grant_is_spent(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://bitbucket.org/o/../../../repositories/victim/secret.git")
+        self.grant()
+        self.origin_head()
+        from sampo import pr
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        with mock.patch.dict(os.environ, {"BITBUCKET_TOKEN": "tok-123"}), \
+                mock.patch("urllib.request.build_opener") as bo:
+            with self.assertRaises(Exception):
+                pr.open_pr(p, b, "## body")
+        self.assertFalse(bo.called, "no request leaves with the token")
+        self.assertTrue(self.granted(), "a refused open spends nothing")
+
+    def test_forge_gitlab_origin_refuses_the_gh_only_pr_verbs(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://gitlab.com/o/r.git")
+        self.grant()
+        env, log = self.forge_stubs("gh", "glab")
+        r = self.fm("pr", self.tid, "--post", env=env, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.forge_calls(log), [], "gh isn't called on a GitLab origin")
+        self.assertTrue(self.granted(), "a refused verb spends nothing")
+
+    def test_forge_glab_opens_a_merge_request_with_glab_and_spends_the_grant(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://gitlab.com/o/r.git")
+        self.grant()
+        self.origin_head()
+        self.pushed()
+        env, log = self.forge_stubs("gh", "glab")
+        r = self.fm("pr", self.tid, "--open", env=env, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.forge_calls(log)
+        self.assertEqual([name for name, _ in calls], ["glab"], "a GitLab remote never calls gh")
+        argv = calls[0][1]
+        self.assertEqual(argv[:2], ["mr", "create"])
+        self.assertEqual(argv[argv.index("--source-branch") + 1], f"foreman/{self.tid}")
+        self.assertEqual(argv[argv.index("--target-branch") + 1], "main")
+        self.assertEqual(argv[argv.index("--title") + 1], "land")
+        self.assertIn(f"Sampo task {self.tid}", argv[argv.index("--description") + 1])
+        self.assertFalse(self.granted(), "the yes covers one open")
+        r = self.fm("pr", self.tid, "--open", env=env, check=False)
+        self.assertNotEqual(r.returncode, 0, "a second open without a new yes is refused")
+        self.assertEqual(len(self.forge_calls(log)), 1)
+
+    def test_forge_glab_github_remote_still_uses_gh_pr_create(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "git@github.com:o/r.git")
+        self.grant()
+        self.origin_head()
+        self.pushed()
+        env, log = self.forge_stubs("gh", "glab")
+        r = self.fm("pr", self.tid, "--open", env=env, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.forge_calls(log)
+        self.assertEqual([name for name, _ in calls], ["gh"], "a GitHub remote never calls glab")
+        argv = calls[0][1]
+        self.assertEqual(argv[:2], ["pr", "create"])
+        self.assertEqual(argv[argv.index("--head") + 1], f"foreman/{self.tid}")
+        self.assertEqual(argv[argv.index("--base") + 1], "main")
+
+    def test_forge_bitbucket_opens_a_pull_request_over_the_rest_api_with_the_env_token(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://bitbucket.org/o/r.git")
+        self.grant()
+        self.origin_head()
+        self.pushed()
+        from sampo import pr
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        reply = {"links": {"html": {"href": "https://bitbucket.org/o/r/pull-requests/1"}}}
+        with mock.patch.dict(os.environ, {"BITBUCKET_TOKEN": "tok-123"}), \
+                mock.patch("urllib.request.build_opener") as bo:
+            up = bo.return_value.open
+            up.return_value.__enter__.return_value.read.return_value = json.dumps(reply).encode()
+            url = pr.open_pr(p, b, "## body")
+        self.assertEqual(url, "https://bitbucket.org/o/r/pull-requests/1")
+        self.assertEqual(up.call_count, 1)
+        from sampo import forge
+        self.assertIs(bo.call_args[0][0], forge._NoRedirect, "the POST and its token never follow a redirect")
+        req = up.call_args[0][0]
+        self.assertEqual(req.full_url, "https://api.bitbucket.org/2.0/repositories/o/r/pullrequests")
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(req.get_header("Authorization"), "Bearer tok-123")
+        sent = json.loads(req.data.decode())
+        self.assertEqual(sent["source"]["branch"]["name"], f"foreman/{self.tid}")
+        self.assertEqual(sent["destination"]["branch"]["name"], "main")
+        self.assertFalse(self.granted(), "the yes covers one open")
+
+    def test_forge_unknown_host_refuses_naming_the_supported_forges(self):  # T-8907
+        sh(self.repo, "remote", "set-url", "origin", "https://example.org/o/r.git")
+        self.grant()
+        env, log = self.forge_stubs("gh", "glab")
+        r = self.fm("pr", self.tid, "--open", env=env, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        for name in ("github.com", "gitlab", "bitbucket"):
+            self.assertIn(name, r.stdout + r.stderr)
+        self.assertEqual(self.forge_calls(log), [])
+        self.assertTrue(self.granted(), "a refused open spends nothing")
+
+    def test_forge_oversized_argv_body_refuses_before_the_grant_is_spent(self):  # T-8907
+        """A body past one argv string (128 KiB on Linux) can't reach gh or glab: refused before the grant is spent."""
+        sh(self.repo, "remote", "set-url", "origin", "https://gitlab.com/o/r.git")
+        self.grant()
+        from sampo import pr, forge
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        with mock.patch("sampo.forge._run") as run, mock.patch("shutil.which", return_value="/usr/bin/glab"):
+            with self.assertRaises(Exception) as cm:
+                pr.open_pr(p, b, "x" * forge.ARG_MAX)  # exactly one byte too long for the NUL-terminated argv string
+        self.assertIn("argv", str(cm.exception))
+        self.assertFalse(run.called, "no forge call for an oversized body")
+        self.assertTrue(self.granted(), "a refused open spends nothing")
+
     def test_a_ship_refused_by_known_trunk_reds_names_blocking_capture_in_next(self):
         """T-10254: a push refused by trunk's red classes waited six days with nothing in `sampo next` saying the open
         trunk-red capture was the one thing blocking it. Next names it with its age."""
@@ -65,10 +289,11 @@ class Ship(ForemanTestCase):
 
     def test_names_blocking_capture_is_the_one_for_the_refused_class(self):
         """T-10254: with two open trunk-red captures, Next names the one on the class the newest ship refused, not the
-        oldest capture."""
-        from sampo import eco
+        oldest capture. T-7772: one standing FIX joins a second red set, so the older capture is closed first."""
+        from sampo import cli, eco
         p = c.find_project(self.repo)
-        eco.trunk_red_file(p, "Trunk red: test_docs.Agents\n\nold.", "Trunk red: test_docs.Agents", ["test_docs.Agents"])
+        old, _ = eco.trunk_red_file(p, "Trunk red: test_docs.Agents\n\nold.", "Trunk red: test_docs.Agents", ["test_docs.Agents"])
+        cli.mutate(p, old.id, lambda x: x.meta.update(status="dropped"), "t", {})
         mine, _ = eco.trunk_red_file(p, "Trunk red: test_map.Tree\n\nnew.", "Trunk red: test_map.Tree", ["test_map.Tree"])
         c.log_event(p, "ship_done", data={"outcome": "ok", "exit": 1, "red": ["test_map.Tree"],
                                           "classes": ["test_map.Tree"], "seconds": 3.0, "why": "refused"})
@@ -117,6 +342,13 @@ class Ship(ForemanTestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("publish", r.stdout + r.stderr)
         self.assertNotIn("add a", self.main_log())
+
+    def test_a_blank_test_command_is_refused_not_run_as_an_empty_pass(self):  # T-7212: shlex.split gave [], nice ran, exit 0
+        self.grant()
+        r = self.ship("--test", "   ")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no command", r.stdout + r.stderr)
+        self.assertNotIn("add a", self.main_log(), "nothing was pushed")
 
     def test_ships_the_unpushed_commits_after_the_test_and_spends_the_grant(self):
         self.grant()
@@ -264,8 +496,10 @@ class Ship(ForemanTestCase):
         p = c.find_project(self.repo)
         tree = sh(self.repo, "rev-parse", "HEAD^{tree}").strip()
         if gated:
+            with mock.patch.dict(os.environ, {"PYTHONPATH": KEY_SHIM}):  # the env the ship's fm child runs in (env_id, T-11020)
+                env = c.env_id()
             c.log_event(p, "check_run", data={"tree": tree[:12], "code_tree": c.code_tree(self.repo, tree),
-                                              "env": c.env_id(), "train": [self.tid],
+                                              "env": env, "train": [self.tid],
                                               "results": [{"cmd": self.FAILS, "exit": 0, "s": 1.0}]})
         self.grant()
 
@@ -432,7 +666,8 @@ class Ship(ForemanTestCase):
         """T-3666: the post-merge verify's clean uncached run on rev's tree, as pm_verify records it."""
         from sampo import lanes
         sha = sh(self.repo, "rev-parse", rev).strip()
-        lanes.pm_full_pass(c.find_project(self.repo), self.repo, sha, cmd or self.FAILS)
+        with mock.patch.dict(os.environ, {"PYTHONPATH": KEY_SHIM}):  # the env the ship's fm child runs in (env_id, T-11020)
+            lanes.pm_full_pass(c.find_project(self.repo), self.repo, sha, cmd or self.FAILS)
         return sha
 
     def test_a_verified_commit_older_than_head_ships_without_the_suite(self):
@@ -932,6 +1167,42 @@ class Ship(ForemanTestCase):
         self.assertTrue(self.granted(), "a push that failed gives the grant back")
         self.assertEqual(sh(self.repo, "worktree", "list").count("\n"), 1)
 
+    def test_a_rejected_push_gives_a_held_grant_back_with_its_end(self):  # T-12411: else one refused push makes it endless
+        hook = os.path.join(self.origin, "hooks", "pre-receive")
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\necho no >&2\nexit 1\n")
+        os.chmod(hook, 0o755)
+        self.grant()
+        p = c.find_project(self.repo)
+        end = str(c.clock().timestamp() + 600)
+        b = c.find_brief(p, self.tid)
+        b.meta["publish_expires"] = end
+        c.save_brief(p, b)
+        self.assertNotEqual(self.ship("--test", "true").returncode, 0)
+        b = c.find_brief(p, self.tid)
+        self.assertEqual((b.meta["allow"], str(b.meta.get("publish_expires"))), (["publish"], end))
+        self.assertEqual(c.brief_summary(b)["allow"], ["publish"])
+        b.meta["publish_expires"] = str(c.clock().timestamp() - 1)
+        self.assertEqual(c.brief_summary(b)["allow"], [], "a lapsed grant must not read as given")
+
+    def test_a_grant_given_again_during_a_failing_push_keeps_its_own_terms(self):  # T-12411
+        from unittest import mock
+        from sampo import release
+        self.grant()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta["publish_expires"] = str(c.clock().timestamp() + 600)
+        c.save_brief(p, b)
+
+        def refuse(*a, **k):
+            self.grant()  # the user's new yes, with no end, lands while git is pushing
+            raise RuntimeError("git push failed: no")
+        with mock.patch.object(release, "_git", side_effect=refuse), mock.patch.object(release, "_scan_hold"), \
+                self.assertRaises(RuntimeError):
+            release._push_main(p, self.tid, "0" * 40, "origin", "ship")
+        b = c.find_brief(p, self.tid)
+        self.assertEqual((b.meta["allow"], b.meta.get("publish_expires")), (["publish"], None))
+
     def test_a_relative_remote_path_and_a_missing_test_program(self):
         self.grant()
         r = self.ship("--test", "no-such-program-1943")
@@ -965,6 +1236,29 @@ class Ship(ForemanTestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.main_log()[:2], ["add c", "a and b squashed"])
         self.assertEqual(sh(self.repo, "rev-parse", "refs/foreman/shipped"), sh(self.repo, "rev-parse", "HEAD"))
+
+    def test_ShipRef_moves_to_the_landed_merge_commit(self):  # T-7178: the ship ref follows the landed commits
+        self.grant()
+        self.assertEqual(self.ship("--test", "true").returncode, 0)
+        sh(self.repo, "checkout", "-q", "-b", "lane", "refs/foreman/shipped")
+        with open(os.path.join(self.repo, "c.txt"), "w") as f:
+            f.write("c\n")
+        sh(self.repo, "add", "c.txt")
+        sh(self.repo, "commit", "-qm", "add c")
+        sh(self.repo, "checkout", "-q", "work")
+        with open(os.path.join(self.repo, "d.txt"), "w") as f:
+            f.write("d\n")
+        sh(self.repo, "add", "d.txt")
+        sh(self.repo, "commit", "-qm", "add d")
+        sh(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "merge lane", "lane")
+        self.grant()
+        r = self.ship("--test", "true")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        landed = sh(self.repo, "rev-parse", "HEAD").strip()
+        pushed = sh(self.origin, "rev-parse", "main").strip()  # ship re-picks a merge: its sha differs, its tree is the landed one
+        self.assertEqual(sh(self.origin, "rev-parse", "main^{tree}").strip(), sh(self.repo, "rev-parse", "HEAD^{tree}").strip())
+        self.assertEqual(sh(self.repo, "rev-parse", "refs/foreman/shipped-tip").strip(), pushed)
+        self.assertEqual(sh(self.repo, "rev-parse", "refs/foreman/shipped").strip(), landed)
 
     def test_a_merged_lane_whose_merge_settled_a_conflict_ships_through_the_merge(self):
         # T-2054: a builder lane's own commit didn't cherry-pick onto main alone; its merge on the branch had settled it
@@ -1034,6 +1328,127 @@ class Ship(ForemanTestCase):
         r = self.ship("--test", "true")
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(sh(self.origin, "rev-parse", "main"), before)
+
+    def _two_lanes_merged_later_lane_commit(self, hand_file=None):
+        # two lanes merged onto work; lane two's own commit is dated after both merges, so the fallback's date order lists it
+        # last, and its tree has none of lane one's file. Nothing has shipped: no SHIPPED ref. hand_file: lane two's merge
+        # also gets that file written by hand, inside the merge commit.
+        base = sh(self.origin, "rev-parse", "main").strip()
+        sh(self.repo, "reset", "-q", "--hard", base)
+        ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        for name, lane, date in (("x", "lane1", "2026-12-10T10:00:00Z"), ("y", "lane2", "2026-12-12T10:00:00Z")):
+            sh(self.repo, "checkout", "-q", "-b", lane, base)
+            with open(os.path.join(self.repo, f"{name}.txt"), "w") as f:
+                f.write(name + "\n")
+            sh(self.repo, "add", f"{name}.txt")
+            subprocess.run(["git", "-C", self.repo, *ident, "commit", "-qm", f"lane {name}"], check=True,
+                           env={**os.environ, "GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date})
+        sh(self.repo, "checkout", "-q", "work")
+        date = {**os.environ, "GIT_COMMITTER_DATE": "2026-12-11T10:00:00Z", "GIT_AUTHOR_DATE": "2026-12-11T10:00:00Z"}
+        subprocess.run(["git", "-C", self.repo, *ident, "merge", "-q", "--no-ff", "-m", "Merge lane1", "lane1"], check=True, env=date)
+        if hand_file:
+            subprocess.run(["git", "-C", self.repo, *ident, "merge", "-q", "--no-ff", "--no-commit", "lane2"], check=True, env=date)
+            with open(os.path.join(self.repo, hand_file), "w") as f:
+                f.write("by hand\n")
+            sh(self.repo, "add", hand_file)
+            subprocess.run(["git", "-C", self.repo, *ident, "commit", "-qm", "Merge lane2, with a hand edit"], check=True, env=date)
+        else:
+            subprocess.run(["git", "-C", self.repo, *ident, "merge", "-q", "--no-ff", "-m", "Merge lane2", "lane2"], check=True,
+                           env=date)
+        self.grant()
+
+    def test_a_pair_of_merged_lanes_ships_when_a_lane_commit_is_dated_after_the_merges(self):
+        self._two_lanes_merged_later_lane_commit()
+        self.assertNotIn("refs/foreman/shipped", sh(self.repo, "for-each-ref", "--format=%(refname)"))
+        r = self.ship("--test", "true")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sh(self.origin, "show", "main:x.txt"), "x\n")
+        self.assertEqual(sh(self.origin, "show", "main:y.txt"), "y\n")
+        self.assertEqual(sh(self.origin, "rev-parse", "main^{tree}").strip(), sh(self.repo, "rev-parse", "HEAD^{tree}").strip())
+
+    def test_shipped_is_head_after_a_two_lane_ship_and_a_later_hand_resolved_merge_lands(self):
+        # the ship's marker is the commit it shipped (the merge), not a lane's commit under it: the next ship, whose merge was
+        # resolved by hand, is not refused
+        self._two_lanes_merged_later_lane_commit()
+        r = self.ship("--test", "true")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        head = sh(self.repo, "rev-parse", "HEAD").strip()
+        self.assertEqual(sh(self.repo, "rev-parse", "refs/foreman/shipped").strip(), head)
+        ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        for lane, text in (("lane3", "three\n"), ("lane4", "four\n")):
+            sh(self.repo, "checkout", "-q", "-b", lane, head)
+            with open(os.path.join(self.repo, "c.txt"), "w") as f:
+                f.write(text)
+            sh(self.repo, "add", "c.txt")
+            sh(self.repo, "commit", "-qm", f"lane {lane} writes c")
+        sh(self.repo, "checkout", "-q", "work")
+        subprocess.run(["git", "-C", self.repo, *ident, "merge", "-q", "--no-ff", "-m", "Merge lane3", "lane3"], check=True)
+        subprocess.run(["git", "-C", self.repo, *ident, "merge", "-q", "--no-ff", "-m", "Merge lane4", "lane4"], capture_output=True)
+        with open(os.path.join(self.repo, "c.txt"), "w") as f:
+            f.write("three\nfour\n")
+        sh(self.repo, "add", "c.txt")
+        subprocess.run(["git", "-C", self.repo, *ident, "commit", "-qm", "Merge lane4, resolved by hand"], check=True)
+        self.grant()
+        r = self.ship("--test", "true")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sh(self.origin, "show", "main:c.txt"), "three\nfour\n")
+        self.assertEqual(sh(self.repo, "rev-parse", "refs/foreman/shipped").strip(), sh(self.repo, "rev-parse", "HEAD").strip())
+
+    def test_a_hand_added_file_in_a_merge_is_refused_and_main_is_unchanged(self):
+        # lane two's merge also adds z.txt by hand: no pick carries that file, so the ship must refuse rather than push without it
+        self._two_lanes_merged_later_lane_commit(hand_file="z.txt")
+        before = sh(self.origin, "rev-parse", "main")
+        r = self.ship("--test", "true")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("the shipped files differ", r.stdout + r.stderr)
+        self.assertEqual(sh(self.origin, "rev-parse", "main"), before)
+
+    def test_a_ship_with_no_shipped_ref_is_refused_when_main_changed_a_file_the_branch_changed(self):
+        # main edits line 20 of f.txt, the branch edits line 1: the picks apply cleanly, and the shipped file is not the
+        # branch's head, so the ship refuses and pushes nothing (the check the fallback's fix must keep)
+        other = os.path.join(self.tmp, "other-f")
+        subprocess.run(["git", "clone", "-q", self.origin, other], check=True)
+
+        def write_and_push(lines, msg):
+            with open(os.path.join(other, "f.txt"), "w") as f:
+                f.write("".join(ln + "\n" for ln in lines))
+            sh(other, "add", "f.txt")
+            sh(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg)
+            sh(other, "push", "-q", "origin", "HEAD:main")
+
+        lines = [f"L{i}" for i in range(1, 21)]
+        write_and_push(lines, "main adds f")
+        sh(self.repo, "fetch", "-q", "origin", "main")
+        sh(self.repo, "reset", "-q", "--hard", "FETCH_HEAD")
+        lines[0] = "X1"
+        with open(os.path.join(self.repo, "f.txt"), "w") as f:
+            f.write("".join(ln + "\n" for ln in lines))
+        sh(self.repo, "add", "f.txt")
+        sh(self.repo, "commit", "-qm", "branch changes line one")
+        lines[19] = "Z20"
+        write_and_push(lines, "main changes line twenty")
+        self.grant()
+        before = sh(self.origin, "rev-parse", "main")
+        r = self.ship("--test", "true")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("the shipped files differ", r.stdout + r.stderr)
+        self.assertEqual(sh(self.origin, "rev-parse", "main"), before)
+
+    def test_a_fallback_ship_applies_a_parent_before_its_child_when_the_dates_are_skewed(self):
+        # a child committed with an earlier date than its parent: the picks must apply the parent first, whatever the dates say
+        base = sh(self.origin, "rev-parse", "main").strip()
+        sh(self.repo, "reset", "-q", "--hard", base)
+        ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        for text, date in (("one\n", "2026-12-12T10:00:00Z"), ("one\ntwo\n", "2026-12-10T10:00:00Z")):
+            with open(os.path.join(self.repo, "p.txt"), "w") as f:
+                f.write(text)
+            sh(self.repo, "add", "p.txt")
+            subprocess.run(["git", "-C", self.repo, *ident, "commit", "-qm", f"p {text.count(chr(10))}"], check=True,
+                           env={**os.environ, "GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date})
+        self.grant()
+        r = self.ship("--test", "true")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sh(self.origin, "show", "main:p.txt"), "one\ntwo\n")
 
     def test_a_tower_update_pushed_while_the_ship_tests_is_re_picked_over(self):
         # T-2963: the live tower pushed genesis.json mid-test and the re-pick conflicted (ship 4)
@@ -1129,6 +1544,261 @@ class Ship(ForemanTestCase):
         self.assertTrue(self.granted())
 
 
+class ShipPause(ForemanTestCase):
+    """T-11038: `sampo ship pause on --why "<the user's words>" | off | status`: while on, `sampo ship` pushes nothing
+    (--check still runs), the publish grant is not spent, and the pause reads back with who, when and why. The fixture is
+    Ship's (its setUp and helpers, not its tests: a subclass would run them all again)."""
+    def setUp(self):
+        ForemanTestCase.setUp(self)
+        self.fm("init")
+        self.origin = os.path.join(self.tmp, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
+        sh(self.repo, "remote", "add", "origin", self.origin)
+        sh(self.repo, "push", "-q", "origin", "HEAD:main")
+        sh(self.repo, "checkout", "-q", "-b", "work")
+        for name in ("a", "b"):
+            with open(os.path.join(self.repo, f"{name}.txt"), "w") as f:
+                f.write(name + "\n")
+            sh(self.repo, "add", f"{name}.txt")
+            sh(self.repo, "commit", "-qm", f"add {name}")
+        self.tid = json.loads(self.fm("task", "new", "land", "--type", "FEATURE", "--tier", "S", "--json").stdout)["id"]
+        self.fm("task", "step", self.tid, "add", "land it")
+        self.fm("task", "ac", self.tid, "add", "landed", "--verify", "true")
+        self.fm("focus", self.tid)
+
+    grant = Ship.grant
+    granted = Ship.granted
+    main_log = Ship.main_log
+    ship = Ship.ship
+    WHY = "the user: pause pushes to github while they are slow"
+
+    def pause(self, *a, check=True):
+        return self.fm("ship", "pause", *a, check=check)
+
+    def test_no_meta_file_is_nothing_paused_and_an_unreadable_one_is_paused(self):
+        """T-11038 review: a project with no meta.json is not paused (a missing file must not refuse every ship); a corrupt
+        meta is the brake's fail-closed read (paused until it reads again)."""
+        from sampo import core
+        p = core.find_project(self.repo)
+        meta = os.path.join(p.dir, "meta.json")
+        with open(meta, encoding="utf-8") as f:
+            saved = f.read()
+        try:
+            os.remove(meta)
+            self.assertIsNone(core.ship_pause(p), "no meta file: nothing paused")
+            with open(meta, "w", encoding="utf-8") as f:
+                f.write("{not json")
+            rec = core.ship_pause(p)
+            self.assertTrue(rec and rec.get("on") is True, "a corrupt meta reads as paused")
+        finally:
+            with open(meta, "w", encoding="utf-8") as f:
+                f.write(saved)
+
+    def test_a_paused_ship_pushes_nothing_and_the_grant_is_not_spent(self):
+        self.grant()
+        before = self.main_log()
+        self.pause("on", "--why", self.WHY)
+        r = self.ship()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("paused", r.stderr + r.stdout)
+        self.assertEqual(self.main_log(), before, "nothing reached the remote's main")
+        self.assertTrue(self.granted(), "the grant is not spent by a refused ship")
+
+    def test_the_push_itself_refuses_while_paused_and_the_grant_is_not_spent(self):
+        """T-11038: a ship already testing when the pause goes on, and `sampo release --push`, end in _push_main: it
+        refuses before the grant is spent."""
+        from sampo import cli, core, release
+        self.grant()
+        before = self.main_log()
+        self.pause("on", "--why", self.WHY)
+        p = core.find_project(self.repo)
+        tip = sh(self.repo, "rev-parse", "HEAD").strip()
+        with self.assertRaisesRegex(cli.UsageError, "paused"):
+            release._push_main(p, self.tid, tip, "origin", "fm ship")
+        self.assertEqual(self.main_log(), before, "nothing reached the remote's main")
+        self.assertTrue(self.granted(), "the grant is not spent by a refused push")
+
+    def test_a_paused_ship_check_still_runs(self):
+        """--check pushes nothing, so the pause does not refuse it."""
+        self.pause("on", "--why", self.WHY)
+        r = self.fm("ship", "--check", "--remote", "origin", check=False)
+        self.assertNotIn("paused", r.stderr + r.stdout)
+
+    def test_status_says_who_when_and_why_while_paused_and_off_after_off(self):
+        self.assertIn("not paused", self.pause("status").stdout)
+        self.pause("on", "--why", self.WHY)
+        out = self.pause("status").stdout
+        self.assertIn("paused", out)
+        self.assertIn("pause pushes to github", out)
+        rec = c.read_meta(c.find_project(self.repo))["ship_pause"]
+        self.assertTrue(rec["on"] is True and rec["why"] and rec["at"] and rec["by"])
+        self.pause("off")
+        self.assertIn("not paused", self.pause("status").stdout)
+        self.assertFalse(c.ship_pause(c.find_project(self.repo)))
+
+    def test_pause_on_needs_a_why_of_at_least_four_words(self):
+        for why in (None, "stop", "pause the pushes"):
+            with self.subTest(why=why):
+                args = ["on"] + (["--why", why] if why else [])
+                r = self.pause(*args, check=False)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertFalse(c.ship_pause(c.find_project(self.repo)))
+
+    def test_pause_off_resumes_the_next_ship(self):
+        self.grant()
+        self.pause("on", "--why", self.WHY)
+        self.pause("off")
+        r = self.ship()
+        self.assertNotIn("paused", r.stderr + r.stdout)
+
+    def _genesis_export(self, p, out):
+        """T-11028: the tower's export stand-in: one genesis.json, so the publish has a change to push."""
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "genesis.json"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"tower": "T-11028"}))
+
+    def test_genesis_publish_pushes_nothing_while_paused_and_pushes_after_off(self):
+        """T-11028: `fm genesis publish` pushes to main too, so a paused ship pauses it: main is unchanged while paused,
+        and the next publish after `pause off` pushes."""
+        from unittest import mock
+        from sampo import rune
+        self.grant()
+        self.fm("genesis", "live", "on")
+        p, before = c.find_project(self.repo), self.main_log()
+        with mock.patch.object(rune, "export", side_effect=self._genesis_export), \
+                mock.patch.object(rune, "_refresh_works", return_value=(False, "", True)):
+            self.pause("on", "--why", self.WHY)
+            self.assertIn("paused", rune.publish(p)["result"])
+            self.assertEqual(self.main_log(), before, "nothing reached the remote's main")
+            self.pause("off")
+            self.assertEqual(rune.publish(p)["result"], "pushed")
+            self.assertNotEqual(self.main_log(), before)
+
+    def test_a_pause_set_during_the_genesis_export_stops_its_push(self):
+        """T-11028: the pause is read again just before the push, so one that starts while the export runs holds it."""
+        from unittest import mock
+        from sampo import rune
+        self.grant()
+        self.fm("genesis", "live", "on")
+        p, before = c.find_project(self.repo), self.main_log()
+
+        def export_then_pause(p_, out):
+            self._genesis_export(p_, out)
+            self.pause("on", "--why", self.WHY)
+        with mock.patch.object(rune, "export", side_effect=export_then_pause), \
+                mock.patch.object(rune, "_refresh_works", return_value=(False, "", True)):
+            self.assertIn("paused", rune.publish(p)["result"])
+        self.assertEqual(self.main_log(), before, "the pause that started mid-export stopped the push")
+
+
+class ShipBg(ForemanTestCase):
+    """T-5661: `sampo ship --bg` starts the ship detached with its log in state, registers a job and returns at once;
+    `sampo ship --status` reads the newest one (its state, result, log and last lines). The fixture is Ship's."""
+    setUp = ShipPause.setUp
+    grant = Ship.grant
+    main_log = Ship.main_log
+    BG = {"FOREMAN_NO_BACKGROUND": ""}  # the harness turns background starts off; this test needs the one it asks for
+
+    def wait_ended(self, timeout=90):
+        import time
+        end = time.time() + timeout
+        while time.time() < end:
+            st = self.fm("ship", "--status", env=self.BG).stdout
+            if "ended" in st:
+                return st
+            time.sleep(0.5)
+        self.fail("the background ship never ended: " + st)
+
+    def test_bg_status_keeps_check_only_even_with_a_live_grant(self):
+        self.grant()
+        before = self.main_log()
+        self.fm("ship", "--remote", "origin", "--task", self.tid, "--bg", "--check", env=self.BG)
+        status = self.wait_ended()
+        self.assertEqual(self.main_log(), before)
+        self.assertTrue(Ship.granted(self))
+        self.assertIn("exit 0", status, "a check that finds missing commits is a check that worked (T-15054)")
+        self.assertRegex(status, r"main lacks \d+ commit")
+        self.assertIn("check", status)
+        r = self.fm("ship", "--remote", "origin", "--check", check=False)
+        self.assertEqual(r.returncode, 1, "in the foreground the exit code is still the answer")
+        self.assertEqual(len(status.splitlines()), 1)
+        self.assertIn("elapsed", status)
+        self.assertIn("typical", status)
+
+    def test_bg_status_is_read_only_and_never_toggles_settings(self):
+        for flags in (["auto", "on", "--status"], ["pause", "on", "--bg"], ["--bg", "--status"]):
+            r = self.fm("ship", *flags, check=False, env=self.BG)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("background", r.stderr + r.stdout)
+        self.assertIn("no background ship", self.fm("ship", "--status").stdout.lower())
+
+    def test_bg_preserves_empty_arguments_and_positional_boundaries(self):
+        from sampo import release
+        import argparse
+        args = argparse.Namespace(check=True, remote="origin", task="T-1", chance="0", test="",
+                                  commits=["--watch"], head=True, watch=False)
+        self.assertEqual(release._ship_bg_argv(args), ["--remote=origin", "--test=", "--chance=0", "--task=T-1",
+                                                      "--head", "--check", "--", "--watch"])
+
+    def test_bg_help_and_job_handoff_failure(self):
+        from sampo import release, jobsreg, cli
+        import argparse
+        help_text = self.fm("ship", "--help").stdout
+        self.assertIn("--bg", help_text)
+        self.assertIn("--status", help_text)
+        p = c.find_project(self.repo)
+        args = argparse.Namespace(commits=[], check=True)
+        child = mock.MagicMock(pid=os.getpid())
+        child.stdin.write.side_effect = BrokenPipeError("early exit")
+        with mock.patch.dict(os.environ, self.BG), mock.patch.object(release.subprocess, "Popen", return_value=child), \
+                mock.patch.object(c, "reap_later"):
+            with self.assertRaisesRegex(cli.UsageError, "could not start"):
+                release._ship_bg(p, args)
+        row, = [r for r in jobsreg.rows(p) if r["source"] == "manual"]
+        self.assertEqual((row["state"], row["result"]), ("ended", "launch failed"))
+
+    def test_bg_status_typical_excludes_checks_failures_and_current_job(self):
+        from sampo import release, jobsreg, cli
+        rows = [dict(name=release.SHIP_BG, source="manual", start=start, end=start+elapsed, result="exit 0",
+                     state="ended", id=str(start), log="job", phase="finish")
+                for start, elapsed in [(10, 2), (20, 4), (30, 60), (100, 80), (200, 90)]]
+        rows[2]["name"] += " --check"
+        rows[3]["result"] = "exit 1"
+        with mock.patch.object(jobsreg, "rows", return_value=rows), mock.patch.object(cli, "out") as show:
+            release._ship_bg_status(None, None)
+        data = show.call_args.args[1]
+        self.assertEqual((data["typical"], data["elapsed"]), (3, 90))
+
+    def test_bg_status(self):
+        self.grant()
+        r = self.fm("ship", "--remote", "origin", "--test", "true", "--task", self.tid, "--bg", env=self.BG)
+        m = re.search(r"log (\S*ship-bg\S*\.log)", r.stdout)
+        self.assertTrue(m, r.stdout)
+        log = m.group(1)
+        self.assertTrue(os.path.exists(log))
+        jobs = json.loads(self.fm("jobs", "--json").stdout)["jobs"]
+        mine = [j for j in jobs if j["log"] == log]
+        self.assertEqual(len(mine), 1, jobs)
+        self.assertTrue(mine[0]["name"].startswith("sampo ship"))
+        st = self.wait_ended()
+        self.assertIn(log, st)
+        self.assertIn("exit 0", st)
+        self.assertEqual(len(st.splitlines()), 1)
+        status = json.loads(self.fm("ship", "--status", "--json").stdout)
+        self.assertEqual(status["ship"]["state"], "ended")
+        self.assertIsInstance(status["elapsed"], int)
+        self.assertTrue(status["ship"]["phase"])
+        self.assertIn("add a", self.main_log())  # the ship ran: its commits are on main
+
+    def test_status_with_no_background_ship_says_so(self):
+        self.assertIn("no background ship", self.fm("ship", "--status").stdout.lower())
+
+    def test_bg_is_refused_where_background_is_off(self):
+        r = self.fm("ship", "--remote", "origin", "--bg", check=False)  # the harness's own FOREMAN_NO_BACKGROUND
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("background", (r.stdout + r.stderr).lower())
+
+
 class ShipDirectCommits(ForemanTestCase):
     """T-4805: a commit made straight on the trunk reaches origin main through fm ship; the self-change gate judges it
     against its parent first (a lane-landed commit the train already judged is not judged twice)."""
@@ -1183,7 +1853,7 @@ class ShipDirectCommits(ForemanTestCase):
         from sampo import cli, release, selfgate
         seen = []
 
-        def verdicts(tree, cmds):
+        def verdicts(tree, cmds, limit=600):
             # T-6184: the role decides the verdict, not the call order: the hold judges commits in a thread pool, so a
             # count of calls swapped a commit's base and branch. _tree writes the base under .../base/plugin, the commit's
             # tree under .../branch/plugin.
@@ -1265,7 +1935,8 @@ class ShipDirectCommits(ForemanTestCase):
     def test_direct_guard_weakening_two_held_commits_one_yes_the_rerun_passes_both(self):
         """T-4805 review: approved() honoured only the last refused sha, so a yes covered B, the rerun re-judged A, logged a
         new refusal and un-approved B: it never converged. T-6048: the range's timing is its own gate task (the yes names
-        the commit's refusal, not the range's), so the rerun replays that one timing of the chain's tip and no commit's judgement."""
+        the commit's refusal, not the range's), so the rerun reads that one timing's refusal back from its memo (T-10413)
+        and judges no commit: each passes by the yes."""
         a = self.commit({"plugin/lib/fmguard.py": "x = 2\n"}, "loosen the guard once")
         b = self.commit({"plugin/lib/fmguard.py": "x = 3\n"}, "and twice")
         why, _ = self.ship()
@@ -1274,7 +1945,7 @@ class ShipDirectCommits(ForemanTestCase):
         self.yes()
         why, judged = self.ship()
         self.assertEqual(why, "", "both are covered by the one yes: the rerun passes both")
-        self.assertEqual(judged, 2, "only the range's timing of the tip is replayed (two trees), not a judgement per commit")
+        self.assertEqual(judged, 0, "the range's timing refusal is read back from its memo (T-10413): no tree replayed")
         self.assertIn("and twice", self.main_log())
 
     def test_a_yes_for_one_commit_does_not_cover_one_refused_after_it(self):

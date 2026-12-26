@@ -64,6 +64,23 @@ def _section(b, name):
     return ""
 
 
+def kind_of(real):
+    """T-8993: what a close is for training: real, bench, exam or fixture, judged by the project's real path alone. The
+    brief's own text never decides it (the agent writes the brief: a tag there would drop its own close from training).
+    Only real closes train the verifier or score the outcome models. The project's own folder name decides .fm-scratch,
+    smoke and fixtures; a folder above it (a real repo checked out under fixtures/, or a project under .fm-scratch) does not.
+    A claude-ops bench or exam folder is one too."""
+    norm = os.path.normpath(real)
+    parts = [x.casefold() for x in norm.split(os.sep)]  # case-insensitive filesystems: SMOKE is smoke
+    if parts[-1] in (".fm-scratch", "smoke", "fixtures"):
+        return "fixture"
+    if "claude-ops" in parts and "bench" in parts:
+        return "bench"
+    if "claude-ops" in parts and "exam" in parts:
+        return "exam"
+    return "real"
+
+
 def _request(b):
     return " ".join(x[1:].strip() if x.startswith(">") else x.strip() for x in _section(b, "Raw request").splitlines()
                     if x.strip())
@@ -102,7 +119,8 @@ def _project_rows(p, real, with_agent, names):
                 continue
             body = _request(b) if key == "request" else _section(b, head).strip()
             fields[key] = {"author": author, "text": clean(body, roots, names, mods) or None}
-        row = {"prov": {"project": proj, "task": _h(proj + b.id), "source": "brief", "day": str(b.meta.get("created") or "")[:10] or None},
+        row = {"prov": {"project": proj, "task": _h(proj + b.id), "source": "brief", "day": str(b.meta.get("created") or "")[:10] or None,
+                        "kind": kind_of(real)},  # T-8993: bench, exam and fixture closes never train or score
                "label": _label(o), "type": b.type or None, "tier": b.tier or None, "fields": fields,
                "features": verifier.features(b)}  # T-2977: counts and parsed test totals, no text
         if tools.get(b.id):

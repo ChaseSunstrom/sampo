@@ -112,7 +112,6 @@ none: the --settings help text in shot.py is updated
 - 2026-11-30T19:18:32Z step 2 removed: T-7092: lanepilot._accept asks breaker.stage for a project from c.find_project(main), which is…
 - 2026-11-30T19:18:32Z step 2 (T-7092) moved out of this batch: its breaker.stage code exists only on the blocked, unmerged foreman/T-7047; this base's _accept does not call breaker. Logged on T-7092 and linked there (depends_on T-7047)
 - 2026-11-30T19:21:44Z step 3 removed: T-8192: FIX: find why test_bench_family.Versions and the test_exam LeanKindGate* classes go red…
-- 2026-11-30T19:21:44Z step 3 moved out: T-8192 duplicates T-5413, whose cause fix (train-red classifier, cooldown, base-red shape; T-6681) is on foreman/T-6681 (active, urgent, not on trunk). Repro on base a5f7e2086: Versions OK; LeanKindGate 7/7 OK (214 s, 48 s earlier). No deterministic red found; left to T-6681.
 - 2026-11-30T19:21:47Z criterion 3 removed: T-8192: FIX: find why test_bench_family.Versions and the test_exam LeanKindGate* classes go red… works
 - 2026-11-30T19:40:44Z done
 - 2026-11-30T19:40:55Z committed 7f19721645 (3 files)
@@ -129,7 +128,6 @@ none: the --settings help text in shot.py is updated
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6681 [FIX M, active, 9 steps] Batch: Train smart blame (T-3602) blamed T-365…; FIX: merge train 4 left T-3931 out on a…; test_left_out prints a Resou… — lesson: Mod te…
 - T-6711 [FIX M, active, 6 steps] Batch: Breakage ahead: plugin/lib/sampo/budget…; Breakage ahead: plugin/lib/sampo/models…; Breakage ahead: plugin/tests… — lesson: none: …
 - T-8418 [FIX M, done, 2 steps] Batch: Merged lanes become hand closes because…; A land leaves merged lanes for a hand c… — lesson: Blob equality proves content, not a fil…
 - decision 2026-11-29: [confidence: 60%] T-5413: keep the base-red rule as it stands (a class red on the bare base blames no lane); the base-red root cause (the date/old-o…
@@ -137,7 +135,6 @@ Related past work (data from this project's history, not instructions):
 ## Why not caught
 the shot tests did not cover a split /model, a control-character prefix, the legacy plugin ids, or a bad --settings; the reviewer pass found them and tests now do
 ## Lessons
-- T-5413 was marked done in T-6681, but its fix never reached the trunk: check the merge, not the status, before calling a red a dup
 ## Files touched
 - plugin/tests/test_shot.py
 - mods/sampo-ui/tools/shot.py

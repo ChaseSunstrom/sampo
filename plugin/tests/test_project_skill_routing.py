@@ -13,6 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
 from sampo import skillroute  # noqa: E402
+from test_hooks import HookCase  # noqa: E402  (T-3868: the prompt hook's own line)
 
 
 def write(path, text):
@@ -164,6 +165,63 @@ class T3877Doctor(T3877Base):
         r = self.check()
         self.assertEqual(r.status, "WARN", r)
         self.assertIn("can't be read", r.detail)
+
+
+class T3868PromptSkill(T3877Base):  # T-3868: the prompt names the project skill its trigger rows match
+    def routing(self, data):
+        write(os.path.join(self.root, ".sampo", "skill_triggers.json"), data if isinstance(data, str) else json.dumps(data))
+
+    def test_T_3868_a_prompt_matching_a_trigger_row_names_its_skill(self):
+        self.routing({"rune-page": ["build the kalevala rune page"]})
+        self.assertEqual(skillroute.prompt_skill("please build the kalevala rune page", self.root), "rune-page")
+
+    def test_T_3868_a_near_miss_names_nothing(self):
+        self.routing({"rune-page": ["build the kalevala rune page"]})
+        self.assertIsNone(skillroute.prompt_skill("refactor the billing ledger", self.root))
+
+    def test_T_3868_a_tie_names_nothing(self):
+        self.routing({"rune-page": ["kalevala tablets"], "dock-panel": ["kalevala tablets"]})
+        self.assertIsNone(skillroute.prompt_skill("the kalevala tablets", self.root))
+
+    def test_T_3868_a_damaged_routing_file_names_nothing(self):
+        self.routing("{not json")
+        self.assertIsNone(skillroute.prompt_skill("build the kalevala rune page", self.root))
+
+    def test_T_3868_an_oversized_routing_file_is_not_read_and_names_nothing(self):
+        self.routing({"rune-page": ["build the kalevala rune page"], "pad": ["x " * 40000]})
+        self.assertIsNone(skillroute.prompt_skill("build the kalevala rune page", self.root))
+
+    def test_T_3868_a_row_for_a_skill_not_installed_names_nothing(self):
+        self.routing({"ghost": ["build the kalevala rune page"]})
+        self.assertIsNone(skillroute.prompt_skill("build the kalevala rune page", self.root))
+
+    def test_T_3868_a_skill_the_model_may_not_invoke_is_not_named(self):
+        skill(self.root, "private-notes", "Keep the private notes of the kalevala runes.",
+              extra="disable-model-invocation: true\n")
+        self.routing({"private-notes": ["keep the kalevala runes notes"]})
+        self.assertIsNone(skillroute.prompt_skill("keep the kalevala runes notes", self.root))
+
+
+class T3868Hook(HookCase):  # T-3868: the prompt hook's line, once a session
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.root = self.project().root
+        skill(self.root, "rune-page", "Build the rune page for the kalevala runes and their tablets.")
+
+    def test_T_3868_the_matching_skill_is_named_once_in_a_session(self):
+        write(os.path.join(self.root, ".sampo", "skill_triggers.json"),
+              json.dumps({"rune-page": ["build the kalevala rune page"]}))
+        first = self.ctx_of(self.hook("UserPromptSubmit", {"prompt": "build the kalevala rune page", "session_id": "sess-t"}))
+        again = self.ctx_of(self.hook("UserPromptSubmit", {"prompt": "build the kalevala rune page", "session_id": "sess-t"}))
+        self.assertIn("Skill for this request: rune-page", first)
+        self.assertNotIn("Skill for this request", again)
+
+    def test_T_3868_a_damaged_routing_file_keeps_the_which_hint(self):
+        write(os.path.join(self.root, ".sampo", "skill_triggers.json"), "{not json")
+        ctx = self.ctx_of(self.hook("UserPromptSubmit", {"prompt": "add a --verbose flag to the CLI", "session_id": "sess-d"}))
+        self.assertNotIn("Skill for this request", ctx)
+        self.assertIn("Unsure which skill fits", ctx)
 
 
 if __name__ == "__main__":

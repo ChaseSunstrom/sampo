@@ -38,7 +38,24 @@ FG, BG = (208, 208, 208), (24, 26, 33)  # the terminal's default colours
 
 
 def tmux(*args, check=True):
-    return subprocess.run(["tmux", "-L", SOCKET, *args], capture_output=True, text=True, check=check, env=CLEAN)
+    opts = ["-f", os.devnull] if SOCKET.startswith("sampo-pair-") else []
+    return subprocess.run(["tmux", "-L", SOCKET, *opts, *args], capture_output=True, text=True, check=check,
+                          timeout=5 if opts else None, env=CLEAN)
+
+
+def record_server(folder):
+    """T-14599: notes this session's tmux server for the folder in Sampo's state, so ending the lane ends it too (the
+    panes hold TUIs no other step stops). A checkout without the plugin's library simply keeps no record."""
+    lib = os.path.join(os.path.dirname(os.path.dirname(MOD)), "plugin", "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        from sampo import lanes
+    except ImportError:
+        return
+    pid = tmux("display", "-p", "-t", SESSION, "#{pid}").stdout.strip()
+    if pid.isdigit():
+        lanes.record_shot_server(folder, SOCKET, int(pid))
 
 
 def start(a, cmd=None):
@@ -64,6 +81,8 @@ def start(a, cmd=None):
     tmux("kill-session", "-t", SESSION, check=False)
     tmux("new-session", "-d", "-s", SESSION, "-x", str(a.cols), "-y", str(a.rows), "-c", os.path.abspath(a.dir), *env,
          cmd or claude)
+    if not SOCKET.startswith("sampo-pair-"):  # pair() ends its own server
+        record_server(a.dir)
     print(f"started {SESSION} ({a.cols}x{a.rows}) in {a.dir}")
     if cmd is None and answer_trust(a.dir):
         print("answered Claude Code's folder-trust prompt (a folder Sampo made)")
@@ -317,6 +336,41 @@ def watch(a):
         time.sleep(a.every)
 
 
+def pair(folder):
+    """T-12918: two frames of a synthetic view, on a private server. Never submit the draft."""
+    import secrets
+    global SOCKET
+    original = SOCKET
+    SOCKET = "sampo-pair-" + secrets.token_hex(12)
+    draft = "Sampo preview"
+
+    def frame(typed):
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            raw = _OSC.sub("", tmux("capture-pane", "-p", "-e", "-t", SESSION).stdout)
+            screen = _SGR.sub("", raw)
+            ready = re.search(r"(?m)^\s*❯\s*$|─{20,}\s*\n\s*❯", screen)
+            if (not typed and ready and draft not in screen) or (typed and draft in screen):
+                return raw
+            time.sleep(0.15)
+        raise RuntimeError("preview draft did not appear" if typed else "no ready chat prompt in the preview")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="sampo-preview-") as work:
+            start(argparse.Namespace(dir=work, cols=140, rows=44, model=None,
+                                     view=os.path.join(MOD, "tests", "fixtures", "pane-busy.ts")))
+            before = frame(False)
+            keys(argparse.Namespace(text=draft, enter=False))
+            after = frame(True)
+    finally:
+        try:
+            tmux("kill-server", check=False)
+        finally:
+            SOCKET = original
+    for name, raw in (("before", before), ("after", after)):
+        render(raw, os.path.join(folder, name + ".png"), cols=140, rows=44)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -341,10 +395,14 @@ def main():
     s.add_argument("--every", type=float, default=5)
     s.add_argument("--for", dest="duration", type=float, default=7200, help="seconds, then it stops")
     s.add_argument("--back", type=int, default=0)
+    sub.add_parser("pair", help="capture a synthetic view before and after typing an unsent draft in a new frames folder")
     sub.add_parser("stop")
     sub.add_parser("selftest")
     a = ap.parse_args()
-    if a.cmd == "stop":
+    if a.cmd == "pair":
+        os.mkdir("frames", 0o700)
+        pair("frames")
+    elif a.cmd == "stop":
         tmux("kill-session", "-t", SESSION, check=False)
     elif a.cmd == "selftest":
         start(argparse.Namespace(dir=".", cols=80, rows=24), cmd="sleep 30")

@@ -117,6 +117,85 @@ class Snapshots(ForemanTestCase):
         self.assertIn("work at drop saved", log)
         self.assertIn("restore --source=", log)
 
+    def lane(self, tid="T-0001", **meta):
+        """A task with a worktree of its own, one tracked file changed and one new file in it; the main checkout has other work."""
+        from sampo import core as c
+        wt = os.path.join(self.tmp, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "foreman/" + tid, wt], check=True)
+        for path, words in ((os.path.join(wt, "README.md"), "lane words\n"), (os.path.join(wt, "new.txt"), "lane draft\n"),
+                            (os.path.join(self.repo, "main-only.txt"), "not the lane's\n")):
+            with open(path, "a") as f:
+                f.write(words)
+        project = c.find_project(self.repo)
+        b = c.find_brief(project, tid)
+        b.meta.update(lane=wt, **meta)
+        c.save_brief(project, b)
+        return wt
+
+    def show(self, sha, path):
+        return subprocess.run(["git", "-C", self.repo, "show", f"{sha}:{path}"], capture_output=True, text=True).stdout
+
+    def test_dropping_a_lanes_task_saves_the_lanes_files_not_the_main_checkouts(self):
+        wt = self.lane()
+        self.fm("task", "drop", "T-0001", "wrong approach", "--force")
+        self.assertEqual(len(self.refs()), 1)
+        self.assertIn("lane words", self.show(self.refs()[0], "README.md"))
+        self.assertEqual(self.show(self.refs()[0], "new.txt"), "lane draft\n", "an untracked file is saved too")
+        self.assertEqual(self.show(self.refs()[0], "main-only.txt"), "", "the main checkout's files are another session's work")
+        log = self.fm("task", "show", "T-0001").stdout
+        self.assertIn(f"from {wt}", log)
+        restore = log.split("(restore: ", 1)[1].split(")", 1)[0]
+        subprocess.run(["git", "-C", wt, "checkout", "-q", "--", "."], check=True)
+        os.remove(os.path.join(wt, "new.txt"))
+        subprocess.run(restore, shell=True, check=True)
+        with open(os.path.join(wt, "new.txt")) as f:
+            self.assertEqual(f.read(), "lane draft\n")
+
+    def test_a_blocked_lanes_drop_saves_it_too_and_a_task_never_started_claims_nothing(self):
+        self.lane(status="blocked")
+        self.fm("task", "drop", "T-0001", "outdated")
+        self.assertIn("lane words", self.show(self.refs()[0], "README.md"))
+        self.fm("task", "new", "Other", "--type", "CLEAN", "--tier", "S", "--ac", "ok :: true", "--step", "a")
+        self.fm("task", "drop", "T-0002", "outdated")
+        self.assertEqual(len(self.refs()), 1, "whatever the main checkout holds")
+        self.assertNotIn("work at drop", self.fm("task", "show", "T-0002").stdout)
+
+    def test_a_drop_whose_save_fails_says_so_in_the_log(self):
+        wt = self.lane()
+        with open(os.path.join(wt, ".git")) as f:
+            gitdir = f.read().split(": ", 1)[1].strip()
+        with open(os.path.join(gitdir, "index"), "w") as f:
+            f.write("no index")
+        r = self.fm("task", "drop", "T-0001", "wrong approach", "--force")
+        self.assertIn("not saved", r.stdout + r.stderr)
+        self.assertEqual(self.refs(), [])
+        log = self.fm("task", "show", "T-0001").stdout
+        self.assertNotIn("work at drop saved", log)
+        self.assertIn(wt, log.split("work at drop not saved", 1)[1])
+
+    def test_a_drop_of_a_lane_that_is_only_a_folder_of_another_checkout_claims_nothing(self):
+        from sampo import core as c
+        wt = os.path.join(self.repo, "lanes", "one")
+        os.makedirs(wt)
+        with open(os.path.join(wt, "new.txt"), "w") as f:
+            f.write("draft\n")
+        project = c.find_project(self.repo)
+        b = c.find_brief(project, "T-0001")
+        b.meta["lane"] = wt
+        c.save_brief(project, b)
+        self.fm("task", "drop", "T-0001", "wrong approach", "--force")
+        self.assertEqual(self.refs(), [])
+        self.assertIn(f"work at drop not saved: {wt}: it is no worktree any more", self.fm("task", "show", "T-0001").stdout)
+
+    def test_a_drop_of_a_lane_whose_folder_is_gone_claims_nothing(self):
+        import shutil
+        shutil.rmtree(self.lane())
+        self.fm("task", "drop", "T-0001", "wrong approach", "--force")
+        self.assertEqual(self.refs(), [])
+        log = self.fm("task", "show", "T-0001").stdout
+        self.assertNotIn("work at drop saved", log)
+        self.assertIn("work at drop not saved", log)
+
     def test_fm_at_runs_a_command_as_of_a_commit_or_a_tasks_start(self):
         # T-0898: "did this pass before?" without stashing or checking anything out
         with open(os.path.join(self.repo, "README.md"), "w") as f:

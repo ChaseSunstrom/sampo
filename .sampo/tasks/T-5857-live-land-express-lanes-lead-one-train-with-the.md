@@ -26,13 +26,11 @@ resolves: [merge_conflict@2026-11-22T16:17:50Z, merge_conflict@2026-11-22T18:14:
 resolve_reported: cap
 recoveries: [merge_conflict@2026-11-22T18:58:58Z]
 builder: 2026-11-22T18:59:03Z
-builder_proc: archbox-hardened|pid:[4026531836]|1917135|243432
 ---
 # Live land: express lanes lead one train with the ordinary lanes instead of a train of their own (ordinary lanes starved behind six express trains tonight)
 ## Raw request
 > Live land: express lanes lead one train with the ordinary lanes instead of a train of their own (ordinary lanes starved behind six express trains tonight)
 ## Interpretation
-Reading 1: in live mode the express lanes still lead (merged first, so a conflict parks the ordinary lane, never the express one), but the ordinary ready lanes ride in the same train instead of waiting for a train of their own (train.py _land_trains `cut`, ~3397). Tonight every train from 04:57 to 08:06 was an express or --first train (six in a row, each 25-42 min); about 40 ordinary finished lanes (T-5008, T-5133, T-5179, T-5180, T-5378 ...) never trained, because each restart's --first queue held new express lanes. A live train's gate is constant per train (compile smoke, one repo-shape run, one hook bench), so one train for all costs no more. Reading 2: keep express trains separate and add an anti-starvation rule (ordinary lanes join after K express trains or M minutes). Rejected as the default: it still pays one gate per express train and still starves under a steady express stream; kept as the gated-mode behaviour.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] Live: an express head and ordinary ready lanes train in one train, express first in merge order; an explicit --batch still caps it — verify with `python3 plugin/tests/run.py test_express_lane -k live_one_train`

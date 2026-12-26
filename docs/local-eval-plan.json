@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "backend": "ollama",
+  "port": 11434,
+  "arms": [
+    {"model": "qwen3.5:4b", "mode": "plain"},
+    {"model": "qwen3.5:4b", "mode": "repro"}
+  ],
+  "pilot": ["spend", "deadline", "control"],
+  "remaining": ["cut", "tail"],
+  "decoys": ["control"],
+  "bars": {"pilot_repairs": 1, "full_repairs": 3},
+  "stop": {"max_calls": 10, "max_tokens": 10000, "max_seconds_per_call": 30}
+}

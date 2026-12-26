@@ -7,8 +7,9 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
-from helpers import SampoTestCase, headless_chrome
+from helpers import SampoTestCase, headless_chrome, module_state
 from test_callcards import confined
 
 from sampo import callcards, panels, works
@@ -33,6 +34,10 @@ SAMPLES = {
         ("dusk", "dunes", 2, 31, "12s", "paper"), ("night", "sea", 4, 9999, "24s", "board"), ("night", "sea", 6, 3, "12s", "blueprint"),
         ("night", "mountains", 5, 0, "none", "paper"), ("day", "sea", 2, 64, "none", "blueprint"))],
 }
+
+
+def setUpModule():  # the cards this repo ships, never those the account's own card author has added
+    module_state()
 
 
 def found():
@@ -194,11 +199,33 @@ class Check(unittest.TestCase):
 
 def _render_test(name, i, sample):
     def test(self):
-        # no skip: a run without a browser must fail, never pass with zero real renders
+        # no pass without a render: a run that found no browser fails. CI opts out on purpose (FOREMAN_CHROME=none,
+        # T-1806), so there the render is skipped with its reason (a skip is reported, never a pass); a developer
+        # machine with no browser at all still fails
         if not headless_chrome():
+            if os.environ.get("FOREMAN_CHROME") == "none":
+                self.skipTest(f"{name}: FOREMAN_CHROME=none (CI): the real render runs on a machine with Chromium")
             self.fail(f"{name}: no headless Chromium, so the card's real render cannot run")
         self.render_sample(name, i, sample)
     return test
+
+
+class RenderGate(unittest.TestCase):
+    """T-5572..T-5581 batch: the art cards' browser gate reds the ubuntu CI shards (run 45968147702): CI sets
+    FOREMAN_CHROME=none on purpose, and the render must skip there instead of failing."""
+
+    def test_a_browser_opted_out_in_ci_skips_the_render_with_its_reason(self):
+        old = os.environ.get("FOREMAN_CHROME")
+        os.environ["FOREMAN_CHROME"] = "none"
+        try:
+            with self.assertRaises(unittest.SkipTest) as got:
+                _render_test("art-abstract", 0, {})(self)
+        finally:
+            if old is None:
+                os.environ.pop("FOREMAN_CHROME", None)
+            else:
+                os.environ["FOREMAN_CHROME"] = old
+        self.assertIn("FOREMAN_CHROME=none", str(got.exception))
 
 
 # T-6566: one real Chrome render per card (its defaults), not one per sample: 17 renders took 63 s wall under the runner
@@ -209,12 +236,13 @@ for _name in ART:
 
 @confined
 class Confined(SampoTestCase):
+    @mock.patch.dict(os.environ, {"FOREMAN_CHROME": "none"})
     def test_in_the_card_jail_the_pair_is_drawn_but_never_applied_unrendered(self):
         for name in ART:
             r = callcards.call(name, {"out": f"art/{name}", "title": "t"}, self.repo, cache=False)
             self.assertEqual(r["status"], "environment", r)
             self.assertIn("not rendered", r["error"])
-            self.assertIn("cannot deliver output inside the card jail", r["error"])
+            self.assertFalse(os.path.exists(os.path.join(self.repo, "art", f"{name}-light.svg")))
             self.assertNotIn("render the pair outside", r["error"])
             self.assertNotIn("install it", r["error"])
             self.assertFalse(os.path.exists(os.path.join(self.repo, "art", f"{name}-dark.svg")))
@@ -225,7 +253,12 @@ class Confined(SampoTestCase):
     def test_each_cards_own_test_cases_pass(self):
         cards = found()[0]
         for name in ART:
-            res = callcards.run_tests(cards[name])
+            if os.environ.get("FOREMAN_CHROME") == "none":
+                from test_card_render import rendered
+                with rendered():
+                    res = callcards.run_tests(cards[name])
+            else:
+                res = callcards.run_tests(cards[name])
             self.assertTrue(res, f"{name} has test cases")
             self.assertEqual([(n, why) for n, why in res if why], [], name)
 

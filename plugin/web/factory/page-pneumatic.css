@@ -1,0 +1,158 @@
+/* page-pneumatic.css: the pneumatic look's Overview page (T-13761). Every colour is a --fx-* token, so the dark and light
+   themes follow the look's own tokens; no rule here hard-codes a colour. */
+.page-host[data-look="pneumatic"] .pg-pneumatic{
+  box-sizing:border-box;width:100%;min-height:100%;display:flex;flex-direction:column;gap:14px;
+  padding:18px 22px 16px;background:var(--fx-ground);color:var(--fx-text);
+  font-family:var(--fx-font-text);font-size:13px;line-height:1.4;
+}
+.page-host[data-look="pneumatic"] .pg-pneumatic *{box-sizing:border-box}
+.page-host[data-look="pneumatic"] .pg-pneumatic h1,
+.page-host[data-look="pneumatic"] .pg-pneumatic h2,
+.page-host[data-look="pneumatic"] .pg-pneumatic p,
+.page-host[data-look="pneumatic"] .pg-pneumatic dl,
+.page-host[data-look="pneumatic"] .pg-pneumatic dd,
+.page-host[data-look="pneumatic"] .pg-pneumatic ul{margin:0;padding:0}
+
+/* header: the title block and five KPI cards */
+.page-host[data-look="pneumatic"] .pg-head{
+  display:grid;grid-template-columns:minmax(0,1.4fr) repeat(5,minmax(0,1fr));gap:10px;align-items:stretch;
+}
+.page-host[data-look="pneumatic"] .pg-brand{display:flex;flex-direction:column;justify-content:center;gap:4px;min-width:0;padding-right:8px}
+.page-host[data-look="pneumatic"] .pg-title{font-size:18px;font-weight:650;letter-spacing:.01em;color:var(--fx-text)}
+.page-host[data-look="pneumatic"] .pg-sub{font-size:13px;color:var(--fx-text);overflow-wrap:anywhere}
+.page-host[data-look="pneumatic"] .pg-focus{font-size:12.5px;color:var(--fx-text-muted);overflow-wrap:anywhere}
+.page-host[data-look="pneumatic"] .pg-kpi{
+  min-width:0;padding:10px 12px;background:var(--fx-glass-2);border:1px solid var(--fx-glass-edge);border-radius:14px;
+}
+.page-host[data-look="pneumatic"] .pg-kpi dt{font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--fx-text-muted)}
+.page-host[data-look="pneumatic"] .pg-kpi dd{margin-top:4px;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--fx-text)}
+.page-host[data-look="pneumatic"] .pg-subnum{display:block;margin-top:4px;font-size:12.5px;font-weight:500;color:var(--fx-text-muted);overflow-wrap:anywhere}
+
+/* the board: chambers, pipes and capsules in one SVG */
+/* the board is a fixed 380 px on the desk: the chambers sit at fractions of its height, so it does not stretch */
+.page-host[data-look="pneumatic"] .pg-board{
+  position:relative;flex:0 0 auto;height:380px;overflow:hidden;
+  background:var(--fx-glass-1);border:1px solid var(--fx-glass-edge);border-radius:var(--fx-radius-sheet);
+}
+.page-host[data-look="pneumatic"] .pg-board svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+
+.page-host[data-look="pneumatic"] .st-building{--c:var(--fx-area-lanes)}
+.page-host[data-look="pneumatic"] .st-verify{--c:var(--fx-area-tasks)}
+.page-host[data-look="pneumatic"] .st-review{--c:var(--fx-area-trains)}
+.page-host[data-look="pneumatic"] .st-closing{--c:var(--fx-accent)}
+.page-host[data-look="pneumatic"] .st-ready{--c:var(--fx-success)}
+.page-host[data-look="pneumatic"] .st-trunk{--c:var(--fx-light)}
+.page-host[data-look="pneumatic"] .st-blocked{--c:var(--fx-error)}
+.page-host[data-look="pneumatic"] .st-deferred{--c:var(--fx-area-machines)}
+
+.page-host[data-look="pneumatic"] .pipe-o{fill:none;stroke:var(--fx-border);stroke-opacity:.55;stroke-width:16;stroke-linecap:round}
+.page-host[data-look="pneumatic"] .pipe-i{fill:none;stroke:var(--fx-ground-2);stroke-width:9;stroke-linecap:round}
+.page-host[data-look="pneumatic"] .pipe-h{fill:none;stroke:var(--fx-hair);stroke-width:1.6;stroke-linecap:round}
+
+.page-host[data-look="pneumatic"] .ch .body{fill:var(--fx-glass-2);stroke:var(--c);stroke-opacity:.5;stroke-width:1.2}
+.page-host[data-look="pneumatic"] .ch .tint{fill:var(--c);fill-opacity:.1}
+.page-host[data-look="pneumatic"] .ch .glint{fill:none;stroke:var(--fx-glass-edge);stroke-width:1}
+.page-host[data-look="pneumatic"] .ch.jam .body{stroke:var(--fx-error);stroke-opacity:1;stroke-width:2}
+.page-host[data-look="pneumatic"] .lab{fill:var(--c);font-size:12.5px;font-weight:600;letter-spacing:1px;font-family:var(--fx-font-text)}
+.page-host[data-look="pneumatic"] .cnt{fill:var(--fx-text);font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;font-family:var(--fx-font-text)}
+.page-host[data-look="pneumatic"] .more{fill:var(--fx-text-muted);font-size:12.5px;font-family:var(--fx-font-text)}
+.page-host[data-look="pneumatic"] .dial .arc{fill:none;stroke:var(--fx-border);stroke-opacity:.6;stroke-width:3;stroke-linecap:round}
+.page-host[data-look="pneumatic"] .dial .needle{stroke:var(--c);stroke-width:1.8;stroke-linecap:round}
+.page-host[data-look="pneumatic"] .dial .hub{fill:var(--c)}
+.page-host[data-look="pneumatic"] .cap{fill:var(--c);stroke:var(--fx-ground);stroke-width:.6}
+
+.page-host[data-look="pneumatic"] .pg-legend{display:flex;flex-wrap:wrap;gap:4px 14px;padding:0 2px;font-size:12.5px;color:var(--fx-text-muted)}
+.page-host[data-look="pneumatic"] .pg-legend span:empty{display:none}
+.page-host[data-look="pneumatic"] .pg-other{color:var(--fx-warning)}
+
+/* machines */
+.page-host[data-look="pneumatic"] .pg-machines{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.page-host[data-look="pneumatic"] .pg-lbl{font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--fx-text-muted)}
+.page-host[data-look="pneumatic"] .pg-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.page-host[data-look="pneumatic"] .pg-chip{
+  display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0;padding:3px 10px;
+  border:1px solid var(--fx-glass-edge);border-radius:var(--fx-radius-chip);font-size:12.5px;color:var(--fx-text-muted);
+}
+.page-host[data-look="pneumatic"] .pg-chip .nm{color:var(--fx-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.page-host[data-look="pneumatic"] .pg-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--fx-text-muted);flex:0 0 auto}
+.page-host[data-look="pneumatic"] .pg-chip.on .dot{background:var(--fx-success)}
+
+/* the four panels */
+.page-host[data-look="pneumatic"] .pg-panels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.6fr);gap:10px;align-items:stretch}
+.page-host[data-look="pneumatic"] .pg-panel{
+  display:flex;flex-direction:column;gap:5px;min-width:0;padding:9px 14px 10px;
+  background:var(--fx-glass-2);border:1px solid var(--fx-glass-edge);border-radius:16px;
+}
+/* a panel title is 14 px; its right-hand note wraps under the title rather than squeezing beside it */
+.page-host[data-look="pneumatic"] .pg-panel h2{
+  display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 8px;min-width:0;
+  font-size:14px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--fx-text-muted);
+}
+.page-host[data-look="pneumatic"] .pg-right{min-width:0;margin-left:auto;text-align:right;font-size:12.5px;letter-spacing:.02em;text-transform:none;white-space:nowrap}
+.page-host[data-look="pneumatic"] .pg-big{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--fx-text)}
+.page-host[data-look="pneumatic"] .pg-big small{font-size:12.5px;font-weight:500;color:var(--fx-text-muted);white-space:normal}
+.page-host[data-look="pneumatic"] .pg-body{display:flex;flex-direction:column;gap:6px;min-width:0;flex:1 1 auto}
+/* the spend bars and the week's chart take the room the row's height leaves them (the queue sets that height) */
+.page-host[data-look="pneumatic"] .pg-hbars{flex:1 1 auto;min-height:56px;display:flex;align-items:flex-end;gap:3px;margin-top:4px;
+  padding-bottom:3px;border-bottom:1px solid var(--fx-hair)}
+.page-host[data-look="pneumatic"] .pg-hbars i{flex:1 1 0;min-width:0;border-radius:3px 3px 1px 1px;
+  background:linear-gradient(180deg,var(--fx-area-costs),color-mix(in srgb,var(--fx-area-costs) 28%,transparent))}
+.page-host[data-look="pneumatic"] .pg-haxis{display:flex;justify-content:space-between;font-size:12.5px;color:var(--fx-text-muted);font-variant-numeric:tabular-nums}
+.page-host[data-look="pneumatic"] .pg-wbox{position:relative;flex:1 1 auto;min-height:64px;margin-top:4px}
+.page-host[data-look="pneumatic"] .pg-wsvg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;display:block}
+.page-host[data-look="pneumatic"] .wk-area{fill:color-mix(in srgb,var(--fx-area-trains) 20%,transparent)}
+.page-host[data-look="pneumatic"] .wk-line{fill:none;stroke:var(--fx-area-trains);stroke-width:1.8;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.page-host[data-look="pneumatic"] .wk-proj{fill:none;stroke:var(--fx-area-trains);stroke-width:1.4;stroke-dasharray:4 3;opacity:.85;vector-effect:non-scaling-stroke}
+.page-host[data-look="pneumatic"] .wk-now{stroke:var(--fx-text-muted);stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
+.page-host[data-look="pneumatic"] .wk-lim{stroke:var(--fx-error);stroke-width:1;stroke-dasharray:3 3;opacity:.7;vector-effect:non-scaling-stroke}
+.page-host[data-look="pneumatic"] .pg-stack{display:flex;height:10px;margin-top:6px;border-radius:99px;overflow:hidden;background:var(--fx-hair)}
+.page-host[data-look="pneumatic"] .pg-stack i{display:block;height:100%;width:0}
+.page-host[data-look="pneumatic"] .pg-list{list-style:none;display:flex;flex-direction:column;gap:5px;font-size:12.5px}
+.page-host[data-look="pneumatic"] .pg-list li{display:flex;align-items:center;gap:8px;min-width:0}
+.page-host[data-look="pneumatic"] .pg-list .nm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fx-text)}
+.page-host[data-look="pneumatic"] .pg-list li > span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--fx-text-muted)}
+.page-host[data-look="pneumatic"] .pg-empty{font-size:12.5px;line-height:1.45;color:var(--fx-text-muted);overflow-wrap:anywhere}
+.page-host[data-look="pneumatic"] .pg-meta{font-size:12.5px;color:var(--fx-text-muted);overflow-wrap:anywhere}
+.page-host[data-look="pneumatic"] .pg-right2{text-align:right}
+.page-host[data-look="pneumatic"] .pg-big{font-size:26px}
+/* a gauge: the fill against its cap, a tick for the share of the week gone */
+.page-host[data-look="pneumatic"] .pg-meter{position:relative;height:10px;margin-top:4px;border-radius:99px;background:var(--fx-hair)}
+.page-host[data-look="pneumatic"] .pg-meter i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:99px;
+  background:linear-gradient(90deg,var(--fx-area-lanes),var(--fx-area-trains));transition:width .9s cubic-bezier(.2,.7,.2,1)}
+.page-host[data-look="pneumatic"] .pg-meter b{position:absolute;top:-2px;bottom:-2px;width:2px;margin-left:-1px;border-radius:1px;background:var(--fx-text)}
+.page-host[data-look="pneumatic"] .pg-row2{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--fx-text-muted);font-variant-numeric:tabular-nums}
+.page-host[data-look="pneumatic"] .pg-row2 span{white-space:nowrap;min-width:0}
+/* the queue: the next tasks, a type tag, the id, the title */
+.page-host[data-look="pneumatic"] .pg-qlist{list-style:none;display:flex;flex-direction:column;gap:4px;font-size:12.5px;margin:0;padding:0}
+.page-host[data-look="pneumatic"] .pg-qlist li{display:flex;flex-direction:column;gap:2px;min-width:0}
+.page-host[data-look="pneumatic"] .pg-qlist .qm{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;overflow:hidden}
+.page-host[data-look="pneumatic"] .pg-qlist .tg{flex:none;font-size:12.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;padding:1px 5px;
+  border-radius:4px;border:1px solid var(--fx-glass-edge);color:var(--fx-text-muted);white-space:nowrap}
+.page-host[data-look="pneumatic"] .pg-qlist .id{flex:none;font-family:var(--fx-font-mono);font-size:12.5px;color:var(--fx-text-muted)}
+.page-host[data-look="pneumatic"] .pg-qlist .tt{display:-webkit-box;-webkit-line-clamp:3;padding-bottom:.22em;-webkit-box-orient:vertical;overflow:hidden;min-width:0;overflow-wrap:anywhere;color:var(--fx-text);line-height:1.35}
+
+/* the stack swatches: one token per provider slot */
+.page-host[data-look="pneumatic"] .pv-0{background:var(--fx-chart-1)}
+.page-host[data-look="pneumatic"] .pv-1{background:var(--fx-chart-2)}
+.page-host[data-look="pneumatic"] .pv-2{background:var(--fx-area-costs)}
+.page-host[data-look="pneumatic"] .pv-3{background:var(--fx-area-deploy)}
+.page-host[data-look="pneumatic"] .pv-4{background:var(--fx-area-trains)}
+.page-host[data-look="pneumatic"] .pv-5{background:var(--fx-area-machines)}
+.page-host[data-look="pneumatic"] .pv-sw{display:inline-block;flex:0 0 auto;width:8px;height:8px;border-radius:3px}
+
+/* the phone: the board stacks its chambers in rows, the header and panels go two wide */
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert{padding:10px 10px 14px;gap:10px}
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert .pg-head{grid-template-columns:repeat(2,minmax(0,1fr))}
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert .pg-brand{grid-column:1/-1;padding:0 0 4px}
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert .pg-kpi:last-child{grid-column:1/-1}
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert .pg-kpi dd{font-size:22px}
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert .pg-board{height:auto;min-height:740px}
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert .cnt{font-size:18px}
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert .pg-panels{grid-template-columns:repeat(2,minmax(0,1fr))}
+.page-host[data-look="pneumatic"] .pg-pneumatic.vert .pg-big{font-size:22px}
+/* the trunk's gold on light paper is under 4.5:1: its label is mixed darker, as the shell's light --gold is */
+:root[data-scheme="light"] .page-host[data-look="pneumatic"] .lab.st-trunk{fill:color-mix(in srgb,var(--fx-light) 50%,#000)}
+/* the pipes carry a flow: dashes run along each pipe, so the network reads as live under reduced motion off */
+.page-host[data-look="pneumatic"] path.pipe-o{stroke-dasharray:5 10;animation:pnFlow 1.2s linear infinite}
+@keyframes pnFlow{to{stroke-dashoffset:-15}}
+@media (prefers-reduced-motion:reduce){.page-host[data-look="pneumatic"] path.pipe-o{animation:none}}

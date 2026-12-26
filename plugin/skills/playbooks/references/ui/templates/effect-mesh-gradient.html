@@ -1,0 +1,73 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/composition.md "Noise and mesh-gradient background".
+     Four soft radial-gradient blobs sit on a base colour and drift slowly on transform alone; a fixed feTurbulence layer adds grain
+     so the gradients do not band. The palette is four hues, re-drawn from a seed (mulberry32) by one button; each hue is turned
+     into a light and a dark colour in CSS, so both schemes keep the text readable. Reduced motion holds the blobs still. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Noise and mesh-gradient background</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --h1: 18; --h2: 168; --h3: 44; --h4: 292;
+    --base: light-dark(#f4efe6, #12151b);
+    --ink: light-dark(#17191f, #f2f0ea);
+    --muted: light-dark(#3f4450, #c4c8d0);
+    --panel: light-dark(rgb(255 252 245 / .72), rgb(18 21 27 / .66));
+    --line: light-dark(rgb(0 0 0 / .14), rgb(255 255 255 / .18));
+    --accent: light-dark(#a3391c, #ff9468);
+    --k1: light-dark(hsl(var(--h1) 80% 70%), hsl(var(--h1) 60% 36%));
+    --k2: light-dark(hsl(var(--h2) 60% 72%), hsl(var(--h2) 50% 32%));
+    --k3: light-dark(hsl(var(--h3) 85% 70%), hsl(var(--h3) 60% 34%));
+    --k4: light-dark(hsl(var(--h4) 55% 78%), hsl(var(--h4) 40% 38%));
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--base); color: var(--ink); font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  .bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: var(--base); }
+  .blob { position: absolute; width: 70vmax; height: 70vmax; border-radius: 50%; will-change: transform; animation: drift 24s ease-in-out infinite alternate; }
+  .blob:nth-child(1) { left: -20vmax; top: -24vmax; background: radial-gradient(closest-side, var(--k1), transparent); }
+  .blob:nth-child(2) { right: -26vmax; top: -10vmax; background: radial-gradient(closest-side, var(--k2), transparent); animation-duration: 31s; animation-delay: -9s; }
+  .blob:nth-child(3) { left: -10vmax; bottom: -34vmax; background: radial-gradient(closest-side, var(--k3), transparent); animation-duration: 27s; animation-delay: -4s; }
+  .blob:nth-child(4) { right: -22vmax; bottom: -30vmax; background: radial-gradient(closest-side, var(--k4), transparent); animation-duration: 36s; animation-delay: -15s; }
+  @keyframes drift { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(9vmax, 6vmax, 0) scale(1.12); } }
+  .grain { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .22; mix-blend-mode: soft-light; pointer-events: none; }
+  main { display: grid; place-items: center; min-height: 100vh; padding: 1.25rem 1rem; }
+  .card { width: min(26rem, 100%); padding: 1.5rem 1.6rem; border: 1px solid var(--line); border-radius: 26px; background: var(--panel); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  h1 { margin: 0 0 .4rem; font-size: clamp(1.4rem, 6vw, 2.1rem); line-height: 1.1; }
+  p { margin: 0 0 1rem; color: var(--muted); }
+  .btn { padding: .5rem 1.1rem; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: var(--base); font: inherit; font-weight: 600; cursor: pointer;
+         transition: background-color .2s ease-out, color .2s ease-out; }
+  .btn:hover { background: transparent; color: var(--accent); }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  @media (prefers-reduced-motion: reduce) { .blob { animation: none; } .btn { transition: none; } }
+</style>
+</head>
+<body>
+<div class="bg" aria-hidden="true">
+  <div class="blob"></div><div class="blob"></div><div class="blob"></div><div class="blob"></div>
+  <svg class="grain" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none">
+    <filter id="grain" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="11" stitchTiles="stitch"/><feColorMatrix type="saturate" values="0"/></filter>
+    <rect width="100%" height="100%" filter="url(#grain)"/>
+  </svg>
+</div>
+<main>
+  <section class="card">
+    <h1>Noise and mesh-gradient background</h1>
+    <p>Four slow blobs, a layer of grain, and a panel that keeps the words readable in either scheme.</p>
+    <button class="btn" id="shuffle" type="button">New palette</button>
+  </section>
+</main>
+<script>
+// A palette is four hues. The seed makes a palette repeatable: the same number always draws the same four.
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+let seed = 7;
+function paint() {
+  const rnd = mulberry32(seed), base = Math.floor(rnd() * 360), root = document.documentElement.style;
+  for (let i = 1; i <= 4; i++) root.setProperty("--h" + i, String((base + i * 70 + Math.floor(rnd() * 40)) % 360));
+}
+document.getElementById("shuffle").addEventListener("click", () => { seed = (seed * 31 + 17) % 100003; paint(); });
+</script>
+</body>
+</html>

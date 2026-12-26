@@ -48,7 +48,7 @@ class Layout(unittest.TestCase):
     def test_the_rename_scan_reads_the_new_folder(self):
         self.assertIn("mods/sampo-ui/**", scan.SURFACES)
         self.assertNotIn("mods/foreman-ui/**", scan.SURFACES, "the link is no surface: its content is the new folder's")
-        self.assertIn("mods/sampo-ui/tests/foreman-ui.test.tsx", scan.OLD_NS_ALLOWED)
+        self.assertIn("mods/sampo-ui/tests/sampo-ui.test.tsx", scan.OLD_NS_ALLOWED)
 
     def test_the_baseline_does_not_rise(self):
         rows = scan.leftover() + scan.library_strings()

@@ -48,7 +48,6 @@ pilot_exc_at: 2026-12-03T05:43:15Z
 ## Risks and rollback
 ## Execution prompt
 ## Steps
-1. [ ] keep both sides in start(): T-9797 lane-removal and T-10254 lane-has-work guard  <- CURRENT
 ## Resume here
 ## Docs impact
 ## Verification evidence
@@ -66,7 +65,6 @@ pilot_exc_at: 2026-12-03T05:43:15Z
 - 2026-12-03T05:43:16Z lane pilot: changes needed: intent, adversary, edge after 1 fix round; escalated, not marked changes_asked: sampo next names it, and a new fix needs its own findings (the fix session made no commit (it changed nothing): I made no edits for T-10308, because the review finding can't be fixed by editing files.The
 ## Follow-ups captured
 ## Drafted ahead
-Speculative: Sampo predicted the next request is a FIX touching no known paths (P-6468-1796245781); this is the plan of T-10201 (Resolve merge conflict T-7852 in plugin/lib/fmguard.py (merge of foreman/build)), the closest past one. A plan only, no code; never pushed or merged.
 
 Approach:
 (none)
@@ -76,8 +74,6 @@ Steps:
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-9855 [FIX S, blocked, 1 steps] Resolve merge conflict in lanes.py (T-8437 merge of foreman/build)
-- T-10201 [FIX S, done, 1 steps] Resolve merge conflict T-7852 in plugin/lib/fmguard.py (merge of foreman/build)
 - T-4349 [FEATURE M, blocked, 4 steps] FEATURE: sampo lane sync ID [--onto BRANCH]: a finished lane that conflicts with main…
 - decision 2026-12-01: T-9049 review: merge-driver files (sampo-map) stay lease-free hubs like union files
 - the similar finished task took 1 steps
-- start here (files T-10201 touched): plugin/tests/test_guard_sampo.py, plugin/lib/fmguard.py, ANDON.md

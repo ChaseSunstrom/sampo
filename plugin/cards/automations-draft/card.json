@@ -2,7 +2,7 @@
   "name": "automations-draft",
   "kind": "model",
   "read": true,
-  "purpose": "A model drafts one entry of a repo's .sampo/automations.toml (a gate or test command, a lane setup step, the build and cache folders) from a sketch of the repo; the checker holds the answer to the template's shape, and Sampo writes it untrusted: its dry_run runs only after a person trusts the file, and each command passes the policy guard first.",
+  "purpose": "A model drafts one entry of a repo's .sampo/automations.toml (a gate or test command, a lane setup step, the build and cache folders) from a sketch of the repo; the checker holds the answer to the template's shape, and Sampo writes it untrusted: its dry_run runs only after a person trusts the file, and each command passes the policy guard first. For the point profile it answers the repo's map and workflow tables instead: [[map]] rules that name the tests of changed files, and [[workflow]] steps that run entries or hold for an approval.",
   "examples": ["draft the gate entry for this repo", "write the lane_setup automation", "fill the repo's test command entry",
                "redraft the failing automations entry", "which folders are this repo's build output"],
   "inputs": {"type": "object", "required": ["point", "name", "sketch"], "properties": {

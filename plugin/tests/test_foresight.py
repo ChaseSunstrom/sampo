@@ -22,11 +22,33 @@ class Foresight(ForemanTestCase):
         os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp, "xdgconfig")
         self.addCleanup(lambda: os.environ.pop("XDG_CONFIG_HOME") if old is None else os.environ.update(XDG_CONFIG_HOME=old))
 
+    def test_origin_branch_is_a_direct_git_read_and_tracks_ref_changes(self):
+        import subprocess
+        def git(*args):
+            subprocess.run(["git", "-C", self.repo, *args], check=True, capture_output=True)
+        with mock.patch.object(c, "run_command", side_effect=AssertionError("launched general runner for a ref")):
+            self.assertEqual(fs.default_branch(self.repo), "main")
+            for branch in ("foreman/build", "next"):
+                ref = "refs/remotes/origin/" + branch
+                git("update-ref", ref, "HEAD")
+                git("symbolic-ref", "refs/remotes/origin/HEAD", ref)
+                self.assertEqual(fs.default_branch(self.repo), branch)
+
     def _snap(self, model, size, version):
         path = os.path.join(c.state_dir(), "sessions", f"s{time.time_ns()}.json")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             json.dump({"model": model, "context_size": size, "version": version}, f)
+
+    def test_no_tick_report_keeps_the_session_context_independent_of_the_runner(self):
+        with open(os.path.join(self.p.dir, "foresight.json"), "w") as f:
+            json.dump({"sha": "a" * 40, "failed": ["tests"], "task": "T-0001"}, f)
+        with mock.patch("builtins.__import__", wraps=__import__) as imports:
+            lines = fs.lines(self.p)
+        self.assertIn("CI on main is red at aaaaaaa", " ".join(lines))
+        for call in imports.call_args_list:
+            if call.args[0] == "sampo" and len(call.args) > 3:
+                self.assertTrue({"night", "serve"}.isdisjoint(call.args[3] or ()), call.args[3])
 
     def test_a_blind_tick_is_named_at_session_start_only_while_a_timer_runs_it(self):  # T-2607
         from sampo import foresight
@@ -145,8 +167,34 @@ class Foresight(ForemanTestCase):
     def test_github_repo_reads_origin(self):
         for url, want in (("git@github.com:ChaseSunstrom/sampo.git", "ChaseSunstrom/sampo"),
                           ("https://github.com/o/r", "o/r"), ("https://gitlab.com/o/r.git", None)):
-            with mock.patch.object(c, "run_command", return_value=(0, url + "\n")):
+            with mock.patch.object(c, "_git", return_value=url + "\n") as read:
                 self.assertEqual(fs.github_repo("/x"), want)
+                read.assert_called_once_with("/x", "remote", "get-url", "origin", timeout=5, fresh=True)
+        with mock.patch.object(c, "run_command", side_effect=AssertionError("general runner for a local origin")):
+            self.assertIsNone(fs.github_repo(self.repo))  # no origin
+
+    def test_origin_poll_captures_each_issue_at_its_event_with_the_verifier_pool_full(self):
+        import subprocess
+        from sampo import eco, night
+        # The replay's two successive issue lists are cumulative. A skipped poll still gives two starts,
+        # both charged to the second event. The first poll must capture the FIX before the FEATURE exists.
+        subprocess.run(["git", "-C", self.repo, "remote", "add", "origin", "https://github.com/o/r.git"],
+                       check=True, capture_output=True)
+        c.update_meta(self.p, watch={"issues": ["o/r"]})
+        issues = [{"number": 7, "title": "Broken totals", "labels": [{"name": "bug"}],
+                   "url": "https://github.com/o/r/issues/7"},
+                  {"number": 8, "title": "Export totals", "labels": [], "url": "https://github.com/o/r/issues/8"}]
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_NET": ""}), mock.patch.object(night, "ISSUES_EVERY", 0), \
+                mock.patch.object(eco, "_gh_json") as gh, mock.patch.object(fs, "ci_main") as ci:
+            gh.return_value = issues[:1]
+            with mock.patch.object(c, "_command_slot", return_value=contextlib.nullcontext((None, 0))):
+                first = night.tick(self.p, fetch_ci=False)
+            gh.return_value = issues
+            second = night.tick(self.p, fetch_ci=False)
+            groups = [[c.find_brief(self.p, tid).type for tid in tick["captured"]] for tick in (first, second)]
+            self.assertEqual(groups, [["FIX"], ["FEATURE"]])
+            self.assertEqual(gh.call_count, 2)
+            ci.assert_not_called()
 
     def test_a_stale_blocked_pile_and_overdue_tidy_carry_their_action(self):
         sd = {"blocked": [{"id": "T-0001", "updated": "2026-01-01T00:00:00Z"}, {"id": "T-0002", "updated": None}],
@@ -262,10 +310,8 @@ class CiMain(unittest.TestCase):
 
 class ReviewerCostAtScale(unittest.TestCase):
     def test_every_review_multiplies_cost_at_scale(self):
-        with open(os.path.join(c.PLUGIN_ROOT, "agents", "fm-reviewer.md"), encoding="utf-8") as f:
+        with open(os.path.join(c.PLUGIN_ROOT, "agents", "reviewer.md"), encoding="utf-8") as f:
             self.assertIn("In every review, whatever the lens or task type", f.read())
-
-
 
 
 class LocalArm(ForemanTestCase):  # T-2912: the local model's guess, booked and scored in the same rows (fake profile only)
@@ -285,11 +331,14 @@ class LocalArm(ForemanTestCase):  # T-2912: the local model's guess, booked and 
         except OSError:
             return []
 
+    def events(self):  # T-13969: the ledger names each printed guess by the arm it came from
+        return [e["data"] for e in c.ledger_events(self.p, ("foresight_shown",))]
+
     def local(self, reply, sensitive=False):
         from sampo import models, moonscale
         asked = []
         prof = {"name": "fake", "base_url": "http://127.0.0.1:1", "model": "m"}
-        self.enterContext(mock.patch.object(moonscale, "_local", lambda s: asked.append(s) or prof))
+        self.enterContext(mock.patch.object(moonscale, "_local", lambda s, purpose=None: asked.append(s) or prof))
         self.enterContext(mock.patch.object(models, "complete", lambda pr, m, **kw: {"text": reply}))
         return asked
 
@@ -351,6 +400,7 @@ class LocalArm(ForemanTestCase):  # T-2912: the local model's guess, booked and 
         # T-2950: the shown row names the local arm, and its hit is scored by that arm, not the transition guess
         (row,) = [r for r in self.rows() if r["kind"] == "shown"]
         self.assertEqual(row["arm"], fs.LOCAL_KIND)
+        self.assertEqual(self.events(), [{"kind": fs.LOCAL_KIND, "row": row["id"]}])
         with open(os.path.join(self.p.dir, fs.PREDICTIONS), "a", encoding="utf-8") as f:
             f.write(json.dumps({"kind": "score", "id": row["id"], "at": c.now(), "type_hit": False,
                                 "base_type_hit": False, "local_type_hit": True}) + "\n")
@@ -394,6 +444,61 @@ class DraftAhead(ForemanTestCase):  # T-2407 (#3): the top prediction planned ah
         self.ask("Fix rounding in the totals", "FIX", "totals.py")
         fs.prediction_tick(self.p)  # next after a FIX: a FEATURE on report.py
 
+    def test_failed_commit_is_reported_once_and_never_available_to_adopt(self):
+        import subprocess
+        from unittest import mock
+        self.setup_requests()
+        self.book(12)
+        real, attempts = c._git, []
+
+        def reject(wt, *args, **kwargs):
+            if "commit" in args:
+                attempts.append(wt)
+                return subprocess.CompletedProcess([], 1, "", "failure") if kwargs.get("proc") else ""
+            return real(wt, *args, **kwargs)
+
+        with mock.patch.object(c, "_git", side_effect=reject):
+            self.assertIsNone(self.ahead())
+            self.assertIsNone(self.ahead())
+        self.assertIsNone(self.draft())
+        self.assertEqual(len(attempts), 1)
+        records = [r for r in fs._book(self.p) if r.get("kind") == "draft"]
+        self.assertEqual([r.get("blocked") for r in records], ["commit"])
+        self.assertNotIn("made", records[0])
+
+    def test_reserved_plan_file_is_never_overwritten_on_a_draft_branch(self):
+        import subprocess
+        self.setup_requests()
+        self.book(12)
+        with open(os.path.join(self.repo, "DRAFTED-AHEAD.md"), "w", encoding="utf-8") as f:
+            f.write("checked-in project file\n")
+        subprocess.run(["git", "-C", self.repo, "add", "DRAFTED-AHEAD.md"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "reserved name"], check=True)
+        self.assertIsNone(self.ahead())
+        self.assertFalse(c._git(self.repo, "branch", "--list", "draft/*", fail="failed"))
+        self.assertIsNone(self.draft())
+        self.assertEqual(c._git(self.repo, "show", "HEAD:DRAFTED-AHEAD.md"), "checked-in project file\n")
+
+    def test_plan_only_worktree_does_not_copy_project_payload_or_change_the_shared_config(self):
+        import subprocess
+        self.setup_requests()
+        self.book(12)
+        os.makedirs(os.path.join(self.repo, "src"))
+        with open(os.path.join(self.repo, "src", "model.bin"), "wb") as f:
+            f.write(b"x" * (1024 * 1024))
+        subprocess.run(["git", "-C", self.repo, "add", "src/model.bin"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "payload"], check=True)
+        tree = c._git(self.repo, "rev-parse", "HEAD:src/model.bin")
+        config = c._git(self.repo, "config", "--local", "--list")
+        d = self.ahead()
+        self.assertTrue(d)
+        self.assertEqual(c._git(d["wt"], "rev-parse", "HEAD:src/model.bin"), tree)
+        self.assertEqual(c._git(self.repo, "config", "--local", "--list"), config)
+        self.assertEqual(c._git(d["wt"], "diff", "--name-only", "HEAD~", "HEAD").strip(), "DRAFTED-AHEAD.md")
+        self.assertFalse(c._git(d["wt"], "status", "--porcelain", fail="failed"))
+        self.assertEqual(set(os.listdir(d["wt"])), {".git", "DRAFTED-AHEAD.md"})
+        self.assertTrue(os.path.isfile(os.path.join(self.repo, "src", "model.bin")))
+
     def test_a_plan_only_draft_is_made_while_the_kind_beats_its_baseline_and_never_when_muted(self):
         import subprocess
         self.setup_requests()
@@ -406,7 +511,8 @@ class DraftAhead(ForemanTestCase):  # T-2407 (#3): the top prediction planned ah
         os.remove(table)
         d = self.ahead()
         self.assertTrue(d and os.path.isdir(d["wt"]), d)
-        plan = open(os.path.join(d["wt"], "DRAFTED-AHEAD.md"), encoding="utf-8").read()
+        with open(os.path.join(d["wt"], "DRAFTED-AHEAD.md"), encoding="utf-8") as f:
+            plan = f.read()
         self.assertIn("Speculative", plan)
         self.assertIn("edit the export", plan)  # the plan of this user's closest past request of that type
         changed = subprocess.run(["git", "-C", d["wt"], "diff", "--name-only", "HEAD~1", "HEAD"], capture_output=True,
@@ -445,7 +551,8 @@ class DraftAhead(ForemanTestCase):  # T-2407 (#3): the top prediction planned ah
             json.dump(dict(d, at=c.iso(time.time() - 4 * 86400)), f)
         self.ahead()
         self.assertFalse(os.path.isdir(d["wt"]))
-        rows = [json.loads(x) for x in open(os.path.join(self.p.dir, fs.PREDICTIONS), encoding="utf-8")]
+        with open(os.path.join(self.p.dir, fs.PREDICTIONS), encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f]
         self.assertTrue(any(r.get("kind") == "draft" and r.get("expired") for r in rows))
 
     def test_a_request_overlapping_the_draft_gets_its_plan_and_one_that_does_not_leaves_it(self):
@@ -460,7 +567,8 @@ class DraftAhead(ForemanTestCase):  # T-2407 (#3): the top prediction planned ah
         tid = self.ask("Add an Excel export to the report", "FEATURE", "report.py")
         b = c.find_brief(c.find_project(self.repo), tid)
         self.assertIn("Speculative", b.section("Drafted ahead"))
-        rows = [json.loads(x) for x in open(os.path.join(self.p.dir, fs.PREDICTIONS), encoding="utf-8")]
+        with open(os.path.join(self.p.dir, fs.PREDICTIONS), encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f]
         self.assertTrue(any(r.get("kind") == "draft" and r.get("adopted") and r.get("for") == tid for r in rows))
         kinds = {k["kind"]: k for k in self.fm_json("outcomes", "--predictions")["kinds"]}
         self.assertEqual(kinds["draft-ahead"]["n"], 1)
@@ -505,6 +613,23 @@ class BreakageWarnings(ForemanTestCase):  # T-2408 (#3): dates about to pass, st
         self.tick(1)
         self.assertEqual(self.rows("warning"), [])
         self.assertFalse([b for b in c.load_briefs(c.find_project(self.repo)) if str(b.meta.get("trigger", "")).startswith("foresight")])
+
+    def test_only_vendor_retirement_column_dates_are_exempt(self):
+        rel = "plugin/lib/sampo/models.py"
+        os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+        date = self.day(5)
+        row = f'("provider", "{date}", "replacement", "old")'
+        self.commit({rel: f'_RETIRED_ROWS = [{row}]\n_RETIRING_ROWS = [\n    {row},\n]\n'
+                          f'FIXTURE = [{row}]\nEXPIRES = "{date}"\n',
+                     "other.py": f'_RETIRING_ROWS = [{row}]\n'}, "policy dates and fixtures")
+        self.assertCountEqual(fs._dates(self.p, self.today), [(rel, 5, date), (rel, 6, date), ("other.py", 1, date)])
+
+    def test_a_card_export_date_is_no_deadline_but_the_same_date_in_config_is(self):  # T-14125
+        date = self.day(5)
+        for d in ("site/cards", "config"):
+            os.makedirs(os.path.join(self.repo, d), exist_ok=True)
+        self.commit({"site/cards/x.json": f'{{"due": "{date}"}}\n', "config/x.json": f'{{"due": "{date}"}}\n'}, "cards")
+        self.assertEqual(fs._dates(self.p, self.today), [("config/x.json", 1, date)])
 
     def test_a_date_passing_within_14_days_is_filed_through_the_trigger_table_and_a_far_one_is_not(self):
         self.commit({"lic.py": f"EXPIRES = \"{self.day(5)}\"\n{CLOCK}", "far.py": f"LATER = \"{self.day(40)}\"\n{CLOCK}"}, "dates")
@@ -561,10 +686,6 @@ class BreakageWarnings(ForemanTestCase):  # T-2408 (#3): dates about to pass, st
         self.assertEqual(kinds["foresight-date"]["acted"], 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PredictionBook(ForemanTestCase):  # T-2406 (#3): the next request predicted, scored against the naive baseline
     def setUp(self):
         super().setUp()
@@ -574,6 +695,8 @@ class PredictionBook(ForemanTestCase):  # T-2406 (#3): the next request predicte
     def ask(self, type_, scope):
         return json.loads(self.fm("task", "new", f"{type_} {scope}", "--type", type_, "--tier", "S", "--ac", "ok :: true",
                                   "--step", "s", "--scope", scope, "--json").stdout)["id"]
+
+    events = LocalArm.events
 
     def rows(self):
         try:
@@ -638,6 +761,7 @@ class PredictionBook(ForemanTestCase):  # T-2406 (#3): the next request predicte
         self.assertIn("FEATURE on b.py", line)
         self.assertIn("100% vs 0%", line)
         self.assertEqual(shown(), [{"kind": "shown", "id": pred["id"], "arm": "next-request"}])  # T-2950: its arm
+        self.assertEqual(self.events(), [{"kind": "next-request", "row": pred["id"]}])
         self.assertEqual(fs.lines(self.p), [])  # once per prediction
         self.assertEqual(len(shown()), 1)
         with open(os.path.join(self.p.dir, fs.PREDICTIONS), "a", encoding="utf-8") as f:  # its score, read apart
@@ -757,3 +881,7 @@ class OwnAsks(ForemanTestCase):  # T-2554: the user model learns from the user's
         self.assertNotIn(tower, ids, "the tower's own Mission brief isn't the user's ask")
         self.assertNotIn(slip, ids, "a capture dropped as a mistake isn't the user's ask")
         self.assertEqual(len([b for b, _, _ in fs._requests(self.p, clean=False)]), 3, "clean=False keeps the old stream")
+
+
+if __name__ == "__main__":
+    unittest.main()

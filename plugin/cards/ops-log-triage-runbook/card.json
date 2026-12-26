@@ -1,0 +1,25 @@
+{
+  "name": "ops-log-triage-runbook",
+  "kind": "template",
+  "deterministic": true,
+  "purpose": "Write a log-triage runbook for one log file: count the errors, find the first one and the lines before it, group the repeats, and record the top cause, reading only the lines needed.",
+  "examples": [
+    "write a runbook for triaging logs",
+    "triage the app log for errors",
+    "find the first error in the server log",
+    "runbook to read a log that is too big to open"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["out", "log"],
+    "additionalProperties": false,
+    "properties": {
+      "out": {"type": "string", "format": "newpath", "maxLength": 160, "default": "docs/runbooks/log-triage.md",
+              "description": "the runbook file to write, relative to the worktree"},
+      "log": {"type": "string", "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./-]*$", "maxLength": 200,
+              "description": "the log file to triage"}
+    }
+  },
+  "render": {"$out": "runbook.md.tmpl"},
+  "creates": ["$out"]
+}

@@ -47,7 +47,6 @@ returned_tip: f20fa62cf2570fe0bb9ef4561861764a6a3c9261
 run_kept: ~/.claude/foreman.lanes/T-6702
 resume_why: the land parked the lane: red_after_merge
 builder: 2026-12-03T05:53:12Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Batch: cost.transcripts_dir misses sessions wh…; Pilot's 'tip moved during review (lane …
 ## Raw request
@@ -74,7 +73,6 @@ none: no docs describe the transcript readers' folder scope
 ## Verification evidence
 - (step 1) `python3 -m pytest plugin/tests/test_cost.py -k transcripts_dir_worktree -q` → exit 0 · ..                                                                       [100%] / 2 passed, 158 deselected in 0.85s [ran] [tree 6b2f6e088465] [world c30dcdb9a4] (2026-12-02T19:52:52Z)
 - (step 2) `python3 -m pytest plugin/tests/test_lanepilot.py -k tip_moved_worktree -q` → exit 0 · .                                                                        [100%] / 1 passed, 307 deselected in 1.62s [ran] [tree 6b2f6e088465] [world c30dcdb9a4] (2026-12-02T19:52:56Z)
-- (audit intent) `fm-reviewer (haiku) read the brief and diff: no HIGH or MEDIUM. T-3938 readers now take project_folders. T-6232 is met by T-6846's _moved_why (lanepilot.py unchanged); its test pins it as a regression guard` → reviewed [tree 5b712ed102ef] (2026-12-02T19:57:17Z)
 - (audit edge) `fm-reviewer: misnamed digest test renamed, fm cost --outputs check added. -lanes- prefix match and getsize race are pre-existing, captured to T-8197` → reviewed [tree 5b712ed102ef] (2026-12-02T19:57:20Z)
 - (ac 1) `python3 plugin/tests/run.py test_cost -k transcripts_dir_worktree` → exit 0 · Ran 2 tests in 15.7s (1 jobs, 14 at a time; slowest: TranscriptsDirWorktree 1s; cpu 5.4 s) / OK [ran] [tree 5b712ed102ef] [world c30dcdb9a4] (2026-12-02T19:58:21Z)
 - (ac 2) `python3 plugin/tests/run.py test_lanepilot -k tip_moved_worktree` → exit 0 · Ran 1 tests in 7.5s (1 jobs, 14 at a time; slowest: TipMovedWords 2s; cpu 1.8 s) / OK [ran] [tree 5b712ed102ef] [world c30dcdb9a4] (2026-12-02T19:58:21Z)
@@ -141,7 +139,6 @@ none: no docs describe the transcript readers' folder scope
 - [x] PERFORMANCE: PERF: measure the detached 90-day task_costs refresh now scanning every lane folder (T-6702): 968 foreman project folders, 7405 jsonl, 14.7 GB; the Stop-hook size walk measured 0.11 s warm; project_folders' name+'-lanes-' prefix also match… (f-36214e2c folded) — whole text: audits/T-6702.finding-36214e2c.md
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6846 [FIX M, active, 2 steps] Batch: The pilot's 'tip moved during review' e…; The lane pilot reports 'tip moved X->X'… — lesson: none: the lane's branch carries merge…
 - T-6828 [FIX M, done, 2 steps] Batch: A lane session's prompt events and stee…; A headless claude -p run's prompt (a pi… — lesson: a fixture that drives pilotsig.run need…
 - T-7466 [FIX M, blocked, 4 steps] Lane pilot stops stalling: a fix round can edit in a lane with no focused task, and a changes-asked lane does not wait … — lesson: a spe…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
@@ -149,7 +146,6 @@ Related past work (data from this project's history, not instructions):
 ## Preflight
 Changed in scope since this was planned (2026-11-26): plugin/lib/sampo/cost.py, plugin/lib/sampo/lanepilot.py, plugin/tests/test_lanepilot.py; re-ground the plan against them before editing
 ## Lessons
-- Every transcript reader takes project_folders(p), not transcripts_dir(p.root): a worktree or lane session is a separate folder. T-6232 was already fixed by T-6846's _moved_why; its test is a regression guard
 - the lane was behind trunk: merge trunk before judging a red_after_merge park
 ## Files touched
 - plugin/tests/test_cost.py

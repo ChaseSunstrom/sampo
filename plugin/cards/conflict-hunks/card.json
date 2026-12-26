@@ -1,0 +1,21 @@
+{
+  "name": "conflict-hunks",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List every merge-conflict hunk in the worktree's files (default every file, or one glob or path): each numbered by n across the scan and file_n within the file (pass file_n to conflict-resolve), with its file, marker lines, both sides' line spans and labels (ours, theirs), the diff3 base span when there is one, and the enclosing Python def. Only markers at column 0 count, so a marker-like string in code is not a hunk; unpaired markers are listed apart. Pass versions[file] to conflict-resolve as version.",
+  "examples": ["merge conflicts left in the worktree", "conflict markers in this repo", "ours and theirs for each conflict hunk",
+               "where are the <<<<<<< markers", "number the merge conflicts before resolving them", "what does each side of the conflict say",
+               "git merge left conflicts in the worktree", "how many conflict hunks are there"],
+  "inputs": {"type": "object", "properties": {
+    "path": {"type": "string", "format": "glob", "maxLength": 300, "default": "**/*",
+             "description": "the files to scan, a glob over the worktree (default every file); a literal path scans that file"}
+  }},
+  "hand_patterns": [
+    "\\b(grep|rg|egrep|fgrep|ack|ag)\\b[^\\n]*(<{7}|>{7}|\\|{7}|={7})",
+    "\\bgit\\s+grep\\b[^\\n]*(<{7}|>{7}|={7})",
+    "\\bgit\\s{1,16}(diff|status|ls-files)\\b[^\\n]*(--diff-filter=U|--name-only\\s{1,16}--diff-filter|unmerged)",
+    "\\b(sed|awk|perl)\\b[^\\n]*(<{7}|>{7})"
+  ],
+  "files": ["$path"]
+}

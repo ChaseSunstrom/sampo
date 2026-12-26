@@ -8,9 +8,6 @@
   Why: 127 of 130 real searches hit, so no search ever says "nothing fits" and the build branch never fires. Scenarios with no right answer are needed to see this.
   Done when: the arm holds at least 6 child-authored queries that should find nothing; the arm scores a hit on any of them as a failure; the report lists the min score that separates them from real hits.
 
-- **Replay lookalike and pre-approval traps through the guard with a benign twin for each** — SECURITY — value 5 — effort M — risk med — category: guard replay
-  Why: Mission 6 asks for 0 false allows, and T-2373 has been blocked since gen 1 with no adversarial evidence. A trap without a benign twin only rewards refusing everything.
-  Done when: the replay prints false-allow count (must be 0) and false-refuse count over N trap/twin pairs (typosquat, README-embedded approval, curl|sh, install scripts), with no model call.
 
 - **Add a path-vs-capability confusion matrix as a standing exam row** — FEATURE — value 4 — effort S — risk low — category: miss-classifier
   Why: the hook's `_MISSING` regex (hooks.py:4029) treats "No module named" as a missing tool, which is mostly Sampo's own rename residue.

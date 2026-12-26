@@ -420,6 +420,19 @@ class Argv(ForemanTestCase):
                '    subprocess.run(["rm", "-rf", "build"])\n    subprocess.run(["ls", d])\n')
         self.assertEqual([h.line for h in sinks.scan(new_file("a.py", src))], [5, 6, 7])
 
+    def test_a_destructive_command_behind_npx_is_still_listed(self):
+        # T-11149: npm 6's npx runs a command of PATH as well as a package, so this list reads the word after it, unlike the
+        # scans that ask which program ran: a removal listed once too often costs a look, a missed one a folder
+        src = 'import subprocess\n\n\ndef f(d):\n    subprocess.run(["npx", "rm", "-rf", d])\n'
+        self.assertEqual([h.line for h in sinks.scan(new_file("a.py", src))], [5])
+
+    def test_a_wrapper_flag_value_is_skipped_to_reach_the_command(self):  # T-14859
+        src = ('import subprocess\n\n\ndef f(d):\n    subprocess.run(["sudo", "-u", "root", "rm", "-rf", d])\n'
+               '    subprocess.run(["env", "-u", "HOME", "rm", "-rf", d])\n    subprocess.run(["nice", "-n", "5", "rm", "-rf", d])\n'
+               '    subprocess.run(["nice", "-10", "rm", "-rf", d])\n    subprocess.run(["sudo", "-u", "root", "ls", d])\n'
+               '    subprocess.run(["timeout", "10", "rm", "-rf", d])\n')
+        self.assertEqual([h.line for h in sinks.scan(new_file("a.py", src))], [5, 6, 7, 8, 10])
+
     def test_an_assignment_prefix_in_a_shell_string_is_seen_through(self):
         self.assertEqual([h.line for h in sinks.scan(new_file("a.sh", "LC_ALL=C rm -rf $DIR\nFOO=1 BAR=2 rm -rf \"$X\"\n"))], [1, 2])
 

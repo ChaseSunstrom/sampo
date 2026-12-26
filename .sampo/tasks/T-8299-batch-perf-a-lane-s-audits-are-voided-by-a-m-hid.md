@@ -13,8 +13,7 @@ asked: derived
 batch: [T-6021, T-6427, T-7162, T-7422, T-7423, T-7424, T-7428]
 planned_by: run-plan
 plan_verify: [python3 plugin/tests/run.py test_lanes -k SpeedBrief]
-inferred_deps: [T-5084, T-5121, T-5378, T-5501]
-inferred_why: T-5084: named in its request; T-5121: named in its request; T-5378: named in its request; T-5501: named in its request
+inferred_deps: [T-5084, T-5121, T-5501]
 lane: ~/.claude/foreman.lanes/T-8299
 lane_branch: foreman/T-8299
 base: cf3fd0a180523d49d29f2e49a8365f5762a016b6
@@ -69,43 +68,6 @@ pilot_escalated: after one builder relaunch, still red: intent, adversary, edge 
 ---
 # Batch: PERF: a lane's audits are voided by a m…; Hidden automations: every chore Sampo d…; A task closed inside its lan…
 ## Raw request
-> T-6021: PERF: a lane's audits are voided by a merge of trunk into the lane (conflict resolution), so the lead re-types every audit to re-accept (T-6006, T-6011 today): carry the audits over when the lane's own patch is unchanged (git range-diff or patch-ids of the lane's commits vs the audited tip) and the merge only resolved conflicts; re-review only the resolved hunks
-> T-6427: Hidden automations: every chore Sampo does itself, outside any agent's context; an agent sees at most one line.
-> User 2026-11-25: "making as many automations as possible that are either hidden from agents or super small in their context, for the improvements".
-> Children (each S/M, a runner/daemon job, no model unless named):
-> 1. lane recover: the runner recovers every "process ended with work uncommitted" lane itself (today the lead is told each turn: T-5084, T-5121, T-5378, T-5501).
-> 2. land: finished lanes go into a train automatically when the train lock is free; no lead turn.
-> 3. verify: landed merges unverified 30+ min (348 now) get their suite run by the runner at a quiet slot; a red reverts.
-> 4. close fields: CHANGELOG line, MASTER/map lines, audit line written at close from the diff (Haiku, one call), never by the builder.
-> 5. evidence: sampo task evidence runs from the step's verify command when the builder commits; no builder call.
-> 6. context diet: the per-turn hook text (Next:/status) capped at ~300 chars for agents, full text on demand; builders get no Sampo rules beyond their brief.
-> 7. cards pre-run (T-3181) and planning pool (T-6426) are the read side of this.
-> Done when: lead turns per landed lane < 0.3 and builder input tokens per lane drop vs the 2026-11-22..25 baseline (sampo lane stats, sampo cost).
-> T-7162: PERF: a task closed inside its lane (done at or after the lane's last commit) still waits finished_lanes' 30 min quiet window before the land or the pilot will touch it; count the close as the return, as builder_returned and accepted_at already are
-> T-7422: PERF: Close preflight before a builder returns: the builder's lane runs the land's close checks (close fields, NUMBERS when hot-path files changed, proof, verify commands that match tests, leftovers) while the builder still runs, and a failure goes back to it as one note instead of a hand close later
-> CONTEXT: User 2026-11-27: "why is landing taking so long? and how can we make it so the runner/pilot can capture tasks on their own and such? literally everything possible, etc."
-> CONTEXT: Measured 2026-11-27: builder-done to on trunk median 39.97 h, p90 136 h; 53 lanes returned and not landed, 16 parked past 2 h, 100 at the pilot stage; the runner says every minute "7 slot(s) free, none filled; 138 waits on an unlanded lane's files". Causes: A pilot refused closed tasks (T-7414), B take-back gaps (T-7386; blocked and capped lanes still get no action), C ~52 hand closes (T-7329, T-7411, T-6137, T-7044), D EXCEPTION_TRIES dead-ends, E denied lens reads (T-7418), F empty NUMBERS. Every one was found by the lead reading logs hours or days later.
-> CONTEXT: Brainstorm record: research brainstorm-20261127 (266 ideas, 6 lenses, 4 rounds). Existing pieces to build on, not duplicate: eco.capture_once (core.py ~9120, repeat-exception andon), watchdog.hoist (stage alarms), lanepilot's deferred out-of-scope findings, train_base_red captures.
-> MUST: everything general (any repo and language), works headless and in the Claude Code plugin; the SubagentStop hook path reads no git and runs no subprocess; Haiku-first, cheap; every self-filed task is deduped by a stable key and carries its evidence line.
-> NEVER: a lead turn needed for a routine stuck lane; a finding that only prints to a log.
-> T-7423: PERF: Empty NUMBERS on a hot-path lane goes back to its builder as a "measure X before/after" note (or runs sampo measure itself when a bench covers the file) instead of blocking the land silently
-> CONTEXT: User 2026-11-27: "why is landing taking so long? and how can we make it so the runner/pilot can capture tasks on their own and such? literally everything possible, etc."
-> CONTEXT: Measured 2026-11-27: builder-done to on trunk median 39.97 h, p90 136 h; 53 lanes returned and not landed, 16 parked past 2 h, 100 at the pilot stage; the runner says every minute "7 slot(s) free, none filled; 138 waits on an unlanded lane's files". Causes: A pilot refused closed tasks (T-7414), B take-back gaps (T-7386; blocked and capped lanes still get no action), C ~52 hand closes (T-7329, T-7411, T-6137, T-7044), D EXCEPTION_TRIES dead-ends, E denied lens reads (T-7418), F empty NUMBERS. Every one was found by the lead reading logs hours or days later.
-> CONTEXT: Brainstorm record: research brainstorm-20261127 (266 ideas, 6 lenses, 4 rounds). Existing pieces to build on, not duplicate: eco.capture_once (core.py ~9120, repeat-exception andon), watchdog.hoist (stage alarms), lanepilot's deferred out-of-scope findings, train_base_red captures.
-> MUST: everything general (any repo and language), works headless and in the Claude Code plugin; the SubagentStop hook path reads no git and runs no subprocess; Haiku-first, cheap; every self-filed task is deduped by a stable key and carries its evidence line.
-> NEVER: a lead turn needed for a routine stuck lane; a finding that only prints to a log.
-> T-7424: PERF: Stale audits re-run on their own when a lane's tip moves: only the lenses whose files the new commits touch, on the delta, so a merged-trunk or fix commit never leaves a lane "audits stale" for a hand close
-> CONTEXT: User 2026-11-27: "why is landing taking so long? and how can we make it so the runner/pilot can capture tasks on their own and such? literally everything possible, etc."
-> CONTEXT: Measured 2026-11-27: builder-done to on trunk median 39.97 h, p90 136 h; 53 lanes returned and not landed, 16 parked past 2 h, 100 at the pilot stage; the runner says every minute "7 slot(s) free, none filled; 138 waits on an unlanded lane's files". Causes: A pilot refused closed tasks (T-7414), B take-back gaps (T-7386; blocked and capped lanes still get no action), C ~52 hand closes (T-7329, T-7411, T-6137, T-7044), D EXCEPTION_TRIES dead-ends, E denied lens reads (T-7418), F empty NUMBERS. Every one was found by the lead reading logs hours or days later.
-> CONTEXT: Brainstorm record: research brainstorm-20261127 (266 ideas, 6 lenses, 4 rounds). Existing pieces to build on, not duplicate: eco.capture_once (core.py ~9120, repeat-exception andon), watchdog.hoist (stage alarms), lanepilot's deferred out-of-scope findings, train_base_red captures.
-> MUST: everything general (any repo and language), works headless and in the Claude Code plugin; the SubagentStop hook path reads no git and runs no subprocess; Haiku-first, cheap; every self-filed task is deduped by a stable key and carries its evidence line.
-> NEVER: a lead turn needed for a routine stuck lane; a finding that only prints to a log.
-> T-7428: PERF: Land order by unblock count: the land and the pilot take first the lanes whose files the most queued tasks wait on (138 waited on 2026-11-27), and the runner plans work outside those files while it waits
-> CONTEXT: User 2026-11-27: "why is landing taking so long? and how can we make it so the runner/pilot can capture tasks on their own and such? literally everything possible, etc."
-> CONTEXT: Measured 2026-11-27: builder-done to on trunk median 39.97 h, p90 136 h; 53 lanes returned and not landed, 16 parked past 2 h, 100 at the pilot stage; the runner says every minute "7 slot(s) free, none filled; 138 waits on an unlanded lane's files". Causes: A pilot refused closed tasks (T-7414), B take-back gaps (T-7386; blocked and capped lanes still get no action), C ~52 hand closes (T-7329, T-7411, T-6137, T-7044), D EXCEPTION_TRIES dead-ends, E denied lens reads (T-7418), F empty NUMBERS. Every one was found by the lead reading logs hours or days later.
-> CONTEXT: Brainstorm record: research brainstorm-20261127 (266 ideas, 6 lenses, 4 rounds). Existing pieces to build on, not duplicate: eco.capture_once (core.py ~9120, repeat-exception andon), watchdog.hoist (stage alarms), lanepilot's deferred out-of-scope findings, train_base_red captures.
-> MUST: everything general (any repo and language), works headless and in the Claude Code plugin; the SubagentStop hook path reads no git and runs no subprocess; Haiku-first, cheap; every self-filed task is deduped by a stable key and carries its evidence line.
-> NEVER: a lead turn needed for a routine stuck lane; a finding that only prints to a log.
 ## Interpretation
 Reading 1: do T-6021, T-6427, T-7162, T-7422, T-7423, T-7424, T-7428 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8299. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
@@ -285,7 +247,6 @@ none: internal lane logic, no user-facing docs changed
 - 2026-11-30T04:44:03Z done
 - 2026-11-30T04:44:17Z committed 344e9a7591 (6 files)
 - 2026-11-30T04:54:50Z fm run: its session returned; the lane pilot reviews it
-- 2026-11-30T05:50:13Z land: parked: its change lands in plugin/lib/sampo/lanes.py::review_audits (task T-8232 (session e43fecc5)), plugin/lib/sampo/lanes.py::reviewer_verdict (task T-8232 (session e43fecc5)), plugin/lib/sampo/serve.py::_run_pool (task T-8319 (session 92b28bc8)), plugin/tests/test_lanes.py::CompactSecret (task T-8319 …
 - 2026-11-30T06:24:44Z set scope=['plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/lane_overlap.py', 'plugin/lib/sampo/lanepilot.py', 'plugin/lib/sampo/core.py', 'plugin/tests/test_lanes.py', 'plugin/lib/sampo/lane_preview.py', 'plugin/lib/sampo/train.py', 'plugin/tests/test_lane_train.py']
 - 2026-11-30T06:24:44Z scope widened: train.py _park_kind and test_lane_train.py hold the fix for the lease park mislabel (T-8299 red_after_merge: a lease park was marked refused and recovered as a red)
 - 2026-11-30T06:44:27Z scope: plugin/lib/sampo/pilotsig.py and plugin/tests/test_lanes.py: the stale tick's carried-merge fix and its stamp (T-6021 review); plugin/lib/sampo/train.py and plugin/tests/test_lane_train.py: the lease park kind
@@ -303,7 +264,6 @@ none: internal lane logic, no user-facing docs changed
 - 2026-12-01T16:06:24Z land: parked: conflicts with foreman/build: plugin/lib/sampo/lanes.py, plugin/tests/test_lanes.py (not a pure insertion on both sides that compiles with no repeated name)
 - 2026-12-01T16:06:28Z focused
 - 2026-12-01T17:54:04Z set scope=['plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/lane_overlap.py', 'plugin/lib/sampo/lanepilot.py', 'plugin/lib/sampo/core.py', 'plugin/tests/test_lanes.py', 'plugin/lib/sampo/lane_preview.py', 'plugin/lib/sampo/train.py', 'plugin/tests/test_lane_train.py', 'CHANGELOG.md', 'plugin/tests/test_lanepilot.py']
-- 2026-12-01T17:54:04Z steer: scope widened to the merge's files (CHANGELOG.md, lanepilot.py, test_lanepilot.py restored to the automatic merge: the index had dropped trunk's T-6846/T-8849 code; the lease park now returns leased, the dead duplicate branch removed)
 - 2026-12-02T00:56:07Z scope: plugin/lib/sampo/pilotsig.py and plugin/tests/test_runner_live_pid.py came in with the trunk merge foreman/build (commit 90ca2969c1), not by hand; the lane's own edits are lanes.py, train.py and test_lanes.py, all committed
 - 2026-12-02T01:11:31Z scope: pilotsig.py (pid past the C int range guard) and test_runner_live_pid.py (its pinning test) are the audit's edge fix, made after the reviewer pass
 - 2026-12-02T01:12:35Z done
@@ -320,7 +280,6 @@ Related past work (data from this project's history, not instructions):
 - T-8419 [FIX M, planned, 3 steps] Batch: Lanes past RECOVERIES_MAX or blocked ge…; train.EXCEPTION_TRIES dead-ends a lane …; A verify command that matche…
 - T-8357 [FEATURE L, planned, 7 steps] Batch: Compact hook: use updatedToolOutput to …; The installed plugin's compact hook pri…; Check whether a PostToolUse …
 - T-8379 [PERFORMANCE M, planned, 2 steps] Batch: Stop the rework loop. Since 2026-11-22,…; Stuck-lane classifier and action table:…
-- decision 2026-11-28: T-6745 review round 2: stop_causes is {} in a lane, so _unlanded still counts conflicted lanes (awaiting_merge includes them) and parked() covers th…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_baseline_close.py, plugin/tests/test_builder_wide_check.py, plugin/tests/test_close_fields_tail.py, plugin/tests/test_close_fields_why.py, p…
 ## Preflight
 Changed in scope since this was planned (2026-11-29): plugin/lib/sampo/core.py, plugin/lib/sampo/lane_preview.py, plugin/lib/sampo/lanepilot.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/train.py, plugin/tests/test_lane_train.py, plugin/tests/test_lan…; re-ground the plan against them before editing

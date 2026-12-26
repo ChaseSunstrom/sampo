@@ -1,5 +1,7 @@
 """T-4221 (big tiers part B, T-4219): a big task (XL, HUGE, GIANT) cannot start until its brief holds a full plan whose
 structure code checks (sampo big check), and sampo big expand turns the Breakdown into child tasks, idempotently."""
+# map-links: plugin/lib/sampo/big.py plugin/lib/sampo/core.py plugin/lib/sampo/cli.py
+# map-links: plugin/lib/sampo/bigview.py plugin/lib/sampo/kinds.py
 import json
 
 from helpers import ForemanTestCase
@@ -288,6 +290,15 @@ class Expand(Base):
         self.assertEqual(k1.meta["source"], c.find_brief(self.p, tid).meta["source"])
         self.assertEqual([g for g in c.plan_gaps(k1)], [])
 
+    def test_expand_a_medium_child_with_no_step_line_names_its_files_and_can_be_focused(self):  # T-8920
+        tid = self.make()
+        self.good(tid)
+        self.plan(tid, breakdown(C1.replace("step: write parse() in lib/parser.py\n", ""), C2, C3))
+        self.fm("big", "expand", tid)
+        k1 = next(k for k in self.kids(tid) if k.title == "Parser")
+        self.assertIn("(in lib/parser.py, tests/test_parser.py)", k1.steps()[0].text)
+        self.assertEqual([g for g in c.plan_gaps(k1)], [])
+
     def test_expand_a_second_run_makes_nothing(self):
         tid = self.make()
         self.good(tid)
@@ -361,9 +372,74 @@ class Expand(Base):
         self.assertIn("criterion 3", r.stdout + r.stderr)
         self.assertEqual(self.kids(tid), [])
 
+    def scoped(self, *scope):
+        tid = self.make()
+        b = c.find_brief(self.p, tid)
+        b.meta["scope"] = list(scope)
+        c.save_brief(self.p, b)
+        self.good(tid)
+        return tid
+
+    def test_children_cover_expand_refuses_a_parent_file_no_block_names(self):  # T-8994
+        tid = self.scoped("lib/parser.py", "lib/runner.py", "lib/extra.py")
+        r = self.fm("big", "expand", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("lib/extra.py", r.stdout + r.stderr, "the refusal names the uncovered file")
+        self.assertEqual(self.kids(tid), [], "a refused expand makes no child")
+
+    def test_children_cover_a_bare_glob_files_token_is_refused_not_taken_as_covering_every_file(self):  # T-8994 review
+        tid = self.scoped("lib/parser.py", "lib/runner.py", "lib/extra.py")
+        self.plan(tid, breakdown(C1.replace("files: lib/parser.py, tests/test_parser.py", "files: *"), C2, C3))
+        r = self.fm("big", "expand", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("files token '*'", r.stdout + r.stderr, "the plan check names the bare glob")
+        self.assertEqual(self.kids(tid), [], "a refused expand makes no child")
+
+    def test_children_cover_expand_with_every_parent_file_in_a_block_makes_the_children(self):  # T-8994
+        tid = self.scoped("lib/parser.py", "lib/runner.py", "tests/")
+        r = self.fm("big", "expand", tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.kids(tid)), 3)
+
+    def test_children_cover_a_second_expand_of_made_children_is_not_refused(self):  # T-8994: an in-flight parent keeps working
+        tid = self.scoped("lib/parser.py", "lib/runner.py")
+        self.fm("big", "expand", tid)
+        b = c.find_brief(self.p, tid)
+        b.meta["scope"] = ["lib/parser.py", "lib/runner.py", "lib/extra.py"]
+        c.save_brief(self.p, b)
+        r = self.fm("big", "expand", tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 MILESTONES = ("[m1] Parsing lands\ntier: XL\noutcome: the parser exists and reads every block\ncovers: 1\n\n"
               "[m2] Running lands\ntier: HUGE\noutcome: blocks run end to end\nafter: m1\ncovers: 2, 3\n")
+
+
+class ExpansionCriteria(Base):
+    def test_expanding_61_rows_retains_eight_distinct_description_command_pairs_once_in_order(self):
+        tid = self.make()
+        # Same requirement with different commands, and same command for different requirements.
+        pairs = [(f"parser case {i // 2}", f"grep -q token{i % 2} lib/parser.py") for i in range(8)]
+        rows = "".join(f"criterion: {text} :: {cmd}\n" for text, cmd in (pairs * 8)[:61])
+        block = C1.partition("criterion:")[0] + rows
+        self.plan(tid, breakdown(block, C2, C3))
+        self.fm("big", "expand", tid)
+        kid = next(k for k in self.kids(tid) if k.title == "Parser")
+        self.assertEqual(len(kid.verify_cmds()), 8)
+        self.assertEqual([(c.strip_verify(a.text), c.verify_of(a.text)) for a in kid.acceptance()], pairs)
+        self.assertEqual(self.fm_json("big", "expand", tid)["created"], {})
+        self.assertEqual(len(self.kids(tid)), 3)
+
+    def test_milestone_keeps_parent_numbering_and_coalesces_only_identical_pairs(self):
+        tid = self.make(tier="GIANT")
+        parent = c.find_brief(self.p, tid)
+        parent.add_ac("criterion 2", "true")
+        c.save_brief(self.p, parent)
+        self.plan(tid, MILESTONES.replace("covers: 2, 3", "covers: 2, 3, 4"))
+        self.fm("big", "expand", tid)
+        kid = next(k for k in self.kids(tid) if k.title == "Running lands")
+        self.assertEqual([c.strip_verify(a.text) for a in kid.acceptance()], ["criterion 2", "criterion 3"])
+        self.assertEqual([a.n for a in c.find_brief(self.p, tid).acceptance()], [1, 2, 3, 4])
 
 
 class Giant(Base):
@@ -378,6 +454,14 @@ class Giant(Base):
         tid = self.make(tier="GIANT")
         self.plan(tid, MILESTONES.replace("tier: XL", "tier: M"))
         self.assertTrue(any(x.startswith("m1:") and "XL or HUGE" in x for x in self.problems(tid)), self.problems(tid))
+
+    def test_T4304_expand_says_milestones_and_children_in_the_plural_by_count(self):
+        tid = self.make(tier="GIANT")
+        self.plan(tid, MILESTONES)
+        self.assertIn("made 2 milestones,", self.fm("big", "expand", tid).stdout)
+        tid = self.make()
+        self.good(tid)
+        self.assertIn("made 3 children,", self.fm("big", "expand", tid).stdout)
 
     def test_giant_expands_to_milestone_children_whose_plans_come_later(self):
         tid = self.make(tier="GIANT")
@@ -409,6 +493,34 @@ def block(key, files, tier="S", after="", covers="1", extra=""):
 class Overlap(Base):
     """The review of T-4221: what counts as one shared file, and which pairs the check looks at."""
 
+    def test_T4304_index_limits_checks_for_disjoint_files_and_globs_in_one_source_tree(self):
+        from unittest import mock
+        for prefix in ("", "src/"):
+            blocks = [{"key": f"k{i}", "after": [], "files": [f"{prefix}pkg{i}/a.py", f"{prefix}pkg{i}/src/*.py"]}
+                      for i in range(199)]
+            blocks.append({"key": "kx", "after": [], "files": [prefix + "pkg7/"]})
+            calls = 0
+
+            def counted(f, g):
+                nonlocal calls
+                calls += 1
+                return check(f, g)
+            check = big._clash
+            with mock.patch.object(big, "_clash", counted):
+                problems = big._shared(blocks)
+            self.assertEqual([p["block"] for p in problems], ["k7"])
+            self.assertIn("kx", problems[0]["problem"])
+            self.assertLess(calls, 2000)
+
+    def test_T4304_index_agrees_with_ordered_pairwise_clashes(self):
+        paths = [".", "./src", "src//a.py", "src/./a.py", "src/dir/z", "src/dir", "src/[ab].py", "s*/dir/*",
+                 "**/z", "src/a?", "src/?/*.py", "src/*.py", "*", "other/**", "other/Y", "other/y"]
+        blocks = [{"key": f"k{i}", "after": [], "files": [path]} for i, path in enumerate(paths)]
+        expected = [(f"k{i}", f"k{j}") for i, left in enumerate(paths)
+                    for j, right in enumerate(paths) if j > i and big._clash(left, right)]
+        self.assertEqual([(p["block"], p["problem"].split(" with ")[-1].split(":")[0])
+                          for p in big._shared(blocks)], expected)
+
     def shared(self, tid, a, b):
         return [x for x in self.problems(tid) if "c1" in x and "c2" in x and ("share" in x or "overlap" in x)]
 
@@ -417,6 +529,14 @@ class Overlap(Base):
                      ("lib/a.py", "lib/a.py"), ("lib/sub/..", "lib/a.py")):
             self.assertTrue(big._clash(a, b) and big._clash(b, a), (a, b))
         for a, b in (("lib/a.py", "lib/ab.py"), ("lib/a", "lib/ab/x.py"), ("Lib/", "lib/a.py"), ("lib/*.py", "lib/a.txt")):
+            self.assertFalse(big._clash(a, b) or big._clash(b, a), (a, b))
+
+    def test_T14866_clash_matches_globs_segment_by_segment_with_double_stars(self):
+        for a, b in (("plugin/*/a.py", "plugin/lib/*.py"), ("**/x.py", "plugin/lib/x.py"), ("plugin/**", "plugin/lib/a/b.py"),
+                     ("*.py", "a*"), ("a*.py", "*b.py"), ("lib/[ab]*.py", "lib/a*.py")):
+            self.assertTrue(big._clash(a, b) and big._clash(b, a), (a, b))
+        for a, b in (("a*", "b*"), ("*.py", "*.js"), ("lib/*.py", "src/*.py"), ("lib/*/x.py", "lib/*/y.py"),
+                     ("lib/a*", "lib/*b/x"), ("a/**/x", "b/x"), ("lib/*.py", "lib/a.txt")):
             self.assertFalse(big._clash(a, b) or big._clash(b, a), (a, b))
 
     def test_gate_a_directory_and_a_file_in_it_are_shared_in_one_wave(self):
@@ -487,6 +607,65 @@ class Resume(Base):
         with contextlib.redirect_stdout(buf):
             big.task_expand(self.p, SimpleNamespace(id=tid, dry_run=dry, json=True))
         return json.loads(buf.getvalue())
+
+    def test_T4304_a_sibling_waits_on_the_new_id_of_a_child_made_again_not_the_old(self):
+        import os
+        tid = self.make()
+        self.good(tid)
+        self.run_expand(tid)
+        by_title = {k.title: k for k in self.kids(tid)}
+        c1_old, c3 = by_title["Parser"], by_title["Wire them"]
+        self.assertIn(c1_old.id, c3.meta["depends_on"])
+        os.remove(c1_old.path)
+        data = self.run_expand(tid)
+        c1_new = data["created"]["c1"]
+        c3 = c.find_brief(self.p, c3.id)
+        self.assertIn(c1_new, c3.meta["depends_on"])
+        self.assertNotIn(c1_old.id, c3.meta["depends_on"])
+
+    def test_T4304_a_dry_run_says_a_lost_children_record_would_be_rewritten(self):
+        import os
+        tid = self.make()
+        self.good(tid)
+        self.run_expand(tid)
+        k2 = next(k for k in self.kids(tid) if k.title == "Runner")
+        os.remove(k2.path)
+        self.assertEqual(self.run_expand(tid, dry=True)["lost"], {"c2": k2.id})
+        text = self.fm("big", "expand", tid, "--dry-run").stdout
+        self.assertIn(f"{k2.id} was deleted: its Children line would be rewritten", text)
+        self.assertIn(k2.id, c.find_brief(self.p, tid).section("Children"))  # and the dry run wrote nothing
+
+    def test_T4304_interruption_between_replacement_and_rewiring_is_retryable(self):
+        import os
+        from unittest import mock
+        tid = self.make()
+        self.good(tid)
+        self.run_expand(tid)
+        parser, runner, wire = self.kids(tid)
+        wire.meta["depends_on"].append("T-9910")  # unrelated manual prerequisite
+        c.save_brief(self.p, wire)
+        os.remove(parser.path)
+        with mock.patch.object(big, "_wire_late", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_expand(tid)
+        data = self.run_expand(tid)
+        self.assertEqual(data["created"], {})
+        new_id = data["existing"]["c1"]
+        self.assertNotEqual(new_id, parser.id)
+        self.assertCountEqual(c.find_brief(self.p, wire.id).meta["depends_on"], [runner.id, new_id, "T-9910"])
+        self.assertNotIn(parser.id, c.find_brief(self.p, tid).meta["depends_on"])
+        self.assertEqual(self.run_expand(tid)["late"], {})
+
+    def test_T4304_dry_run_reports_a_child_whose_parent_record_was_lost(self):
+        tid = self.make()
+        self.good(tid)
+        self.run_expand(tid)
+        b = c.find_brief(self.p, tid)
+        b.set_section("Children", "")
+        c.save_brief(self.p, b)
+        report = self.run_expand(tid, dry=True)
+        self.assertEqual(report["restored"], report["existing"])
+        self.assertIn("would be restored", self.fm("big", "expand", tid, "--dry-run").stdout)
+        self.assertFalse(c.find_brief(self.p, tid).section("Children").strip())
 
     def test_expand_a_kill_after_two_children_leaves_a_rerun_the_rest_to_make(self):
         from unittest import mock

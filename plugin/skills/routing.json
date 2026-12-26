@@ -95,6 +95,53 @@
       "improve yourself",
       "sampo's self-inbox",
       "improve the sampo"
+    ],
+    "architect": [
+      "re-architect",
+      "rearchitect",
+      "redesign the whole system",
+      "rewrite the system in",
+      "rewrite the whole system in ",
+      "rewrite this whole system in ",
+      "rewrite it in rust ",
+      "rewrite sampo in ",
+      "weighing a rewrite",
+      "weigh a rewrite",
+      "weighing the rewrite",
+      "rebuild from scratch",
+      "rebuild the system from scratch ",
+      "split the monolith",
+      "splitting the monolith ",
+      "split a monolith ",
+      "splitting a monolith ",
+      "big ball of mud",
+      "architect skill"
+    ],
+    "release": [
+      "cut a release",
+      "cut the release",
+      "cut a new release",
+      "make a release",
+      "make a new release",
+      "do a release ",
+      "ship a release",
+      "publish a release",
+      "publish a new version",
+      "tag a release",
+      "tag the release",
+      "release version ",
+      "release a new version",
+      "bump the version and"
+    ],
+    "resume": [
+      "where were we",
+      "where was i ",
+      "where did we leave off",
+      "where did we stop",
+      "what were we doing",
+      "what were we working on",
+      "pick up where we left off",
+      "continue where we left off"
     ]
   },
   "stage_words": {

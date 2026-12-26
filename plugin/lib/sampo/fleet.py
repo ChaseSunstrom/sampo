@@ -1,7 +1,7 @@
 """T-3330: focus takes a task's fleet claim (sampo.claims); the edit hook reads a local cache of the last claim state and
 refuses once another machine holds it. The cache is fleet-claims.json in the project's state folder:
 {task: {by: the holder's claim body or null, session: ours, checked: epoch}}. Only focus, release and refresh() touch
-the network; the hook never does: it reads the file and, when an entry is over 10 minutes old (or was written as
+the network; the hook never does: it reads the file and, when an entry is over 15 minutes old (or was written as
 unknown, checked 0), starts refresh() detached. Fleet is opt-in: FOREMAN_CLAIMS_REMOTE names the remote (an origin alone
 never turns it on), and it stays off for a sensitive project or under FOREMAN_NO_NET."""
 import json
@@ -42,7 +42,7 @@ def _read(p):
 def _update(p, fn):
     """fn(d) edits the cache dict under its own flock (focus, the hook and a detached refresh all write it), then the
     dict is written back atomically. Raises OSError when the folder can't be written."""
-    with open(os.path.join(p.dir, "fleet-claims.lock"), "a+") as lk:
+    with open(os.path.join(p.dir, "fleet-claims.lock"), "a+", opener=c.lock_opener) as lk:
         if fcntl:
             fcntl.flock(lk, fcntl.LOCK_EX)
         d = _read(p)
@@ -107,6 +107,8 @@ def take(p, tid, remote=None, now=None):
         return None, None
     if res == "lost":
         return f"{tid}: another machine won the claim race just now; run sampo focus {tid} again.", None
+    if res == "refused":  # T-14052: a shallow clone takes no claim (its root commit can differ from the other clones')
+        return f"{tid}: this is a shallow clone, which takes no fleet claim; fetch the full history to claim it.", None
     _unknown(p, tid, cl.session)
     if res == "offline":
         return None, "claims remote unreachable: focusing without a fleet claim"
@@ -149,7 +151,7 @@ def release(p, tid):
 
 def refusal(p, tid, now=None):
     """The hook's call: a message when the cached state says another machine holds tid, else None. No network;
-    an entry over 10 minutes old (or unknown) starts a detached refresh (stamped first, so one per interval). An
+    an entry over 15 minutes old (or unknown) starts a detached refresh (stamped first, so one per interval). An
     entry that is missing says nothing: focus is the only taker, and a refresh without its session would take the
     claim under a session no focus owns."""
     now = time.time() if now is None else now
@@ -173,13 +175,13 @@ def refusal(p, tid, now=None):
     except (TypeError, ValueError):
         checked = 0.0
     # the stamp must land first: unwritable, it would start a refresh on every edit
-    if not 0 <= now - checked < claims.RENEW_EVERY and not os.environ.get("FOREMAN_NO_BACKGROUND") \
+    if not 0 <= now - checked < claims.TTL // 2 and not os.environ.get("FOREMAN_NO_BACKGROUND") \
             and _write(p, tid, by, now):  # a stamp in the future (the clock stepped back) refreshes too, not never
         lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         code = ("import sys; sys.path.insert(0, sys.argv[1]); from sampo import fleet, core as c; "
                 "fleet.refresh(c.find_project(sys.argv[2]), sys.argv[3])")
         try:  # -I: no cwd or PYTHON* env on sys.path, so a planted json.py in the session's repo never loads
-            subprocess.Popen([sys.executable, "-I", "-c", code, lib, p.root, tid], stdin=subprocess.DEVNULL,
+            subprocess.Popen([sys.executable, "-I", "-c", code, lib, p.root, tid], cwd=os.sep, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             pass

@@ -17,6 +17,8 @@ and duplicate when it was done by then; folded_into gives child; a join whose ta
 it gives join; a brief closed done on its own gives new. Open work, a drop with no host and anything unknown give no row.
 """
 import datetime
+import hashlib
+import json
 import re
 from typing import NamedTuple
 
@@ -61,7 +63,33 @@ def _when(s):
     return t
 
 
-def _truth(brief, at, briefs):
+def _stage_trails(p):
+    """T-7021: {host id: [(when, to), ...], oldest first}: each host's status changes as the ledger records them (cli
+    mutate writes a stage event per change: a close is to "done", a reopen is a change from "done"). A Log line is free
+    text any hand can write, so a host's close is read from here, never from its Log."""
+    trails = {}
+    for e in c.ledger_events(p, kinds=("stage",)):
+        data = e.get("data")
+        to, when = (data.get("to") if isinstance(data, dict) else None), _when(str(e.get("ts") or ""))
+        tid = str(e.get("task") or "").upper()
+        if to and when is not None and tid:
+            trails.setdefault(tid, []).append((when, str(to)))
+    for trail in trails.values():
+        trail.sort(key=lambda x: x[0])
+    return trails
+
+
+def _stage_at(trail, when):
+    """The status a host had at `when`: its last change at or before it (None when it had none yet)."""
+    state = None
+    for t, to in trail:
+        if t > when:
+            break
+        state = to
+    return state
+
+
+def _truth(brief, at, briefs, trails):
     """What happened to a capture's own brief, or None (open work, a drop with no host, anything unknown)."""
     if brief is None:
         return None
@@ -70,16 +98,16 @@ def _truth(brief, at, briefs):
         host = briefs.get(str(host_id).upper())
         if host is None or host.status == "dropped":
             return None
-        if host.status == "done":
-            # a capture is a duplicate when the host was closed done at or before it (a host closed again after the
-            # capture was done then too). T-6477: a host with no done line has no close to compare, so its updated stamp
-            # does not stand in for one; T-6468: the stamps and the capture are compared as times
-            closes = [_when(h) for h in re.findall(r"(?m)^- (\S+) done\b", host.section("Log"))]
-            closes, when = [t for t in closes if t is not None], _when(at)
-            if not closes or when is None:
-                return None
-            return "duplicate" if any(t <= when for t in closes) else "merge"  # closed by the capture: duplicate; else open
-        return "merge"  # open at the capture
+        trail = trails.get(str(host_id).upper(), [])
+        # T-6477: a host with no ledger close has no close to compare, so its updated stamp does not stand in for one
+        if host.status == "done" and not any(to == "done" for _, to in trail):
+            return None
+        when = _when(at)  # T-6468: the stamps and the capture are compared as times
+        if when is None:
+            return None
+        # a duplicate when the host was closed done at the capture (its last change at or before it is a close); open at
+        # the capture otherwise, whatever it became after
+        return "duplicate" if _stage_at(trail, when) == "done" else "merge"
     if brief.meta.get("folded_into"):
         return "child"
     if brief.status == "done":
@@ -94,9 +122,10 @@ def _join_truth(target, step):
     return "join" if any(s.text.strip() == step.strip() for s in target.steps()) else None
 
 
-def rows(p):
-    """(text, rule, model, truth, at) per capture event whose record (data.placed) gives a truth, oldest first."""
+def rows(p, *, by_backend=None):
+    """(text, rule, model, truth, at) per resolved capture. Optionally group scored answers by recorded backend."""
     briefs = {b.id: b for b in c.load_briefs(p, include_archive=True)}
+    trails = _stage_trails(p)
     out = []
     for e in c.ledger_events(p, kinds=("capture",)):
         data = e.get("data")
@@ -108,8 +137,13 @@ def rows(p):
             continue
         if placed.get("new"):
             brief = briefs.get(str(placed["new"]).upper())
-            truth = _truth(brief, at, briefs)
+            truth = _truth(brief, at, briefs, trails)
             title = brief.title if brief is not None else ""
+            # T-5250: a join can keep its own brief as well as the exact, id-prefixed step on the host.
+            hit, step = placed.get("place"), placed.get("step")
+            if (truth is None and brief is not None and brief.status in c.OPEN and isinstance(hit, dict)
+                    and hit.get("where") == "join" and isinstance(step, str) and step.startswith(f"{brief.id}: ")):
+                truth = _join_truth(briefs.get(str(hit.get("target"))), step)
         else:  # a join: the event's task is the target the step was added to
             target = briefs.get(str(e.get("task") or "").upper())
             truth = _join_truth(target, placed.get("step"))
@@ -117,8 +151,43 @@ def rows(p):
         if truth is None:
             continue
         rv, mv = _answers(placed.get("place"))
-        out.append(Row(str(placed.get("text") or title or ""), rv, mv, truth, at))
+        row = Row(str(placed.get("text") or title or ""), rv, mv, truth, at)
+        out.append(row)
+        if by_backend is not None and mv is not None and truth != "child":
+            backend = placed["place"]["model"].get("backend")
+            by_backend.setdefault(backend if isinstance(backend, str) else "", []).append(row)
     return out
+
+
+NO_MODEL = ("majority", "orchestrator", "rule", "bm25")
+
+
+def _model_answer(backend):
+    """Use the same attribution rule when writing a grade and reading it back for adoption."""
+    return isinstance(backend, str) and bool(backend.strip()) and backend.strip().lower() not in NO_MODEL
+
+
+def _grades(p, run):
+    """T-7021: only saved decision or embedding rows from a model answering at least one brief."""
+    saved = []
+    try:
+        with open(c.bench_path(p), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(r, dict) and r.get("run") == run and r.get("use") == USE
+                        and r.get("arm") in ("decision", "embedding")
+                        and _model_answer(r.get("backend")) and type(r.get("n")) is int and r["n"] > 0):
+                    saved.append(r)
+    except OSError:
+        return []
+    return saved
+
+
+def _graded(p, run):
+    return bool(_grades(p, run))
 
 
 def score(rs):
@@ -138,6 +207,30 @@ def score(rs):
             "child_rule_hits": sum(r.rule == r.truth for r in kids)}
 
 
+def replay_grades(groups):
+    """Grade every backend's complete set of paired decisions. Record one digest per
+    backend, never capture text. Order can vary on replay, but multiplicity matters."""
+    from sampo import place
+    grades = []
+    for backend, rs in groups.items():
+        # T-11120: a model may choose child when the rule cannot. On a non-child
+        # outcome it is a miss. Actual child outcomes remain scored separately.
+        if (not rs or not _model_answer(backend)
+                or any(r.rule not in place.RULE_P or r.model not in place.WHERE for r in rs)):
+            return []
+        result = score(rs)
+        n = result["model_n"]
+        if not n:
+            return []
+        fingerprint = hashlib.sha256(json.dumps(backend).encode())
+        for row in sorted(rs):
+            fingerprint.update(json.dumps(row, separators=(",", ":")).encode())
+        grades.append(dict(use=USE, arm="decision", source="capture-replay", cohort=fingerprint.hexdigest(),
+                           backend=backend, n=n, held=n, errors=0, accuracy=result["model_hits"] / n,
+                           path_accuracy=result["rule_hits"] / n, wilson_lb=result["lower"]))
+    return grades
+
+
 def adopt(p, run):
     """capture-place goes live citing `run` when the model's lower bound beats the rule's hit rate on the same rows over
     at least models.LIVE_MIN rows; a live use that no longer does goes to shadow. The rows are read here (rows(p)) and
@@ -145,7 +238,21 @@ def adopt(p, run):
     with the same result writes nothing (models.live already reads that state)."""
     if not RUN.fullmatch(str(run or "")):
         raise ValueError(f"adopt needs the exam run id (m + date + time digits), not {run!r}")
-    res = score(rows(p))
+    saved = _grades(p, run)
+    if not saved:  # T-7021: a made-up id, or a run whose rows were skipped or cut, is no evidence
+        raise ValueError(f"adopt needs an exam run the bench saved and graded, not {run!r}")
+    if any(r.get("source") == "capture-replay" or "cohort" in r for r in saved):
+        # T-10878: a replay grades particular decisions. If the ledger changed, a
+        # backend is missing or the run predates fingerprints, require a fresh exam.
+        groups = {}
+        current = rows(p, by_backend=groups)
+        expected = {g["backend"]: g for g in replay_grades(groups)}
+        if (len(expected) != len(saved) or {r["backend"] for r in saved} != expected.keys()
+                or any(r.get(k) != v for r in saved for k, v in expected[r["backend"]].items())):
+            raise ValueError(f"capture-place replay {run} is incomplete or stale: rerun the placement exam")
+        res = score(current)
+    else:  # older decision and embedding benchmarks used a separate set of briefs
+        res = score(rows(p))
     n = res["model_n"]
     rule_rate = res["rule_hits"] / n if n else 0.0
     thin = n < models.LIVE_MIN  # too few rows to judge either way: a live use stays live, nothing new goes live

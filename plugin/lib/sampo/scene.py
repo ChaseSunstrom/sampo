@@ -1143,7 +1143,7 @@ def soak(path, three, seconds=10, budget_ms=None):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         b, samples, after = None, [], None
         try:
-            b = shot.Browser(browser, (640, 400))
+            b = shot.shared(browser, (640, 400))
             shot.load(b, f"http://127.0.0.1:{server.server_address[1]}/index.html")
 
             def ask(expr):
@@ -1429,9 +1429,10 @@ def churn(root, days):
     import collections
     import subprocess
     import time
+    from sampo import core
     try:  # quotepath off: café/ arrives as café/, not "caf\303\251/"
-        r = subprocess.run(["git", "-C", root, "-c", "core.quotepath=false", "log", f"--since={days}.days", "--numstat",
-                            "--no-renames", "--format=@%ct"], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(core.git_argv(root, "-c", "core.quotepath=false", "log", f"--since={days}.days", "--numstat",
+                            "--no-renames", "--format=@%ct"), capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         raise ValueError("git log took over 60 s: try fewer --days") from None
     if r.returncode:
@@ -1586,8 +1587,7 @@ def guard_counts(p, days):
     since = core.iso(time.time() - days * 86400)
     held = collections.Counter(str((e.get("data") or {}).get("category"))
                                for e in core.ledger_events(p, ["guard_block"], since))
-    through = sum(1 for e in core.global_events(since)
-                  if e.get("kind") in ("tool", "tool_fail") and e.get("project") == p.slug)
+    through = sum(1 for e in core.global_events(since, ("tool", "tool_fail")) if e.get("project") == p.slug)
     return dict(held), through
 
 
@@ -1598,7 +1598,7 @@ def _write_out(args, text, what="FILE"):
     if out and args.path and os.path.exists(out) and os.path.samefile(out, args.path):
         raise ValueError(f"--out {args.out} is {what}")
     if out:
-        core.write_atomic(out, text)  # through a temp file: a symlink at out is replaced, never written through
+        core.write_atomic(out, core.redact_local(core.redact(text)))  # through a temp file: a symlink at out is replaced, never written through
     return out
 
 
@@ -1798,7 +1798,7 @@ def cmd_scene(args):
             raise cli.UsageError(f"a shader card's Sketch line: {e}")
         out = args.out or "sketchbook.html"
         try:
-            core.write_atomic(out, text)
+            core.write_atomic(out, core.redact_local(core.redact(text)))
         except OSError as e:
             print(f"sampo: scene: can't write {out}: {e}", file=sys.stderr)
             return 1

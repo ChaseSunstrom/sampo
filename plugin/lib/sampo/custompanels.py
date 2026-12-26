@@ -14,6 +14,7 @@ A source is exactly one of
 Each reply is JSON of at most 1 MB, kept for the def's cadence (5 s to a day, default 60 s) so the Board asking more often
 costs nothing; a failure is kept the same time so a dead source isn't asked again at once. sampo board panel add|list|rm|
 preview is the person's verb; preview NAME --sample draws the kind's sample data without reading the source."""
+import html
 import http.client
 import json
 import os
@@ -36,6 +37,7 @@ from sampo import panels
 MAX_BYTES = 1_000_000  # a reply, a file or a command's output; past it the source is an error, never a truncated read
 DEFAULT_CADENCE, CADENCE = 60, (5, 86400)
 DEFAULT_TIMEOUT, TIMEOUT = 10, (1, 60)
+URL_TIMEOUT = 5  # T-14124: a url panel's default read limit in seconds, shorter than a command's DEFAULT_TIMEOUT
 CACHE_MAX = 64
 MAX_PANELS = 64  # defs read from one file
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
@@ -67,7 +69,7 @@ def _file(root, scope):
 
 def check_url(url):
     """'' when url is plain http to 127.0.0.1 (a port and a path allowed, no credentials), else what is wrong."""
-    why = "a url source must be plain http to 127.0.0.1 (http://127.0.0.1:PORT/path), not " + repr(str(url)[:60])
+    why = "a url source must be plain http to 127.0.0.1 (http://127.0.0.1:PORT/path), not " + repr(_line(url, 60))
     if not isinstance(url, str) or not url or len(url) > 500 or re.search(r"[\x00-\x20\x7f-\x9f\\]", url):
         return why
     try:
@@ -109,7 +111,7 @@ def check_def(d, scope, where="panel"):
                           f"own file never runs a command; put it in {user_file()} (sampo board panel add --user)")
     errs = []
     if label == where:
-        errs.append(f"{where}.name {str(name)[:30]!r} must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or digit")
+        errs.append(f"{where}.name {_line(name, 30)!r} must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or digit")
     errs += [f"{label}.{f} isn't a panel field ({', '.join(FIELDS)})" for f in d if f not in FIELDS]
     kind = d.get("kind")
     if isinstance(kind, str) and kind not in k.KINDS:
@@ -207,31 +209,33 @@ def _edit(root, user, fn):
     locks = os.path.join(c.state_dir(), "locks")  # beside Sampo's own state, never as litter in the repo or the config
     try:
         os.makedirs(locks, exist_ok=True)
+        held = c.lock_hold(os.path.join(locks, "custompanels-" + re.sub(r"\W", "_", path)[-80:]))
     except OSError:
-        pass
-    held = c.lock_hold(os.path.join(locks, "custompanels-" + re.sub(r"\W", "_", path)[-80:]))  # None: edited unlocked
-    try:
+        held = None
+    if held is None:  # T-8741: an unlocked edit can overwrite another writer's complete panel list
+        raise ValueError("cannot lock panel definitions. Check the Sampo state directory and retry")
+    with held:
         raw, bad = _read_defs(path)
         if bad:
             raise ValueError(bad + " (fix or move it first)")
         c.write_atomic(path, json.dumps({"panels": fn(raw)}, indent=2, ensure_ascii=False) + "\n")  # as typed: a value is never rewritten here
-    finally:
-        if held:
-            held.close()
     return path
 
 
 def add(root, d, user=False, replace=False):
     """Put the def into the project's file (the user's with user=True); ValueError says why not: a bad def, a command in
     the project's, a name already taken. The defs already there are kept as they are, even one that doesn't load."""
+    # Refuse before validation can echo a bad field. The matched value and
+    # even the panel's name can themselves be private.
+    if c.sensitive_output(d):
+        raise ValueError("panel contains sensitive text: remove credentials and email addresses")
+    if not user and _local_text(d):
+        raise ValueError("panel names this machine and would be committed to the repo's file: "
+                         "use --user for it, or give a path that is not local")
     clean, errs, why = check_def(d, "user" if user else "project")
     if why or errs:
         raise ValueError(why or "; ".join(errs))
     keep = {f: d[f] for f in FIELDS if f in d}
-    hit = "" if user else _local_text(keep)
-    if hit:  # T-8434: the repo's file keeps the def as typed, so a value naming this machine is refused, not rewritten
-        raise ValueError(f"panel {clean['name']!r} names this machine ({hit[:40]!r}) and would be committed to the repo's file: "
-                         "use --user for it, or give a path that is not local")
 
     def put(raw):
         names = [r.get("name") if isinstance(r, dict) else None for r in raw]
@@ -264,13 +268,9 @@ def command_argv(cmd):
     return [nice, "-n", "19", *words]
 
 
-def _clean(s, n=200):
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]+", " ", s)[:n].strip()
-
-
 def _line(s, n=400):
     """One printable line: every control character (an escape, a newline) becomes a space."""
-    return re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", str(s))[:n].strip()
+    return c.cmd_for_log(s, n).strip()
 
 
 def _json(raw, what):
@@ -279,7 +279,28 @@ def _json(raw, what):
     try:
         return json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError) as e:
-        raise ValueError(f"{what} is not JSON: {_clean(str(e), 80)}") from None
+        bad = f"{what} is not JSON: {_line(str(e), 80)}"
+    raise ValueError(bad)  # after the block: no chain to the decoder's error
+
+
+def _open_no_links(p):
+    """T-8740: open the resolved path p with O_NOFOLLOW on every component, walked from the root by dir_fd, so a link
+    swapped into the path after realpath is refused, not followed (O_NOFOLLOW on the last component alone was not enough)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # T-8740: a folder on the way needs search permission, not read: O_PATH opens it that way where the system has it
+    dir_flags = os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_PATH", os.O_RDONLY)
+    dfd = os.open(os.sep, os.O_RDONLY)
+    try:
+        parts = [x for x in p.split(os.sep) if x]
+        if not parts:
+            raise ValueError(f"the path {p!r} names no file")
+        for name in parts[:-1]:
+            nfd = os.open(name, dir_flags, dir_fd=dfd)
+            os.close(dfd)
+            dfd = nfd
+        return os.open(parts[-1], flags | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0), dir_fd=dfd)
+    finally:
+        os.close(dfd)
 
 
 def _file_data(root, d):
@@ -291,11 +312,14 @@ def _file_data(root, d):
             raise ValueError(f"the file {f!r} is outside the project")
     else:
         p = os.path.realpath(os.path.join(config_dir(), os.path.expanduser(f)))
+    fd, bad = None, None
     try:
         # a FIFO would block a plain open; p is resolved, so a link swapped in after the check is refused, not followed
-        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        fd = _open_no_links(p)
     except OSError as e:
-        raise ValueError(f"can't read {f!r}: {e.strerror}") from None
+        bad = f"can't read {f!r}: {e.strerror}"
+    if bad is not None:
+        raise ValueError(bad)  # after the block: no chain to the OSError, which names the path
     with os.fdopen(fd, "rb") as h:
         if not _stat.S_ISREG(os.fstat(h.fileno()).st_mode):
             raise ValueError(f"{f!r} is not a regular file")
@@ -305,12 +329,12 @@ def _file_data(root, d):
 def _url_data(d):
     """One GET over http.client (no proxy, no redirect: a 3xx is an error). The timeout is the whole read's: a timer shuts
     the socket at the deadline, so a server trickling a byte at a time in the headers or the body (a socket timeout alone
-    restarts at every byte) can't hold the reader past it."""
+    restarts at every byte) can't hold the reader past it. The limit is the def's timeout, else URL_TIMEOUT (5 s)."""
     url = d["source"]["url"]
     if check_url(url):  # again here: a def built by hand skips load_defs
         raise ValueError(check_url(url))
     u = urllib.parse.urlsplit(url)
-    limit = float(d.get("timeout", 5))
+    limit = float(d.get("timeout", URL_TIMEOUT))
     conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=limit)
     late, raw = threading.Event(), b""
 
@@ -323,6 +347,7 @@ def _url_data(d):
     timer = threading.Timer(limit, cut)
     timer.daemon = True
     timer.start()
+    bad = None
     try:
         conn.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""), headers={"Accept": "application/json"})
         r = conn.getresponse()
@@ -335,11 +360,12 @@ def _url_data(d):
             raw += chunk
     except (OSError, ValueError, http.client.HTTPException) as e:  # a bad status line, a cut reply
         if not late.is_set():
-            raise ValueError(e.args[0] if isinstance(e, ValueError) else
-                             f"{url} didn't answer: {_clean(str(getattr(e, 'reason', e)), 80)}") from None
+            bad = e.args[0] if isinstance(e, ValueError) else f"{url} didn't answer: {_line(str(getattr(e, 'reason', e)), 80)}"
     finally:
         timer.cancel()
         conn.close()
+    if bad is not None:
+        raise ValueError(bad)  # after the block: no chain to the socket's or the reply's error
     if late.is_set():
         raise ValueError(f"{url} timed out after {limit:g} s")
     return _json(raw, "the reply")
@@ -352,10 +378,13 @@ def _cmd_data(d):
     limit = float(d.get("timeout", DEFAULT_TIMEOUT))
     cwd = config_dir() if os.path.isdir(config_dir()) else os.path.expanduser("~")
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        bad = None
         try:
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd, start_new_session=True)
         except OSError as e:
-            raise ValueError(f"can't run {argv[3] if len(argv) > 3 else '?'}: {e.strerror}") from None
+            bad = f"can't run {argv[3] if len(argv) > 3 else '?'}: {e.strerror}"
+        if bad is not None:
+            raise ValueError(bad)  # after the block: no chain to the OSError's errno
         end, why = time.monotonic() + limit, ""
         try:
             while True:
@@ -382,7 +411,7 @@ def _cmd_data(d):
             raise ValueError(f"the command {why}")
         err.seek(0)
         if p.returncode:
-            raise ValueError(f"the command exited {p.returncode}: {_clean(err.read(400).decode('utf-8', 'replace'), 120)}")
+            raise ValueError(f"the command exited {p.returncode}: {_line(err.read(400).decode('utf-8', 'replace'), 120)}")
         out.seek(0)
         return _json(out.read(MAX_BYTES + 1), "the command's output")
 
@@ -396,7 +425,7 @@ def _read(root, d):
     except ValueError as e:
         return {"ok": False, "data": None, "error": str(e)}
     except OSError as e:  # a temp file that can't be made or read, a full disk: this panel's error, not the Board's
-        return {"ok": False, "data": None, "error": _clean(e.strerror or str(e), 120)}
+        return {"ok": False, "data": None, "error": _line(e.strerror or str(e), 120)}
     return {"ok": True, "data": data, "error": ""}
 
 
@@ -436,7 +465,22 @@ def fetch(root, d, now=None, force=False):
 
 # ---------------------------------------------------------------- drawing
 
-def draw(root, d, data=None, style=None, sample=False, now=None):
+def _preview_values(value, terms, schema):
+    """Screen complete labels before clipping, retaining the validated controls the kit uses for drawing."""
+    if isinstance(value, str):
+        # A network host's kind selects its glyph. Any echo in the finished SVG is still screened at write time.
+        if "enum" in schema:
+            return value
+        return c.redact_local(c.redact(value), terms)
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        return {k: _preview_values(v, terms, props.get(k, {})) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_preview_values(v, terms, schema.get("items", {})) for v in value]
+    return value
+
+
+def draw(root, d, data=None, style=None, sample=False, now=None, *, terms=None):
     """{name, ok, svg: {dark, light} | None, errors, sample, cached, at}: the def drawn from data, else from its source. The
     kit checks the data first, then the drawing; nothing is returned drawn when either fails."""
     k = panels.kit()
@@ -457,15 +501,27 @@ def draw(root, d, data=None, style=None, sample=False, now=None):
         return res
     errs = k.check_data(d["kind"], data)
     if errs:
+        if terms is not None:
+            # The kit's diagnostics can quote a clipped JSON value. Check the original strings before echoing it.
+            from sampo import readme
+            try:
+                raw = readme.drawing_text(data)
+                if c.redact_local(c.redact(raw), terms) != raw:
+                    errs = ["invalid panel data (private details withheld)"]
+            except (TypeError, ValueError, RecursionError):
+                errs = ["invalid panel data"]
         res["errors"] = errs[:6] + ([f"and {len(errs) - 6} more"] if len(errs) > 6 else [])
         return res
     p = {f: d[f] for f in SHAPE if f in d}
     p["data"] = data
+    if terms is not None:
+        props = dict(k.PANEL["properties"], data=k.KINDS[d["kind"]]["schema"])
+        p = _preview_values(p, terms, {"properties": props})
     try:
         th, _ = panels.themes(root, style)
         svg = {s: k.panel_svg(p, th[s], 1, f"cp-{d['name']}-{s}-") for s in ("dark", "light")}
     except Exception as e:  # a kind's drawing meeting data the schema allows but it can't lay out
-        res["errors"] = [f"drawing failed: {type(e).__name__}: {_clean(str(e), 100)}"]
+        res["errors"] = [f"drawing failed: {type(e).__name__}: {_line(str(e), 100)}"]
         return res
     bad = [f"{s}: {b}" for s, t in svg.items() for b in k.check_svg(t)]
     bad += panels._check([(f"{d['name']}-{s}.svg", t) for s, t in svg.items()])
@@ -476,13 +532,13 @@ def draw(root, d, data=None, style=None, sample=False, now=None):
     return res
 
 
-def preview(root, d, style=None):
+def preview(root, d, style=None, *, terms=None):
     """draw with the kind's own sample data: the source is never read, so a def can be seen before its source exists."""
     k = panels.kit()
     if d.get("kind") not in k.KINDS:
-        return draw(root, d, data={}, style=style, sample=True)
+        return draw(root, d, data={}, style=style, sample=True, terms=terms)
     d = dict(d, foot=f"sample data: {d.get('name')}"[:70])
-    return draw(root, d, data=json.loads(json.dumps(k.KINDS[d["kind"]]["sample"])), style=style, sample=True)
+    return draw(root, d, data=json.loads(json.dumps(k.KINDS[d["kind"]]["sample"])), style=style, sample=True, terms=terms)
 
 
 # ---------------------------------------------------------------- sampo board panel
@@ -503,12 +559,44 @@ def _def_from(args):
     return d
 
 
+_SVG_TAG = re.compile(r"""(<(?:[^<>"']|"[^"]*"|'[^']*')*>)""")
+_SVG_VALUE = re.compile(r"""("[^"]*"|'[^']*')""")
+
+
+def _redact_svg(svg, terms):
+    """T-9983 review: a preview SVG bound for a file, redacted where its text is: between tags and inside quoted
+    attribute values. Each piece is unescaped first, so a term holding & ' " < > still matches, and escaped again, so
+    the <private> mark stays text; tag and attribute names are never touched, so a term such as fill cannot break the
+    markup. A piece with nothing to redact keeps its exact bytes."""
+    out = []
+    for i, part in enumerate(_SVG_TAG.split(svg)):
+        in_tag = i % 2 == 1
+        # inside a tag the split leaves names at even places and quoted values at odd ones; outside, it is all text
+        parts = _SVG_VALUE.split(part) if in_tag else [part]
+        for j, piece in enumerate(parts):
+            if in_tag and j % 2 == 0:
+                out.append(piece)
+                continue
+            if in_tag and re.search(r"\sxmlns(?::[\w.-]+)?\s*=\s*$", parts[j - 1]):
+                out.append(piece)
+                continue
+            quote = piece[0] if in_tag else ""
+            plain = html.unescape(piece[1:-1] if in_tag else piece)
+            if in_tag and plain == "img" and re.search(r"\srole\s*=\s*$", parts[j - 1]):
+                out.append(piece)  # the SVG's fixed accessibility role, required by check_svg
+                continue
+            clean = c.redact_local(plain, terms)
+            out.append(piece if clean == plain else quote + html.escape(clean, quote=in_tag) + quote)
+    return "".join(out)
+
+
 def cmd_board(args):
     from sampo import cli, readme
     root = os.path.abspath(args.root) if args.root else readme.repo_root()
     act, name = args.action, args.name
     if act in ("rm", "preview") and not name:
         raise cli.UsageError(f"sampo board panel {act} NAME")
+    bad = None
     try:
         if act == "add":
             if not (name and args.kind and args.title):
@@ -522,7 +610,9 @@ def cmd_board(args):
             cli.out(args, {"removed": name, "file": path}, f"sampo board panel: {name} is out of {path}")
             return None
     except ValueError as e:
-        raise cli.UsageError(f"sampo board panel {act}: {e}") from None
+        bad = f"sampo board panel {act}: {e}"
+    if bad is not None:
+        raise cli.UsageError(bad)  # after the block: no chain to the ValueError
     got = load_defs(root)
     if act == "list":
         w = max([len(p["name"]) for p in got["panels"]] + [4])
@@ -546,7 +636,19 @@ def cmd_board(args):
         else:
             raise cli.UsageError(f"sampo board panel preview: no panel {name!r}; "
                                  + (f"defined: {', '.join(by)}" if by else "none are defined (sampo board panel add)"))
-    res = (preview if args.sample else draw)(root, d, style=args.style)
+    terms = None
+    if args.out:
+        # T-8434: the preview goes where the user says, possibly a repo. The list is read once, before any write, so an
+        # unreadable list refuses with the usage line and writes no file (raised after the block). Each SVG is redacted
+        # at its write by _redact_svg (text and attribute values, through c.redact_local, so the markup stays valid);
+        # --json names the files and leaves out the unredacted drawing.
+        try:
+            terms = c.private_terms()
+        except c.PrivateTermsUnreadable:
+            bad = f"sampo board panel preview: {c.PRIVATE_UNREADABLE}"
+        if bad is not None:
+            raise cli.UsageError(bad)
+    res = (preview if args.sample else draw)(root, d, style=args.style, terms=terms)
     note = " (sample data)" if res["sample"] else ""
     if not res["ok"]:
         cli.out(args, res, f"sampo board panel preview: {name} not drawn:\n" + "\n".join(f"  ✗ {_line(e)}" for e in res["errors"]))
@@ -555,9 +657,10 @@ def cmd_board(args):
         files = []
         for s, text in res["svg"].items():
             p = os.path.abspath(os.path.join(args.out, f"{name}-{s}.svg"))
-            c.write_atomic(p, c.redact_local(text))  # T-8434: the preview goes where the user says, possibly a repo
+            c.write_atomic(p, _redact_svg(text, terms))
             files.append(p)
-        cli.out(args, dict(res, files=files), f"sampo board panel preview: {name}{note}:\n" + "\n".join(f"  {f}" for f in files))
+        shown = {k: v for k, v in res.items() if k != "svg"}
+        cli.out(args, dict(shown, files=files), f"sampo board panel preview: {name}{note}:\n" + "\n".join(f"  {f}" for f in files))
     else:
         # a title or field name can carry a C1 control (U+0080 to U+009F): a live escape on some terminals, so it prints escaped
         svg = re.sub(r"[\x7f-\x9f]", lambda m: f"\\u{ord(m.group()):04x}", res["svg"][args.scheme or "dark"].rstrip("\n"))

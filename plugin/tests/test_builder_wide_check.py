@@ -1,7 +1,7 @@
 """T-4514: a builder agent never starts the wide check (sampo check --affected, the full sampo check): the main thread
 runs the affected one at sampo lane accept, in a one-at-a-time queue, and a builder's copy doubled a 30 to 50 minute run
 (three builders on 2026-11-12). The refusal is the PreToolUse hook's, keyed on the one thing only a builder's own Bash
-call carries: an agent_id with the fm-builder agent_type. The CLI refuses nothing by where it runs (a lane is also the
+call carries: an agent_id with the builder agent_type. The CLI refuses nothing by where it runs (a lane is also the
 train's, the accept check's and the main thread's place, and every lane fixture in the tests). A second check of the
 same kind on the same tree while one runs is refused with the first one's pid and log path (a flock beside the project's
 state, never a process-list pattern)."""
@@ -63,9 +63,27 @@ class BuilderHook(Calm):
                                         "session_id": "sess-b", **ids})
 
     def builder(self, cmd):
-        return self.pre(cmd, agent_id="a42cb51b932d1111a", agent_type="sampo:fm-builder")
+        # T-14279: a builder's writes are its own lane's, and its transcript's first row says which lane it was started in
+        aid, log = "a42cb51b932d1111a", os.path.join(self.tmp, "sess-b.jsonl")
+        own = os.path.join(self.tmp, "sess-b", "subagents", f"agent-{aid}.jsonl")
+        os.makedirs(os.path.dirname(own), exist_ok=True)
+        with open(own, "w") as f:
+            f.write(json.dumps({"cwd": self.path}) + "\n")
+        return self.pre(cmd, agent_id=aid, agent_type="sampo:builder", transcript_path=log)
+
+    def with_runner(self):  # T-6432: the refusal names plugin/tests/run.py only in a repo that has it
+        os.makedirs(os.path.join(self.path, "plugin", "tests"), exist_ok=True)
+        open(os.path.join(self.path, "plugin", "tests", "run.py"), "w").close()
+
+    def test_a_refusal_in_a_repo_without_the_runner_names_no_runner_it_lacks(self):  # T-6432: kith sessions' 'No such file'
+        self.assertFalse(os.path.exists(os.path.join(self.path, "plugin", "tests", "run.py")))
+        r = self.builder("sampo check --affected")
+        why = json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertNotIn("plugin/tests/run.py", why)
+        self.assertIn("your repo's own test command", why)
 
     def test_a_headless_runner_workers_wide_check_in_a_lane_is_refused(self):
+        self.with_runner()
         # T-6441: sampo run's claude -p workers carry no agent_id, only FOREMAN_DRIVE_TASK; each ran the whole suite in
         # its lane while the run's merge (serve._integrate) runs the gates again on the rebased lane
         for cmd in ("sampo check --affected", "sampo check"):
@@ -75,6 +93,55 @@ class BuilderHook(Calm):
             self.assertEqual(len(why.splitlines()), 1, why)
             for need in ("sampo run", "plugin/tests/run.py", "-k"):
                 self.assertIn(need, why, cmd)
+
+    def test_worker_is_never_sent_back_to_a_runner_that_ward_blocks(self):
+        # T-14317. An old lane can still have a runner that looks like a state writer.
+        self.with_runner()
+        runner = os.path.join(self.path, "plugin", "tests", "run.py")
+        with open(runner, "w") as f:
+            f.write("STATE = '.sampo/'\nprint(STATE)\n")
+        env = {"FOREMAN_DRIVE_TASK": self.tid}
+
+        def refusal(cmd):
+            pl = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": self.path, "session_id": "sess-b"}
+            r = self.hook("PreToolUse", pl, env=env)
+            self.assertEqual(r.returncode, 2, (cmd, r.stdout, r.stderr))
+            return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+        narrow = "python3 plugin/tests/run.py test_steward_stall"
+        self.assertIn("state-direct", refusal(narrow))
+        why = refusal("sampo check --affected")
+        self.assertNotIn("python3 plugin/tests/run.py", why)
+        self.assertNotIn("task finish", why)
+        self.assertIn("state-direct", why)
+        self.assertIn("lead", why)
+
+        # A copied runner still needs the environment check. It sets TMPDIR and belongs to another repository.
+        with open(os.path.join(os.path.dirname(__file__), "run.py"), "rb") as src, open(runner, "wb") as dst:
+            dst.write(src.read())
+        self.assertIn("TMPDIR", refusal(narrow))
+        self.assertIn("state environment", refusal("sampo check --affected"))
+
+        # Repeat with the guard installed in this fixture's main checkout and run.py in a worktree the repository keeps
+        # (T-7527: a worktree anywhere else, as this fixture's lane1 beside the checkout, is no trusted runner).
+        from unittest import mock
+        kept = os.path.join(self.repo + ".lanes", "lane2")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "--detach", kept], check=True)
+        os.makedirs(os.path.join(kept, "plugin", "tests"))
+        with open(runner, "rb") as src, open(os.path.join(kept, "plugin", "tests", "run.py"), "wb") as dst:
+            dst.write(src.read())
+        for folder in (self.repo, kept):
+            lib = os.path.join(folder, "plugin", "lib")
+            os.makedirs(lib, exist_ok=True)
+            open(os.path.join(lib, "fmguard.py"), "w").close()
+        pl = {"tool_name": "Bash", "tool_input": {"command": narrow}, "cwd": kept, "session_id": "sess-b"}
+        main = os.path.join(self.repo, "plugin", "lib", "fmguard.py")
+        with mock.patch.object(fmguard, "__file__", main), mock.patch.dict(os.environ, env):
+            wide = dict(pl, tool_input={"command": "sampo check --affected"})
+            self.assertIn("python3 plugin/tests/run.py", hooks._builder_check_deny(wide, fmguard)[1])
+            self.assertIsNone(hooks._guard_decision(pl, fmguard)[4])
+            self.assertIsNone(hooks._state_env_ask(pl, fmguard))
+            self.assertIsNone(hooks._builder_check_deny(pl, fmguard))
 
     def test_the_worker_refusal_reads_the_drive_env_and_the_lane(self):
         pl = {"tool_name": "Bash", "tool_input": {"command": "sampo check --affected"}, "cwd": self.path}
@@ -94,12 +161,13 @@ class BuilderHook(Calm):
         plain = self.pre("sampo check --affected")
         self.assertNotIn("sampo run", plain.stdout + plain.stderr)
 
-    def test_a_fixers_own_wide_check_is_refused_too(self):  # T-5681 review: the editing set, not fm-builder alone
+    def test_a_fixers_own_wide_check_is_refused_too(self):  # T-5681 review: the editing set, not builder alone
         for cmd in ("sampo check --affected", "sampo check"):
-            r = self.pre(cmd, agent_id="a42cb51b932d1111a", agent_type="sampo:fm-fixer")
+            r = self.pre(cmd, agent_id="a42cb51b932d1111a", agent_type="sampo:fixer")
             self.assertEqual(r.returncode, 2, (cmd, r.stdout, r.stderr))
 
     def test_a_builders_own_wide_check_is_refused_with_one_line_naming_the_targeted_form(self):
+        self.with_runner()
         for cmd in WIDE:
             r = self.builder(cmd)
             self.assertEqual(r.returncode, 2, (cmd, r.stdout, r.stderr))
@@ -112,6 +180,7 @@ class BuilderHook(Calm):
                 self.assertIn(need, why, cmd)
 
     def test_a_wide_check_inside_sampo_task_evidence_is_refused_like_a_direct_call(self):
+        self.with_runner()
         # T-4546: --run and --bench hand a command to bash; the hook read only the outer one
         for inner in EVIDENCE_INNER:
             for cmd in (f"sampo task evidence T-1 --step 1 --run {shlex.quote(inner)}",
@@ -124,6 +193,9 @@ class BuilderHook(Calm):
                 self.assertEqual(r.returncode, 2, (cmd, r.stdout, r.stderr))
                 why = json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
                 self.assertEqual(len(why.splitlines()), 1, why)
+                if " -p x " in cmd:  # T-14279: a builder's write that names a project is refused before its command is read
+                    self.assertIn("names a project", why, cmd)
+                    continue
                 for need in ("main thread", "sampo lane accept", "plugin/tests/run.py", "-k"):
                     self.assertIn(need, why, cmd)
 
@@ -167,6 +239,10 @@ class BuilderHook(Calm):
                                                cwd=self.path, why=why))
         self.assertIn("not a regular file", " ".join(why))
 
+    def test_the_hook_and_the_guard_read_the_same_tilde_folders(self):  # T-14277: hooks keeps its own copy of the pattern
+        with open(hooks.__file__, encoding="utf-8") as f:
+            self.assertIn(f're.match(r"{fmguard.TILDE_DIRS}", path)', f.read())
+
     def test_task_auto_runs_its_run_string_under_the_same_wide_check_rule(self):  # T-7934: auto is evidence's routine
         self.assertTrue(hooks._runs_wide_check('sampo task auto T-1 --step 1 --run "sampo check --affected"', fmguard))
         self.assertFalse(hooks._runs_wide_check('sampo task auto T-1 --step 1 --run "python3 -m unittest x"', fmguard))
@@ -197,7 +273,7 @@ class BuilderHook(Calm):
 
     def test_the_wide_check_in_an_evidence_run_is_not_refused_to_the_main_thread_or_a_reviewer(self):
         cmd = f"sampo task evidence T-1 --step 1 --run {shlex.quote(EVIDENCE_INNER[0])}"
-        for ids in ({}, {"agent_id": "a42cb51b932d2222a", "agent_type": "sampo:fm-reviewer"}):
+        for ids in ({}, {"agent_id": "a42cb51b932d2222a", "agent_type": "sampo:reviewer"}):
             r = self.pre(cmd, **ids)
             self.assertNotIn("sampo lane accept", r.stdout + r.stderr, ids)
 
@@ -224,8 +300,8 @@ class BuilderHook(Calm):
 
     def test_the_same_calls_from_the_main_thread_a_reviewer_or_a_headless_run_are_not_refused(self):
         for cmd in WIDE:
-            for ids in ({}, {"agent_id": "a42cb51b932d2222a", "agent_type": "sampo:fm-reviewer"},
-                        {"agent_type": "sampo:fm-builder"}):  # a builder type without an agent_id is no subagent's call
+            for ids in ({}, {"agent_id": "a42cb51b932d2222a", "agent_type": "sampo:reviewer"},
+                        {"agent_type": "sampo:builder"}):  # a builder type without an agent_id is no subagent's call
                 r = self.pre(cmd, **ids)
                 self.assertNotIn("sampo lane accept", r.stdout + r.stderr, (cmd, ids))
 
@@ -326,10 +402,35 @@ class SecondCheck(Calm):
                 first.wait()
 
 
+class ContributorCheck(unittest.TestCase):
+    def test_dev_uses_the_affected_gate_in_both_modes_and_through_wrappers(self):
+        for cmd in ("sampo dev", "fm dev --once", "sampo -p app quiet --tail 2 -- sampo dev",
+                    "sampo quiet -- 'sampo dev --once'", 'sampo task evidence T-1 --run "sampo dev --once"'):
+            why = []
+            self.assertTrue(hooks._runs_wide_check(cmd, fmguard, why=why), cmd)
+            self.assertIn("sampo dev runs sampo check --affected", why[0])
+        for cmd in ("sampo dev -h", "fm dev --help", "sampo quiet -- echo 'sampo dev'", "echo 'sampo dev --once'"):
+            self.assertFalse(hooks._runs_wide_check(cmd, fmguard), cmd)
+
+    def test_dev_is_for_the_lead_not_a_second_lane_check(self):
+        from unittest import mock
+        pl = {"tool_name": "Bash", "tool_input": {"command": "sampo dev --once"}}
+        with mock.patch.dict(os.environ, {"FOREMAN_DRIVE_TASK": ""}):
+            self.assertIsNone(hooks._builder_check_deny(pl, fmguard))
+            builder = dict(pl, agent_id="builder", agent_type="sampo:builder")
+            decision = hooks._builder_check_deny(builder, fmguard)
+            self.assertIsNotNone(decision)
+            action, note = decision
+            self.assertEqual(action, "deny")
+            self.assertIn("sampo lane accept", note)
+        with mock.patch.dict(os.environ, {"FOREMAN_DRIVE_TASK": "T-1"}), mock.patch.object(c, "lane_top", return_value="lane"):
+            self.assertEqual(hooks._builder_check_deny(pl, fmguard)[0], "deny")
+
+
 class ContractText(unittest.TestCase):
     def test_the_builder_contract_says_own_modules_only_and_leaves_the_accept_check_to_the_main_thread(self):
         from sampo import lanes as slanes
-        agent = os.path.join(os.path.dirname(__file__), "..", "agents", "fm-builder.md")
+        agent = os.path.join(os.path.dirname(__file__), "..", "agents", "builder.md")
         with open(agent, encoding="utf-8") as f:
             text = f.read()
         for t in (text, slanes.contract("T-9", "abc", "/m")):
@@ -338,6 +439,18 @@ class ContractText(unittest.TestCase):
             self.assertIn("-k", t)
             self.assertNotIn("Run it after your last commit", t)
             self.assertNotIn("add `--hold`", t)
+
+
+class BuilderPipedCheck(BuilderHook):  # T-10420: the builder rule is said before the pipe rule
+    locals().update({n: None for n in dir(BuilderHook) if n.startswith("test_")})  # they run in BuilderHook, not again here
+
+    def test_a_builders_piped_wide_check_is_told_the_builder_rule_first(self):
+        self.with_runner()
+        r = self.builder("sampo check --affected | tail -5")
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        why = json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("main thread", why, "the builder's wide-check rule")
+        self.assertNotIn("drop the pipe", why)
 
 
 if __name__ == "__main__":

@@ -135,6 +135,9 @@ class CpuCapCount(ForemanTestCase):
         with mock.patch.object(os, "cpu_count", lambda: 16), \
                 mock.patch.object(os, "sched_getaffinity", lambda pid: set(range(4)), create=True), \
                 mock.patch.object(run, "CGROUP_ROOT", self.cg), mock.patch.object(run, "_cgroup_dir", lambda: None), \
-                mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SAMPO_SLOTS", None)
+                mock.patch.dict(os.environ, SAMPO_SLOTS="", FOREMAN_SLOTS="", SAMPO_SLOT="", FOREMAN_SLOT=""):
+            # Model a top-level invocation even when this case is itself running inside an admitted worker.
             self.assertEqual(run.parse([]).j, 4)
+            for key in ("SAMPO_SLOT", "FOREMAN_SLOT"):
+                with self.subTest(key=key), mock.patch.dict(os.environ, {key: "0"}):
+                    self.assertEqual(run.parse([]).j, 1)

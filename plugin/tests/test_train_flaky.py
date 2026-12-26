@@ -2,7 +2,7 @@
 alone on the merged tree is flaky under load (recorded, the train goes on); one red on the base itself, in the gate's own
 environment, stops the train and puts back the lanes already dropped for it; a gate's test classes never inherit the
 caller's FM_STALL_ or similar overrides, and a detached land drops them and says so."""
-# map-links: plugin/lib/sampo/train.py, plugin/tests/run.py
+# map-links: plugin/lib/sampo/train.py, plugin/tests/run.py, plugin/lib/sampo/runflakes.py
 import contextlib
 import io
 import json
@@ -116,6 +116,46 @@ class Gate(tlt.TrainCase):
         train._mark_green(self.p)
 
 
+class RecentFlakes(Gate):
+    """T-4275: a run-cache event is a warning, never proof that a gate passed."""
+
+    def noted(self, cid):
+        run.note_event(run.cache_path(os.path.realpath(os.path.join(self.repo, ".git"))), "flake", cid)
+
+    def test_an_inconclusive_probe_protects_only_the_queued_class(self):
+        from sampo import train
+        self.noted("test_m.C.test_one")  # a split job from an older runner
+        names = ["test_m.C", "test_m.Case"]
+        self.assertEqual(train._unproven_flakes(self.repo, names, None, set()), ["test_m.C"])
+        self.assertEqual(train._unproven_flakes(self.repo, names, ([], names), set()), [],
+                         "a first green probe must still confirm the whole gate")
+
+    def test_repeated_combined_failure_with_a_recent_flake_holds_without_blame(self):
+        self.green_env()
+        self.base("plugin/tests/test_victim.py", VICTIM.format(self.suite))
+        self.noted("test_victim.Victim")
+        a, b = self.lane(1, "a.txt"), self.lane(2, "poll.txt")
+        r = self.train(a, b, check=False)
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("test_victim.Victim", out)
+        self.assertIn("recent flake", out)
+        self.assertNotIn(f"left out {b}", out)
+        self.assertFalse(self.landed("a.txt") or self.landed("poll.txt"))
+        self.assertIn("test_victim.Victim", self.gate_args())
+        self.assertEqual(len(self.events("lane_train_flaky_hold")), 1)
+
+    def test_a_recent_flake_that_fails_alone_still_stops_its_lane(self):
+        self.noted("test_strong.Strong")
+        a = self.lane(1, "a.txt")
+        b = self.lane(2, "test_strong.py", STRONG)
+        r = self.train(a, b)
+        self.assertIn(f"left out {b}", r.stdout)
+        self.assertTrue(self.landed("a.txt"))
+        self.assertFalse(self.landed("test_strong.py"))
+        self.assertEqual(self.events("lane_train_flaky_hold"), [])
+
+
 class Flaky_(Gate):
     def test_flaky_alone_a_class_red_in_the_gate_and_green_alone_drops_no_lane(self):
         a = self.lane(1, "test_flaky.py", FLAKY.format(self.marker))
@@ -203,6 +243,13 @@ class Flaky_(Gate):
         self.assertEqual(train._note_flaky(self.p, "sh suite.sh", "tree1", "timed out after 9s\n", ["test_x.X"]), [])
         got = train._note_flaky(self.p, "sh suite.sh", "tree1", "FAIL: test_it (test_x.X.test_it)\n", ["test_x.X"])
         self.assertEqual(got, ["test_x.X.test_it"])
+
+    def test_a_parametrized_id_with_equals_and_commas_is_recorded_but_control_characters_are_not(self):
+        """review: `test_it[a=1, b=2]` is a plain pytest id; an id with an ESC or a newline is refused."""
+        from sampo import train
+        got = train._note_flaky(self.p, "sh suite.sh", "tree1", "FAIL: test_it (test_x.X.test_it[a=1, b=2])\n", ["test_x.X"])
+        self.assertEqual(got, ["test_x.X.test_it[a=1, b=2]"])
+        self.assertEqual(train._note_flaky(self.p, "sh suite.sh", "tree1", "FAIL: test_it (test_x.X.\x1b[2J)\n", ["test_x.X"]), [])
 
     def test_a_class_that_fails_alone_too_is_no_flake(self):
         """Pins behaviour that must not change (it passes on the code before T-4289 too): a class that fails alone on the
@@ -314,8 +361,10 @@ class Scrub(Gate):
                 "FM_PROVE_ALLOW": "/x", "FM_RUN_DEADLINE": "99", "FM_TEST_TIMES": "/t", "PIP_QUIET": "1"}
         with mock.patch.dict(os.environ, keep):
             env = run.child_env("/tmp/x")
-        self.assertEqual({k for k in keep if k in env}, {"FM_RUN_DEADLINE", "FM_TEST_TIMES", "PIP_QUIET"},
-                         "a run's own switch stays; a test's override and the operator's post-merge setting go")
+            self.assertEqual(os.environ["FM_TEST_TIMES"], "/t")
+        self.assertEqual({k for k in keep if k in env}, {"FM_RUN_DEADLINE", "PIP_QUIET"},
+                         "the child retains its deadline and never writes the parent runner's timing file")
+        self.assertNotIn("FM_TEST_TIMES", env)
         self.assertEqual(run.override_prefixes(), c.TEST_OVERRIDES, "run.py reads the lib's list: one list, in one place")
         for name in ("FM_POSTMERGE_CMD", "FM_POSTMERGE_RERUN"):
             self.assertIn(name, c.TEST_OVERRIDES)
@@ -359,7 +408,7 @@ class Scrub(Gate):
             popen.return_value.pid = 4242
             buf = io.StringIO()
             with contextlib.redirect_stderr(buf):
-                pid, log = train.spawn_land(p, self.repo)
+                pid, log = train.spawn_land(p, self.repo, approved=False)
         self.assertEqual(pid, 4242)
         given = popen.call_args.kwargs["env"]
         self.assertNotIn("FM_STALL_CACHE_S", given)
@@ -381,8 +430,10 @@ class Scrub(Gate):
             for k in [k for k in os.environ if k.startswith(c.TEST_OVERRIDES)]:
                 os.environ.pop(k)
             popen.return_value.pid = 1
-            _, log = train.spawn_land(p, self.repo)
-        self.assertNotIn("dropped", open(log).read() if os.path.exists(log) else "")
+            _, log = train.spawn_land(p, self.repo, approved=False)
+        if os.path.exists(log):
+            with open(log) as f:
+                self.assertNotIn("dropped", f.read())
 
     def test_a_detached_land_in_an_empty_environment_still_spawns_and_keeps_the_post_merge_settings(self):
         """T-4289 review: the old comprehension read `dropped` per item, unbound with an empty environ (a NameError); the
@@ -392,13 +443,13 @@ class Scrub(Gate):
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(train.subprocess, "Popen") as popen, \
                 mock.patch.object(c, "panicked", return_value=False):
             popen.return_value.pid = 7
-            pid, _ = train.spawn_land(p, self.repo)
+            pid, _ = train.spawn_land(p, self.repo, approved=False)
             self.assertEqual(pid, 7)
             self.assertEqual(popen.call_args.kwargs["env"], {"FOREMAN_LAND_STAMP": "1"})
         with mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": "x", "FM_POSTMERGE_RERUN": "y", "FM_STALL": "1"}, clear=True), \
                 mock.patch.object(train.subprocess, "Popen") as popen, mock.patch.object(c, "panicked", return_value=False):
             popen.return_value.pid = 8
-            train.spawn_land(p, self.repo)
+            train.spawn_land(p, self.repo, approved=False)
             given = popen.call_args.kwargs["env"]
         self.assertEqual(given, {"FM_POSTMERGE_CMD": "x", "FM_POSTMERGE_RERUN": "y", "FOREMAN_LAND_STAMP": "1"})
 

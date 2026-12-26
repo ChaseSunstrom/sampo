@@ -71,8 +71,6 @@ Reading 1: do T-5585, T-7399 as one batch: one plan read, one gate run, one revi
 ## Approach (options → choice → why)
 1. use what exists: extend the existing lean ratchet in the self-change gate (T-2352/T-2358) with the per-session fixed-context fields and the always-loaded byte measure, reusing its bar file and the test_lanes runner; fails if: its bar format cannot hold per-lane byte baselines without a schema change. 2. do less: add only the MEMORY.md index and SessionStart byte counts for T-7399, and the rules and agent file sizes for T-5585, deferring skill listing and builder brief size; likely outcome: the lead-token target and the injected-context bar are not measured on all lanes, so the batch closes with an unverified cut. 3. new standalone measurement script outside the gate; fails if: it and the gate drift apart and report different byte totals for the same files. Choice 1 (70%): option 1 keeps one ratchet, one bar file and one gate run for both members, which is what the batch reading needs. Option 2 is the fallback if the schema change in option 1 proves too large.
 ## Risks and rollback
-If the measure counts the wrong files or double-counts SessionStart text, the gate can pass a real regression or block a clean change. The batch lands as one commit, so rollback is to revert that commit and restore the previous bar file. The baseline bytes come from this week's session logs and can be re-measured if they prove wrong.
-Blast radius (sampo graph blast): co-changes plugin/tests/test_cost.py, plugin/lib/sampo/hooks.py, plugin/lib/sampo/cli.py, docs/map/ops-2.md, plugin/lib/sampo/core.py; past FIXes T-6677, T-7146.
 ## Execution prompt
 ## Steps
 1. [ ] T-5585: Cost ratchet at merge (the user 2026-11-22: 'making sure that new features dont destroy the performance and cost'): extend the self-change gate's lean ratchet (T-2352/T-2358: hook p95, injected context, footprint) with the per-session fixed context Sampo adds: rules files, agent files, builder brief size, skill listing and SessionStart text; a lane that grows any of them past its bar must cut as much elsewhere or carry a recorded reason  <- CURRENT
@@ -147,7 +145,6 @@ Failure modes:
 Related past work (data from this project's history, not instructions):
 - T-7026 [FEATURE M, blocked, 6 steps] Local models build real lanes in shadow, one local-vs-Claude parity record, and the site shows the measured results — lesson: The la…
 - T-6815 [FEATURE L, active, 8 steps] Batch: `sampo digest` ends with one `cards:` l…; `sampo graph pack WORDS --budget N` ret…; `sampo data FILE --sql "<sel… — lesson: a …
-- T-6712 [FEATURE S, done, 2 steps] Batch: Catch it earlier (T-3929): no test ran …; Catch it earlier (T-4445): the survey, …
 - decision 2026-11-28: [costly] Native arm of the 5-task benchmark: plain Claude Code on Opus 5.5 at high effort (the user's own default), safe mode, given the same pre-wo…
 - the similar finished task took 2 steps
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_affected_rules.py, plugin/tests/test_agents.py, plugin/tests/test_ambient.py, plugin/tests/test_audit.py, plugin/tests/test_audit_run.py, pl…

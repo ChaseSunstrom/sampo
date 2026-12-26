@@ -1,0 +1,24 @@
+{
+  "name": "json-peek",
+  "kind": "py",
+  "kinds": ["cases:config"],
+  "read": true,
+  "deterministic": true,
+  "purpose": "Show what keys a JSON file such as package.json or config.json has and its structure to a depth (types, sizes, list lengths), what one value at a dotted path is (a [n] index for a list), or find the keys or values that contain a text, without reading the whole file: size-capped with a cut note, and each path it gives re-walks to its value.",
+  "examples": ["what keys does package.json have", "show the structure of config.json two levels deep", "what is scripts.test in package.json",
+               "find the key named timeout in this json file", "which values in the json contain localhost", "what is items[2].name in data.json",
+               "which keys in this json file contain timeout", "show the structure of this json file, sizes and list lengths"],
+  "inputs": {"type": "object", "required": ["path"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.json", "description": "the JSON file, relative to the worktree"},
+    "at": {"type": "string", "maxLength": 300, "description": "a dotted path, [n] for a list index, [\"a.b\"] for a key with a dot; a scalar gives its value, a container its structure (default: the top level)"},
+    "find": {"type": "string", "minLength": 1, "maxLength": 200, "description": "text to find, case-insensitive, in the keys or values under at (see search_in)"},
+    "search_in": {"type": "string", "enum": ["key", "value", "both"], "default": "key", "description": "what find matches: a key's name, a scalar's text, or both"},
+    "depth": {"type": "integer", "minimum": 1, "maximum": 6, "default": 1, "description": "how many levels of the structure to list"},
+    "max_chars": {"type": "integer", "minimum": 200, "maximum": 20000, "default": 4000, "description": "the most characters of output"}
+  }},
+  "files": ["$path"],
+  "hand_patterns": [
+    "python3? -c .*json\\.loads?\\b",
+    "(^|[\\s;&|(])jq\\s.*\\.json\\b"
+  ]
+}

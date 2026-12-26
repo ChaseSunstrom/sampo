@@ -13,9 +13,7 @@ asked: derived
 ---
 # test_serve.HeldStartWaits fails on trunk: a fresh start whose lane a pilot round holds…
 ## Raw request
-> FIX: test_serve.HeldStartWaits fails on trunk: a fresh start whose lane a pilot round holds never starts once the hold is gone (0 != 1, T-9797 AC2); it turns repo-shape red on every land (T-10281 found it on the base commit too)
 ## Interpretation
-Reading 1 (chosen): test_serve.HeldStartWaits is red on trunk foreman/build (edfdf46c83): in the pool's start() in plugin/lib/sampo/serve.py, a fresh start whose new lane path is held by a pilot round (pilotsig.held) must remove the lane it just made (fm lane rm) so core.held_elsewhere does not hide the task, and must start once the hold clears. Today the test fails at its assertion that the refused task has no meta lane ('<tmp>/app.lanes/T-0001' is not false), so the lane is not removed on the refusal path (the earlier 0 != 1 failure came from the same cause: the task stays hidden, so it never starts). Reading 2 (ruled out): the test's wait or timing is wrong; the failure is a deterministic assertion in 0.6 s with LOAD_RETRY_S patched to 0, not a timeout. Reading 3 (ruled out): drop the test; T-9797 AC2 is a real contract (never a second session in a held lane, and the task must start once the hold is gone).
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] test_serve.HeldStartWaits passes on trunk: a fresh start whose lane a pilot round holds leaves no lane on the task, waits, and starts exactly once after the hold is gone — verify with `python3 plugin/tests/run.py test_serve -k HeldStartWaits`
@@ -27,7 +25,6 @@ Option 1: find why the lane survives. In start(), the removal runs only when `no
 ## Execution prompt
 ## Steps
 1. [ ] Reproduce: run python3 plugin/tests/run.py test_serve -k HeldStartWaits, then find why the lane made by start() in plugin/lib/sampo/serve.py is still set on the brief after the held refusal (_lane_has_work true? fm lane rm failing? meta lane set again?) by reading the lane's git status and the fm lane rm output, without changing code yet  <- CURRENT
-2. [ ] Fix it test-first at the cause in serve.py start() (or the lane code it calls), keeping the T-10254 assertion that a refused start leaves no lane and the T-9797 rule of never a second worker in a held lane
 3. [ ] Run python3 plugin/tests/run.py test_serve and the affected gates (sampo check --affected); confirm the test is green and nothing else in test_serve moved
 ## Resume here
 ## Docs impact

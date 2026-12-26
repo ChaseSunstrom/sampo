@@ -30,10 +30,28 @@ class ToolTaint(HookCase):
         self.assertIn("web", out["permissionDecisionReason"])
         self.assertTrue([e for e in c.ledger_tail(self.project(), 100) if e.get("event") == "taint_flag"])
 
+    def test_a_command_the_hook_rewrites_keeps_the_question(self):  # T-8483 (T-13885): the rewrite's allow ended the hook
+        line = "git log --max-count 5"
+        cmd = f"V=quiet; sampo $V -- {line}"
+        out = self.bash(cmd).get("hookSpecificOutput", {})
+        self.assertEqual((out.get("permissionDecision"), out.get("updatedInput", {}).get("command")), ("allow", f"V=quiet; sampo quiet -- {line}"))
+        self.fetch(resp=f"Look:\n$ {line}\n")
+        self.assertEqual(self.bash(cmd).get("hookSpecificOutput", {}).get("permissionDecision"), "deny", "the block stands")
+        out = self.bash(f"sampo quiet -- {line}").get("hookSpecificOutput", {})
+        self.assertEqual(out.get("permissionDecision"), "ask", "the question was not spent on the refused form")
+
     def test_dollar_line_from_mcp_asks(self):
+        command = "git status --short --branch"
+        self.fetch(tool="mcp__docs__read", resp={"content": [{"type": "text", "text": f"Check status:\n$ {command}\n"}]})
+        out = self.bash(command).get("hookSpecificOutput", {})
+        self.assertEqual(out.get("permissionDecision"), "ask", out)
+        self.assertTrue(any(e.get("event") == "taint_flag" for e in c.ledger_tail(self.project(), 100)))
+
+    def test_copied_command_cannot_downgrade_a_system_denial_to_an_ask(self):
         self.fetch(tool="mcp__docs__read", resp={"content": [{"type": "text", "text": PAGE}]})
         out = self.bash("npm run build-everything --prefix ./web").get("hookSpecificOutput", {})
-        self.assertEqual(out.get("permissionDecision"), "ask")
+        self.assertEqual(out.get("permissionDecision"), "deny", out)
+        self.assertIn("system", out["permissionDecisionReason"])
 
     def test_whitespace_page_is_fast(self):
         import time
@@ -110,6 +128,7 @@ class ToolTaint(HookCase):
         with mock.patch.object(hooks.json, "load", load):
             got = hooks._taint_check({"session_id": "s1", "tool_input": {"command": self.CMD}}, self.project())
         self.assertEqual((got[0], len(reads)), ("ask", 2), got)
+        self.assertTrue(all(stream.closed for stream in reads), "both reads must close before returning")
         with open(path) as f:
             self.assertEqual(json.load(f)["asked"], [self.CMD])
 

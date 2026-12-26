@@ -44,6 +44,16 @@ class MapRoom(ForemanTestCase):
     def accepted(self, **meta):
         return types.SimpleNamespace(id="T-0007", status="active", meta={"lane_branch": "lane1", **meta})
 
+    def test_doctor_warns_before_the_index_reserve_and_reports_wide_rows_only_within_the_file_map(self):
+        from sampo import doctor
+        row = "- " + "x" * 159
+        text = "\n".join(["## 3. File map", "### Any group", row[:-1], row, "## 4. Interaction diagram", row, ""])
+        with open(os.path.join(self.repo, "MASTER.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+            f.write("\n" * (c.MAP_FILE_BYTES - 10500 - len(text)))
+        self.assertIn("10500 bytes left", " ".join(doctor.map_room(self.repo)))
+        self.assertEqual([msg.split()[0] for msg in doctor.map_shape(self.repo)], ["MASTER.md:4"])
+
     def test_the_trunk_master_keeps_10_kb_of_room_under_its_cap(self):
         left = c.MAP_FILE_BYTES - os.path.getsize(os.path.join(ROOT, "MASTER.md"))
         self.assertGreaterEqual(left, 10000, "MASTER.md's room under its 90000-byte cap")
@@ -71,6 +81,18 @@ class MapRoom(ForemanTestCase):
         self.assertIn("### 5. Lifecycle walkthrough", shard)
         # T-5339: section 10 moved too, so the lanes' file-map lines fit (train 5 dropped a lane a round over 0.6 KB)
         self.assertIn("### 10. Known limitations", shard)
+        # T-8233: sections 6, 7 and 8 moved too, to win back the room the file map ate (5.9 KB left, 10 KB wanted)
+        for heading in ("## 6. Source of truth and precedence", "## 7. Integrations",
+                        "## 8. Relationship to BUILD_PROMPT.md and the repo"):
+            self.assertIn(heading, master, "the heading stays in MASTER.md, so its anchor still resolves")
+            self.assertIn("#" + heading, shard)
+        self.assertIn("| ECC | disabled |", shard)
+        self.assertNotIn("| ECC | disabled |", master)
+        self.assertIn("`confine` (T-0234) is never grantable", shard)
+        self.assertNotIn("`confine` (T-0234) is never grantable", master)
+        self.assertIn("| Knowledge graph | none installed |", shard)
+        self.assertNotIn("| Knowledge graph | none installed |", master)
+        self.assertIn("Precedence: your current message", master, "the precedence line stays in the index")
         self.assertIn("A task's own changes are measured from a snapshot", shard)
         self.assertNotIn("A task's own changes are measured from a snapshot", master)
         self.assertIn("You type `FIX: login times out on slow wifi`", shard)

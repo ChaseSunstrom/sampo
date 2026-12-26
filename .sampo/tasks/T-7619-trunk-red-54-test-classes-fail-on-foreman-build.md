@@ -53,7 +53,6 @@ Reading 1: the ship's scratch tree named 54 red classes plus 6 module-import err
 - [ ] every class the 11-28 ship named red passes on the lane tree — verify with `python3 plugin/tests/run.py -j 6`
 ## Non-goals
 ## Approach (options → choice → why)
-1) use what exists: let T-6184 (the baseline task, a haiku M lane, blocked 5 days, its lane in conflict) carry on; fails if: one haiku lane cannot fix 54 classes across 20 modules, as 5 days show. 2) do less: fix only the 15 classes on the known list; fails if: 39 more stay red and every ship keeps refusing. 3) the lead fixes all of them in one lane, grouped by cause, test-first, one full-suite run at the end; likely outcome: a green suite in hours, one land. 4) one builder per module cluster; fails if: 20 lanes then conflict and wait on the train. Choice 3 (80%): the lead fixes pipeline defects at once, and one lane gives one land and one verify.
 ## Risks and rollback
 What fails: a fix that weakens a test to pass it (each change keeps the test's intent; an inventory or allow list grows only with a reason). A fix that collides with a lane landing meanwhile (merge foreman/build into the lane before the land). Rollback: the lane's merge is one commit on trunk, git revert undoes it.
 ## Execution prompt
@@ -166,6 +165,4 @@ Failure modes:
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7666 [FIX M, active, 4 steps] Live land moves trunk on a compile and 6 shape modules: run the whole-tree scan classes and the batch's affected classes, base reds forgi…
-- T-6831 [PERFORMANCE M, blocked, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesso…
-- T-6231 [FIX M, blocked, 3 steps] Baseline red after T-6184: 11 classes still fail on trunk 542a38fa7 (ship refused 00:23)
 - decision 2026-11-23: T-6160's train gate runs merged-tree dependents by a ranked time budget (patches a changed symbol > names one > reads a changed data/web file > name…

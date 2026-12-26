@@ -6,11 +6,11 @@ import os
 import re
 import unittest
 
-from helpers import PLUGIN, read_text
+from helpers import PLUGIN, ForemanTestCase, read_text
 from sampo import lanes as slanes
 
 AGENTS = os.path.join(PLUGIN, "agents")
-REPORT_LINE = re.compile(r"(?m)^(?:Report in|Output|Return)\b[^\n]*(?:1500|3000) characters")  # T-6162: the builder's is 3000
+REPORT_LINE = re.compile(r"(?m)^(?:Report in|Output|Return)\b[^\n]*(?:(?:1500|3000) characters|\d+ words per line)")  # T-6162: the builder's is 3000; T-12160: scout and recon cap per line
 WRITES_THE_REST = ("builder", "reproducer")  # the two agents that can write .fm-scratch/ and name it
 
 
@@ -26,9 +26,45 @@ def _report(body):
     return body[m.start():].split("\n\n", 1)[0]
 
 
+class RepoShapeScansRequired(ForemanTestCase):
+    """T-7963: the Sampo builder reports each cheap scan. Its report never proves a check ran."""
+    clean = "SCANS test_left_out=PASS test_docs=PASS test_run.EnvClassified=PASS"
+
+    def test_omitted_duplicate_failed_or_unreported_results_are_flagged(self):
+        self.assertIn(self.clean, slanes.repo_rules())
+        self.assertFalse(slanes.scan_report_gaps(self.clean))
+        for report in ("", "test_left_out test_docs test_run.EnvClassified",
+                       self.clean.replace(" test_docs=PASS", ""), self.clean.replace("test_docs=PASS", "test_docs=FAIL"),
+                       self.clean + "\n" + self.clean, self.clean.replace("test_docs", "test_docs_other")):
+            self.assertIn("test_docs", " ".join(slanes.scan_report_gaps(report)), report)
+
+    def test_only_a_sampo_builder_return_gets_the_flag_and_a_restart_clears_it(self):
+        from unittest import mock
+        from sampo import core as c, hooks
+        self.fm("init")
+        self.fm("task", "new", "Build", "--type", "FIX", "--tier", "S", "--ac", "works :: true", "--step", "do it")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        b.meta["lane"] = os.path.join(self.tmp, "agent-a1b2c3")
+        os.mkdir(b.meta["lane"])
+        c.save_brief(p, b)
+        pl = {"agent_type": "sampo:builder", "agent_id": "a1b2c3", "cwd": self.repo}
+        with mock.patch.object(hooks, "_report_refusals", return_value=[]), mock.patch.object(slanes, "return_tip", return_value=""):
+            for here, agent, report, flag in ((True, "builder", "", True), (True, "builder", self.clean, False),
+                                               (False, "builder", "", False), (True, "fixer", "", False)):
+                packet = dict(pl, agent_type="sampo:fm-" + agent, last_assistant_message=report)
+                with mock.patch.object(slanes, "repo_here", return_value=here):
+                    hooks._mark_builder(packet, True)
+                meta = c.find_brief(p, b.id).meta
+                self.assertEqual("test_docs" in " ".join(meta["report_refusals"]), flag, meta["report_refusals"])
+                self.assertEqual("test_docs" in " ".join(meta["verify_gaps"]), flag)
+                hooks._mark_builder(packet, False)
+                self.assertNotIn("report_refusals", c.find_brief(p, b.id).meta)
+
+
 class ReportCap(unittest.TestCase):
     def test_every_agent_caps_its_report(self):
-        paths = sorted(glob.glob(os.path.join(AGENTS, "fm-*.md")))
+        paths = sorted(glob.glob(os.path.join(AGENTS, "*.md")))
         self.assertGreaterEqual(len(paths), 6, paths)
         for path in paths:
             with self.subTest(agent=os.path.basename(path)):
@@ -42,26 +78,42 @@ class ReportCap(unittest.TestCase):
         # T-6162 review: only the builder has the 3000 shape; the reproducer keeps its own 1500 cap
         for name, cap in (("builder", "3000"), ("reproducer", "1500")):
             with self.subTest(agent=name):
-                body = _body(os.path.join(AGENTS, f"fm-{name}.md"))
+                body = _body(os.path.join(AGENTS, f"{name}.md"))
                 report = _report(body)
                 self.assertRegex(report, f"at most {cap} characters", "the message is capped at its agent's cap")
                 self.assertNotIn(".fm-scratch/report", body, "no report file: the harness refuses the write")
-        builder = _body(os.path.join(AGENTS, "fm-builder.md"))
+        builder = _body(os.path.join(AGENTS, "builder.md"))
         self.assertIn("trailer", builder.split("\n\nReport in")[0], "the close lines go on the tip commit")
         self.assertIn("Evidence already lives in state", builder, "the evidence lives in state")  # T-6158: Sampo records it
         self.assertIn("one compact ✓/✗ line", _report(builder), "each evidence line is compact: one line per criterion")
 
+    def test_the_brief_the_builder_reads_asks_for_the_same_compact_evidence_lines(self):  # T-7491
+        from sampo import core as c
+        self.assertIn("one compact ✓/✗ line per criterion", c.REPORT_SHAPE)
+
     def test_the_builder_report_paragraph_still_splits_the_contract(self):
         # lanes.contract and the contract tests cut the rules at "\n\nReport in": the cap line must keep that opening
-        body = _body(os.path.join(AGENTS, "fm-builder.md"))
+        body = _body(os.path.join(AGENTS, "builder.md"))
         self.assertEqual(body.count("\n\nReport in"), 1)
         self.assertTrue(_report(body).startswith("Report in"))
 
     def test_the_reviewer_marks_every_lens_it_cut_short(self):
         # the cap may drop finding lines: the finding lines are never cut, and a lens that leaves any out says so
-        body = _body(os.path.join(AGENTS, "fm-reviewer.md"))
+        body = _body(os.path.join(AGENTS, "reviewer.md"))
         self.assertIn("+N more omitted", body)
         self.assertIn("finding lines are never cut", body)
+
+
+class ScoutMeasurement(unittest.TestCase):
+    MEASURE = os.path.join(PLUGIN, "measurements", "T-12160.txt")
+
+    def test_every_lookup_has_a_before_and_an_after_reply_size(self):
+        # T-12160 review: subagent_tokens counts the prompt too, so the record holds the reply's bytes per lookup and arm
+        text = read_text(self.MEASURE)
+        records = re.findall(r"(?m)^lookup (\d) (before|after) reply_bytes=(\d+)", text)
+        self.assertEqual(sorted((n, arm) for n, arm, _ in records),
+                         [(n, arm) for n in "123" for arm in ("after", "before")], text)
+        self.assertTrue(all(int(size) > 0 for _, _, size in records), records)
 
 
 class ReviewerOmitted(unittest.TestCase):

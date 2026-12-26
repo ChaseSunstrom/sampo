@@ -10,7 +10,7 @@ source: followup
 created: 2026-11-29T23:26:34Z
 updated: 2026-12-03T15:02:27Z
 asked: derived
-batch: [T-6937, T-6938, T-6941, T-6942, T-7280, T-7416, T-7734, T-8078]
+batch: [T-6937, T-6938, T-6941, T-6942, T-7280, T-7416, T-8078]
 inferred_deps: [T-6869]
 inferred_why: T-6869: named in its request
 lane_branch: foreman/T-8354
@@ -25,22 +25,12 @@ builder_model: haiku
 ---
 # Batch: Catch it earlier (T-6927): no lint caug…; Catch it earlier (T-6926): no cap exist…; Catch it earlier (T-6894): T…
 ## Raw request
-> T-6937: T-6927 (Trunk red at ee46bf982 on a clean HEAD worktree: 12 classes fail — test_train…) wasn't caught before it shipped: no lint caught an unbound global: the NameError sat inside a try that fell back to the full suite, so every gate stayed green and only slower; UndefinedNames now fails on it
-> T-6938: T-6926 (Test workers run under a memory cap: a runaway test dies alone, never the session (2026-11-25 22:34 OOM: 38.7 GB from one class)) wasn't caught before it shipped: no cap existed: run.py trusted each class's timeout, and 38 GB fits inside one
-> T-6941: T-6894 (Trunk red follow-up to T-6869: test_lane_flow LiveFlow 3 of 8 red (pilot never acts: pid…) wasn't caught before it shipped: T-6869's close reran only the culprit classes, not the classes beside them that the same modules feed
-> T-6942: T-5888 (Trunk red: test_core.LazyPatterns (module-level patterns compiled at import in fmguard.py:6678, 6729, 6981 and hooks.py:4494-4499) and test_bench_hooks.HotPathImports (a signal import on the hook hot path); both slow every hook call) wasn't caught before it shipped: LazyPatterns and HotPathImports caught it, but only on a trunk run; lanes that touched fmguard.py or hooks.py did not run them, so the red reached trunk.
-> T-7280: T-7244 (Runner starts each lane itself before its session; a kept lane with work is never a miss) wasn't caught before it shipped: the hook's 10 s lane-start child under load had no runner-level test
-> T-7416: T-7414 (Lane pilot refuses every lane whose task was closed in its lane before landing: 27 lanes held 'not reviewed [lane pilot: not started]', T-7386 among them) wasn't caught before it shipped: tests only covered open tasks; no test closed the task before the land
-> T-7734: T-7730 (Pilot audits void a whole review on any denied tool call, so lanes never land) wasn't caught before it shipped: no test ran a reviewer whose only denial was an embedded file outside the lane
-> T-8078: T-8059 (CHANGELOG line: state the user-facing effect of the trunk shape fixes, no work log) wasn't caught before it shipped: test_roles checks the changelog line's shape
 ## Interpretation
-Eight 'catch it earlier' members. Each names a shipped defect and asks for the test (or lint or gate) that would have caught it before it shipped: (a) T-6937 an unbound global hidden by a try that fell back to the full suite (test_suite_hygiene.UndefinedNames, line 318, must fail on it); (b) T-6938 a runaway test class with no memory cap (test_run_memcap); (c) T-6941 a dependent class not rerun beside its culprit (the rerun set in test_suite_hygiene); (d) T-6942 LazyPatterns and HotPathImports run only on trunk, not on lanes that touch fmguard.py or hooks.py (affected rules); (e) T-7280 no runner-level test of the 10 s lane-start child under load (test_serve); (f) T-7416 no test closes a task in its lane before landing (lanepilot refuses it); (g) T-7734 no test with a reviewer whose only denial is an embedded file outside the lane (lanepilot audit void); (h) T-8078 test_roles checks the changelog line shape, not its user-facing effect. Reading 1 (chosen): one batch of tests, mostly with no code change; each member's test lives in the module that owns its area. Reading 2 (ruled out): one harness that replays all eight shipped defects; ruled out because it outgrows the batch.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] T-6937 and T-6938: an unbound global inside a try is flagged by UndefinedNames, and a runaway test worker dies under the memory cap alone — verify with `python3 plugin/tests/run.py test_suite_hygiene.UndefinedNames test_run_memcap`
 - [ ] T-6941 and T-6942: a class beside a culprit is rerun on the same lane, and LazyPatterns and HotPathImports run on a lane that touches fmguard.py or hooks.py — verify with `python3 plugin/tests/run.py test_suite_hygiene test_affected_rules test_core.LazyPatterns test_bench_hooks.HotPathImports`
 - [ ] T-7280 and T-7416: the runner starts a kept lane itself before its session, and a task closed in its lane before landing is still landed — verify with `python3 plugin/tests/run.py test_serve test_lanepilot`
-- [ ] T-7734 and T-8078: a reviewer denied only an embedded file outside the lane does not void the whole review, and the changelog line states the user-facing effect — verify with `python3 plugin/tests/run.py test_lanepilot_fix test_roles`
 ## Non-goals
 ## Approach (options → choice → why)
 1. use what exists: write each catch as a test in the module that owns its area (test_suite_hygiene, test_run_memcap, test_affected_rules, test_serve, test_lanepilot, test_roles) with the existing fixtures; fails if: an owning module has no fixture for the scenario, then build one in that module. 2. do less: one smoke test per member that passes only under the bug's exact conditions; likely outcome: each test misses the variants that shipped. 3. do more: one generic harness that replays every shipped regression; likely outcome: it outgrows this batch and needs a rewrite of the test runner. Choice 1 (80%): a test per catch in the owning module reproduces the shipped condition and stays cheap; the variants are named in each step.
@@ -52,7 +42,6 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/lanepilot.py, CHAN
 1. [x] T-6937 and T-6938 red-first: add the unbound-global-in-try case to plugin/tests/test_suite_hygiene.py UndefinedNames and a small-cap runaway case to plugin/tests/test_run_memcap.py; make them pass with the smallest change in plugin/tests/run.py.
 2. [ ] T-6941 and T-6942 red-first: a rerun-neighbour case in plugin/tests/test_suite_hygiene.py and an affected-rules case in plugin/tests/test_affected_rules.py for fmguard.py and hooks.py.  <- CURRENT
 3. [ ] T-7280 and T-7416 red-first: a lane-start case in plugin/tests/test_serve.py through the real pool path, and a close-before-land case in plugin/tests/test_lanepilot.py; fix plugin/lib/sampo/serve.py only if the case is red.
-4. [ ] T-7734 and T-8078 red-first: a denial-scope case in plugin/tests/test_lanepilot_fix.py and a user-effect shape case in plugin/tests/test_roles.py.
 5. [ ] Run each new case by name per step; the full gates run once at close.
 ## Resume here
 ## Docs impact

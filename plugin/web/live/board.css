@@ -96,10 +96,8 @@
 .board[data-style="flat"] .bd-chip{background:transparent;color:var(--bd-a);padding-left:0}
 /* T-3731: three columns and fifteen panels: the asks river takes two cells, so every row is full */
 @media (min-width:1200px){section.bd-p[data-wide]:not([data-span="3"]){grid-column:span 2}}
-/* T-5029: with asks taking two cells the default board is sixteen cells (fifteen panels): the Guard panel, the fifteenth, takes the full last row rather than sitting alone with two empty cells. Keyed to the default count; a reordered or re-spanned board may still strand one. */
-@media (min-width:1200px){section.bd-p:last-of-type:nth-of-type(15){grid-column:1/-1}}
-/* two columns and an odd count of panels: the last one takes the full row rather than leaving an empty cell */
-@media (min-width:700px) and (max-width:1199px){section.bd-p:last-of-type:nth-of-type(odd){grid-column:1/-1}}
+/* T-7473: no grid-column rule here is keyed to a panel count. board.js fitSlots packs the visible panels and sets each
+   one's inline grid-column, so the last panel of a row takes the rest of it whatever is hidden or reordered. */
 
 /* T-3730 All mode: a bar of project chips above the panels, each in its project's colour (set from board.js tokens) */
 .bd-chips{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 12px;background:var(--bd-bg);
@@ -153,3 +151,9 @@
 /* T-6507 liquid glass on the Board: its cells translucent over the night and blurred; the grid lines stay crisp */
 [data-theme="modern"] .bd-p{background:color-mix(in srgb,var(--bd-bg) 80%,transparent);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
+.bd-extra .bd-c{padding:0 8px;display:grid;place-items:center;color:var(--bd-muted)}
+.bd-picture{display:block;width:100%;height:100%;min-width:0;min-height:0;object-fit:contain}
+
+.bd-c canvas[hidden],.bd-kit[hidden]{display:none}
+.bd-kit{position:absolute;inset:0 8px;display:grid;place-items:center;color:var(--bd-muted)}
+.bd-details[aria-pressed="true"]{color:var(--bd-ink);border-color:var(--bd-bracket)}

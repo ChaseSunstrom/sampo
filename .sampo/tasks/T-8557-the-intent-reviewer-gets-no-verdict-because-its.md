@@ -29,7 +29,7 @@ parked_for: T-10123
 # The intent reviewer gets no verdict because its Read or Grep is refused (40 pilot…
 ## Raw request
 > FIX: the intent reviewer gets no verdict because its Read or Grep is refused (40 pilot exceptions in two days: "fm audit run: no verdict for intent (refused: its Read or Grep was denied)"). Find which path the reviewer is refused (the audits folder, the lane, or a path the diff names outside both) and grant the reviewer read access to what a review needs, in the reviewer's own argv, not by loosening the guard.
-> CONTEXT: the user, 2026-11-29: "How can we make it so fix rounds dont need as much, and everything gets one shot more, etc. and how can we have more builders running? Etc." Ledger since 2026-11-22: 558 lanes landed, 59% in one shot; 605 of 691 pilot fix rounds were followed by another changes request (88%); 835 of 930 fix answers said "no shell, nothing run"; 68 lanes that took 3+ review rounds cost USD 185 in review against USD 43 for 380 one-shot lanes; review spend about USD 187 a day.
+> CONTEXT: the user, 2026-11-29: "How can we make it so fix rounds dont need as much, and everything gets one shot more, etc. and how can we have more builders running? Etc." Ledger since 2026-11-22: 558 lanes landed, 59% in one shot; 605 of 691 pilot fix rounds were followed by another changes request (88%); 835 of 930 fix answers said "no shell, nothing run"; 68 lanes that took 3+ review rounds cost USD N in review against USD N for 380 one-shot lanes; review spend about USD N a day.
 > DONE-WHEN: a test runs the intent lens over a lane diff that names a file outside the lane folder and gets a verdict.
 ## Interpretation
 Reading 1: the reviewer is refused a read it needs (the lane, the audits folder, or a file the diff names outside the lane), so grant that read in its argv. Reading 2: loosen the guard's read rule: ruled out because guard refusals are fixed narrowly and never loosened to get a run through.
@@ -58,7 +58,6 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanepilot.py, plu
 - 2026-12-02T04:21:31Z focused
 - 2026-12-02T04:33:37Z scope widened: plugin/tests/test_lanepilot.py — the IntentOutsideRead pin test (AC1); auditrun.py is not touched (its denial reason omits the tool name, out of this task's scope)
 - 2026-12-02T04:33:40Z set scope=['plugin/lib/sampo/lanepilot.py', 'plugin/lib/sampo/pilotsig.py', 'plugin/tests/test_lanepilot.py']
-- 2026-12-02T04:37:09Z blocked: The 40 refusals name no path, so no folder grant can fix them: the ledger's 36 'no path named' refusals record only a count (auditrun._denied drops the tool name and input). An outside-lane Read already gets a verdict (T-7730); IntentOutsideRead pins it and passes. Next: have auditrun's refusal reason name the denied tool and input (auditrun.py is outside this task's scope), then grant what that shows. Not done: the 9 LanePilot trigger tests fail on this commit too, outside this change.
 - 2026-12-02T04:37:15Z correction: the 9 LanePilot trigger failures were not run on the base commit (that run was blocked by a hook); they are attributed to this change only by module separation (my diff adds a class to test_lanepilot.py only)
 ## Follow-ups captured
 ## Related
@@ -66,7 +65,6 @@ Related past work (data from this project's history, not instructions):
 - T-8555 [FIX M, planned, 2 steps] The lane pilot's fix round runs the lane's own tests: today fix_argv gives it only Read,…
 - T-8558 [FIX M, active, 2 steps] "no start commit on record" stops 19 pilot runs in two days: a lane whose brief has no…
 - T-8560 [FIX M, planned, 1 steps] The pilot records "Next: sampo next" as its outcome reason (26 times in two days): the…
-- decision 2026-11-27: [revisit: when plugin/lib/sampo/lanepilot.py changes @f2f6777d1486] T-6357: the guard keeps trusting the shared-.git ledger; a forged line in both t…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_baseline_close.py, plugin/tests/test_lanepilot.py, plugin/tests/test_lanepilot_fix.py, plugin/tests/test_pilotsig.py
 ## Preflight
 Changed in scope since this was planned (2026-11-30): plugin/lib/sampo/lanepilot.py, plugin/lib/sampo/pilotsig.py; re-ground the plan against them before editing

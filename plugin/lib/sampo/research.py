@@ -5,6 +5,7 @@ each cited page is fetched here and the quoted words are looked for, so a claim 
 unchecked before anyone relies on it. One note goes to the project's research/ (recall finds it next time).
 
 Only public https pages are fetched (every redirect re-checked), at most 3 MB each."""
+import calendar
 import hashlib
 import html
 import http.client
@@ -81,27 +82,43 @@ def public_https(url):
     return bool(infos) and all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
 
 
+_KEY_HEADERS = ("authorization", "x-goog-api-key")  # T-12166: API credentials, never sent to another host
+
+
 class _Redirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not public_https(newurl):
             raise urllib.error.URLError(f"redirect to a non-public or non-https URL ({c.fit(newurl, 80)})")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+            for name in [k for k in new.headers if k.lower() in _KEY_HEADERS]:  # urllib copies every header on a redirect
+                del new.headers[name]
+        return new
 
 
-def fetch(url):
-    """(page text, None) or (None, why)."""
+def read_bounded(resp, limit, seconds):
+    """(bytes, timed_out): at most limit bytes of an open response, and the whole body within seconds, not each socket
+    read, so a server dripping bytes can't hold a worker. The one bounded reader: fetch and outside's _get use it."""
+    raw, deadline = b"", time.monotonic() + seconds
+    while len(raw) < limit:
+        if time.monotonic() >= deadline:
+            return raw, True
+        chunk = resp.read1(min(65536, limit - len(raw)))
+        if not chunk:
+            break
+        raw += chunk
+    return raw, False
+
+
+def fetch(url, headers=None):
+    """(page text, None) or (None, why). headers: extra request headers (T-12166: an API key goes here, not in the URL)."""
     if not public_https(url):
         return None, "not a public https URL"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Sampo research check)",
-                                               "Accept": "text/html,text/plain,*/*"})
-    deadline, raw = time.monotonic() + FETCH_S, b""
+                                               "Accept": "text/html,text/plain,*/*", **(headers or {})})
     try:
         with urllib.request.build_opener(_Redirect).open(req, timeout=15) as resp:
-            while len(raw) < MAX_PAGE and time.monotonic() < deadline:
-                chunk = resp.read1(65536)
-                if not chunk:
-                    break
-                raw += chunk
+            raw, _ = read_bounded(resp, MAX_PAGE, FETCH_S)  # a partial page past the limit or the time is still a page
             charset = resp.headers.get_content_charset() or "utf-8"
     except urllib.error.HTTPError as e:
         return None, f"HTTP {e.code}"
@@ -193,8 +210,8 @@ def cross_check(claims, models=()):
                 others[d] = others.get(d) or y.status == "verified"
         x.support = ("also: " + ", ".join(d + ("" if ok else " (unchecked)") for d, ok in sorted(others.items())[:2])
                      if others else "single source")
-        if len(models) > 1:
-            other = next(m for m in models if m != x.model) if x.model in models else None
+        if len(models) > 1 and x.model in models:  # T-12166: a community post is no model's answer, so no model tag
+            other = next(m for m in models if m != x.model)
             x.support += (" · both models" if any(y.model != x.model for y in agree) else
                           f" · only {x.model}" if (x.sub, other) in answered else f" · {other} gave no answer")
         for y in like:
@@ -215,11 +232,14 @@ def verify(claims, fetch=None):
             return fetch(url)
         except Exception as e:
             return None, f"{type(e).__name__}: {c.fit(str(e), 60)}"
-    urls = sorted({_url(x) for x in claims if _url(x) and x.quote})  # T-5560: only the URL a note line shows is fetched
+    urls = sorted({_url(x) for x in claims if _url(x) and x.quote and x.kind != "community"})  # T-5560: only the URL a note line shows is fetched
     with ThreadPoolExecutor(8) as pool:
         pages = dict(zip(urls, pool.map(safe, urls)))
     for x in claims:
-        if not _url(x) or not x.quote:
+        if x.kind == "community":  # T-12166: a post's title is its author's claim, and would match its own page
+            x.status, x.why = "unchecked", "a post's title: its author's claim, not checked against the page"
+            continue
+        elif not _url(x) or not x.quote:
             x.status = "unchecked"
             x.why = "source is not one plain URL" if x.url and not _url(x) else "no source or quote"
             continue
@@ -234,19 +254,123 @@ def verify(claims, fetch=None):
             x.status, x.why = "not found", "the quoted words aren't on the page"
 
 
-def _child(model, tools, system):
-    c.refuse_if_paused()  # T-0591
+_PAGE_FETCH = fetch  # the default page reader; community_recent takes its own (tests inject one)
+COMMUNITY_MAX = 10  # posts per source
+MAX_DAYS = 3650  # --days: ten years at most, so every window stays a small number
+X_RECENT_DAYS = 7  # X's recent search reaches this far back (its API limit)
+
+
+def in_window(created_epoch, days, now=None):
+    """T-12166: True when a unix time is within the last `days` days (an hour's clock skew allowed ahead)."""
+    now = time.time() if now is None else now
+    return now - days * 86400 <= created_epoch <= now + 3600
+
+
+def _hn_items(data):
+    return [(h.get("title"), f"https://news.ycombinator.com/item?id={h['objectID']}", h.get("created_at_i"))
+            for h in data["hits"][:COMMUNITY_MAX] if h.get("objectID")]
+
+
+def _reddit_items(data):
+    out = []
+    for child in data["data"]["children"][:COMMUNITY_MAX]:
+        d = child.get("data") or {}
+        if str(d.get("permalink", "")).startswith("/"):
+            out.append((d.get("title"), "https://www.reddit.com" + d["permalink"], d.get("created_utc")))
+    return out
+
+
+def _iso(s):
+    """Unix seconds of an RFC 3339 UTC time such as 2026-12-10T17:00:00Z (ValueError when it is not one)."""
+    return calendar.timegm(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
+def _yt_items(data):
+    return [(i["snippet"]["title"], "https://www.youtube.com/watch?v=" + urllib.parse.quote(i["id"]["videoId"], safe=""),
+             _iso(i["snippet"]["publishedAt"])) for i in data.get("items", [])[:COMMUNITY_MAX] if i.get("id", {}).get("videoId")]
+
+
+def _x_items(data):
+    return [(t["text"], "https://x.com/i/web/status/" + urllib.parse.quote(str(t["id"]), safe=""), _iso(t["created_at"]))
+            for t in data.get("data", [])[:COMMUNITY_MAX]]  # no matches: X sends no "data" key
+
+
+def community_recent(q, days, fetch=None):
+    """T-12166: (claims, failures, skipped) for posts created within the last `days` days that match q. Hacker News and
+    Reddit need no key. YouTube and X are searched only with their key in secrets.env (YOUTUBE_API_KEY, X_BEARER_TOKEN),
+    sent as a request header, never in the URL; without one each is skipped and named in `skipped`. Each post is a
+    community Claim quoting its title and citing its permalink, so verify() checks it like any other claim. The window is
+    enforced here, on each post's own creation time. A source that fails adds (name, reason) to failures and contributes
+    nothing."""
+    from sampo import models
+    get = fetch or _PAGE_FETCH
+    now = time.time()
+    cutoff = int(now - days * 86400)
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(cutoff))
+    period = "week" if days <= 7 else "month" if days <= 31 else "year" if days <= 365 else "all"  # the code filters the window
+    sources = [
+        ("Hacker News", _hn_items, "https://hn.algolia.com/api/v1/search_by_date?" + urllib.parse.urlencode(
+            {"query": q, "tags": "story", "numericFilters": f"created_at_i>{cutoff}", "hitsPerPage": COMMUNITY_MAX}), None),
+        ("Reddit", _reddit_items, "https://www.reddit.com/search.json?" + urllib.parse.urlencode(
+            {"q": q, "sort": "new", "t": period, "limit": COMMUNITY_MAX, "type": "link"}),
+         {"User-Agent": "Sampo research (community search)"}),  # Reddit asks for a descriptive client, not a browser's
+    ]
+    skipped = []
+    yt_key, x_key = models.secret("YOUTUBE_API_KEY"), models.secret("X_BEARER_TOKEN")
+    if yt_key:
+        sources.append(("YouTube", _yt_items, "https://www.googleapis.com/youtube/v3/search?" + urllib.parse.urlencode(
+            {"part": "snippet", "type": "video", "order": "date", "q": q, "maxResults": COMMUNITY_MAX,
+             "publishedAfter": since}), {"X-Goog-Api-Key": yt_key}))
+    else:
+        skipped.append(("YouTube", "not searched, no YOUTUBE_API_KEY in secrets.env"))
+    if x_key:  # X's recent search reaches 7 days back and no further: a longer window is searched for 7 days, and said so
+        x_since = max(cutoff, int(now) - X_RECENT_DAYS * 86400 + 60)  # a minute inside X's limit, not on it
+        if days > X_RECENT_DAYS:
+            skipped.append(("X", f"searched the last {X_RECENT_DAYS} days only: X's recent search reaches no further"))
+        sources.append(("X", _x_items, "https://api.x.com/2/tweets/search/recent?" + urllib.parse.urlencode(
+            {"query": q + " -is:retweet", "max_results": COMMUNITY_MAX, "tweet.fields": "created_at",
+             "start_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(x_since))}), {"Authorization": "Bearer " + x_key}))
+    else:
+        skipped.append(("X", "not searched, no X_BEARER_TOKEN in secrets.env"))
+    def read(src):  # one source that raises costs its own posts, never the others (as verify's safe())
+        try:
+            return get(src[2], src[3])
+        except Exception as e:
+            return None, f"{type(e).__name__}: {c.fit(str(e), 60)}"
+    with ThreadPoolExecutor(len(sources)) as pool:  # the sources are read at once, as verify reads its pages
+        fetched = list(pool.map(read, sources))
+    claims, failures = [], []
+    for (name, parse, _, _), (text, why) in zip(sources, fetched):
+        if text is None:
+            failures.append((name, why))
+            continue
+        try:
+            items = parse(json.loads(text))
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError) as e:
+            failures.append((name, f"not the JSON it should be ({type(e).__name__})"))
+            continue
+        for title, link, created in items:
+            if isinstance(title, str) and title.strip() and isinstance(created, (int, float)) \
+                    and in_window(created, days, now):
+                claims.append(Claim(title.strip(), link, title.strip(), "community",
+                                    time.strftime("%Y-%m-%d", time.gmtime(created)), "community"))  # kind: never verified
+    return claims, failures, skipped
+
+
+def _child(model, tools, system, *, project=None, among=1):
+    c.refuse_if_paused(c.launch_target(project))
     from sampo import ideas
     return ["claude", *ideas.READ_ONLY_FLAGS, "-p", "--model", model, "--no-session-persistence", "--output-format", "json",
-            "--max-budget-usd", f"{budget.effective()[0]['run']:g}",  # T-0776
+            "--max-budget-usd", f"{budget.share(among):g}",  # T-0776: its share of what the command's cap has left
             "--setting-sources", "project,local",
             "--tools", tools, *(["--allowed-tools", tools] if tools else []), *NO_MCP, "--append-system-prompt", system]
 
 
-def _run(jobs, timeout):
+def _run(jobs, timeout, *, project):
     """[(text or None, error)] for [(argv, stdin)], run in parallel in a scratch folder (T-0295: fmideas' runner)."""
     from sampo import ideas
-    return ideas.run_children([(argv, stdin, "") for argv, stdin in jobs], timeout, "research")
+    return ideas.run_children([(argv, stdin, "") for argv, stdin in jobs], timeout, "research", role="research", project=project,
+                              each=0.2)  # T-8635
 
 
 MARK = {"verified": "✓", "not found": "✗", "unchecked": "?"}
@@ -295,11 +419,13 @@ def _line(x):
 
 def cmd_ask(args):
     from sampo import cli
-    c.refuse_if_paused()  # T-0591
     p = cli.resolve(args)
+    c.refuse_if_paused(p)
     if args.file:  # T-0239: a queue of questions, one note each (each budget-checked on its own)
         if args.name or args.sub or args.question:
             raise cli.UsageError("--file takes no question, --name or --sub: each line is planned and named on its own")
+        if getattr(args, "days", None) is not None and not 1 <= args.days <= MAX_DAYS:  # refused up front, not per line
+            raise cli.UsageError(f"--days takes 1 to {MAX_DAYS} (the window in days)")
         try:
             with open(args.file, encoding="utf-8", errors="replace") as f:
                 lines = [ln.strip()[:500] for ln in itertools.islice(f, 1000)]  # bounded however big the file is
@@ -332,11 +458,13 @@ def cmd_ask(args):
               file=sys.stderr)
 
 
-def _ask(p, args, q):
+def _ask(p, args, q, frames=None):
     """(result, summary text, counts) for one question: recall, plan, research (on two models with --quorum), verify,
-    cross-check, one note."""
+    cross-check, one note. frames: {sub-question: its own question frame}; a sub-question without one gets q."""
     from sampo import cli
     from sampo import recall
+    if getattr(args, "days", None) is not None and not 1 <= args.days <= MAX_DAYS:
+        raise cli.UsageError(f"--days takes 1 to {MAX_DAYS} (the window in days)")
     # most of the question's words, or it isn't known yet
     known = [h for h in recall.recall(p, q, n=5, cover=0.67) if h[1] in ("research", "brief", "decision")]
     subs = [s.strip() for s in args.sub or [] if s.strip()]
@@ -349,16 +477,17 @@ def _ask(p, args, q):
         raise cli.UsageError(str(e))
     try:
         if not subs:
-            [(plan, err)] = _run([(_child(args.model, "", PLANNER.format(n=args.fanout)), f"Question: {q}\n")],
-                                 args.timeout)
+            [(plan, err)] = _run([(_child(args.model, "", PLANNER.format(n=args.fanout), project=p, among=1 + args.fanout), f"Question: {q}\n")],
+                                 args.timeout, project=p.slug)
             subs = [ln.strip()[2:].strip() for ln in (plan or "").splitlines() if ln.strip().startswith("- ")]
             if not subs:
                 raise cli.UsageError(f"the planner gave no sub-questions ({err or c.fit(plan or '', 120)}); "
                                        f"pass them with --sub")
         subs = subs[:args.fanout]
         models = [args.model] + ([args.quorum] if args.quorum and args.quorum != args.model else [])
-        runs = {m: _run([(_child(m, WEB_TOOLS, RESEARCHER), f"Question: {q}\nSub-question: {s}\n") for s in subs],
-                        args.timeout) for m in models}  # T-0229 --quorum: the same researchers on a second model
+        runs = {m: _run([(_child(m, WEB_TOOLS, RESEARCHER, project=p, among=len(subs) * len(models)),
+                          f"Question: {(frames or {}).get(s, q)}\nSub-question: {s}\n") for s in subs],
+                        args.timeout, project=p.slug) for m in models}  # T-0229 --quorum: the same researchers on a second model
     except OSError as e:
         raise cli.UsageError(str(e))
     answers = runs[args.model]
@@ -368,6 +497,13 @@ def _ask(p, args, q):
             for x in got["claims"]:
                 x.sub, x.model = i, m
     claims = [x for per_sub in parsed.values() for got in per_sub for x in got["claims"]]
+    days = getattr(args, "days", None)
+    community, community_failed, community_skipped = [], [], []
+    if days:  # T-12166: posts from the last N days, each one a claim verify() checks like the rest
+        community, community_failed, community_skipped = community_recent(q, days)
+        for x in community:
+            x.sub, x.model = -1, "community"
+        claims += community
     if not claims:
         why = "; ".join(err or c.fit(c.plain(a or ""), 100) for a, err in answers)
         raise cli.UsageError(f"no claims came back ({why})")
@@ -399,6 +535,13 @@ def _ask(p, args, q):
         body += [f"- ({m} failed: {got[i][1]})" if len(models) > 1 else f"- (failed: {got[i][1]})"
                  for m, got in runs.items() if got[i][1]]  # review: a second model that failed is named, not silent
         body.append("")
+    if days:  # T-12166: the community section says what was searched, what failed and what is not searched at all
+        body += [f"## Community posts, last {days} day(s) (the newest {COMMUNITY_MAX} per source are read, each dated "
+                 f"in code)"]
+        body += [_line(x) for x in community] or ["- (no posts in the window)"]
+        body += [f"- ({name} failed: {why})" for name, why in community_failed]
+        body += [f"- ({name}: {why})" for name, why in community_skipped]
+        body.append("")
     if conflicts:  # T-0229: answers that disagree — settle these before a decision rests on either
         body += ["## Possible conflicts (similar claims that disagree, across sub-questions or models)"] + [
             f"- {x.text} ({_domain(x.url) or 'no source'}) ⟷ {y.text} ({_domain(y.url) or 'no source'})"
@@ -425,7 +568,9 @@ def _ask(p, args, q):
         c.regen_views(p)
     res = {"path": path, "subs": subs, "claims": len(unique), "known": [h[2] for h in known], **count,
            "conflicts": len(conflicts), "single_source": single, "models": models,
-           "failed": [err for got in runs.values() for _, err in got if err]}
+           "failed": [err for got in runs.values() for _, err in got if err]
+           + [f"{name}: {why}" for name, why in community_failed]
+           }  # the unsearched sources are named in the note's community section, not failures
     text = (f"Research note: {path}\n  {len(unique)} claims over {len(subs)} sub-question(s): "
             f"{count['verified']} ✓ quote found, {count['not found']} ✗ not on the page, {count['unchecked']} ? "
             f"unchecked · {single} single-source · {len(conflicts)} possible conflict(s)"

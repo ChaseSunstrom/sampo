@@ -2,6 +2,7 @@
 to --max / --min. A scratch project and hand-written ledger events; no real ledger, path or name."""
 import json
 import os
+import subprocess
 import time
 from unittest import mock
 
@@ -25,6 +26,45 @@ class Measure(ForemanTestCase):
     def train(self, at, accepted, land="L1"):
         c.log_event(self.p, "land_train", data={"land": land, "train": 1, "lanes": list(accepted), "seconds": 1.0,
                                                 "gate_s": 1.0, "wait_s": 0.0, "at": at, "accepted": accepted})
+
+    def test_train_rates_use_the_full_count_logged_with_a_capped_lane_list(self):
+        count = c.LEDGER_LIST_CAP + 17
+        c.log_event(self.p, "land_train", ts=c.iso(self.now - 10),
+                    data={"lanes": [f"T-{i}" for i in range(count)], "seconds": 1800, "fast": True})
+        c.log_event(self.p, "land_train", ts=c.iso(self.now - 5),
+                    data={"lanes": [], "left_out": ["T-1"], "seconds": 1800})
+        events = c.ledger_events(self.p, ["land_train"])
+        payload = events[0]["data"]
+        self.assertEqual((len(payload["lanes"]), payload["lanes_n"]), (c.LEDGER_LIST_CAP, count))
+        rates = measure.lanes_per_train_hour(events, 0)
+        self.assertEqual(rates["all"], dict(trains=2, lanes=count, hours=1, per_hour=count))
+        self.assertEqual(rates["fast"], dict(trains=1, lanes=count, hours=0.5, per_hour=2 * count))
+        self.assertEqual(measure.lanes_per_train_hour_all(events, 0), [2 * count, 0])
+        self.assertEqual(measure.lanes_per_train_hour_fast(events, 0), [2 * count])
+        self.assertEqual(measure.lanes_per_train_hour_train(events, 0), [0])
+        values = targets.refresh(self.p, self.now, force=True)["values"]
+        self.assertEqual(values["landing_throughput"], count)
+        self.assertIn(f"{count} lanes in 1.00 train-hours", values["notes"]["landing_throughput"])
+        self.assertIn("1 of 2", values["notes"]["landing_throughput"])
+
+    def test_inconsistent_lane_counts_supply_neither_lanes_nor_train_time(self):
+        def event(**data):
+            return {"event": "land_train", "ts": c.iso(self.now - 2), "data": dict(seconds=3600, **data)}
+
+        cap = c.LEDGER_LIST_CAP
+        lanes = [f"T-{i}" for i in range(cap)]
+        valid = event(lanes=lanes)
+        malformed = [event(lanes=lanes, lanes_n=n) for n in (None, False, -1, cap - 1, cap + 1.0, "210", 10**500)]
+        malformed.extend([event(lanes_n=cap + 1), event(lanes=lanes[:-1], lanes_n=cap + 1),
+                          event(lanes=[], lanes_n=1), event(lanes=[None]), event(lanes=["T-1", "T-1"]),
+                          event(lanes=lanes[:-1] + [""], lanes_n=cap + 1)])
+        for index, invalid in enumerate(malformed):
+            with self.subTest(index=index):
+                rows = [valid, invalid]
+                self.assertEqual(measure.lanes_per_train_hour(rows, 0)["all"],
+                                 dict(trains=1, lanes=cap, hours=1, per_hour=cap))
+                self.assertEqual(measure.lanes_per_train_hour_all(rows, 0), [cap])
+                self.assertEqual(targets.landing_throughput(rows, self.now)[0], cap)
 
     def ship(self, start, end, exit=0):
         c.log_event(self.p, "ship_done", task="T-0001", data={"head": "a" * 7, "pushed": "b" * 7, "start": start,
@@ -378,6 +418,36 @@ class ReviewCost(ForemanTestCase):
         line = next(x for x in text.splitlines() if self.day(2) in x)
         self.assertIn("no saving", line)
 
+    def test_review_cost_missing_tokens_withhold_token_savings_only(self):
+        self.review(1, "T-0001", ["intent"], tokens=(100, 0, 0, 0), usd=0.2)
+        self.review(1, "T-0002", ["edge"], tokens=(0, 0, 0, 0))  # plain text on an older writer
+        self.review(2, "T-0003", ["intent"], tokens=())
+        self.review(3, "T-0004", ["intent"], tokens=(40, 0, 0, 0), usd=0.2)
+        got = self.rows("--window", "5")
+        known, absent, mixed = got["days"]
+        self.assertIsNone(mixed["saving_tokens"])
+        self.assertIsNone(absent["saving_tokens"])
+        self.assertEqual(known["saving_tokens"], 160)
+        self.assertEqual((mixed["tokens"], mixed["saving_usd"]), (100, 1.2))
+        total = got["total"]
+        self.assertIsNone(total["saving_tokens"])
+        self.assertEqual((total["tokens"], total["missing_token_runs"], total["saving_usd"]), (140, 2, 2.4))
+        text = self.run_measure("--window", "5").stdout
+        self.assertIn("token saving unknown", text)
+        self.assertIn("$2.40", text)
+
+    def test_review_cost_spots_one_empty_legacy_lens_in_a_positive_total(self):
+        counts = dict(input=10, output=0, cache_read=0, cache_creation=0)
+        self.review(1, "T-0001", ["intent", "edge"], tokens=(10, 0, 0, 0), per_lens={
+            "intent": dict(counts, usd=0.1), "edge": dict(counts, input=0, usd=0.0)})
+        # Yesterday at noon UTC is 12–36 hours old. Both sides of the cutoff
+        # must hold whether this runs before or after noon.
+        self.assertEqual(self.rows("--window", "0.25")["days"], [])
+        day, = self.rows("--window", "2")["days"]
+        self.assertIsNone(day["saving_tokens"])
+        self.assertEqual((day["tokens"], day["saving_usd"]), (10, 0.15))
+        self.assertEqual(day["per_lens"]["edge"]["unpriced_runs"], 0)
+
     def test_review_cost_an_old_event_without_a_lens_count_is_unknown_not_zero(self):
         self.review(1, "T-0001", None)
         self.review(2, "T-0002", ["intent"], tokens=(100, 0, 0, 0))
@@ -394,6 +464,76 @@ class ReviewCost(ForemanTestCase):
         got = self.rows("--window", "5")
         self.assertEqual(got["days"][0]["tokens"], 10)
         self.assertEqual(self.run_measure("--window", "5").returncode, 0)
+
+    def test_review_cost_per_lens_preserves_legacy_totals_and_separates_unpriced_runs(self):
+        self.review(1, "T-0001", ["intent", "edge"], usd=0.5, tokens=(155, 20, 20, 5), per_lens={
+            "intent": dict(usd=0.30, input=100, output=10, cache_read=20, cache_creation=3),
+            "edge": dict(usd=0.20, input=55, output=10, cache_read=0, cache_creation=2)})
+        self.review(1, "T-0002", ["intent"], usd=0.15, tokens=(25, 0, 0, 0))  # old, no split
+        self.review(2, "T-0003", ["intent"], usd=None, tokens=(6, 2, 2, 0), model="codex",
+                    per_lens={"intent": dict(usd=None, input=6, output=2, cache_read=2, cache_creation=0)})
+        report = self.rows("--window", "5")
+        first, second = report["days"]
+        self.assertIsNone(first["per_lens"]["intent"]["usd"])
+        self.assertIsNone(first["saving_usd"])
+        self.assertEqual(second["per_lens"]["intent"]["tokens"], 133)
+        self.assertEqual(second["unattributed_runs"], 1)
+        total = report["total"]
+        self.assertEqual((total["tokens"], total["usd"], total["runs"]), (235, 0.65, 3))
+        self.assertEqual((total["unpriced_runs"], total["unattributed_runs"]), (1, 1))
+        self.assertIsNone(total["saving_usd"])
+        self.assertEqual(total["per_lens"], {
+            "intent": dict(usd=0.30, tokens=143, runs=2, unpriced_runs=1),
+            "edge": dict(usd=0.20, tokens=67, runs=1, unpriced_runs=0)})
+        text = self.run_measure("--window", "5").stdout
+        self.assertIn("intent", text)
+        self.assertIn("1 unpriced", text)
+        self.assertIn("1 run(s) without a lens breakdown", text)
+
+    def test_review_cost_per_lens_refuses_partial_or_inconsistent_splits_without_losing_the_run(self):
+        lens = dict(usd=0.10, input=7, output=2, cache_read=1, cache_creation=0)
+        splits = [{"intent": lens, "edge": lens}, {"edge": lens}, {"intent": "bad"},
+                  {"intent": dict(lens, input=True)}, {"intent": dict(lens, output=3)},
+                  {"intent": dict(lens, usd=0.2)}, {"intent": dict(lens, usd=None)}]
+        for split in splits:
+            self.review(1, "T-0001", ["intent"], tokens=(7, 2, 1, 0), per_lens=split)
+        self.review(1, "T-0002", ["intent"], tokens=(7, 2, 1, 0), per_lens={"intent": lens})
+        row, = self.rows("--window", "2")["days"]
+        self.assertEqual(row["unattributed_runs"], len(splits))
+        self.assertEqual(row["tokens"], 10 * (len(splits) + 1))
+        self.assertEqual(row["per_lens"], {"intent": dict(usd=0.1, tokens=10, runs=1, unpriced_runs=0)})
+
+    def test_review_cost_per_lens_malformed_run_counters_cannot_silently_match_a_split(self):
+        self.review(1, "T-0001", ["intent"], tokens=(True, 2, 1, 0),
+                    per_lens={"intent": dict(usd=0.1, input=1, output=2, cache_read=1, cache_creation=0)})
+        row, = self.rows("--window", "2")["days"]
+        self.assertEqual(row["tokens"], 3)
+        self.assertEqual(row["per_lens"], {})
+        self.assertEqual(row["unattributed_runs"], 1)
+
+    def test_review_cost_per_lens_allows_microdollar_rounding_and_sums_same_day_repeats(self):
+        lens = dict(usd=0.000001, input=1, output=1, cache_read=0, cache_creation=0)
+        for _ in range(2):
+            self.review(1, "T-0001", ["intent", "edge"], usd=0.000001, tokens=(2, 2, 0, 0),
+                        per_lens={"intent": lens, "edge": lens})
+        report = self.rows("--window", "2")
+        self.assertEqual(report["total"]["per_lens"]["intent"],
+                         dict(runs=2, tokens=4, usd=0.000002, unpriced_runs=0))
+        self.assertEqual(report["days"][0]["unattributed_runs"], 0)
+
+    def test_review_cost_per_lens_exact_rounding_boundary_and_malformed_names(self):
+        names = ["intent", "edge", "operator"]
+        parts = {n: dict(usd=0.1, input=1, output=0, cache_read=0, cache_creation=0) for n in names}
+        data = dict(lenses=names, per_lens=parts, input=3, output=0, cache_read=0, cache_creation=0)
+        for malformed in (None, "intent", 3, ["intent", {}, "operator"], ["intent", ["edge"], "operator"],
+                          ["intent", "intent", "operator"], ["intent", "unknown", "operator"]):
+            with self.subTest(lenses=malformed):
+                self.assertFalse(measure._review_split(dict(data, usd=0.3, lenses=malformed)))
+        # Half a microdollar per independently rounded amount. Three lenses plus their total allow exactly two.
+        for price in (0.299998, 0.300002):
+            self.assertEqual(set(measure._review_split(dict(data, usd=price))), set(names))
+        for price in (0.299997, 0.300003):
+            self.assertFalse(measure._review_split(dict(data, usd=price)))
 
     def test_review_cost_reads_what_the_audit_writer_writes(self):
         with c.lock(self.p.dir):
@@ -467,7 +607,7 @@ class CpuPerLane(ForemanTestCase):
                                          "hooks": None, "unattributed": 50.0})
         self.assertEqual(d["share_pct"]["unattributed"], 50.0)
         self.assertEqual(d["share_pct"]["gates"], 20.0)
-        self.assertEqual((d["turns_per_lane"], d["tokens_per_lane"]), (20.0, 2000))
+        self.assertEqual((d["turns_per_lane"], d["tokens_per_change"]), (20.0, 2000))  # J-12/T-7149: the cost cache's figure
         self.assertEqual(rep["largest"], {"name": "gates", "share_pct": 20.0})  # a pipeline part, never unattributed
         self.assertEqual(rep["total_source"], "uptime average")
 
@@ -584,6 +724,27 @@ class CpuPerLane(ForemanTestCase):
         d = next(x for x in measure.cpu_per_lane(self.p, 1, now=now)["days"] if x["day"] == today)
         self.assertEqual(d["seconds"]["unattributed"], 0.0)
 
+    def test_header_status_and_json_show_the_days_in_the_cpu_denominator(self):
+        self.fixture()
+        rep = measure.cpu_per_lane(self.p, 7, now=self.now)
+        first, last = (time.strftime("%Y-%m-%d", time.gmtime(at)) for at in (self.d1, self.now))
+        self.assertEqual(rep["coverage"], {"days": 2, "first": first, "last": last})
+        for line in (measure._cpu_text(rep).splitlines()[0], measure.status_text(rep)):
+            self.assertIn("2/7 days", line)
+            self.assertIn(first, line)
+            self.assertIn(last, line)
+        self.assertEqual((rep["lanes"], rep["core_min_per_lane"]), (2, 25.0))
+
+    def test_lanes_with_no_records_are_visible_as_unmeasured_in_status(self):
+        self.log(self.d1, "lane_landed", data={"tasks": ["T-0001"]})
+        rep = measure.cpu_per_lane(self.p, 7, now=self.now)
+        self.assertIsNone(rep["core_min_per_lane"])
+        self.assertNotIn("no lane landed", measure._cpu_text(rep))
+        targets.refresh(self.p, now=self.now, force=True)
+        self.assertNotIn("cpu_per_lane", targets._values(self.p))
+        self.assertIn("0/7 days", measure.status_line(self.p))
+        self.assertIn("n/a", measure.status_line(self.p))
+
     def test_cpu_per_lane_a_day_whose_run_records_were_pruned_is_unmeasured_not_zero(self):
         self.fixture()
         with mock.patch.object(measure, "RUNNER_KEEP", 2):  # the runner kept only the newest two: yesterday's start is gone
@@ -662,7 +823,46 @@ class CpuPerLane(ForemanTestCase):
             got = REAL_TURNS(self.p, 3, now=self.now)
         self.assertEqual(got, {time.strftime("%Y-%m-%d", time.gmtime(self.d1)): 2})
 
+    def test_existing_records_turns_count_the_project_family_without_opening_subagents(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.safe_config_dir()}):
+            base = cost.transcripts_dir(self.p.root)
+            roots = [base, base + "-lanes-T-42", base + "--claude-worktrees-scratch", base + "-lanes-tool"]
+            for i, root in enumerate(roots):
+                os.makedirs(os.path.join(root, "session", "subagents"))
+                for path in ("main.jsonl", os.path.join("session", "subagents", "child.jsonl")):
+                    with open(os.path.join(root, path), "w") as f:
+                        row = {"type": "assistant", "timestamp": stamp(self.d1),
+                               "message": {"id": f"{i}-{path}", "usage": {"input_tokens": 5}}}
+                        f.write((json.dumps(row) + "\n") * 2)  # repeated usage blocks are one reply
+            self.assertEqual(sum(REAL_TURNS(self.p, 3, now=self.now).values()), 3)
+            os.symlink(roots[-1], base + "-lanes-T-43")
+            os.symlink(os.path.join(roots[-1], "main.jsonl"), os.path.join(base, "elsewhere.jsonl"))
+            with mock.patch("builtins.open", wraps=open) as opened:
+                got = REAL_TURNS(self.p, 3, now=self.now)
+            seen = [call.args[0] for call in opened.call_args_list if str(call.args[0]).endswith(".jsonl")]
+            self.assertEqual(got, {time.strftime("%Y-%m-%d", time.gmtime(self.d1)): 3})
+            self.assertCountEqual(seen, [os.path.join(root, "main.jsonl") for root in roots[:3]])
+
+    def test_existing_records_turns_count_a_codex_session_of_the_project_too(self):
+        """T-13535: the turns a lane burned are Codex's, Gemini CLI's and opencode's replies as well as Claude Code's."""
+        claude, codex = self.safe_config_dir(), os.path.join(self.tmp, "codex-home")
+        ts = stamp(self.d1)
+        rollout = [{"timestamp": ts, "type": "session_meta", "payload": {"id": "cx1", "cwd": self.p.root}},
+                   {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {
+                       "input_tokens": 1000, "cached_input_tokens": 600, "output_tokens": 50, "total_tokens": 1050}}}}]
+        path = os.path.join(codex, "sessions", "2026", "12", "09", "rollout-cx1.jsonl")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in rollout))
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": claude, "CODEX_HOME": codex}):
+            got = REAL_TURNS(self.p, 3, now=self.now)
+        self.assertEqual(got, {time.strftime("%Y-%m-%d", time.gmtime(self.d1)): 1})
+
     def pipeline_task(self):
+        with open(os.path.join(self.repo, "MASTER.md"), "w") as f:  # the close's self docs gate: trunk's map names the module
+            f.write("# Map\n\n- sampo/train\n")
+        subprocess.run(["git", "-C", self.repo, "add", "MASTER.md"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "the module map"], check=True)
         tid = self.fm_json("task", "new", "Speed the gate", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
                            "--step", "s", "--scope", "plugin/lib/sampo/train.py")["id"]
         self.fm("focus", tid)
@@ -697,7 +897,12 @@ class CpuPerLane(ForemanTestCase):
         self.assertIn("20.0", gain)
         self.assertIn("core-min per lane", gain)
 
+    def landed_before(self):  # T-14885: the lock is taken only when a window holds a landed lane's run record
+        self.log(self.d1 - 86400, "lane_landed", data={"tasks": ["T-0001"]})
+        self.run_rec(self.d1 - 86400 + 100, 3000.0)
+
     def test_gain_on_close_a_busy_lock_drops_the_re_measure_and_the_landing_goes_on(self):
+        self.landed_before()
         tid = self.pipeline_task()
         r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -718,6 +923,7 @@ class CpuPerLane(ForemanTestCase):
         self.assertFalse(any(e.get("task") == tid for e in c.ledger_events(self.p, ["gain_failed"])))
 
     def test_gain_on_close_a_busy_lock_is_tried_again_and_the_re_measure_lands(self):
+        self.landed_before()
         tid = self.pipeline_task()
         r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -944,3 +1150,40 @@ class ProcessTimesPass(ProcessTimesBase):
         self.assertIn("no baseline", r["pass"])
         self.assertIn(r["missing"], r["pass"])
         self.assertIn("measure before proposing", r["pass"].lower())
+
+
+class LandSpeed(Measure):  # T-6463: build to land is a lane's start to its landing, and landings count per day
+    locals().update({n: None for n in dir(Measure) if n.startswith("test_")})  # they run in Measure, not again here
+
+    def test_T6463_build_to_land_is_the_median_from_each_lane_start_and_landings_per_day(self):
+        t0 = self.now - 3600
+        c.log_event(self.p, "lane_start", task="T-1", ts=c.iso(t0))
+        c.log_event(self.p, "lane_landed", data={"tasks": ["T-1"]}, ts=c.iso(t0 + 600))
+        c.log_event(self.p, "lane_start", task="T-2", ts=c.iso(t0 + 60))
+        c.log_event(self.p, "lane_landed", data={"tasks": ["T-2"]}, ts=c.iso(t0 + 1260))
+        c.log_event(self.p, "lane_landed", data={"tasks": ["T-3"]}, ts=c.iso(t0 + 1500))  # no start in the ledger
+        r = measure.land_speed(self.p, window_days=1, now=self.now)
+        self.assertEqual((r["landed"], r["timed"], r["median_s"]), (3, 2, 900.0), r)
+        self.assertEqual(r["landed_per_day"], 3.0)
+        out = self.fm("cost", "--speed", "--days", "1").stdout  # the same numbers, as sampo cost prints them
+        self.assertIn("median 15.0 min from lane start to landing (2 of 3 landed lane(s) timed)", out)
+        self.assertIn("3 lane(s) landed per day", out)
+
+
+class RegainLock(Measure):  # T-14885: regain takes the project lock only when a window has a run record to write
+    locals().update({n: None for n in dir(Measure) if n.startswith("test_")})  # they run in Measure, not again here
+
+    def test_T14885_regain_takes_no_lock_when_neither_window_has_a_run_record(self):
+        brief = mock.Mock()
+        brief.section.return_value = "Measured gain: not measurable yet"
+        with mock.patch.object(c, "find_brief", return_value=brief), \
+                mock.patch.object(measure, "gain", return_value={"before": {"lanes": 0}, "after": {"lanes": 0}}), \
+                mock.patch.object(c, "lock") as lock:
+            self.assertFalse(measure.regain(self.p, "T-1"))
+        lock.assert_not_called()
+        with mock.patch.object(c, "find_brief", return_value=brief), \
+                mock.patch.object(measure, "gain", return_value={"before": {"lanes": 2}, "after": {"lanes": 0}}), \
+                mock.patch.object(measure, "gain_line", return_value="Measured gain: x"), \
+                mock.patch.object(c, "lock") as lock, mock.patch.object(c, "save_brief"):
+            self.assertTrue(measure.regain(self.p, "T-1"))
+        lock.assert_called_once()

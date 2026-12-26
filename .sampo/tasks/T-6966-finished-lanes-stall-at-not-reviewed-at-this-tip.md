@@ -166,7 +166,7 @@ docs/map/ops-1.md:94 and docs/map/files-lib-1.md:53 still name 'builder returned
 - 2026-11-29T02:38:21Z scope: scope globs are empty; the edits are the lane pilot's own modules (lanepilot.py, pilotsig.py, train.py) and their StallRoot tests, the change the stall fix needs.
 - 2026-11-29T10:33:59Z planning pass: scope plugin/lib/sampo/lanes.py, plugin/lib/sampo/lanepilot.py, plugin/lib/sampo/gatemap.py, plugin/tests/test_finished_lanes_batch.py, plugin/tests/test_lane_stall.py
 - 2026-11-30T05:48:55Z stale: its fix 2800c02947 (2026-11-26) is on foreman/build and every live pilot started after it; close at the next hand-close pass once land 2209130 ends
-- 2026-11-30T06:05:24Z data: waiting spend continued after this fix landed (2026-11-26 22:50Z): 778 runs, USD 192.02 after vs 223, USD 125.68 before; class moved to T-8633 (mine 2026-11-30)
+- 2026-11-30T06:05:24Z data: waiting spend continued after this fix landed (2026-11-26 22:50Z): 778 runs, USD N after vs N USD N before; class moved to T-8633 (mine 2026-11-30)
 - 2026-11-30T07:12:58Z overlap: T-8695 (in T-8697) keeps the stream's result subtype, exit code and signal and adds stop causes turn_limit, api_error, killed and timeout; 381 builder reports never returned (205 tasks) and all read as no_report or uncommitted today (brainstorm T-8623)
 - 2026-12-01T19:29:23Z lane: ~/.claude/foreman.lanes/T-6966 on foreman/T-6966
 - 2026-12-01T19:29:25Z focused

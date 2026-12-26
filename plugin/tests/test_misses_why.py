@@ -4,6 +4,7 @@ user's seven asks of 2026-11-08."""
 import contextlib
 import json
 import os
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -32,6 +33,11 @@ GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "misses_golden
 class Why(ForemanTestCase):
     def setUp(self):
         super().setUp()
+        # T-11990: why() reads the last 30 days back from the clock; the fixtures are dated 2026-11-01..08, so pin the
+        # clock inside that window instead of letting the real date (later than 2026-12-08) age every ask out.
+        pin = mock.patch.dict(os.environ, {"FOREMAN_NOW": "2026-11-10T12:00:00Z"})
+        pin.start()
+        self.addCleanup(pin.stop)
         self.fm("init")
         self.p = c.find_project(self.repo, create=False)
         from sampo import selfaware, which
@@ -176,6 +182,14 @@ class Why(ForemanTestCase):
         got = self.sa.why(self.p)["records"]
         self.assertEqual([r["text"][:20] for r in got], [ASKS[0][0][:20]])
 
+    def test_an_avoidable_steer_no_pattern_matched_is_audited_too(self):  # T-13970
+        text = "keep the night crew notes shorter next time"
+        self.assertIsNone(self.sa.classify(text))
+        with open(os.path.join(self.p.dir, "steers.jsonl"), "w") as f:
+            f.write(json.dumps({"session": "s", "uuid": "u1", "text": text, "at": ASK_TS, "avoidable": True}) + "\n")
+        got = self.sa.why(self.p, remote=False)["records"]
+        self.assertIn(text, [r["text"] for r in got])
+
     def _model(self, reply):
         """Stub the local model: moonscale._local gives a profile, models.complete answers `reply` and counts calls."""
         from sampo import models, moonscale
@@ -184,7 +198,7 @@ class Why(ForemanTestCase):
         moonscale._embedder = getattr(self, "_emb", lambda p: None)  # none unless a test turns one on (_embedder)
         self.addCleanup(setattr, moonscale, "_local", moonscale._local)
         self.addCleanup(setattr, models, "complete", models.complete)
-        moonscale._local = lambda sensitive: {"name": "stub"} if reply is not None else None
+        moonscale._local = lambda sensitive, purpose=None: {"name": "stub"} if reply is not None else None
 
         def complete(prof, messages, **kw):
             calls.append(messages[-1]["content"])

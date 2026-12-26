@@ -203,7 +203,6 @@ none: not stated by the builder
 - 2026-11-30T14:07:05Z set scope=['plugin/tests/test_private_sink_inventory.py', 'plugin/lib/sampo/sinks.py', 'plugin/tests/test_sinks.py', 'plugin/tests/runcover.py', 'plugin/lib/sampo/kalevala_giant.py', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/hooks.py']
 - 2026-11-30T14:07:05Z scope widened to hooks.py: the T-7848 lone-subagent branch needs lane_only=not act (DriveWait turning commit 62cf90866d)
 - 2026-11-30T14:10:20Z set scope=['plugin/tests/test_private_sink_inventory.py', 'plugin/lib/sampo/sinks.py', 'plugin/tests/test_sinks.py', 'plugin/tests/runcover.py', 'plugin/lib/sampo/kalevala_giant.py', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/hooks.py', 'plugin/tests/test_drive_wait_requeue.py']
-- 2026-11-30T14:10:21Z scope widened to plugin/tests/test_drive_wait_requeue.py: the EndToEndPush control asserted the T-6315-retired push at the wait; now it asserts the T-6311 hold and the drain line once
 - 2026-11-30T14:14:31Z set scope=['plugin/tests/test_private_sink_inventory.py', 'plugin/lib/sampo/sinks.py', 'plugin/tests/test_sinks.py', 'plugin/tests/runcover.py', 'plugin/lib/sampo/kalevala_giant.py', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/hooks.py', 'plugin/tests/test_drive_wait_requeue.py', 'plugin/tests/test_drive_wait.py']
 - 2026-11-30T14:14:31Z scope widened to plugin/tests/test_drive_wait.py: DriveWait test 1 contradicts T-6705 (test_drive_wait_queue runs the same lone-builder setup and expects the focus push); the test now asserts the T-6705 rule
 - 2026-11-30T14:19:37Z done
@@ -235,7 +234,6 @@ none: not stated by the builder
 Related past work (data from this project's history, not instructions):
 - T-8761 [FIX M, done, 7 steps] Trunk red: test_private_sink_inventory.PrivateSinkInventory,… — lesson: a liveness check keyed on pid alone is reused by another process; k…
 - T-7666 [FIX M, planned, 4 steps] Live land moves trunk on a compile and 6 shape modules: run the whole-tree scan classes and the batch's affected classes, base reds forg…
-- T-7366 [FIX M, done, 2 steps] Baseline red at 20c331568, misc: local_shadow rollup key case (S/feature vs S/FEATURE) breaks Record and site ProvingData, watchdog Ticks N…
 - decision 2026-11-19: T-5365: a train's confirm after a lane is left out reruns only the red names (and flaky ones) and the other gates whole, no longer every test the le…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_sinks.py
 ## Preflight

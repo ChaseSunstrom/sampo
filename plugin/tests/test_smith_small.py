@@ -33,6 +33,22 @@ class ArgAliases(CodeCase):
         self.assertIn("a + b", self.calc())
         self.assertEqual(self.task()["status"], "done")
 
+    def test_a_native_write_with_file_content_passes_the_normal_close_checks(self):
+        content = "def add(a, b):\n    return a + b\n"
+        self.serve("openai", plan(PLAN), call("write", **{"file": "calc.py", "file content": content}), DONE)
+        result = self.code("fix add", "--model", "fake")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calc(), content)
+        self.assertEqual(self.task()["status"], "done")
+
+    def test_a_write_needs_one_unambiguous_content_value(self):
+        for args in ({"file": "a"}, {"file": "a", "file content": "x", "body": "y"},
+                     {"file": "a", "file_content": "x", "file content": "y"}):
+            self.assertNotIn("content", smith.canon_args("write", args))
+        args = {"arguments": {"file": "a", "file_content": "x"}}
+        self.assertEqual(smith.canon_args("write", args)["content"], "x")
+        self.assertNotIn("content", args["arguments"])
+
     def test_arguments_nested_one_level_are_read(self):
         self.serve("openai", plan(PLAN), call("edit", arguments={"file_path": "calc.py", "old_string": "a - b",
                                                                    "new_string": "a + b"}), DONE)
@@ -59,6 +75,36 @@ class ArgAliases(CodeCase):
         self.assertEqual(smith.canon_args("edit", {"path": "x.py", "file_path": "x.py", "old": "a", "new": "b"})["file"],
                          "x.py")
         self.assertNotIn("file", smith.canon_args("edit", {"path": "x.py", "file_path": "y.py", "old": "a", "new": "b"}))
+
+
+class SafeText(unittest.TestCase):
+    """T-4366: an event's text and string fields, nested ones too, show no escape sequence or control byte."""
+
+    def test_escape_sequences_leave_every_string_of_an_event(self):
+        got = smith._safe_text({"text": "\x1b[31mred\x1b[0m ok", "items": ["a\x1b]0;title\x07b", ("c\x1bd",)], "n": 3})
+        self.assertEqual(got, {"text": "red ok", "items": ["ab", ["c"]], "n": 3})
+
+
+class PaperOkContrast(unittest.TestCase):
+    """T-3031 (T-11543): the paper palettes' ok2 text keeps 3:1 against the surfaces it sits on (the old #4E9F1D fell
+    to 2.7:1 on the head bar)."""
+
+    @staticmethod
+    def ratio(a, b):
+        def lum(h):
+            lin = [(x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4)
+                   for x in (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))]
+            return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    def test_ok2_keeps_three_to_one_on_the_paper_surfaces(self):
+        from sampo import smithtui
+        for name in ("paper", "classic_paper"):
+            p = smithtui.PALETTES[name]
+            for surface in ("bg", "head", "panel"):
+                with self.subTest(palette=name, surface=surface):
+                    self.assertGreaterEqual(self.ratio(p["ok2"], p[surface]), 3.0)
 
 
 class AsksChange(unittest.TestCase):
@@ -88,6 +134,41 @@ class FixPlanCheck(unittest.TestCase):
     def verify(cmd):
         return dict(PLAN, criteria=[{"text": "calc.add adds", "verify": cmd}])
 
+    def test_discovery_leaves_the_card_selection_for_the_named_task(self):
+        run = smith.Run(types.SimpleNamespace(), "/unused", "/unused")
+        run.read_only, run.request = True, "Check calc.add."
+        with mock.patch("sampo.callcards.pick") as pick:
+            self.assertEqual(run.offered(), [])
+            pick.assert_not_called()
+            self.assertIsNone(run.cards_offer)
+            self.assertIn("refused", run.card({"name": "py-outline", "inputs": {"path": "calc.py"}}))
+        run.read_only, run.plan = False, PLAN
+        with mock.patch("sampo.callcards.pick", return_value={"cards": []}) as pick, \
+                mock.patch("sampo.callcards.record_offers"), mock.patch.object(run, "emit"):
+            self.assertEqual(run.offered(), [])
+            self.assertIn(PLAN["title"], pick.call_args.args[0])
+
+    def test_medium_plan_preflight_uses_its_task_type_with_normal_process_scoring(self):
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0", "FOREMAN_PROCESS_TIER": "on"}):
+            self.assertIsNone(smith.check_plan(M_PLAN))
+            self.assertIsNone(smith.check_plan(dict(M_PLAN, type="FEATURE")))
+
+    def test_insufficient_coverage_cannot_be_repaired_by_downgrading_the_tier(self):
+        gap = dict(M_PLAN, steps=["read calc.py", "fix calc.add in calc.py", "write test_calc.py"])
+        self.assertIn("2 change steps", smith.check_plan(gap) or "")
+        self.assertFalse(smith._form_only(gap, smith.check_plan))
+        self.assertFalse(smith._form_only(dict(gap, readings=[]), smith.check_plan))
+        self.assertIsNone(smith.check_plan(dict(gap, tier="S")))
+        self.assertIsNone(smith.check_plan(dict(gap, steps=gap["steps"][:2])))
+        self.assertIsNone(smith.check_plan(TWO_STEP_M))
+
+    def test_a_medium_step_that_names_no_file_is_asked_for_before_a_task_is_made(self):  # T-8920: not by a refused focus
+        bare = dict(M_PLAN, steps=["fix calc.add"])
+        self.assertIn("step 1 names no file", smith.check_plan(bare) or "")
+        self.assertFalse(smith._form_only(bare, smith.check_plan), "no way past the gate by a smaller tier")
+        self.assertIsNone(smith.check_plan(dict(bare, tier="S")))
+        self.assertIn("name the file it edits", smith.PLAN_PROMPT)
+
     def test_an_answer_and_a_research_plan_are_refused(self):
         answer = {"answer": "README names page() but the code has paginate()"}
         self.assertIsNone(smith.check_plan(answer), "a question's answer stands")
@@ -113,6 +194,9 @@ class FixPlanCheck(unittest.TestCase):
 
 
 GREEN ="python3 -c 'import calc'"  # passes before any work
+# Exercise the one-way-step gate with a plan that first meets the two-change intake rule.
+TWO_STEP_M = dict(M_PLAN, steps=["delete ./", "fix calc.add in calc.py"], criteria=M_PLAN["criteria"] + [
+    {"text": "mixed signs add correctly", "verify": "python3 -c 'import calc; assert calc.add(-2, 3) == 1'"}])
 FIX_EDIT = call("edit", file="calc.py", old="a - b", new="a + b")
 LOOK = call("done", summary="calc.add subtracts (calc.py:2): a - b should be a + b")  # T-3688: the look before the plan
 
@@ -123,16 +207,18 @@ class SmallMode(CodeCase):
         r = self.code(request, "--model", "fake", *(["--small"] if small else []), check=False)
         return f, r
 
-    def test_a_perf_plan_whose_check_already_passes_goes_back_once(self):
+    def perf_plan_case(self, small):
         perf = dict(PLAN, type="PERFORMANCE", criteria=[{"text": "calc imports", "verify": GREEN}])
-        for small in (True, False):
-            with self.subTest(small=small):
-                f, r = self.run_small(small, *[LOOK] * small, plan(perf), plan(PLAN), FIX_EDIT,
-                                      call("done", summary="fixed"), CLOSE)
-                sent_back = "already passes before any work" in f.said(1 + small)
-                self.assertEqual(sent_back, small, r.stdout + r.stderr)
-                self.tearDown()
-                self.setUp()
+        f, r = self.run_small(small, *[LOOK] * small, plan(perf), plan(PLAN), FIX_EDIT,
+                              call("done", summary="fixed"), CLOSE)
+        sent_back = "already passes before any work" in f.said(1 + small)
+        self.assertEqual(sent_back, small, r.stdout + r.stderr)
+
+    def test_a_perf_plan_whose_check_already_passes_goes_back_once_in_small_mode(self):  # one case per test: own setUp
+        self.perf_plan_case(True)
+
+    def test_a_perf_plan_whose_check_already_passes_is_not_sent_back_outside_small_mode(self):
+        self.perf_plan_case(False)
 
     def test_a_change_request_planned_as_research_goes_back_to_be_typed(self):
         research = dict(PLAN, type="RESEARCH")
@@ -255,19 +341,21 @@ class WantsChange(CodeCase):
     def judged(self, f):
         return [i for i, s in enumerate(f.seen) if "wants_change" in json.dumps(s["messages"][0])]
 
+    def answer_goes_back_case(self, request):
+        f, r, ev = self.go(request, ANSWERED, wants(True), plan(PLAN), FIX_EDIT, DONE, CLOSE)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.judged(f), [1])
+        self.assertIn("names fixes the user wants made", f.said(2))
+        self.assertIn("change - to +", f.said(2), "the answer, fenced, seeds the plan")
+        self.assertIn("<data-", f.said(2))
+        self.assertIn("a + b", self.calc())
+        self.assertEqual(self.task()["status"], "done")
+
     def test_wants_change_an_answer_to_an_outcome_goes_back_for_a_plan_and_the_work_is_done(self):
-        for request in ("The code needs these fixes.", "Gap analysis of calc.py: the three real bugs"):
-            with self.subTest(request=request):
-                f, r, ev = self.go(request, ANSWERED, wants(True), plan(PLAN), FIX_EDIT, DONE, CLOSE)
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertEqual(self.judged(f), [1])
-                self.assertIn("names fixes the user wants made", f.said(2))
-                self.assertIn("change - to +", f.said(2), "the answer, fenced, seeds the plan")
-                self.assertIn("<data-", f.said(2))
-                self.assertIn("a + b", self.calc())
-                self.assertEqual(self.task()["status"], "done")
-                self.tearDown()
-                self.setUp()
+        self.answer_goes_back_case("The code needs these fixes.")
+
+    def test_wants_change_a_gap_analysis_answer_goes_back_for_a_plan_and_the_work_is_done(self):
+        self.answer_goes_back_case("Gap analysis of calc.py: the three real bugs")
 
     def test_wants_change_a_second_answer_is_refused(self):
         f, r, ev = self.go("The code needs these fixes.", ANSWERED, wants(True), ANSWERED, plan(PLAN), FIX_EDIT, DONE,
@@ -314,19 +402,25 @@ class WantsChange(CodeCase):
         self.assertEqual(got[0]["why"], "it lists fixes to make")
         self.assertEqual(got[0]["event"], "note")
 
-    def test_judgment_that_fails_falls_back_to_the_word_lists_and_never_fails_the_run(self):
-        bad = {"text": "maybe, hard to say"}, {"text": ""}, {"text": json.dumps({"wants_change": "yes"})}, \
-            {"text": json.dumps({"why": "no verdict"})}
-        for reply in bad:
-            with self.subTest(reply=reply["text"]):
-                f, r, ev = self.go("Fix calc.add", ANSWERED, reply, plan(PLAN), FIX_EDIT, DONE, CLOSE)
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertEqual(self.task()["status"], "done", "asks_change says a change: back for a plan")
-                got = [e for e in ev if "wants_change" in e]
-                self.assertEqual([e["wants_change"] for e in got], [True])
-                self.assertIn("fallback", got[0]["why"])
-                self.tearDown()
-                self.setUp()
+    def judgment_fallback_case(self, reply):
+        f, r, ev = self.go("Fix calc.add", ANSWERED, reply, plan(PLAN), FIX_EDIT, DONE, CLOSE)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.task()["status"], "done", "asks_change says a change: back for a plan")
+        got = [e for e in ev if "wants_change" in e]
+        self.assertEqual([e["wants_change"] for e in got], [True])
+        self.assertIn("fallback", got[0]["why"])
+
+    def test_judgment_that_fails_as_prose_falls_back_to_the_word_lists(self):
+        self.judgment_fallback_case({"text": "maybe, hard to say"})
+
+    def test_judgment_that_fails_as_an_empty_reply_falls_back_to_the_word_lists(self):
+        self.judgment_fallback_case({"text": ""})
+
+    def test_judgment_that_fails_on_a_non_boolean_verdict_falls_back_to_the_word_lists(self):
+        self.judgment_fallback_case({"text": json.dumps({"wants_change": "yes"})})
+
+    def test_judgment_that_fails_without_a_verdict_falls_back_to_the_word_lists(self):
+        self.judgment_fallback_case({"text": json.dumps({"why": "no verdict"})})
 
     def test_judgment_that_fails_for_a_question_leaves_the_answer(self):
         f, r, ev = self.go("what does calc.add do?", ANSWERED, {"text": "no idea"},
@@ -498,6 +592,13 @@ class PlanForm(CodeCase):
         f = self.serve(kind, *script)
         return f, self.code(request, "--model", "fake", check=False, env=env)
 
+    def test_missing_coverage_asks_the_planner_again_before_creating_a_task(self):
+        gap = dict(M_PLAN, steps=["fix calc.add in calc.py", "write test_calc.py"])
+        f, r = self.go(plan(gap), plan(M_PLAN), FIX_EDIT, DONE, CLOSE)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("2 change steps", f.said(1))
+        self.assertEqual((self.task()["tier"], self.task()["status"]), ("M", "done"))
+
     def test_m_form_one_reading_gets_one_targeted_question_and_the_plan_stays_m(self):
         f, r = self.go(*[plan(M_ONE)] * 3, {"text": RULED}, FIX_EDIT, DONE, CLOSE)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -567,7 +668,7 @@ class PlanForm(CodeCase):
 
     def test_focus_refusal_for_a_one_way_step_asks_for_that_step_again(self):
         # the repo itself is a door no snapshot covers, so focus can't write the Undo line on its own (doors.gate)
-        hard = dict(M_PLAN, steps=["delete ./", "fix calc.add"])
+        hard = TWO_STEP_M
         f, r = self.go(plan(hard), plan(hard), {"text": "read calc.py and leave every file where it is"},
                        FIX_EDIT, DONE, DONE, CLOSE, kind="anthropic", env=self.NO_COPY)
         self.assertIn("Undo: line on step 1", f.said(2), r.stdout + r.stderr)
@@ -577,7 +678,7 @@ class PlanForm(CodeCase):
 
     # review of T-4282 ------------------------------------------------------------------------------------------------
     def test_focus_refusal_for_a_one_way_step_quotes_the_gate_in_the_question_and_the_new_step_keeps_the_limit(self):
-        hard = dict(M_PLAN, steps=["delete ./", "fix calc.add"])
+        hard = TWO_STEP_M
         f, r = self.go(plan(hard), plan(hard), {"text": "read calc.py and leave every file where it is"},
                        FIX_EDIT, DONE, DONE, CLOSE, kind="anthropic", env=self.NO_COPY)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -745,7 +846,7 @@ class PlanForm(CodeCase):
         self.assertIn("already passes before any work", f.said(3 + len(ladder)))
         self.assertEqual(self.task()["status"], "done", "the first task made is the corrected plan's")
 
-    HARD = dict(M_PLAN, steps=["delete ./", "fix calc.add"])
+    HARD = TWO_STEP_M
     GREEN_M = dict(M_PLAN, criteria=[{"text": "calc.add adds", "verify": GREEN}])
 
     def test_replan_round_a_replan_the_check_refuses_gets_one_more_round_with_the_problem(self):
@@ -790,7 +891,7 @@ class PlanForm(CodeCase):
         self.assertEqual(len(self.downgrades()), 1)
 
 
-NAMES_ITEM = dict(M_PLAN, title="Make parse_line() handle tabs", steps=["handle tabs in parse_line()"],
+NAMES_ITEM = dict(M_PLAN, title="Make parse_line() handle tabs", steps=["handle tabs in parse_line() of calc.py"],
                   criteria=[{"text": "parse_line() handles tabs", "verify": "python3 test_calc.py"}])
 
 
@@ -969,7 +1070,9 @@ class CloseAudit(CodeCase):
         self.assertIn("package.json", f.said(4))
         self.assertIn("hostile package", read_text(self.task()["path"]))
 
-    def finish(self, refusals, still_named):
+    planned = "import calc\nassert calc.add(2, 3) == 5\n"
+
+    def finish(self, refusals, still_named, on_disk=planned):
         """_finish on a stand-in run: finish refuses `refusals` times with an audit missing, then commits; the gate
         names no lens before the first call and `still_named` after a refusal."""
         seen = []
@@ -980,7 +1083,11 @@ class CloseAudit(CodeCase):
                 return 1, "T-1: refused: audit missing: adversary (security-sensitive: package.json)"
             return 0, "T-1: committed abc"
         run = mock.MagicMock(tid="T-1", no_commit=False, worker=None, planner=None, close_notes=None, gap_notes=None,
-                             looking=False, closing_review=[], tokens=(1, 2), usd=None, root="/x", jdir="/x")
+                             looking=False, closing_review=[], tokens=(1, 2), usd=None, root=self.repo, jdir=self.tmp,
+                             planned_source=self.planned)
+        if on_disk is not None:
+            with open(os.path.join(run.root, smith.PLANNED_FILE), "w", encoding="ascii") as f:
+                f.write(on_disk)
         run.plan = {"tier": "S", "type": "FIX", "title": "t", "criteria": [{"verify": "true"}]}
         run.redact = lambda x: x
         run.fm = fm
@@ -997,6 +1104,15 @@ class CloseAudit(CodeCase):
             except smith.Blocked as e:
                 err = e
         return seen, turn, err
+
+    def test_close_audit_missing_or_changed_planned_test_blocks_before_finish_or_retry(self):
+        for source in (None, self.planned + "pass\n"):
+            with self.subTest(source=source):
+                seen, turn, err = self.finish(1, ["adversary"], on_disk=source)
+                self.assertIsInstance(err, smith.Blocked)
+                self.assertIn("planner's test file is missing or changed", str(err))
+                self.assertEqual(seen, [])
+                turn.assert_not_called()
 
     def test_close_audit_a_refusal_naming_a_lens_is_asked_once_more_and_finish_tried_again(self):
         seen, turn, err = self.finish(1, ["adversary"])
@@ -1037,7 +1153,11 @@ class CloseAudit(CodeCase):
         self.assertNotIn("looks good", read_text(self.task()["path"]))
 
     def test_close_audit_a_tier_m_close_asks_no_lens_twice(self):
-        f = self.serve("anthropic", plan(M_PLAN), FIX_EDIT, PKG_EDIT, DONE, CLOSE)
+        version = """grep -F '"version": "1.0.1"' package.json"""
+        self.fm("check", "affected", "python3 {tests} && " + version, cwd=self.main)  # config is refused in a worktree
+        release = {"text": "calc.add adds in release 1.0.1", "verify": "python3 test_calc.py && " + version}
+        checked = dict(M_PLAN, criteria=[release])
+        f = self.serve("anthropic", plan(checked), FIX_EDIT, PKG_EDIT, DONE, CLOSE)
         r = self.code("fix add", "--model", "fake", check=False)
         self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
         self.assertEqual(len(f.seen), 5)  # the close notes give the adversary lens: no second turn

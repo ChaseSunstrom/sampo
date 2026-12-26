@@ -29,6 +29,27 @@
     });
   });
 
+  /* T-10349: the features index's filter. The build writes it hidden and every link already shown; here it appears and
+     narrows the rows by what's typed (a page's name, its line, the verbs it shows). Nothing is loaded, nothing stored. */
+  var ffilter = document.getElementById("ffilter");
+  if (ffilter) {
+    var fbox = ffilter.closest(".ffilter"), fcount = document.getElementById("ffilter-count");
+    var frows = [].slice.call(document.querySelectorAll(".frows li"));
+    var fhay = frows.map(function (li) { return (li.textContent + " " + (li.getAttribute("data-verbs") || "")).toLowerCase(); });
+    var fnarrow = function () {
+      var words = ffilter.value.toLowerCase().split(/\s+/).filter(Boolean), shown = 0;
+      frows.forEach(function (li, i) {
+        var hit = words.every(function (w) { return fhay[i].indexOf(w) !== -1; });
+        li.hidden = !hit; if (hit) shown++;
+      });
+      document.querySelectorAll(".fgroup").forEach(function (g) { g.hidden = !g.querySelector(".frows li:not([hidden])"); });
+      if (fcount) fcount.textContent = !words.length ? "" : shown ? shown + (shown === 1 ? " page matches" : " pages match") : "No page matches";
+    };
+    ffilter.addEventListener("input", fnarrow);
+    ffilter.addEventListener("keydown", function (e) { if (e.key === "Escape" && ffilter.value) { ffilter.value = ""; fnarrow(); } });
+    if (fbox) fbox.hidden = false;
+  }
+
   var still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   var stations = document.body.classList.contains("forge") ? [] : document.querySelectorAll("#stations li");
   if (still || !("IntersectionObserver" in window)) {
@@ -69,7 +90,7 @@
     es.forEach(function (e) {
       if (e.isIntersecting) { e.target.classList.add("drawn"); charts.unobserve(e.target); }
     });
-  }, { threshold: 0.3 });
+  }, { rootMargin: "0px 0px -10% 0px" });
   document.querySelectorAll(".viz.grow-x, .viz.grow-y, .viz.draw").forEach(function (v) {
     v.querySelectorAll(".m").forEach(function (m, i) { m.style.transitionDelay = Math.min(i, 24) * 40 + "ms"; });
     v.classList.add("armed");

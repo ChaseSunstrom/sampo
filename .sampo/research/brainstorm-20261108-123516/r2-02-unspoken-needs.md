@@ -1,7 +1,7 @@
 # Brainstorm — lens: unspoken needs
 
 - **Fix the $0 spend stop so free local jobs still run** — FIX — value 5 — effort S — risk low — category: night bench
-  Why: The pack says the spend stop (night_usd >= limit) fires on the first job at a $0 limit, so 0 >= 0 ends the night before the bench has run since 2026-11-06, even though local jobs cost nothing.
+  Why: The pack says the spend stop (night_usd >= limit) fires on the first job at a $N limit, so 0 >= 0 ends the night before the bench has run since 2026-11-06, even though local jobs cost nothing.
   Done when: with limit 0 and only zero-cost local jobs queued, the night runs at least one job and night_usd stays 0.
 
 - **Print every night stop rule with its cost in the morning card** — FEATURE — value 4 — effort S — risk low — category: morning card

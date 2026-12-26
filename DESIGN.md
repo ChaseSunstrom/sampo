@@ -17,3 +17,7 @@ audacity: bold
 - Motion: a 400 to 700 ms arrival per panel, staggered; live data eases over 200 ms; honour `prefers-reduced-motion` by dropping to opacity fades.
 - Data is never invented: an empty state says so; no placeholder numbers.
 - Both themes (light and dark) ship together, each passing WCAG AA contrast; every view works at phone width (360 px) with the dock collapsing to a bottom bar.
+
+## Rules
+
+A user correction becomes one rule line here, named, through `fm looks learn --correction "<text>"`: `- **name**: text`. The name is the correction's first words, kebab-case; a repeat of the same correction adds nothing.

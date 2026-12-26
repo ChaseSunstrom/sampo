@@ -2,10 +2,12 @@
 commit, trips its breaker: the sixth recover is refused with the reason and one task is filed. Usage-limit waits and
 other tasks never trip it, and a check reads no more than the ledger tail. Every pipeline stage has a deadline of two
 times its own p90 (the default with no history); past it the stage is stopped and recorded, and the next item goes on."""
+# map-links: plugin/lib/sampo/hooks.py
 import datetime
 import json
 import os
 import subprocess
+import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -19,6 +21,17 @@ H = 3600
 
 def at(epoch):
     return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+
+
+def filed(p, tid):
+    """T-13977: the captured tasks a breaker filed for tid, read from their raw request (no product code reads them)."""
+    prefix = f"Circuit breaker tripped on {tid} "
+    return [b for b in c.load_briefs(p) if prefix in b.section("Raw request")]
+
+
+def finished(p, stage):
+    """T-13977: the seconds of the stage's runs that finished (a stopped run is censored, so it doesn't count)."""
+    return [s for s, stopped, _ in breaker.runs(p, stage) if not stopped]
 
 
 class Base(ForemanTestCase):
@@ -86,7 +99,7 @@ class Trip(Base):
                 self.recover(tid, t=T0 + i * 60)
             with self.assertRaises(Exception):
                 breaker.guard(self.p, tid, tip="aaa", now=T0 + 600)
-            self.assertEqual(len(breaker.filed(self.p, tid)), 1, tid)
+            self.assertEqual(len(filed(self.p, tid)), 1, tid)
 
     def test_Trip_a_new_tip_after_a_trip_files_its_own_task(self):  # T-7047 review: the dedupe key follows the tip that trips
         for i in range(5):
@@ -97,7 +110,7 @@ class Trip(Base):
             self.recover("T-0001", tip="new", t=T0 + 1000 + i * 60)
         with self.assertRaises(Exception):
             breaker.guard(self.p, "T-0001", tip="new", now=T0 + 1600)
-        self.assertEqual(len(breaker.filed(self.p, "T-0001")), 2, "the second trip files its own task")
+        self.assertEqual(len(filed(self.p, "T-0001")), 2, "the second trip files its own task")
 
     def test_Trip_a_busy_ledger_still_trips(self):
         for i in range(5):
@@ -148,7 +161,7 @@ class Trip(Base):
         self.assertIsNotNone(breaker.check(self.p, "T-0001", tip=None, now=T0 + 600))
         with self.assertRaises(c.PolicyError):
             breaker.guard(self.p, "T-0001", tip=None, now=T0 + 600)
-        self.assertEqual(len(breaker.filed(self.p, "T-0001")), 1)
+        self.assertEqual(len(filed(self.p, "T-0001")), 1)
 
     def test_Trip_files_one_task_however_often_it_trips(self):
         for i in range(5):
@@ -157,7 +170,7 @@ class Trip(Base):
         first = breaker.trip(self.p, "T-0001", why, now=T0 + 600)
         again = breaker.trip(self.p, "T-0001", why, now=T0 + 610)
         self.assertEqual(first.id, again.id)
-        self.assertEqual(len(breaker.filed(self.p, "T-0001")), 1)
+        self.assertEqual(len(filed(self.p, "T-0001")), 1)
 
     def test_Trip_recover_refused_with_the_reason(self):
         for i in range(5):
@@ -165,7 +178,7 @@ class Trip(Base):
         with self.assertRaises(Exception) as got:
             breaker.guard(self.p, "T-0001", tip="aaa", now=T0 + 600)
         self.assertIn("breaker", str(got.exception))
-        self.assertEqual(len(breaker.filed(self.p, "T-0001")), 1)
+        self.assertEqual(len(filed(self.p, "T-0001")), 1)
 
 
 class NoFalseTrip(Base):
@@ -194,9 +207,142 @@ class NoFalseTrip(Base):
         self.assertLessEqual(max(seen), breaker.TAIL)
 
 
+class LocalEndpoint(ForemanTestCase):  # T-12978: only a model router on this machine or the LAN is $0 against the Claude caps
+    def routed(self, base):
+        return breaker.routed_local(env={"ANTHROPIC_BASE_URL": base})
+
+    def local(self, base, configured=frozenset()):
+        with mock.patch.object(breaker, "_configured_hosts", return_value=set(configured)):
+            return breaker.local_endpoint(env={"ANTHROPIC_BASE_URL": base})
+
+    def test_LocalEndpoint_trailing_dot_still_counts_as_anthropic(self):
+        for base in ("https://api.anthropic.com.", "https://API.Anthropic.COM./v1"):
+            with self.subTest(base=base):
+                self.assertFalse(self.routed(base))
+                self.assertFalse(self.local(base))
+
+    def test_LocalEndpoint_loopback_private_and_link_local_addresses_are_local(self):
+        for base in ("http://127.0.0.1:8792", "http://[::1]:8792", "http://192.168.1.20:8792", "http://10.0.0.5:8000",
+                     "http://172.16.9.9:8000", "http://169.254.10.10:8000", "http://[fe80::1]:8000",
+                     "http://[::ffff:192.168.1.20]:8000"):
+            with self.subTest(base=base):
+                self.assertTrue(self.routed(base))
+                self.assertTrue(self.local(base))
+
+    def test_LocalEndpoint_dotless_and_dot_local_names_are_local(self):
+        for base in ("http://ollamabox:8000", "http://gpu.local:8000", "http://GPU.LOCAL./v1"):
+            with self.subTest(base=base):
+                self.assertTrue(self.local(base))
+
+    def test_LocalEndpoint_a_public_hosted_gateway_is_not_local(self):
+        for base in ("https://gw.example.com", "https://openrouter.ai/api", "http://8.8.8.8:8000",
+                     "https://proxy.example.co.uk/anthropic"):
+            with self.subTest(base=base):
+                self.assertTrue(self.routed(base), "still not Anthropic, so routed_local stays True for the callers")
+                self.assertFalse(self.local(base), "a paid gateway is charged to the Claude caps")
+
+    def test_LocalEndpoint_integer_hex_and_short_ipv4_spellings_are_judged_by_their_address(self):  # T-12978 adversary
+        # libc reads these as IPv4 addresses; ip_address alone refuses them, so a dotless one must not count as local
+        for base in ("http://2130706433:8792", "http://0x7f.1:8792", "http://3232235796:8000", "http://0xc0a80114:8000"):
+            with self.subTest(base=base):
+                self.assertTrue(self.local(base))
+        for base in ("http://134744072:443", "http://0x08080808/v1", "http://8.8.8:443", "http://1074003968:443"):
+            with self.subTest(base=base):
+                self.assertFalse(self.local(base), "a public address spelled as one number is a paid route")
+
+    def test_LocalEndpoint_a_configured_lan_model_host_is_local(self):
+        self.assertTrue(self.local("https://llm.lan.example/v1", configured={"llm.lan.example"}))
+        self.assertFalse(self.local("https://llm.other.example/v1", configured={"llm.lan.example"}))
+
+    def test_LocalEndpoint_unset_or_anthropic_base_is_not_local(self):
+        for base in (None, "", "https://api.anthropic.com"):
+            with self.subTest(base=base):
+                self.assertFalse(self.local(base) if base else breaker.local_endpoint(env={}))
+
+    def test_LocalEndpoint_configured_hosts_are_non_claude_profiles_and_the_local_servers(self):
+        from sampo import models
+        conf = {"qwen4": {"base_url": "https://llm.lan.example/v1", "model": "qwen4-35b"},
+                "claude": {"kind": "anthropic", "base_url": "https://api.anthropic.com", "model": "claude-haiku-5-5"}}
+        with mock.patch.object(models, "configured", return_value=(None, conf)):
+            hosts = breaker._configured_hosts()
+        self.assertIn("llm.lan.example", hosts)
+        self.assertNotIn("api.anthropic.com", hosts)
+        self.assertIn("127.0.0.1", hosts)
+
+    def test_LocalEndpoint_configured_hosts_empty_when_models_json_unreadable(self):
+        from sampo import models
+        with mock.patch.object(models, "configured", side_effect=models.ModelError("unreadable")):
+            hosts = breaker._configured_hosts()
+        self.assertIn("127.0.0.1", hosts, "the local servers are still local")
+        self.assertNotIn("llm.lan.example", hosts)
+
+
 class Deadline(Base):
+    def test_land_refusals_cannot_set_a_deadline_or_end_timeout_backoff(self):
+        from sampo import lanepilot, pilotsig
+        clock = [0.0]
+
+        def attempt(tid, seconds, code):
+            proc = mock.Mock(pid=424242, returncode=code)
+
+            def communicate(timeout):
+                if proc.communicate.call_count > 1:
+                    return "", ""
+                clock[0] += seconds
+                if code == 124:
+                    raise subprocess.TimeoutExpired("sampo", timeout)
+                return ("", "refused" if code else "")
+
+            proc.communicate.side_effect = communicate
+            with (mock.patch.object(breaker, "_now", lambda: clock[0]),
+                  mock.patch.object(lanepilot.subprocess, "Popen", return_value=proc),
+                  mock.patch.object(pilotsig, "_kill_group")):
+                self.assertEqual(lanepilot._accept(tid, self.repo)[0], code)
+
+        attempt("T-0001", 1.900, 1)
+        attempt("T-0002", 3.252, 3)
+        self.assertEqual(finished(self.p, "land"), [])
+        self.assertEqual(breaker.limit_s(self.p, "land"), breaker.DEFAULT_S["land"])
+        for n in range(breaker.MIN_RUNS):
+            attempt(f"T-001{n}", 50, 0)
+        self.assertEqual(finished(self.p, "land"), [50] * breaker.MIN_RUNS)
+        self.assertEqual(breaker.limit_s(self.p, "land"), 100)
+        attempt("T-0004", 101, 124)
+        attempt("T-0005", 2, 1)
+        self.assertEqual(breaker.limit_s(self.p, "land"), 202)
+        attempt("T-0006", 60, 0)
+        self.assertEqual(breaker.limit_s(self.p, "land"), 120)
+
+    def test_land_history_before_accept_exit_tracking_cannot_recreate_the_refusal_cutoff(self):
+        for tid, secs, limit in (("T-0001", 1.900, 1800), ("T-0002", 3.252, 3.8)):
+            c.log_event(self.p, "stage_timed", task=tid,
+                        data={"stage": "land", "secs": secs, "limit": limit, "ran": True, "stopped": False})
+        self.assertEqual(breaker.limit_s(self.p, "land"), breaker.DEFAULT_S["land"])
+        c.log_event(self.p, "stage_timed", task="T-0003",
+                    data={"stage": "land", "secs": 6.585, "limit": 6.5, "ran": True, "stopped": True})
+        self.assertEqual(breaker.limit_s(self.p, "land"), breaker.DEFAULT_S["land"])
+
     def test_Deadline_default_when_no_history(self):
         self.assertEqual(breaker.limit_s(self.p, "land"), breaker.DEFAULT_S["land"])
+
+    def quick(self, stage, secs, n=None):
+        """Finished runs of a stage, enough of them for its own p90 to set its deadline."""
+        for _ in range(breaker.MIN_RUNS if n is None else n):
+            c.log_event(self.p, "stage_timed", data={"stage": stage, "secs": secs, "stopped": False})
+
+    def test_Deadline_a_few_short_runs_do_not_shorten_it(self):  # T-14758: one 4 s review gave the next one 8 s
+        for stage in breaker.STAGES:
+            with self.subTest(stage=stage):
+                self.quick(stage, 4, 1)
+                self.assertEqual(breaker.limit_s(self.p, stage), breaker.DEFAULT_S[stage], "one short run")
+                self.quick(stage, 4, breaker.MIN_RUNS - 2)
+                self.assertEqual(breaker.limit_s(self.p, stage), breaker.DEFAULT_S[stage], "one run too few")
+                self.quick(stage, 4, 1)
+                self.assertEqual(breaker.limit_s(self.p, stage), breaker.FACTOR * 4, "enough runs to know its p90")
+
+    def test_Deadline_a_long_first_run_lengthens_it_at_once(self):  # T-14758: only a cut below the default waits for more runs
+        self.quick("land", 1700, 1)
+        self.assertEqual(breaker.limit_s(self.p, "land"), breaker.FACTOR * 1700)
 
     def test_Deadline_is_twice_the_p90_of_its_own_stage(self):
         for secs in (10, 20, 30, 40, 50, 60, 70, 80, 90, 100):
@@ -206,13 +352,61 @@ class Deadline(Base):
 
     def test_Deadline_stopped_runs_do_not_feed_the_p90(self):
         c.log_event(self.p, "stage_timed", data={"stage": "ship", "secs": 9000, "stopped": True})
-        c.log_event(self.p, "stage_timed", data={"stage": "ship", "secs": 10, "stopped": False})
+        self.quick("ship", 10)
         self.assertEqual(breaker.limit_s(self.p, "ship"), 2 * 10)  # the 9000 s stop is no p90 sample
 
     def test_Deadline_a_stopped_run_backs_the_next_limit_off(self):
         # a stage slower than its limit is stopped every run: the next limit is FACTOR times the cut run, so it can finish
         c.log_event(self.p, "stage_timed", data={"stage": "land", "secs": 1000, "stopped": True})
         self.assertEqual(breaker.limit_s(self.p, "land"), breaker.FACTOR * 1000)
+
+    def test_Deadline_a_run_stopped_at_half_its_limit_backs_off_from_the_limit(self):  # T-10512: a split window stops at half
+        # the replay's two halves each take half the stage limit, so the stop lands at ~limit/2 (ledger: limit 170.6, secs 85.5);
+        # backing off from the elapsed secs kept the limit at 170.6 for ever, every replay cut
+        self.quick("replay", 85.0)
+        c.log_event(self.p, "stage_timed", data={"stage": "replay", "secs": 85.5, "limit": 170.6, "stopped": True, "ran": True})
+        self.assertEqual(breaker.limit_s(self.p, "replay"), breaker.FACTOR * 170.6)
+
+    def test_legacy_replay_stop_backs_off_but_cache_hits_and_malformed_flags_do_not(self):
+        def record(**fields):
+            row = dict(stage="replay", ran=False, stopped=True, secs=379.98, limit=243.5)
+            c.log_event(self.p, "stage_timed", task="T-0001", data={**row, **fields})
+        for _ in range(breaker.MIN_RUNS):
+            record(ran=True, stopped=False, secs=121.771)
+        record()
+        record(stopped=False, secs=0.001)
+        record(stopped="true", secs=500)
+        record(stopped=1, secs=600)
+        record(limit=None, secs=700)
+        record(secs="380")
+        record(stage="review")
+        self.assertEqual(finished(self.p, "replay"), [121.771] * breaker.MIN_RUNS)
+        self.assertEqual(breaker.runs(self.p, "review"), [])
+        self.assertEqual(breaker.limit_s(self.p, "replay"), 2 * 379.98)
+        record(secs=148270.553, limit=790.4)
+        self.assertEqual(breaker.limit_s(self.p, "replay"), breaker.BACKOFF_MAX * breaker.DEFAULT_S["replay"])
+        record(ran=True, stopped=False, secs=150)
+        self.assertEqual(breaker.limit_s(self.p, "replay"), 300)
+
+    def test_legacy_split_replay_backoff_respects_the_recorded_window(self):
+        self.quick("replay", 85.0)
+        c.log_event(self.p, "stage_timed", task="T-0001",
+                    data={"stage": "replay", "secs": 85.5, "limit": 170.6, "ran": False, "stopped": True})
+        self.assertEqual(breaker.limit_s(self.p, "replay"), breaker.FACTOR * 170.6)
+
+    def test_invalid_history_cannot_abort_replay_or_turn_a_deadline_infinite(self):
+        def row(secs, limit):
+            return {"data": {"stage": "replay", "secs": secs, "limit": limit, "stopped": True}}
+        self.assertFalse(hasattr(breaker, "filed") or hasattr(breaker, "history"), "T-13977: neither had a caller")
+        for invalid in (10**400, float("inf"), 1e308, float("nan"), True, "400", []):
+            with self.subTest(invalid=invalid), mock.patch.object(
+                    c, "ledger_tail", return_value=[row(invalid, 900), row(80, invalid)]):
+                self.assertEqual(breaker.runs(self.p, "replay"), [(80.0, True, None)])
+                self.assertEqual(breaker.limit_s(self.p, "replay"), breaker.DEFAULT_S["replay"])
+
+    def test_elapsed_overrun_backs_off_from_the_larger_of_elapsed_and_recorded_limit(self):
+        c.log_event(self.p, "stage_timed", data={"stage": "replay", "secs": 750, "limit": 650, "stopped": True})
+        self.assertEqual(breaker.limit_s(self.p, "replay"), 1500)
 
     def test_Deadline_the_backoff_has_a_ceiling(self):  # T-7047 review: repeated stops must not double the limit without bound
         c.log_event(self.p, "stage_timed", data={"stage": "land", "secs": 1000, "stopped": True})
@@ -221,8 +415,9 @@ class Deadline(Base):
         self.assertEqual(breaker.limit_s(self.p, "land"), breaker.BACKOFF_MAX * breaker.DEFAULT_S["land"])
 
     def test_Deadline_a_finished_run_after_a_stop_ends_the_backoff(self):
+        self.quick("land", 50, breaker.MIN_RUNS - 1)
         c.log_event(self.p, "stage_timed", data={"stage": "land", "secs": 1000, "stopped": True})
-        c.log_event(self.p, "stage_timed", data={"stage": "land", "secs": 50, "stopped": False})
+        self.quick("land", 50, 1)
         self.assertEqual(breaker.limit_s(self.p, "land"), 2 * 50)
 
     def test_Deadline_the_ship_default_covers_the_affected_run(self):
@@ -378,12 +573,14 @@ class HookBreaker(ForemanTestCase):
         import subprocess
         import sys
         from helpers import HOOK
+        from sampo import hooks  # the helper's name comes from the module, so a rename fails here, not silently
         fault = os.path.join(self.tmp, "fault")
         os.makedirs(fault, exist_ok=True)
         with open(os.path.join(fault, "sitecustomize.py"), "w") as f:
             f.write("import json, sys\n_loads = json.loads\n"
                     "def loads(s, *a, **k):\n"
-                    "    if s == '{\"planted\": \"fault\"}' and sys._getframe(1).f_code.co_name != '_unreadable':\n"
+                    "    if s == '{\"planted\": \"fault\"}' and sys._getframe(1).f_code.co_name != '"
+                    + hooks._unreadable.__name__ + "':\n"
                     "        raise RuntimeError('planted fault')\n"
                     "    return _loads(s, *a, **k)\n"
                     "json.loads = loads\n")
@@ -427,3 +624,25 @@ class HookBreaker(ForemanTestCase):
         self.assertEqual(self.hook("Stop", {}).returncode, 0)
         self.assertEqual(self.log_lines(), logged, "no crash in the dispatcher")
         self.assertEqual(json.loads(self.fm("ui", "--json").stdout)["health"]["paused_hooks"], [])
+
+
+class RoutedLaunchSites(unittest.TestCase):  # T-14151: each claude child launch sets the 1M-context flag on a router only
+    KEY = "CLAUDE_CODE_DISABLE_1M_CONTEXT"
+
+    def test_session_smith_and_kalevala_claude_children_get_the_flag_on_a_router_only(self):
+        import types
+        from sampo import kalevala, session, smith
+        for base, want in (("http://127.0.0.1:8792", "1"), ("https://api.anthropic.com", None)):
+            with self.subTest(base=base), mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": base}):
+                os.environ.pop(self.KEY, None)
+                self.assertEqual(session._child_env("claude").get(self.KEY), want)
+                self.assertEqual(smith.worker_env(start=True, executable="claude").get(self.KEY), want)
+                seen = {}
+
+                def runner(argv, cwd, env):
+                    seen["env"] = env
+                    return 0
+                with mock.patch("sampo.plugins.restrict_repo_settings", return_value=[]):
+                    kalevala._job(types.SimpleNamespace(root="/nonexistent", slug="fixture"), "tower",
+                                  {"stage": "spec", "gen": 1}, ["claude", "-p", "go"], dict(os.environ), runner)
+                self.assertEqual(seen["env"].get(self.KEY), want)

@@ -1,8 +1,9 @@
+import {modelActivity} from '../hooks/map'
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { BOARD } from '../hooks/board-palette'
-import { C, PALETTES, checkCells, dotCanvas, flowCells, histCells, laneClusters, layout, panelAccent, setPalette } from '../hooks/kit'
+import { C, PALETTES, checkCells, histCells, layout, panelAccent, setPalette } from '../hooks/kit'
 import type { FmView } from '../types'
 import BUSY from './fixtures/board-busy'
 
@@ -69,7 +70,7 @@ const nodes = (t: unknown): N[] => (!t || typeof t !== 'object' ? [] : Array.isA
 const textOf = (n: unknown): string =>
   typeof n === 'string' ? n : typeof n === 'number' ? String(n) : !n || typeof n !== 'object' ? '' : Array.isArray(n) ? n.map(textOf).join('') : textOf((n as N).children ?? [])
 
-test('every pane section is a Board panel: a numbered chip, its UPPERCASE name, an accent label, corner brackets, a footer', async ($, on) => {
+test('every pane section is a Board panel: its UPPERCASE name, an accent label, a rule, a footer, and no brackets or chip (T-12916)', async ($, on) => {
   world(on, undefined, 'details') // the second page: every section
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   const idle = await $.ui.mount(PANE(90, 90))
@@ -81,36 +82,94 @@ test('every pane section is a Board panel: a numbered chip, its UPPERCASE name, 
   const byKey = (k: string) => all.find(n => n.props?.key === k)
   const drawn = KEYS.filter(k => byKey(`${k}-head`))
   expect(drawn).toEqual(KEYS) // a tall dock and a busy view: every panel
-  for (const [i, key] of drawn.entries()) {
-    expect([key, textOf(byKey(`${key}-chip`))]).toEqual([key, ` ${String(i + 1).padStart(2, '0')} `]) // numbered in the order drawn
-    expect(nodes(byKey(`${key}-chip`)).some(n => n.type === 'Text' && n.props?.backgroundColor)).toBe(true)
+  for (const key of drawn) {
+    const chipNode = byKey(`${key}-chip`) // T-12916: no numbered chip (the task row's own id line is not one)
+    expect([key, chipNode ? /^\d\d$/.test(textOf(chipNode).trim()) : false]).toEqual([key, false])
     const word = textOf(byKey(`${key}-name`))
     expect([key, word.length > 0, word]).toEqual([key, true, word.toUpperCase()])
     expect([key, textOf(byKey(`${key}-label`)).length > 0]).toEqual([key, true])
     const head = textOf(byKey(`${key}-head`))
-    expect([key, head.startsWith('┌ '), head.endsWith(' ┐')]).toEqual([key, true, true])
+    expect([key, head.includes('┌'), head.includes('┐')]).toEqual([key, false, false]) // T-12916: no brackets
     const foot = textOf(byKey(`${key}-foot`))
-    expect([key, foot.startsWith('└ '), foot.endsWith(' ┘')]).toEqual([key, true, true])
+    expect([key, foot.includes('└'), foot.includes('┘')]).toEqual([key, false, false])
   }
   await ui.unmount()
 })
 
-test('each panel draws its mechanism: lane clusters, merge flows, the CPU stack and goal, gate cells, the history area', async ($, on) => {
+/** a drawn row's columns: its text, its pictures and its fixed boxes */
+const cols = (n: unknown): number => {
+  if (n === null || n === undefined || typeof n === 'boolean') return 0
+  if (Array.isArray(n)) return n.reduce((t: number, x) => t + cols(x), 0)
+  if (typeof n !== 'object') return String(n).length
+  const { type, props, children } = n as N
+  if (type === 'Raster') return Number(props?.columns ?? 0)
+  return typeof props?.width === 'number' ? props.width : cols(children ?? [])
+}
+
+test('a panel\'s head and foot are as wide as the panel, a caption that fills the room included (T-12916)', async ($, on) => {
   world(on, undefined, 'details')
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'list' } as never)
+  let cut = 0
+  const off: unknown[] = []
+  for (const width of [90, 60, 44, 34]) {
+    const ui = await $.ui.mount(PANE(width, 90))
+    const all = nodes(await ui.drawn())
+    const byKey = (k: string) => all.find(n => n.props?.key === k)
+    for (const key of KEYS) {
+      if (!byKey(`${key}-head`) || !byKey(`${key}-foot`)) continue
+      if (textOf(byKey(`${key}-foot`)).includes('…')) cut++
+      const [head, foot] = [cols(byKey(`${key}-head`)), cols(byKey(`${key}-foot`))]
+      if (foot > width || Number(byKey(`${key}-rule`)?.props?.columns ?? 0) > 1 && head !== foot) off.push([width, key, head, foot])
+    }
+    await ui.unmount()
+  }
+  expect(off).toEqual([])
+  expect(cut).toBeGreaterThan(0) // the case that drew one column too many
+})
+
+test('the top bar, the NOW row and the callout draw no corner brackets (T-12916)', async ($, on) => {
+  world(on)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount(PANE(90, 90))
-  const rasters = (await ui.findAll({ type: 'Raster' })).map(r => String(r.key))
-  expect(rasters).toEqual(expect.arrayContaining(['lanes-graph', 'merge-flow', 'cpu-hist', 'checks-cells', 'history-spark']))
-  const cpu = decode(String((await ui.find({ type: 'Raster', key: 'cpu-hist' }))!.props.cells))
-  expect(cpu.some(c => c.ch === '╌')).toBe(true) // the goal line
-  const texts = nodes(await ui.drawn()).filter(n => n.type === 'Text').map(textOf)
-  expect(['6.4%', '✗ bench · slower than usual', ' T-0021 ', ' ▣ build ', '✓ T-0019'].filter(w => !texts.includes(w))).toEqual([])
+  const all = nodes(await ui.drawn())
+  for (const key of ['head-bar', 'head-now', 'head-callout'])
+    expect([key, all.some(n => n.props?.key === key)]).toEqual([key, true])
+  const head = textOf(all.find(n => n.props?.key === 'fm-pane-head'))
+  expect(['┌', '┐', '└', '┘'].filter(b => head.includes(b))).toEqual([])
   await ui.unmount()
-  const desk = await $.ui.mount(PANE(90, 90, 'desktop')) // no Raster there: each draws its text twin
-  expect((await desk.findAll({ type: 'Raster' })).length).toBe(0)
-  const twins = nodes(await desk.drawn())
-  for (const key of ['lanes-graph', 'merge-flow', 'cpu-hist', 'checks-cells', 'history-spark'])
-    expect([key, textOf(twins.find(n => n.props?.key === key)).trim().length > 0]).toEqual([key, true])
+})
+
+test('details keep their headers, captions and the checks when a kit is pending', async ($, on) => {
+  world(on, undefined, 'details')
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(PANE(90,90))
+  for (const key of ['lanes-graph','merge-flow','cpu-hist'])
+    expect([key, !!(await ui.find({type:'Box',key}))]).toEqual([key, true])
+  expect(await ui.find({type:'Text',text:'Waiting for Board snapshot'})).toBeDefined()
+  for (const key of ['checks-cells','history-spark'])
+    expect(await ui.find({type:'Raster',key})).toBeDefined()
+  expect(await ui.find({type:'Text',text:/6\.4%/})).toBeDefined()
+  expect(await ui.find({type:'Text',text:/bench · slower than usual/})).toBeDefined()
+  await ui.unmount()
+})
+
+test('the map still reports two router calls in five minutes as 0.4/min (T-12969)', () => {
+  const v = { flows: [{ from: 'sessions', to: 'lan', n: 2, hot: 1 }] } as unknown as FmView
+  expect(modelActivity(v)).toEqual({calls:2,hot:1,targets:1,routed:true,perMin:0.4})
+})
+
+test('the MODELS row reads the router calls: 2 calls in five minutes is 0.4 CALLS / MIN, not 0 (T-12969)', async ($, on) => {
+  // Desktop reads the station's words. The Board page uses a separate snapshot.
+  world(on, { ...BUSY, flows: [{ from: 'sessions', to: 'lan', n: 2, hot: 1 }] } as unknown as FmView, 'map')
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  const desk = await $.ui.mount(PANE(90, 90, 'desktop'))
+  const texts = nodes(await desk.drawn()).filter(n => n.type === 'Text').map(textOf)
+  const row = texts.findIndex(t => t.includes('MODELS'))
+  expect(row).toBeGreaterThanOrEqual(0)
+  expect(texts[row]).toContain('0.4 calls / min')
+  expect(texts[row + 1]!.trim()).toBe('2 calls in 5 min · 1 target')
+  expect(await desk.find({key:'map-pic'})).toBeUndefined()
   await desk.unmount()
 })
 
@@ -123,16 +182,33 @@ test('the queue is a table: a header, then each row its id, a status pill and it
   for (const [word, color] of [['building', C.accent2], ['plan    ', C.warn], ['yours   ', C.accent]] as const) {
     const p = texts.find(n => textOf(n) === ` ${word} `)
     expect([word, p?.props?.color]).toEqual([word, `#${color.toString(16).padStart(6, '0')}`])
-    expect(p?.props?.backgroundColor).toBeDefined()
+    expect(p?.props?.backgroundColor).toBeUndefined() // T-12916: a coloured word, no fill
   }
   await ui.unmount()
 })
 
-test('the pane paints the Board ground under its body in the Board palette, and not in the others', async ($, on) => {
+for (const page of ['map', 'board']) test(`the pane's top bar on the ${page} page: no filled mark, no corner brackets, no key cap tint (T-12916)`, async ($, on) => {
+  world(on, undefined, page)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(PANE(104, 60))
+  const all = nodes(await ui.drawn())
+  const head = all.find(n => n.props?.key === 'fm-pane-head')
+  expect([textOf(head).includes('SAMPO'), textOf(head).includes('NOW')]).toEqual([true, true])
+  expect(nodes(head).some(n => n.props?.key === 'callout-keys')).toBe(true) // the callout and its key caps are in it
+  expect(/[┌┐└┘]/.test(textOf(head))).toBe(false)
+  expect(JSON.stringify(head)).not.toContain('backgroundColor')
+  const caps = (await ui.findAll({ type: 'Text' })).filter(n => /^ [a-z] $/.test(n.text ?? ''))
+  expect(caps.length).toBeGreaterThan(0)
+  expect(caps.filter(n => n.props.backgroundColor)).toEqual([])
+  await ui.unmount()
+})
+
+test('the pane opens on the host ground in the Board palette, not on the Board\'s near-black (T-12916)', async ($, on) => {
   const { opened } = world(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'fm', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 200 } })
-  expect(opened.some(o => o.backgroundColor === `#${BOARD.bg.toString(16).padStart(6, '0')}`)).toBe(true)
+  expect(opened.some(o => o.backgroundColor === '#262626')).toBe(true)
+  expect(opened.some(o => o.backgroundColor === `#${BOARD.bg.toString(16).padStart(6, '0')}`)).toBe(false)
 })
 
 const BAND = (bodyColumns: number) => ({
@@ -140,13 +216,17 @@ const BAND = (bodyColumns: number) => ({
   props: { hasSurvey: false, isWorking: false, maxRows: 14, bodyColumns, scroll: { offset: 0, bodyRows: 14 }, view: {} },
 }) as never
 
-test('the band is one dense line of the Board: a chip, the counts as pills, today\'s meter, what is next', async ($, on) => {
+test('the band is one dense line of coloured words: the name, the counts, today\'s meter, what is next; no fill, no border (T-12916)', async ($, on) => {
   world(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount(BAND(140))
-  const texts = nodes(await ui.drawn()).filter(n => n.type === 'Text')
-  const lit = (s: string) => texts.find(n => textOf(n) === s)?.props?.backgroundColor
-  for (const s of [' SAMPO ', ' ✓ 4 done ', ' 2 building ', ' 2 to merge ', ' 1 to close ', ' 12 queued ', ' 5 inbox ']) expect([s, !!lit(s)]).toEqual([s, true])
+  const all = nodes(await ui.drawn())
+  const texts = all.filter(n => n.type === 'Text')
+  for (const s of [' SAMPO ', ' ✓ 4 done ', ' 2 building ', ' 2 to merge ', ' 1 to close ', ' 12 queued ', ' 5 inbox ']) {
+    const word = texts.find(n => textOf(n) === s)
+    expect([s, !!word?.props?.color, word?.props?.backgroundColor]).toEqual([s, true, undefined])
+  }
+  expect(all.filter(n => n.props?.borderStyle || n.props?.borderColor)).toEqual([])
   expect(texts.some(n => textOf(n) === 'next T-0010 Redact tokens in the log' || /^next T-00/.test(textOf(n)))).toBe(true)
   expect((await ui.findAll({ type: 'Raster' })).some(r => r.key === 'fm-band-queue')).toBe(true)
   await ui.unmount()
@@ -157,18 +237,21 @@ const tool = (tool: string, input: object, running: boolean) => ({
   props: { tool_use_id: `tu-${tool}`, tool, input, isRunning: running, isErrored: false, isInterrupted: false, output: 'ok' },
 }) as never
 
-test('a tool row carries a chip naming its kind on its accent; the label keeps its words', async ($, on) => {
+test('a tool row is one quiet line: its label a bold word in its kind colour, no chip block behind it (T-12891)', async ($, on) => {
+  // T-12891: 'the entire claude code UI … looks weird': the kind chip (a solid block per row) made every row shout; the
+  // label's own colour already names the kind, so the block goes and the row reads as text.
   world(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: 'go', turnId: 't1' })
-  for (const [name, input, running, word, color] of [
-    ['Bash', { command: 'make', description: 'build it' }, true, ' RUN ', C.accent],
-    ['Edit', { file_path: '/repo/a.py', old_string: 'a', new_string: 'b' }, true, ' EDIT ', C.edit],
-    ['Read', { file_path: '/repo/a.py' }, false, ' READ ', C.accent2],
+  for (const [name, input, running, word] of [
+    ['Bash', { command: 'make', description: 'build it' }, true, 'build it'],
+    ['Edit', { file_path: '/repo/a.py', old_string: 'a', new_string: 'b' }, true, 'a.py'],
+    ['Read', { file_path: '/repo/a.py' }, false, 'a.py'],
   ] as const) {
     const ui = await $.ui.mount(tool(name, input, running))
-    const chipText = nodes(await ui.drawn()).find(n => n.type === 'Text' && textOf(n) === word)
-    expect([name, chipText?.props?.backgroundColor]).toEqual([name, `#${color.toString(16).padStart(6, '0')}`])
+    const drawn = await ui.drawn()
+    expect([name, JSON.stringify(drawn).includes('backgroundColor')]).toEqual([name, false])
+    expect([name, JSON.stringify(drawn).includes(word)]).toEqual([name, true]) // the label keeps its words
     await ui.unmount()
   }
 })
@@ -197,38 +280,6 @@ test('kit: a whole panel (a chart) gets all its rows or none, never squashed; it
   expect(L.rows.today).toBe(0)
   expect(L.rows.task! + L.rows.queue!).toBe(18 - 4 - 2) // head and controls, two titles: every other row placed
   expect(layout(40, parts(true)).rows.today).toBeGreaterThanOrEqual(6)
-})
-
-test('kit: the dot canvas sets braille dots, 2x4 a cell, in the colour drawn last', () => {
-  const cv = dotCanvas(2, 1)
-  cv.set(0, 0, 0x111111)
-  cv.set(3, 3, 0x222222)
-  cv.set(9, 9, 0x333333) // off the canvas: nothing
-  expect(decode(cv.cells())).toEqual([{ ch: '⠁', fg: 0x111111, bg: 0x01000000 }, { ch: '⢀', fg: 0x222222, bg: 0x01000000 }])
-  const dashed = dotCanvas(8, 1)
-  dashed.line(0, 0, 15, 0, 0x444444, 1)
-  expect(decode(dashed.cells()).map(c => c.ch).join('')).toBe('⠁'.repeat(8)) // every other dot: the left of each cell
-})
-
-test('kit: lane clusters draw a hub per lane in its colour, its done steps lit, links between hubs', () => {
-  setPalette('default')
-  const lanes = [{ id: 'T-1', color: 0xff0000, done: 2, total: 4 }, { id: 'T-2', color: 0x00ff00, done: 0, total: 3 }]
-  const drawn = decode(laneClusters(lanes, 28, 3))
-  expect(drawn.length).toBe(28 * 3)
-  const colors = new Set(drawn.filter(c => c.ch !== ' ').map(c => c.fg))
-  expect(colors.has(0xff0000) && colors.has(0x00ff00)).toBe(true)
-  const middle = drawn.slice(28, 56) // the hubs' row: the left cluster red, the right green, a link between
-  expect(middle.findIndex(c => c.fg === 0xff0000)).toBeLessThan(middle.findIndex(c => c.fg === 0x00ff00))
-  expect(drawn.every(c => ' ●○◉'.includes(c.ch) || (c.ch.codePointAt(0)! >= 0x2800 && c.ch.codePointAt(0)! <= 0x28ff))).toBe(true)
-  expect([drawn.filter(c => c.ch === '◉').length, drawn.filter(c => c.ch === '●' && c.fg === 0xff0000).length]).toEqual([2, 2]) // hubs; T-1's 2 done
-})
-
-test('kit: flows leave each source row on the left and arrive at the target row on the right', () => {
-  const drawn = decode(flowCells([0xff0000, 0x0000ff], 1, 12, 3))
-  const at = (row: number, col: number) => drawn[row * 12 + col]!
-  expect(at(0, 0).fg).toBe(0xff0000) // the first source starts on row 0
-  expect(at(1, 0).fg).toBe(0x0000ff) // the second on row 1
-  expect([at(1, 11).ch !== ' ', at(0, 11).ch, at(2, 11).ch]).toEqual([true, ' ', ' ']) // both end on the target row
 })
 
 test('kit: stacked columns put each series in its colour from the bottom, the goal dashed across', () => {

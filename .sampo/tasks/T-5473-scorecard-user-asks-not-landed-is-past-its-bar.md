@@ -11,7 +11,6 @@ created: 2026-11-22T00:00:37Z
 updated: 2026-11-28T19:06:04Z
 trigger: scorecard
 trigger_key: 9817a2bb04ed3ac6
-done_in: T-6745
 ---
 # Scorecard: user asks not landed is past its bar
 ## Raw request
@@ -33,6 +32,4 @@ done_in: T-6745
 ## Verification evidence
 ## Log
 - 2026-11-22T00:00:37Z created
-- 2026-11-26T01:50:55Z batched into T-6745
-- 2026-11-28T19:06:04Z done in T-6745 (batch)
 ## Follow-ups captured

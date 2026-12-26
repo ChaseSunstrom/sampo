@@ -74,7 +74,8 @@ class Collect(SampoTestCase):
 
     def test_the_snapshot_carries_the_board(self):
         s = live.snapshot(self.p)
-        self.assertEqual(set(s["board"]), PARTS | {"layout", "layout_global"})  # T-3739: the parts and the layouts
+        self.assertEqual(set(s["board"]), PARTS | {"layout", "layout_global", "kit"})  # T-5165 includes the drawing references
+        self.assertEqual([e["key"] for e in s["board"]["kit"]][:len(KEYS)], KEYS)
         json.dumps(s)
 
     def test_lanes_have_four_states_and_their_leased_files_capped_with_hot_ones_marked(self):
@@ -231,7 +232,8 @@ class Collect(SampoTestCase):
         for name in ("test_a.py", "test_b.py", "test_c.py", "test_d.py", "helpers.py"):
             open(os.path.join(tests, name), "w").close()
         cache = os.path.join(self.tmp, "cache")
-        path = os.path.join(cache, "sampo", "run-cache", hashlib.sha1(os.fsencode(self.p.root)).hexdigest()[:16] + ".json")
+        common = os.path.realpath(os.path.join(self.repo, ".git"))  # T-12969: run.py keys the cache by the git common dir
+        path = os.path.join(cache, "sampo", "run-cache", hashlib.sha1(os.fsencode(common)).hexdigest()[:16] + ".json")
         os.makedirs(os.path.dirname(path))
         with open(path, "w") as f:
             json.dump({"gen": 1, "paths": [], "classes": {"test_a.K": [["d", 1, []]]}}, f)
@@ -243,6 +245,56 @@ class Collect(SampoTestCase):
         self.assertEqual({m["name"]: m["state"] for m in got["modules"]},
                          {"test_a": "cached", "test_b": "fail", "test_c": "running", "test_d": "idle"})
         self.assertEqual((got["done"], got["total"], got["running"]), (1, 2, 1))
+
+    def test_tests_count_trunks_newest_red_whole_run_inside_the_known_red_window(self):  # T-12969
+        tests = os.path.join(self.repo, "plugin", "tests")
+        os.makedirs(tests)
+        for name in ("test_a.py", "test_b.py", "test_c.py"):
+            open(os.path.join(tests, name), "w").close()
+        cache = os.path.join(self.tmp, "cache")
+        common = os.path.realpath(os.path.join(self.repo, ".git"))  # run.py keys its cache and records by this
+        runs = os.path.join(cache, "sampo", "run-cache", hashlib.sha1(os.fsencode(common)).hexdigest()[:16] + ".runs")
+        os.makedirs(runs)
+        cls = os.path.join(cache, "sampo", "run-cache", hashlib.sha1(os.fsencode(common)).hexdigest()[:16] + ".json")
+        with open(cls, "w") as f:
+            json.dump({"classes": {"test_a.K": [["d", 1, []]]}}, f)
+        tag = "-w" + hashlib.sha1(os.fsencode(self.repo)).hexdigest()[:8] + ".json"
+
+        lane = os.path.join(self.tmp, "lane")
+        lane_tag = "-w" + hashlib.sha1(os.fsencode(lane)).hexdigest()[:8] + ".json"
+
+        def record(name, ago, ok, failed=(), worktree=None):
+            rec = {"ok": ok, "whole": True, "worktree": worktree or self.repo, "t": time.time() - ago,
+                   "failed": [{"class": k, "test": "", "first": "boom"} for k in failed]}
+            with open(os.path.join(runs, f"{name}{lane_tag if worktree else tag}"), "w") as f:
+                json.dump(rec, f)
+
+        def cells():
+            got = board.part_tests(self.p)
+            return {m["name"]: m["state"] for m in got["modules"]}, got["source"]
+
+        env = {"XDG_CACHE_HOME": cache, "SAMPO_KNOWN_RED_MIN": ""}
+        with mock.patch.dict(os.environ, env), mock.patch.object(board, "_procs", return_value=[]):
+            record("00000000000000000001-1", 7200, False, ["test_b.Foo", "test_z.Bar"])  # 2 h old: outside 60 min
+            self.assertEqual(cells()[0], {"test_a": "cached", "test_b": "idle", "test_c": "idle"})
+            record("00000000000000000002-1", 60, False, ["test_b.Foo", "test_z.Bar"])  # newest whole red, inside
+            states, source = cells()
+            self.assertEqual(states, {"test_a": "cached", "test_b": "fail", "test_c": "idle", "test_z": "fail"})
+            self.assertIn("trunk red", source)
+            with mock.patch.object(board, "_procs", return_value=[(99, "python3 run.py test_b.Foo test_z.Bar")]):
+                retry = board.part_tests(self.p)
+            self.assertEqual((retry["running"], retry["failing"]), (2, 2))
+            self.assertEqual(retry["trunk_classes"], ["test_b.Foo", "test_z.Bar"])
+            record("00000000000000000003-1", 30, True)  # newest whole run is green: trunk's reds are gone
+            self.assertEqual(cells()[0], {"test_a": "cached", "test_b": "idle", "test_c": "idle"})
+            record("00000000000000000004-1", 30, False, ["test_b.Foo"], worktree=os.path.join(self.tmp, "lane"))
+            record("00000000000000000005-1", 20, False, ["test_c.Baz"], worktree=os.path.join(self.tmp, "lane"))
+            self.assertEqual(cells()[0]["test_c"], "idle")  # a lane's record is not trunk's (its tag names no trunk)
+        with mock.patch.dict(os.environ, dict(env, SAMPO_KNOWN_RED_MIN="0")), \
+                mock.patch.object(board, "_procs", return_value=[]):
+            os.remove(os.path.join(runs, f"00000000000000000003-1{tag}"))
+            record("00000000000000000006-1", 30, False, ["test_c.Baz"])
+            self.assertEqual(cells()[0]["test_c"], "idle")  # window 0 turns known-red off
 
     def test_cards_author_admitted_cards_count_in_the_hour_and_the_row_reads_calling_cards(self):  # T-5642
         from sampo import live
@@ -358,6 +410,18 @@ class Collect(SampoTestCase):
         self.assertEqual((rows["bbbbbbbb"]["context_pct"], rows["bbbbbbbb"]["mine"]), (12, False))
         self.assertNotIn("dddddddd", rows)
         self.assertTrue(all(isinstance(r["age_s"], int) and r["age_s"] >= 0 for r in got["rows"]))
+
+    def test_blocked_ask_detail_is_redacted_and_measures_the_block_age(self):
+        b = c.Brief.new("T-8000", "user request", "FIX", "S", status="blocked")
+        b.meta.update(source="user", created=iso(10 * 3600))
+        b.append_log("blocked: needs /home/privateperson/input on privatehost token=syntheticexample", ts=iso(2 * 3600))
+        with mock.patch.object(live, "_briefs", return_value=[b]), mock.patch.object(board, "_terms", return_value=["privatehost"]):
+            row = board.part_asks(self.p)["rows"][0]
+        self.assertEqual(row["age_h"], 10)
+        self.assertIn("blocked 2.0 h", row["block"])
+        self.assertIn("needs ~/input", row["block"])
+        for private in ("privateperson", "privatehost", "syntheticexample"):
+            self.assertNotIn(private, row["block"])
 
     def test_asks_are_the_users_own_from_the_last_week_by_stage_oldest_first(self):
         H = 3600
@@ -500,17 +564,17 @@ class Collect(SampoTestCase):
 
     def test_usage_is_the_two_windows_the_days_spend_against_its_cap_and_the_weeks_samples(self):
         now = time.time()
-        fc = {"five_hour": {"used": 40, "resets_at": now + 3600, "projected": 52.5, "full_at": None}}
+        fc = {"seven_day": {"used": 40, "resets_at": now + 86400, "projected": 52.5, "full_at": None}}
         week = [{"ts": now - 7200, "used": 20, "resets": now + 86400}, {"ts": now - 3600, "used": 22, "resets": now + 86400},
                 {"ts": now - 9 * 86400, "used": 90, "resets": now - 2 * 86400}]  # the last week's: not drawn
         with mock.patch("sampo.budget.forecast", return_value=fc), mock.patch("sampo.budget.samples", return_value=week), \
                 mock.patch("sampo.budget.unknown_why", return_value="last read 9 h ago"), \
                 mock.patch.object(live, "spend_today", return_value=[0.5, 1.25]):
             got = board.part_usage(self.p)
-        five, seven = got["windows"]["five_hour"], got["windows"]["seven_day"]
-        self.assertEqual((five["used"], five["span"], five["projected"], five["full_in"]), (40, 18000, 52.5, None))
-        self.assertAlmostEqual(five["resets_in"], 3600, delta=5)
-        self.assertEqual((seven["used"], seven["span"], seven["why"]), (None, 604800, "last read 9 h ago"))
+        self.assertEqual(set(got["windows"]), {"seven_day"}, "the 5-hour window is not drawn (T-3848)")
+        seven = got["windows"]["seven_day"]
+        self.assertEqual((seven["used"], seven["span"], seven["projected"], seven["full_in"]), (40, 604800, 52.5, None))
+        self.assertAlmostEqual(seven["resets_in"], 86400, delta=5)
         self.assertEqual(got["spend"], {"today": 1.75, "cap": 15.0, "hourly": [0.5, 1.25]})
         self.assertEqual([u for _, u in got["week"]], [20, 22])
         self.assertAlmostEqual(got["week"][0][0], 2, delta=0.1)
@@ -547,6 +611,15 @@ class Collect(SampoTestCase):
         self.assertEqual((mine["allowed"], mine["refused"], both["by"]["elsewhere"]["refused"]), (6, 3, 1))
         self.assertEqual(both["by"]["elsewhere"]["rules"], [{"rule": "x", "n": 1}])
         self.assertEqual(len(both["by"]["elsewhere"]["minutes"]), 60)
+
+    def test_the_live_cache_is_bounded_and_drops_the_longest_written_keys_first(self):  # T-3946: _CACHE had no eviction
+        with mock.patch.dict(live._CACHE, {}, clear=True), mock.patch.object(live, "CACHE_MAX", 5):
+            for i in range(12):
+                live._cached(("board-guard", (f"p{i}",)), 60, lambda i=i: i)
+            self.assertEqual(len(live._CACHE), 5)
+            self.assertEqual({k[1][0] for k in live._CACHE}, {f"p{i}" for i in range(7, 12)},
+                             "the newest five stay, the oldest seven are gone")
+            self.assertEqual(live._cached(("board-guard", ("p11",)), 60, lambda: "again"), 11, "a kept key still hits")
 
     def test_a_refused_command_carrying_a_secret_or_a_home_path_is_never_drawn(self):  # review: up to 120 chars reach the page
         token, opaque = "ghp_" + "Fake0Token1" * 3, "Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1"
@@ -631,6 +704,7 @@ class Bigs(SampoTestCase):
         t = got[0]
         self.assertEqual((t["done"], t["total"], t["wave"], t["tier"]), (1, 3, 1, "XL"))
         self.assertEqual({k["id"]: k["wave"] for k in t["children"]}, {k1: 1, k2: 1, k3: 2})
+        self.assertEqual(t["created"], by[big].meta["created"])  # T-5166: orders the trees of several projects
         self.assertEqual({k["id"]: k["status"] for k in t["children"]}[k1], "done")
         self.assertNotIn("/home/alice", json.dumps(got))
         self.assertEqual(snap["bigs"], got)
@@ -858,6 +932,33 @@ class Model(SampoTestCase):
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         return json.loads(out.stdout)
 
+    def test_board_kit_is_bound_to_the_project_selection_and_keeps_only_valid_board_entries(self):
+        entries = [{"key": k, "view": "board", "hash": "a" * 64} for k in KEYS]
+        data = {"kit": entries + [{"key": "cpu", "view": "net", "hash": "b" * 64},
+                                  {"key": "usage", "view": "board", "hash": "not-a-hash"}]}
+        one = {"project": {"slug": "local"}, "board": data}
+        many = {"all": True, "board": data}
+        single, combined, filtered, empty = self.run_model([[one, []], [many, []], [many, [], ["hidden"]], [{"board": data}, []]])
+        for result, slug in ((single, "local"), (combined, "all")):
+            self.assertEqual(result["m"]["project"], slug)
+            self.assertEqual(result["m"]["kit"], entries)
+        for result in (filtered, empty):
+            self.assertEqual(result["m"]["kit"], [], "a feed for a different selection cannot be reused")
+
+    def test_every_board_kit_entry_gets_a_panel_even_one_with_no_stat_or_foot(self):  # T-5170
+        bare = {"key": "jobs", "view": "board", "hash": "c" * 64}
+        dotted = {"key": "benchmarks", "view": "board", "hash": "d" * 64, "stat": "3 runs"}
+        [got] = self.run_model([[{"project": {"slug": "local"}, "board": {"kit": [bare, dotted]}}, []]])
+        self.assertEqual(got["m"]["extra"], [bare, dotted])
+
+    def test_blocked_ask_detail_reaches_the_foot_without_disclosing_a_home_path(self):
+        row = {"id": "T-8", "stage": "blocked", "age_h": 6, "block": "blocked 2 h needs /home/privateperson/file " + "x" * 500}
+        snap = {"board": {"asks": {"rows": [row], "days": 7}}}
+        panel = next(x for x in self.run_model([[snap, []]])[0]["m"]["panels"] if x["key"] == "asks")
+        self.assertIn("T-8 blocked 2 h needs ~/file", panel["foot"]["text"])
+        self.assertNotIn("privateperson", json.dumps(panel))
+        self.assertLess(len(panel["foot"]["text"]), 190)
+
     def test_empty_typical_and_oversized_snapshots_make_fifteen_bounded_panels(self):
         typical = json.loads(read_text(os.path.join(FIX, "snap-5.json")))
         hist = [json.loads(read_text(os.path.join(FIX, f"snap-{i}.json"))) for i in range(1, 5)]
@@ -907,6 +1008,13 @@ class Model(SampoTestCase):
         self.assertEqual(by(empty)["loop"], None)
         for k in ("sessions", "asks", "ship", "usage", "guard"):
             self.assertFalse(by(empty)[k]["known"], f"{k}: an empty snapshot is not yet read")
+
+    def test_lease_wait_is_visible_and_not_a_train_ready_lane(self):
+        snap = big_snapshot()
+        snap["board"]["lanes"] = [dict(snap["board"]["lanes"][0], state="lease wait")]
+        panels = {p["key"]: p for p in self.run_model([[snap, []]])[0]["m"]["panels"]}
+        self.assertIn("lease wait 1", panels["lanes"]["foot"]["text"])
+        self.assertEqual(panels["train"]["data"]["waiting"], [])
 
     def test_the_lanes_footer_names_the_lanes_not_drawn_and_an_empty_hour_chart_says_so(self):  # T-4076
         lanes = next(p for p in self.run_model([[big_snapshot(), []]])[0]["m"]["panels"] if p["key"] == "lanes")
@@ -1024,7 +1132,7 @@ class Model(SampoTestCase):
         ship = self.texts(typical, "ship", 760, 360)
         self.assertTrue(any(re.fullmatch(r"[0-9a-f]{7}", t) for t in ship), "the pushed commit's sha")
         usage = self.texts(typical, "usage", 760, 360)
-        self.assertTrue({"5 h", "week"} <= set(usage), usage)
+        self.assertIn("week", usage, usage)  # T-3848: no 5 h tank
         guard = self.texts(typical, "guard", 760, 360)
         self.assertTrue({"allowed", "refused"} <= set(guard), guard)
 
@@ -1251,10 +1359,45 @@ class BigsPanel(SampoTestCase):
         self.assertEqual((odd["done"], odd["total"]), (0, 0), "counts never go negative")
 
     def test_fifteen_panels_leave_no_empty_slot_in_two_or_three_columns(self):
+        # T-7473: fitSlots (board.js) gives every visible panel its own inline grid-column, so the row packing decides
+        # each cell, and no CSS rule keyed to a panel count may. Dark and light only change colour, not the grid.
         css = read_text(os.path.join(WEB, "board.css"))
-        self.assertIn("section.bd-p:last-of-type:nth-of-type(15){grid-column:1/-1}", css)
-        self.assertNotIn("nth-of-type(3n+1)", css)  # T-5029 review: 15 sections never matched 3n+1; the Guard panel stranded alone
-        self.assertIn("section.bd-p:last-of-type:nth-of-type(odd){grid-column:1/-1}", css)
+        for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+            self.assertFalse(":nth-" in selector and "grid-column" in body, selector)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node to lay the grid out")
+        grid = r"""
+const B = require(process.argv[1]);
+// one layout at a column count: each visible panel takes its inline grid-column, placed in order as the grid places it
+function layout(cols, hidden) {
+  const panels = B.PANELS.map((P) => ({key: P.key, hidden: P.key === hidden, style: {gridColumn: ""},
+    dataset: P.wide ? {span: "1", wide: "1"} : {span: "1"}}));
+  B.fitSlots(panels, cols);
+  let used = 0, holes = 0, unset = 0;
+  for (const p of panels) {
+    if (p.hidden) continue;
+    const g = p.style.gridColumn, w = g === "1 / -1" ? cols : /^span [0-9]+$/.test(g) ? Number(g.slice(5)) : 0;
+    if (!w) { unset++; continue; }
+    if (used + w > cols) { holes += cols - used; used = 0; }
+    used += w;
+    if (used === cols) used = 0;
+  }
+  return {holes: holes + (used ? cols - used : 0), unset};
+}
+const out = [];
+for (const [px, cols] of [[1200, 3], [700, 2], [400, 1]]) {
+  for (const hidden of [null, ...B.PANELS.map((P) => P.key)]) out.push({px, hidden, ...layout(cols, hidden)});
+}
+process.stdout.write(JSON.stringify(out));
+"""
+        out = subprocess.run([node, "-e", grid, os.path.join(WEB, "board.js")], capture_output=True, text=True,
+                             timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        layouts = json.loads(out.stdout)
+        self.assertEqual(len(layouts), 3 * 16)  # 1200, 700 and 400 px, the whole board and each of the fifteen hidden in turn
+        for lay in layouts:
+            self.assertEqual((lay["holes"], lay["unset"]), (0, 0), f"{lay['px']} px, hidden {lay['hidden']}")
         self.assertEqual(len(self.run_model([[{}, []]])[0]["m"]["panels"]), 15)
 
 
@@ -1438,7 +1581,7 @@ class Layout(SampoTestCase):
     def test_the_snapshot_carries_the_layout(self):
         board.layout_set("project", self.p, {"panels": {"tests": {"hidden": True}}})
         s = live.snapshot(self.p)
-        self.assertEqual(set(s["board"]), PARTS | {"layout", "layout_global"})
+        self.assertEqual(set(s["board"]), PARTS | {"layout", "layout_global", "kit"})
         self.assertTrue(s["board"]["layout"]["panels"]["tests"]["hidden"])
         self.assertEqual(live.snapshot_all(self.p)["board"]["layout"]["from"], "builtin",
                          "the All view reads the global layout")

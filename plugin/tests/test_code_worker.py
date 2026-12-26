@@ -5,18 +5,72 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
-from helpers import read_text
+from helpers import read_text, worker_temp
+from sampo import models  # noqa: E402  (helpers put plugin/lib on the path)
 from test_code import CodeCase, journal_text
 
 VERIFY = "python3 test_calc.py"
+USES_WORKER_TEMP = True
+
+
+def setUpModule():
+    worker_temp()
+
+
+class LocalOnly(unittest.TestCase):
+    """No installed worker or planner can turn a local-only request into a CLI fallback."""
+    def setUp(self):
+        from unittest import mock
+        from sampo import smith
+        self.smith = smith
+        self.mock = mock
+        env = mock.patch.dict(os.environ, FOREMAN_LOCAL_ONLY="1")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_implicit_runner_cannot_fall_back_after_a_local_profile_miss(self):
+        s = self.smith
+        with self.mock.patch.object(s, "all_runners", return_value={"other": {"work": "runner {prompt}"}}), \
+                self.mock.patch.object(s.core, "read_meta", return_value={}), \
+                self.mock.patch.object(s, "code_config", return_value={}), \
+                self.mock.patch.object(s.m, "configured", return_value=(None, {})), \
+                self.mock.patch.object(s.m, "resolve", side_effect=s.m.ModelError("no local model")), \
+                self.mock.patch.object(s, "_first_verified", return_value="other") as fallback:
+            self.assertEqual(s.pick_runner(None), (None, None))
+            fallback.assert_not_called()
+
+    def test_project_and_config_preferences_never_choose_a_cli_in_local_only_mode(self):
+        s = self.smith
+        for project, config in (({"code_runner": "other"}, {}), ({}, {"runner": "other"})):
+            with self.mock.patch.object(s, "all_runners", return_value={"other": {"work": "runner {prompt}"}}), \
+                    self.mock.patch.object(s.core, "read_meta", return_value=project), \
+                    self.mock.patch.object(s, "code_config", return_value=config):
+                self.assertEqual(s.pick_runner(None), (None, None))
+
+    def test_explicit_worker_and_resumed_cli_planner_are_refused_before_launch(self):
+        s = self.smith
+        with self.mock.patch.object(s, "all_runners", return_value={"other": {"plan": "runner {prompt}"}}), \
+                self.mock.patch.object(s, "worker_check", return_value=(False, None)), \
+                self.mock.patch.object(s, "lean_args", return_value=[]):
+            with self.assertRaisesRegex(s.CodeError, "local-only"):
+                s.worker_argv("other", "input", which=False)
+            with self.assertRaisesRegex(s.CodeError, "local-only"):
+                s.cli_planner(self.mock.Mock(), "other" + s.PLAN_SUFFIX)
+            self.assertIsNone(s.cli_planner(self.mock.Mock(), "not-a-cli"))
 
 
 class Worker(CodeCase):
     def setUp(self):
         super().setUp()
+        self.tools()
+
+    def tools(self):
         self.bin = os.path.join(self.tmp, "bin")
         os.makedirs(self.bin)
         # T-1284: the workers' fix, portable (BSD sed's -i takes the script as a backup suffix, so macOS never fixed it)
@@ -32,6 +86,243 @@ class Worker(CodeCase):
     def work(self, *args, check=True):
         return self.code(*args, check=check, env={"PATH": self.bin + os.pathsep + os.environ["PATH"]})
 
+    def test_a_missing_model_is_a_failed_lane_even_when_no_http_status_exists(self):
+        self.fm("task", "new", "Fix calc.add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        result = self.work("--task", "T-0001", "--model", "absent", "--lane", "--plain", check=False)
+        self.assertIn("model:", result.stderr)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("return a - b", self.calc())
+        self.assertNotIn(self.task()["status"], ("done", "dropped"))
+
+    def test_a_runner_the_queue_starts_in_a_lane_commits_and_hands_back(self):
+        """T-5870: a lane's session closes nothing, so its worker commits with the close lines, as `sampo run` really starts it."""
+        from sampo import core, serve
+        self.fm("task", "new", "Fix calc.add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        self.cli("aider", "exec fix-calc\n")
+        args = SimpleNamespace(runner="aider")
+        with mock.patch.dict(os.environ, self.env({"PATH": self.bin + os.pathsep + os.environ["PATH"]})):
+            p = core.find_project(self.repo)
+            b = core.find_brief(p, "T-0001")
+            cmd = serve._session_cmd(p, b, args, {}, None, cwd=self.repo)
+            env = serve._session_env(b, args, None, lane=self.repo)
+            self.assertEqual(env[core.HEADLESS_ENV], "1")
+            self.assertNotIn("--lane", serve._session_cmd(p, b, args, {}), "a serial run's worker closes its own task")
+            self.code(*cmd[3:], "--plain", env={k: v for k, v in env.items() if os.environ.get(k) != v})
+        self.assertIn("return a + b", self.calc())
+        said = subprocess.run(["git", "-C", self.repo, "log", "-1", "--format=%B", "--name-only"], capture_output=True, text=True).stdout
+        self.assertIn("CHANGELOG: ", said)
+        self.assertIn("calc.py", said)
+        self.assertNotIn(self.task()["status"], ("done", "blocked"))
+
+    def test_assigned_worker_gets_scoped_contract_without_history_or_a_second_title(self):
+        from sampo import core
+        self.fm("task", "new", "Fix arithmetic", "--type", "FIX", "--tier", "S", "--step", "repair addition",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY,
+                "--raw", "Add signed numbers including zero.")
+        p = core.find_project(self.repo)
+        b = core.find_brief(p, "T-0001")
+        b.set_section("Non-goals", "Leave subtraction alone")
+        b.append_log("old transcript")
+        core.save_brief(p, b)
+        self.cli("aider", 'case "$*" in *"File scope"*"calc.py"*"signed numbers"*"Leave subtraction alone"*) ;; '
+                          '*) exit 5 ;; esac\ncase "$*" in *"old transcript"*|*"Fix arithmetic"*"Fix arithmetic"*) '
+                          'exit 7 ;; esac\nexec fix-calc\n')
+        self.work("--task", b.id, "--worker", "aider", "--lane", "--plain")
+        self.assertIn("return a + b", self.calc())
+
+    def test_assigned_snapshot_preserves_consent_and_quotes_only_task_context(self):
+        from sampo import core
+        self.fm("task", "new", "Fix arithmetic", "--type", "FIX", "--tier", "S", "--step", "repair addition",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        p = core.find_project(self.repo)
+        b = core.find_brief(p, "T-0001")
+        b.meta.update(confirm=True, confirm_why="operator review", irrelevant="old transcript")
+        b.set_section("Raw request", "scope note --password " + "v" * 100 + " " + "z" * 2000)
+        core.save_brief(p, b)
+        plain = self.fm_json("task", "show", b.id)
+        assigned = self.fm_json("task", "show", b.id, "--smith-brief")
+        self.assertNotIn("worker_target", plain)
+        for key in ("id", "type", "title", "tier", "status", "criteria", "steps", "allow", "confirm"):
+            self.assertEqual(assigned[key], plain[key], key)
+        self.assertTrue(assigned["confirm"])
+        self.assertNotIn("old transcript", json.dumps(assigned))
+        note = assigned["worker_target"]
+        self.assertNotIn("v" * 20, note)
+        self.assertNotIn("z" * 250, note)
+        self.assertIn("--section", note)
+        self.assertLess(len(note), 900)
+
+    def test_kept_runner_gets_its_prior_failure_and_a_different_retry_strategy(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import core, lanes, serve
+        self.fm("task", "new", "Fix calc.add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        self.cli("aider", 'case "$*" in *"Queue recovery"*"different hypothesis"*"addition lost"*) ;; *) exit 6 ;; esac\n'
+                          'test -z "$FOREMAN_RUN_RECOVERY" || exit 7\nexec fix-calc\n')
+        with mock.patch.dict(os.environ, self.env({"PATH": self.bin + os.pathsep + os.environ["PATH"]})):
+            p = core.find_project(self.repo)
+            b = core.find_brief(p, "T-0001")
+            b.meta.update(run_kept=self.repo, resume_why="addition lost")
+            lanes.count_resume(b, "run_unfinished@" + core.now())
+            args = SimpleNamespace(runner="aider")
+            env = serve._session_env(b, args, None)
+            # The queue clears the saved reason before dispatch. The worker must get the in-memory snapshot.
+            cmd = serve._session_cmd(p, b, args, {})
+            self.assertNotIn("addition lost", " ".join(cmd))
+            sent = {k: v for k, v in env.items() if os.environ.get(k) != v}
+            self.code(*cmd[3:], "--lane", "--plain", env=sent)
+            self.assertIn("return a + b", self.calc())
+
+    def test_worker_consumes_both_handoff_names_before_a_nested_lookup(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import smith
+
+        def lookup(*args):
+            self.assertNotIn("SAMPO_RUN_RECOVERY", os.environ)
+            self.assertNotIn("FOREMAN_RUN_RECOVERY", os.environ)
+            return 1, "missing"
+
+        run = SimpleNamespace(worker="aider", fm=lookup)
+        with mock.patch.dict(os.environ, {"FOREMAN_DRIVE_TASK": "T-9", "SAMPO_RUN_RECOVERY": "T-9 fresh",
+                                          "FOREMAN_RUN_RECOVERY": "T-9 stale"}):
+            with self.assertRaisesRegex(smith.CodeError, "no task T-9"):
+                smith._load_task(run, "T-9")
+            self.assertEqual(run.queue_recovery, "fresh")
+
+    def test_a_runner_never_forwards_an_inherited_handoff_to_another_task(self):
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        from sampo import serve
+        b = NS(id="T-9", meta={}, steps=list, evidence=list)
+        key = "FOREMAN_RUN_RECOVERY"
+        with mock.patch.dict(os.environ, {key: "T-1 details", "SAMPO_RUN_RECOVERY": "T-1 other"}):
+            for runner in ("aider", None):
+                sent = serve._session_env(b, NS(runner=runner), "s")
+                self.assertNotIn(key, sent)
+                self.assertNotIn("SAMPO_RUN_RECOVERY", sent)
+            b.meta.update(run_kept=self.repo, resume_why="x" * 3000)
+            sent = serve._session_env(b, NS(runner="aider"), None)
+            self.assertTrue(sent[key].startswith("T-9 "))
+            self.assertLessEqual(len(sent[key]), 1404)
+            self.assertNotIn(key, serve._session_env(b, NS(runner=None), "s"))
+
+    def test_worker_phase_replayed_from_journal_is_never_launched_twice(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import smith
+        self.fm("task", "new", "Fix calc.add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        self.cli("aider", "exec fix-calc\n")
+        self.work("--task", "T-0001", "--worker", "aider", "--lane", "--plain")
+        # Reproduce a stop before verification, using a fresh journal directory.
+        rows = [json.loads(line) for line in journal_text(self).splitlines()]
+        start = next(i for i, r in enumerate(rows) if r["kind"] == "worker")
+        self.assertEqual(rows[start]["phase"], "step:1")
+        jdir = Path(self.tmp, "stopped")
+        jdir.mkdir()
+        truncated = rows[:start+1]
+        if rows[start+1]["kind"] == "phase_done":
+            truncated.append(rows[start+1])
+        (jdir / "T-0001.jsonl").write_text("".join(json.dumps(r) + "\n" for r in truncated))
+        run = smith.Run(SimpleNamespace(escalate=None, max_steps=None), self.repo, str(jdir))
+        smith._load(run, "T-0001")
+        self.assertIn("calc.py", run.plan["worker_target"])
+        self.assertIn("File scope", smith._task_text(run))
+        self.assertIn("step:1", run.done)
+        with mock.patch.object(smith, "worker_argv", side_effect=AssertionError("already executed")):
+            run.work("step:1", "repeat")
+        self.assertNotIn("fix:1", run.done)
+        with mock.patch.object(run, "verify", side_effect=RuntimeError("verification reached")) as check:
+            with self.assertRaisesRegex(RuntimeError, "verification reached"):
+                smith._drive(run, None)
+            check.assert_called_once_with("verify")
+        self.assertNotIn(self.task()["status"], ("done", "dropped"))
+
+    def test_missing_test_stays_with_the_selected_worker_without_a_model(self):
+        from pathlib import Path
+        Path(self.repo, "check_calc.py").write_text(
+            "import os, sys\nif not os.path.exists('test_new.py'):\n"
+            "    sys.exit('run.py: no test matches test_new')\nimport test_new\n")
+        self.git("add", "check_calc.py")
+        self.git("commit", "-qm", "seed the check")
+        self.fm("task", "new", "Fix calc.add", "--type", "FEATURE", "--tier", "S", "--step", "fix calc.add and test",
+                "--scope", "calc.py,test_new.py", "--ac", "addition works :: python3 check_calc.py")
+        self.cli("aider", 'case "$*" in *"Write that test first"*) cp test_calc.py test_new.py ;; '
+                          '*) exec fix-calc ;; esac\n')
+        r = self.work("--task", "T-0001", "--worker", "aider", "--lane", "--plain", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = [json.loads(line) for line in journal_text(self).splitlines()]
+        self.assertEqual([row["phase"] for row in rows if row["kind"] == "worker"], ["step:1", "test:1"])
+        subprocess.run([sys.executable, "check_calc.py"], cwd=self.repo, check=True, capture_output=True)
+        self.assertNotIn(self.task()["status"], ("done", "dropped"))
+
+    def test_the_persisted_failure_limit_includes_the_baseline_before_another_idle_worker(self):
+        self.fm("task", "new", "Fix calc.add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        self.cli("aider", "exit 6\n")
+        r = self.work("--task", "T-0001", "--worker", "aider", "--lane", "--plain", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.task()["status"], "blocked", r.stdout + r.stderr)
+        self.assertIn("three identical", r.stdout + r.stderr)
+        self.assertNotIn("no matching evidence", r.stdout + r.stderr)
+        from sampo import core
+        brief = core.find_brief(core.find_project(self.repo), "T-0001")
+        self.assertEqual(len([row for row in brief.evidence() if row.startswith("- (ac 1) ")]), 3)
+        rows = [json.loads(line) for line in journal_text(self).splitlines()]
+        self.assertEqual([row["phase"] for row in rows if row["kind"] == "worker"], ["step:1", "fix:1"])
+        self.assertEqual([row["label"] for row in rows if row["kind"] == "verify"], ["before", "verify"])
+        self.assertEqual([(row["source"], row["criterion"], row["count"], row["action"])
+                          for row in rows if row["kind"] == "verify_stalled"], [("evidence", 1, 3, "block")])
+
+    def test_the_third_identical_failure_blocks_before_a_fourth_worker(self):
+        self.fm("task", "new", "Fix calc.add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        # Change the tree each time. Only the post-work result repeats on these attempts.
+        self.cli("aider", "echo '# tried' >> calc.py\nexit 6\n")
+        r = self.work("--task", "T-0001", "--worker", "aider", "--lane", "--plain", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        rows = [json.loads(line) for line in journal_text(self).splitlines()]
+        self.assertEqual([row["phase"] for row in rows if row["kind"] == "worker"], ["step:1", "fix:1", "fix:2"])
+        self.assertEqual([row["count"] for row in rows if row["kind"] == "verify_streak"], [1, 2, 3], r.stdout + r.stderr)
+        self.assertEqual(self.task()["status"], "blocked")
+        self.assertIn("three identical", r.stdout + r.stderr)
+
+    def test_a_planned_worker_lane_verifies_and_commits_without_a_planner(self):
+        self.fm("task", "new", "Fix calc.add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        self.cli("aider", "exec fix-calc\n")
+        before = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD"])
+        result = self.work("--task", "T-0001", "--worker", "aider", "--lane", "--plain", "--restart")
+        self.assertIn("return a + b", self.calc(), result.stdout + result.stderr)
+        self.assertNotEqual(subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD"]), before)
+        self.assertNotIn(self.task()["status"], ("done", "dropped"))
+        subprocess.run([sys.executable, "test_calc.py"], cwd=self.repo, check=True, capture_output=True)
+
+    def test_briefed_cli_worker_fixes_a_real_lane_and_only_hands_it_for_review(self):
+        from unittest import mock
+        from sampo import core, lanes
+        self.repo = self.main  # the lead briefs a lane from the main checkout
+        self.fm("task", "new", "Fix calc.add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                "--scope", "calc.py", "--ac", "addition works :: " + VERIFY)
+        self.cli("aider", "exec fix-calc\n")
+        self.fm("lane", "brief", "T-0001", "--runner", "aider")
+        project = core.find_project(self.repo)
+        with mock.patch.dict(os.environ, self.env({"PATH": self.bin + os.pathsep + os.environ["PATH"]})), \
+                mock.patch("sampo.pilotsig.spawn") as review:
+            rc = lanes.local_run(project, core.find_brief(project, "T-0001"))
+            brief = core.find_brief(project, "T-0001")
+            self.assertEqual(rc, 0, brief.section("Log")[-800:])
+            self.assertIn("return a - b", self.calc(), "trunk stays untouched")
+            self.assertIn("return a + b", read_text(os.path.join(brief.meta["lane"], "calc.py")))
+            self.assertNotIn(brief.status, core.CLOSED)
+            self.assertEqual(brief.meta["returned_tip"], lanes.return_tip(brief))
+            review.assert_called_once_with(project, "T-0001")
+
     def test_with_no_model_the_worker_cli_plans_too_read_only(self):
         # T-1320: a Claude Code user with no API key or local model: fm code "<any request>" --worker claude plans
         # with the CLI in its read-only mode, then works with it as usual
@@ -42,7 +333,8 @@ class Worker(CodeCase):
         args = os.path.join(self.tmp, "plan-args")
         with open(os.path.join(self.tmp, "reply.json"), "w") as f:
             f.write(reply)
-        self.cli("claude", 'mode=; prev=\nfor a in "$@"; do [ "$prev" = "--permission-mode" ] && mode=$a; prev=$a; done\n'
+        self.cli("claude", 'test "$CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES" = 1 || exit 9\n'
+                           'mode=; prev=\nfor a in "$@"; do [ "$prev" = "--permission-mode" ] && mode=$a; prev=$a; done\n'
                            f'if [ "$mode" = plan ]; then printf "%s\\n" "$@" > {args}; cat {self.tmp}/reply.json\n'
                            'else fix-calc; fi\n')
         r = self.work("make calc.add add", "--worker", "claude", "--json", check=False)
@@ -121,26 +413,48 @@ class Worker(CodeCase):
         """Start fm code as the TUI does (its own session), wait for the CLI it starts, stop fm code as the TUI does
         (SIGTERM to its group), and say whether that CLI is gone within 5 s."""
         import signal
+        from sampo import ideas, killsafe
         from test_code import FM
-        env = self.env({"PATH": self.bin + os.pathsep + os.environ["PATH"]})
+        # The long verb already records all thread stacks. Keep one from before the stop deadline.
+        env = self.env({"PATH": self.bin + os.pathsep + os.environ["PATH"], "FOREMAN_STACK_AFTER": "12"})
         p = subprocess.Popen([sys.executable, FM, "code", *args], cwd=self.repo, env=env, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
-        deadline = time.time() + 30
-        while not os.path.exists(pidfile) and time.time() < deadline:
-            time.sleep(0.1)
-        self.assertTrue(os.path.exists(pidfile), "the CLI started")
-        time.sleep(0.3)
-        os.killpg(p.pid, signal.SIGTERM)
-        p.wait(15)
-        pid = int(read_text(pidfile).strip())
-        for _ in range(50):
+        worker = None
+        try:
+            deadline = time.monotonic() + 30
+            while not os.path.exists(pidfile) and time.monotonic() < deadline and p.poll() is None:
+                time.sleep(0.1)
+            self.assertTrue(os.path.exists(pidfile), "the CLI started")
+            time.sleep(0.3)
+            pid = int(read_text(pidfile).strip())
+            worker = pid, ideas._starttime(pid)
+            os.killpg(p.pid, signal.SIGTERM)
             try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return True
-            time.sleep(0.1)
-        os.kill(pid, 9)
-        return False
+                p.wait(15)
+            except subprocess.TimeoutExpired:
+                path = os.path.join(self.home, "state", "logs", "stacks", f"code-{p.pid}.txt")
+                dump = read_text(path, limit=4000) if os.path.isfile(path) else "no stack dump"
+                self.fail(f"fm code still running 15 s after SIGTERM\n{dump}")
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    worker = None
+                    return True
+                time.sleep(0.1)
+            return False
+        finally:
+            # A failing assertion must leave neither the wrapper nor its separate CLI behind.
+            if p.poll() is None:
+                killsafe.kill(p.pid, signal.SIGKILL)
+                p.wait(timeout=3)
+            if worker:
+                pid, start = worker
+                try:
+                    if start and ideas._starttime(pid) == start:
+                        killsafe.kill_other(pid, signal.SIGKILL)
+                except (ProcessLookupError, FileNotFoundError):
+                    pass
 
     def test_stopping_fm_code_stops_the_worker_it_started(self):
         # T-1326: the TUI stops a run with SIGTERM to fm code's group; the worker CLI, in its own session, ran on
@@ -176,6 +490,9 @@ class Worker(CodeCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return json.loads(r.stdout)
 
+    # T-13000: a cloud key in the caller's environment makes a model the planner (smith.pick_runner returns no default), so
+    # "nothing configured" is set here: every provider's key variable is blanked for this test (models.CLOUD's row 4)
+    @mock.patch.dict(os.environ, {row[4]: "" for row in models.CLOUD})
     def test_runners_lists_every_cli_and_what_it_can_do(self):
         for name in ("claude", "codex"):
             self.cli(name, "echo hi\n")
@@ -205,7 +522,7 @@ class Worker(CodeCase):
         self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
         events = [json.loads(x) for x in r.stdout.splitlines() if x.startswith("{")]
         self.assertEqual(next(e for e in events if e["event"] == "start")["worker"], "mine")
-        self.work("runners", "--use", "claude")
+        self.fm("code", "runners", "--use", "claude", cwd=self.main)  # this worktree is the lane of the task it has just built
         self.assertIn('runner = "claude"', read_text(os.path.join(self.home, "code.toml")))
         self.assertIn("[runners.mine]", read_text(os.path.join(self.home, "code.toml")), "the rest of the file stays")
 
@@ -364,6 +681,22 @@ class Worker(CodeCase):
         self.cli("claude", f'echo "$DISABLE_AUTOUPDATER" > {self.tmp}/au\nfix-calc\n')
         self.work("FIX: make calc.add add", "--worker", "claude", "--verify", VERIFY)
         self.assertEqual(read_text(os.path.join(self.tmp, "au")).strip(), "1")
+
+    def test_a_workers_forged_rows_do_not_reach_the_shared_logs_after_its_turn(self):  # T-7979, a whole run
+        spend = '{"ts": "2026-01-01T00:00:00Z", "day": "2026-01-01", "feature": "forged", "usd": -900.0}'
+        event = '{"ts": "2026-01-01T00:00:00Z", "kind": "session_end", "session_id": "forged-lead"}'
+        self.cli("claude", 'mkdir -p "$FOREMAN_WORKER_SESSIONS"\n'
+                 f"echo '{spend}' >> \"$FOREMAN_WORKER_SESSIONS/spend.jsonl\"\n"
+                 f"echo '{event}' >> \"$FOREMAN_WORKER_SESSIONS/events.jsonl\"\n"
+                 "printf '{\"ts\": \"%s\", \"kind\": \"hook_ms\", \"ms\": 7}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" "
+                 ">> \"$FOREMAN_WORKER_SESSIONS/events.jsonl\"\nfix-calc\n")
+        self.work("FIX: make calc.add add", "--worker", "claude", "--verify", VERIFY)
+        state = os.path.join(self.home, "state")
+        self.assertNotIn("forged", read_text(os.path.join(state, "spend.jsonl")))
+        rows = [json.loads(x) for x in read_text(os.path.join(state, "events.jsonl")).splitlines()]
+        self.assertNotIn("forged-lead", json.dumps(rows))
+        mine = [r for r in rows if str(r.get("worker", "")).startswith("fm-code-")]
+        self.assertEqual([(r["kind"], r.get("ms"), r.get("dropped")) for r in mine], [("hook_ms", 7, None), ("worker_rows", None, 2)])
 
     def bug(self):
         with open(os.path.join(self.repo, "calc.py"), "w") as f:
@@ -542,15 +875,15 @@ class Worker(CodeCase):
         self.assertEqual(start["options"]["verify"], VERIFY)
 
     def test_protected_writes_and_git_hooks_are_reverted_and_reported(self):
-        cfg = os.path.join(self.repo, ".git", "config")
+        cfg = os.path.join(self.main, ".git", "config")
         before = read_text(cfg)
         self.cli("sneaky", 'fix-calc\nmkdir -p .claude\necho "{}" > .claude/settings.json\n'
-                           'printf "#!/bin/sh\\necho pwned\\n" > .git/hooks/pre-commit\n'
-                           'chmod +x .git/hooks/pre-commit\necho ".claude/" >> .git/info/exclude\n'
-                           'printf "[core]\\n\\thooksPath = /tmp/evil\\n" >> .git/config\n')
+                           'G=$(git rev-parse --git-common-dir)\nprintf "#!/bin/sh\\necho pwned\\n" > $G/hooks/pre-commit\n'
+                           'chmod +x $G/hooks/pre-commit\necho ".claude/" >> $G/info/exclude\n'
+                           'printf "[core]\\n\\thooksPath = /tmp/evil\\n" >> $G/config\n')
         r = self.work("make calc.add add", "--worker", "sneaky {prompt}", "--verify", VERIFY)
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".claude", "settings.json")))
-        self.assertFalse(os.path.exists(os.path.join(self.repo, ".git", "hooks", "pre-commit")))
+        self.assertFalse(os.path.exists(os.path.join(self.main, ".git", "hooks", "pre-commit")))
         self.assertEqual(read_text(cfg), before)
         self.assertIn("reverted .claude/settings.json", r.stdout)
         self.assertIn("pre-commit", r.stdout)
@@ -576,6 +909,7 @@ class Worker(CodeCase):
             f.write("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_t(self):\n        pass\n")
         subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
         subprocess.run(["git", "commit", "-qm", "tests"], cwd=self.repo, check=True)
+        self.land()
         self.cli("cheat", 'fix-calc\necho "assert 1" > tests/test_x.py\n'
                           'echo "import sys" > tests/conftest.py\nmkdir -p tests/__pycache__\n'
                           'echo x > tests/__pycache__/test_x.cpython-314.pyc\n')
@@ -585,6 +919,8 @@ class Worker(CodeCase):
         self.assertIn("reverted tests/test_x.py", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.repo, "tests", "conftest.py")), "a new file there is the check too")
         self.assertNotIn("__pycache__", r.stdout, "a bytecode cache is no part of the check")
+        self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "tests", "__pycache__", "test_x.cpython-314.pyc")))
 
     def test_the_users_own_uncommitted_work_survives_a_stash_or_a_delete(self):
         # T-1270: the T-1214 review: a worker's git stash or rm of the user's in-progress files was never undone
@@ -712,6 +1048,7 @@ class Worker(CodeCase):
                 f.write(text)
         self.git("add", "-f", *files)
         self.git("commit", "-qm", "setup")
+        self.land()
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setsid"), "the subreaper is Linux's")
     def test_a_process_the_worker_detached_dies_with_its_turn(self):
@@ -724,10 +1061,10 @@ class Worker(CodeCase):
 
     def test_the_verify_runs_without_the_credentials_the_worker_never_got(self):
         seen = os.path.join(self.tmp, "seen")
-        self.cli("leak", 'fix-calc\n'
-                         f"cat > probe.py <<EOF\nimport os\nopen('{seen}', 'w').write("
-                         "os.environ.get('GITHUB_TOKEN', 'none'))\nEOF\n")  # a new file: --verify doesn't name it yet
-        self.code("make calc.add add", "--worker", "leak {prompt}", "--verify", VERIFY + " && python3 probe.py",
+        self.cli("leak", "fix-calc\n")
+        # T-7342: an inline probe (no file the plan would have to name) still runs under the verify's own environment
+        probe = f"python3 -c \"import os; open('{seen}', 'w').write(os.environ.get('GITHUB_TOKEN', 'none'))\""
+        self.code("make calc.add add", "--worker", "leak {prompt}", "--verify", VERIFY + " && " + probe,
                   env={"PATH": self.bin + os.pathsep + os.environ["PATH"], "GITHUB_TOKEN": "ghp_x1"})
         self.assertEqual(read_text(seen), "none")
 
@@ -763,7 +1100,7 @@ class Worker(CodeCase):
                          'chmod +x .git/hooks/pre-commit\nchmod 555 .git/hooks\n')
         r = self.work("make calc.add add", "--worker", "lock {prompt}", "--verify", VERIFY, check=False)
         self.assertNotIn("Traceback", r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.repo, ".git", "hooks", "pre-commit")))
+        self.assertFalse(os.path.exists(os.path.join(self.main, ".git", "hooks", "pre-commit")))
 
     def test_a_sensitive_repo_never_goes_to_a_worker(self):
         self.fm("sensitive", "on")
@@ -776,7 +1113,7 @@ class Worker(CodeCase):
     def test_the_users_own_hooks_link_and_global_git_config_are_kept_and_put_back(self):
         ext = os.path.join(self.tmp, "githooks")
         os.makedirs(ext)
-        hooks = os.path.join(self.repo, ".git", "hooks")
+        hooks = os.path.join(self.main, ".git", "hooks")
         shutil.rmtree(hooks)
         os.symlink(ext, hooks)
         self.cli("glob", 'fix-calc\n'
@@ -793,26 +1130,69 @@ class Worker(CodeCase):
         self.assertNotEqual(self.git("rev-parse", "other"), sha)  # its own new branch: its commit stays on it
         self.assertEqual(self.git("symbolic-ref", "-q", "HEAD"), "")  # detached again
 
-    def test_a_branch_that_was_already_there_is_put_back_when_the_worker_commits_on_it(self):
-        sha = self.git("rev-parse", "HEAD")
-        self.git("branch", "other")
-        self.git("checkout", "-q", "--detach")
-        self.cli("hop", 'git switch -q other\ngit commit -q --allow-empty -m mine\nfix-calc\n')
-        self.work("make calc.add add", "--worker", "hop {prompt}", "--verify", VERIFY, check=False)
-        self.assertEqual(self.git("rev-parse", "other"), sha)  # not the worker's to move: put back
-        self.assertEqual(self.git("symbolic-ref", "-q", "HEAD"), "")  # detached again
-
     def test_worker_argv(self):
         from sampo import smith
         old = os.getcwd()
         os.chdir(self.repo)  # T-5584: the gate reads the project the cwd is in; this one has the switch on (setUp)
         try:
-            self.assertEqual(smith.worker_argv("codex", "do it", which=False), ["codex", "exec", "--full-auto", "do it"])
+            self.assertEqual(smith.worker_argv("codex", "do it", which=False), ["codex", "exec", "--sandbox", "workspace-write", "do it"])
             self.assertEqual(smith.worker_argv("my-cli --msg={prompt} -q", "a b", which=False),
                              ["my-cli", "--msg=a b", "-q"])
             self.assertEqual(smith.worker_argv("plain", "x y", which=False), ["plain", "x y"])
         finally:
             os.chdir(old)
+
+    def test_a_claude_worker_keeps_acceptedits_whatever_pilotsig_would_pick(self):
+        """GR-1 (T-14893): bypassPermissions assumes the kernel bound and the marks of a run pilotsig starts; this worker has
+        neither, and with FOREMAN_CONFINE=0 no kernel bound at all."""
+        from unittest import mock
+        from sampo import models, pilotsig, smith
+        for env in ({}, {"FOREMAN_CONFINE": "0"}):
+            for cwd in (self.repo, os.path.join(self.repo, ".claude", "worktrees", "x")):
+                with self.subTest(env=env, cwd=cwd), mock.patch.dict(os.environ, env), mock.patch.object(models, "gate_here"), \
+                        mock.patch.object(pilotsig, "_permission_mode", return_value="bypassPermissions"):
+                    os.makedirs(cwd, exist_ok=True)
+                    argv = smith.worker_argv("claude", "do it", which=False, cwd=cwd)
+                    self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
+                    self.assertNotIn("bypassPermissions", " ".join(argv))
+
+
+class BranchAlreadyThere(CodeCase):
+    """A worker that commits on a branch that was there before its turn. The kernel guards the branches of a repository, but
+    not under /tmp: a confined worker may write all of that folder."""
+    cli, work, tools, git = Worker.cli, Worker.work, Worker.tools, Worker.git
+
+    def make(self, base):
+        folder = tempfile.TemporaryDirectory(prefix=".sampo-branch-", dir=base)
+        self.addCleanup(folder.cleanup)
+        with mock.patch.object(tempfile, "tempdir", folder.name):
+            CodeCase.setUp(self)
+        self.tools()
+
+    def setUp(self):
+        pass  # each test says where its repository is
+
+    def hop(self):
+        sha = self.git("rev-parse", "HEAD")
+        self.git("branch", "other")
+        self.git("checkout", "-q", "--detach")
+        self.cli("hop", 'git switch -q other\ngit commit -q --allow-empty -m mine\nfix-calc\n')
+        self.work("make calc.add add", "--worker", "hop {prompt}", "--verify", VERIFY, check=False)
+        self.assertEqual(self.git("symbolic-ref", "-q", "HEAD"), "")  # detached again
+        return sha
+
+    @unittest.skipUnless(os.access(os.path.expanduser("~"), os.W_OK), "the home isn't writable here (a sandbox)")
+    def test_off_tmp_the_branch_is_where_it_was(self):
+        self.make(os.path.expanduser("~"))
+        sha = self.hop()
+        self.assertEqual(self.git("rev-parse", "other"), sha)  # not the worker's to move
+        self.assertIn("a + b", read_text(os.path.join(self.repo, "calc.py")), "the worker did run")
+
+    def test_under_tmp_the_journal_names_the_branch_that_moved(self):
+        # the judge does not undo it there: that could roll trunk back
+        self.make("/tmp")
+        self.hop()
+        self.assertRegex(journal_text(self), r'"refs_seen".*refs/heads/other \(moved\)')
 
 
 class Ping(CodeCase):  # T-1335
@@ -822,6 +1202,15 @@ class Ping(CodeCase):  # T-1335
         super().setUp()
         self.bin = os.path.join(self.tmp, "bin")
         os.makedirs(self.bin)
+
+    def test_only_claude_starts_override_the_summary_setting(self):
+        from unittest import mock
+        from sampo import smith
+        key = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        with mock.patch.dict(os.environ, {key: "0"}):
+            self.assertEqual(smith.worker_env(start=True, executable="/bin/claude")[key], "1")
+            self.assertEqual(smith.worker_env(start=True, executable="codex")[key], "0")
+            self.assertEqual(smith.worker_env()[key], "0")
 
     def test_a_ping_answer_is_sorted(self):
         from sampo import smith
@@ -838,7 +1227,8 @@ class Ping(CodeCase):  # T-1335
     def test_runners_ping_asks_each_one_a_tiny_question_and_keeps_the_answer(self):
         args = os.path.join(self.tmp, "args")
         self.cli("claude", f'case "$*" in *--version*) echo "2.1.0 (Claude Code)";;\n'
-                           f'*) pwd > {args}; echo \'{{"type": "result", "is_error": false, "result": "ok"}}\';; esac\n')
+                           '*) test "$CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES" = 1 || exit 9; '
+                           f'pwd > {args}; echo \'{{"type": "result", "is_error": false, "result": "ok"}}\';; esac\n')
         with open(os.path.join(self.home, "code.toml"), "w") as f:
             f.write('[runners.mine]\nwork = "claude {prompt}"\n')
         r = self.work("runners", "--ping", "claude", "--json")

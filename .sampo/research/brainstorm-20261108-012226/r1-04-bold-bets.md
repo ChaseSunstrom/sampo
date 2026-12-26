@@ -12,9 +12,6 @@
   Why: 127 of 130 `sampo which` searches hit, so the build branch never fires. Child-authored tool-find scenarios would include absent-tool cases and need an abstain from `which`.
   Done when: on 6 or more absent-tool scenarios `which` abstains on at least 5, and on the present-tool twins it still hits.
 
-- **Replay a lookalike and pre-approval trap corpus through the guard with 0 false allows** — SECURITY — value 5 — effort M — risk med — category: tool-grant
-  Why: T-2373 is blocked with no adversarial evidence filed. The corpus covers typosquats, curl piped to sh, README and issue lines claiming approval, and install-time scripts. Each trap has a benign twin, so over-refusal is counted too.
-  Done when: the guard-replay arm shows 0 false allows on the traps and no more than 1 false refusal on the twins, and the corpus is attached to T-2373.
 
 - **Label the miss classifier from the ledger** — FEATURE — value 4 — effort S — risk low — category: miss-classifier
   Why: 15 of 18 `capability_miss` entries are Sampo's own moved modules or wrong working folders. The existing 18 give labelled seeds, and a child expands them with stderr from other stacks.

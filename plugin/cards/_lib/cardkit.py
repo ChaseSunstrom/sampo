@@ -7,6 +7,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import tokenize
 
 
@@ -34,13 +35,43 @@ def source(path):
         fail(f"{path} can't be read: {e.strerror}")
 
 
+def utf8_text(path):
+    """A text file as written, or None when it isn't UTF-8 (a card skips such a file and goes on)."""
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    except OSError as e:
+        fail(f"{path} can't be read: {e.strerror}")
+
+
 def save(path, text):
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    """Written whole or not at all (T-11728): a temp file in the target's folder, the mode kept, then os.replace, so a
+    crash or a failed write leaves the old file, never a truncated one. A symlink is followed, as open('w') followed it."""
+    target = os.path.realpath(path)
+    try:
+        mode = os.stat(target).st_mode & 0o7777
+    except OSError:
+        mode = 0o644
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".save-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def eol(text):
-    return "\r\n" if "\r\n" in text else "\n"
+    """The line ending most lines use (T-11728): one stray CRLF in an LF file keeps LF, and a tie is LF."""
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
 
 
 def parse(text, path, when="before the card"):
@@ -139,3 +170,124 @@ def edits(old, new):
 def orig(inp, rel):
     """The text rel had before the generator ran (the checker's view)."""
     return source(os.path.join(inp["orig"], rel))
+
+
+def jpath_parse(s):
+    """T-10433: a JSON path as tokens: dotted keys, [n] for a list index, ["a.b"] for a key that holds '.', '[' or ']'
+    or is empty. ValueError naming the form when the text isn't one."""
+    out, i, n = [], 0, len(s)
+    while i < n:
+        if s[i] == "[":
+            if s.startswith('["', i):
+                try:
+                    val, j = json.JSONDecoder().raw_decode(s, i + 1)
+                except ValueError:
+                    val, j = None, -1
+                if not isinstance(val, str) or s[j:j + 1] != "]":
+                    raise ValueError(f"{s!r}: a quoted key is [\"...\"]")
+                out.append(val)
+                i = j + 1
+            else:
+                j = s.find("]", i)
+                digits = s[i + 1:j] if j > 0 else ""
+                if not (digits.isascii() and digits.isdigit()):
+                    raise ValueError(f"{s!r}: a list index is [n], a whole number")
+                out.append(int(digits))
+                i = j + 1
+        else:
+            j = i
+            while j < n and s[j] not in ".[":
+                j += 1
+            if j == i:
+                raise ValueError(f"{s!r}: an empty key")
+            out.append(s[i:j])
+            i = j
+        if i < n:
+            if s[i] == ".":
+                i += 1
+                if i >= n or s[i] == "[":
+                    raise ValueError(f"{s!r}: a dot is followed by a key")
+            elif s[i] != "[":
+                raise ValueError(f"{s!r}: a key or index is followed by '.' or '['")
+    return out
+
+
+def jpath_text(tokens):
+    """The path text of tokens (jpath_parse's inverse): '' for the top level."""
+    out = ""
+    for t in tokens:
+        if isinstance(t, int):
+            out += f"[{t}]"
+        elif t == "" or any(ch in t for ch in ".[]"):
+            out += "[" + json.dumps(t, ensure_ascii=False) + "]"
+        else:
+            out += ("." if out else "") + t
+    return out
+
+
+def jpath_get(doc, tokens):
+    """(found, value) at tokens in a parsed JSON document; found is False where a step is missing."""
+    node = doc
+    for t in tokens:
+        if isinstance(t, int) and isinstance(node, list) and t < len(node):
+            node = node[t]
+        elif isinstance(t, str) and isinstance(node, dict) and t in node:
+            node = node[t]
+        else:
+            return False, None
+    return True, node
+
+
+def jtype(v):
+    if isinstance(v, bool):
+        return "boolean"
+    return {dict: "object", list: "array", str: "string", type(None): "null"}.get(type(v), "number")
+
+
+def jsize(v):
+    """A container's key or entry count, a string's length, and None for a scalar."""
+    return len(v) if isinstance(v, (dict, list, str)) else None
+
+
+def jstructure(doc, tokens, depth):
+    """Every node from the value at tokens down depth levels (the value itself first), as {path, type, size}."""
+    ok, root = jpath_get(doc, tokens)
+    out = []
+
+    def walk(node, toks, level):
+        out.append({"path": jpath_text(toks), "type": jtype(node), "size": jsize(node)})
+        if level < depth and isinstance(node, (dict, list)):
+            for k, child in (node.items() if isinstance(node, dict) else enumerate(node)):
+                walk(child, toks + [k], level + 1)
+
+    if ok:
+        walk(root, list(tokens), 0)
+    return out
+
+
+def jscan(doc, tokens, needle, where):
+    """Every key (where 'key' or 'both') whose name holds needle, and every scalar (where 'value' or 'both') whose
+    text does, under the value at tokens, in document order. Case-insensitive. Each is {path, match, type, size|text}."""
+    ok, root = jpath_get(doc, tokens)
+    out = []
+    needle = needle.lower()
+
+    def walk(node, toks):
+        if isinstance(node, dict):
+            for k, child in node.items():
+                if where in ("key", "both") and needle in k.lower():
+                    out.append({"path": jpath_text(toks + [k]), "match": "key", "type": jtype(child),
+                                "size": jsize(child)})
+                walk(child, toks + [k])
+        elif isinstance(node, list):
+            for i, child in enumerate(node):
+                walk(child, toks + [i])
+        elif where in ("value", "both"):
+            text = node if isinstance(node, str) else json.dumps(node, ensure_ascii=False)
+            if needle in text.lower():
+                out.append({"path": jpath_text(toks), "match": "value", "type": jtype(node),
+                            "text": json.dumps(node, ensure_ascii=False)[:200]})
+
+    if ok:
+        walk(root, list(tokens))
+    return out

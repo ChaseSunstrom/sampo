@@ -41,6 +41,18 @@ class Server(unittest.TestCase):
             self.assertTrue(by[i]["result"]["isError"], i)
             self.assertRegex(by[i]["result"]["content"][0]["text"], r"^(refused argument|args:)")
 
+    def test_discover_answers_both_versions_in_their_own_shape(self):  # T-13960
+        def discover(version=None):
+            params = {"_meta": {server.META_VERSION: version}} if version else {}
+            return server.answer({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": params})
+        legacy = discover()["result"]
+        self.assertEqual(legacy["serverInfo"]["name"], server.NAME)
+        self.assertNotIn("resultType", legacy)
+        modern = discover(server.MODERN)["result"]
+        self.assertEqual((modern["resultType"], modern["ttlMs"]), ("complete", 0))
+        self.assertEqual(modern["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], server.NAME)
+        self.assertEqual(discover("1999-01-01")["error"]["code"], -32022, "a version it does not speak is named and refused")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,17 +3,22 @@ that doesn't exist, imports no manifest declares, SQL built from a parameter, li
 randomness in tests, credentials. Each is a candidate until proven; every finder reports nothing on every clean exam
 render (test_find)."""
 import bisect
+import contextlib
 import hashlib
 import io
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
+import time
 import tokenize
 import tomllib
+import unicodedata
+import urllib.parse
 
 from sampo import core as c
 from sampo import killsafe
@@ -23,7 +28,8 @@ LANG = {".py": "py", ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js", ".ts
 SKIP = {"node_modules", "vendor", "target", "build", "dist", "__pycache__", "third_party", "site-packages",
         "fixtures", "testdata", "__fixtures__", "__snapshots__", "venv", "env"}  # fixtures are planted on purpose
 OPEN_CAP = 5  # T-2235: tasks fm find/prove --capture keep open at once, so repeated runs can't flood the queue
-TEST = re.compile(r"(?:^|/)(?:tests?|spec|__tests__)/|(?:^|/)(?:test_[^/]*|conftest\.py)$|[_.](?:test|spec)\.\w+$")
+TEST = re.compile(r"(?:^|/)(?:tests?|spec|__tests__)/|(?:^|/)(?:test_[^/]*|conftest\.py)$|[_.](?:test|spec)\.\w+$|"
+                  + c.RUST_TESTS)
 _JSFN = r"^([ \t]*)(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)"
 _JSARROW = r"^([ \t]*)(?:export\s+)?(?:const|let|var)\s+(\w+)\s*(?::[^=]+)?=\s*(?:async\s*)?\(([^)]*)\)[^=]*=>"
 DEFS = {"py": [r"^([ \t]*)(?:async\s+)?def\s+(\w+)\s*\(([^)]*)"], "js": [_JSFN, _JSARROW], "ts": [_JSFN, _JSARROW],
@@ -224,17 +230,27 @@ def hotspots(root, n=20):
     return rows[:n]
 
 
-def _files(root):
-    """([(rel, text)], every path listed): git's view of the tree when it's a checkout, else a walk; vendored
-    directories, untracked hidden ones (T-2235: tracked ones like .github are read), generated files, binaries, files
-    over 1 MB and anything reached through a symlink are left out."""
+def listing(root, timeout=60):
+    """(tracked paths, every path git lists): the two listings a checkout's scan reads, `ls-files -c` and `-o`; ([], [])
+    when git can't list. T-12999: session start's leads count reads this one listing too, not a spawn of its own.
+    The two spawns share one deadline: the timeout bounds the whole listing, not each spawn."""
+    deadline = time.monotonic() + timeout
+
     def ls(*how):
-        return [os.fsdecode(p) for p in (_git(root, "ls-files", *how, "-z") or b"").split(b"\0") if p]
+        left = max(0.0, deadline - time.monotonic())
+        return [os.fsdecode(p) for p in (_git(root, "ls-files", *how, "-z", timeout=left) or b"").split(b"\0") if p]
     try:
         tracked = ls("-c")
-        rels = tracked + ls("-o", "--exclude-standard")
+        return tracked, tracked + ls("-o", "--exclude-standard")
     except (OSError, subprocess.SubprocessError):
-        tracked, rels = [], []
+        return [], []
+
+
+def _files(root, listed=None):
+    """([(rel, text)], every path listed): git's view of the tree when it's a checkout, else a walk; vendored
+    directories, untracked hidden ones (T-2235: tracked ones like .github are read), generated files, binaries, files
+    over 1 MB and anything reached through a symlink are left out. listed: a listing(root) already taken."""
+    tracked, rels = listed if listed is not None else listing(root)
     tracked, real = set(tracked), os.path.realpath(root)
     if not rels:  # not a checkout, no git, or a folder the parent repo ignores
         for d, dirs, names in os.walk(root):
@@ -518,11 +534,11 @@ def _deps(root, files, code, rels):
     return out
 
 
-def scan(root, prec=None, proven=None, home=None, extra=()):
+def scan(root, prec=None, proven=None, home=None, extra=(), listed=None):
     """(files scanned, findings); ranked best first when prec (each finder's precision, a dict, maybe empty) is given;
     proven and home as in rank (home: what find_key paths are relative to, default root); extra: findings made
-    elsewhere (the tool rung's) joined to these."""
-    files, rels, gen = _files(root)
+    elsewhere (the tool rung's) joined to these; listed: a listing(root) already taken, so no second git listing."""
+    files, rels, gen = _files(root, listed)
     code = [Src(r, t) for r, t in files if os.path.splitext(r)[1].lower() in LANG]
     from sampo import secrets
     known = {r for r, _ in files + gen}  # regular, unlinked files this scan read: a tool's `//line` can name any path
@@ -614,25 +630,163 @@ def rank(found, texts, prec, proven=None, root=".", home=".", srcs=None):
     return sorted(out, key=lambda f: (bool(f.get("held")), -f["score"], f["file"], f["line"]))
 
 
-PROOFS = "find-proofs.json"  # state: {find_key: proof_hash}, written only by fm prove through write_atomic
+PROOFS = "find-proofs.json"  # state: {find_key: a proof}, written only by fm prove: its hash, or a row (proof_rows)
+CLASS = {"untested": "no test runs it", "flaky": "the suite both passes and fails on reruns",
+         "docs": "re-found on a fresh copy", "dep": "re-found on a fresh copy", "secret": "re-found on a fresh copy",
+         "vuln": "failing test", "slow": "failing test", "bug": "failing test"}  # T-3887: what fm prove showed, per kind
+OWN = {"repro": "repro command", "mutant": "surviving mutant", "bug-rung": "failing test"}  # finders no scan repeats: the
+# proof's row keeps the lead itself
+ADVISORY = "pinned advisory"
+PIN = re.compile(r"([\w@./:-]*[\w-])@v?(\d[\w.+-]*)")  # osv-scanner's message names 'package@version'
 
 
-def proofs(p):
+def _proof_file(p):
     try:
         with open(os.path.join(p.dir, PROOFS)) as fh:
             got = json.load(fh)
-        return {k: v for k, v in got.items() if isinstance(v, str)}
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError):
         return {}
+    return got if isinstance(got, dict) else {}
+
+
+def proof_rows(p):
+    """{find_key: {"hash"; and "lead", "run", "expect", "stmt" for a lead no scan repeats}}."""
+    rows = {k: {"hash": v} if isinstance(v, str) else v for k, v in _proof_file(p).items()}
+    return {k: v for k, v in rows.items() if isinstance(v, dict) and isinstance(v.get("hash"), str)}
+
+
+def proofs(p):
+    return {k: v["hash"] for k, v in proof_rows(p).items()}
 
 
 def record(p, proven):
-    """Keep fm prove's proven leads ({find_key: proof_hash}) for rank; the newest 1000 stay."""
+    """Keep fm prove's proven leads ({find_key: proof_hash or row}) for rank and --proven; the newest 1000 stay."""
     with c.lock(p.dir):
-        got = proofs(p)
+        got = _proof_file(p)
         for k in proven:
             got.pop(k, None)
         c.write_atomic(os.path.join(p.dir, PROOFS), json.dumps(dict(list((got | proven).items())[-1000:])))
+
+
+def _under(p, root):
+    """The tree at root as a path from the project's root, as keyed() writes a lead's file."""
+    return os.path.relpath(os.path.realpath(root), os.path.realpath(p.root))
+
+
+def _inside(rel, base):
+    """rel (a path from the project's root) read from the tree at base, or None when it is outside that tree."""
+    got = os.path.relpath(rel, base)
+    return None if got == os.pardir or got.startswith(os.pardir + os.sep) or os.path.isabs(got) else got
+
+
+def pinned(text, name, version):
+    """Whether one entry of a lock or manifest file names the package at that version: on one line, or with the version on
+    the entry's own version line, the first of the three after the name. maven's group:artifact is looked for by artifact."""
+    word = re.compile(r"[-_.]".join(re.escape(x) for x in re.split(r"[-_.]", name.rpartition(":")[2])), re.I)
+    at = re.compile(rf"(?<![\w.])v?{re.escape(version)}(?![\w.+-])")
+    rows = text.split("\n")
+    for i, row in enumerate(rows):
+        for m in word.finditer(row):
+            if re.search(r"[\w.-]$|@[\w.-]+/$", row[:m.start()]) or re.match(r"[\w/-]|\.\w", row[m.end():]):
+                continue  # a longer name, or another scope's
+            if at.search(row):
+                return True
+            said = next((x for x in rows[i + 1:i + 4] if "version" in x.lower()), "")
+            if at.search(said):
+                return True
+    return False
+
+
+def advisories(p, root, texts):
+    """T-3887: the scan ledger's open osv-scanner findings whose file here still names the package and the version the
+    advisory is about. One whose pin is gone, or whose message names no version, is not listed."""
+    from sampo import secscan
+    if _under(p, root) != os.curdir:  # the ledger's paths are the project's
+        return []
+    try:
+        rows = secscan.open_rows(secscan.load(secscan.ledger_path(p.dir)))
+    except secscan.ScanError as e:
+        print(f"fm find: {c.plain(str(e))}: no advisory is listed", file=sys.stderr)
+        return []
+    out = []
+    for fp, r in rows:
+        text, m = texts.get(r.get("file")), PIN.search(str(r.get("message") or ""))
+        if r.get("engine") != "osv-scanner" or text is None or not m:
+            continue
+        name, version = m.groups()
+        if not pinned(text, name, version):
+            continue
+        out.append({**_found("osv-scanner", "vuln", r["file"], r.get("line") or 1, name,
+                             f"{r.get('rule')}: {name} {version} is pinned here"),
+                    "proof": ADVISORY, "rerun": f"sampo scan --gone {fp}"})
+    return out
+
+
+def proven_only(p, root, found, texts):
+    """T-3887: (proven, claims): the leads that hold a proof of the code as it is now, each with its proof's class and the
+    command that checks it again (exit 1 while the finding stands), and apart from them the repro commands nothing ties to
+    the line they name. A function changed since its proof counts as unproven."""
+    from sampo.prove import only_id
+    rows, out, claims = proof_rows(p), [], []
+    base = _under(p, root)
+    where = shlex.quote(os.path.realpath(root) if base.startswith(os.pardir) else base)
+    for key, f in keyed(found, os.path.realpath(root), os.path.realpath(p.root)):
+        key = f.get("key") or key
+        if key in rows and rows[key]["hash"] == proof_hash(texts, f):
+            out.append({**f, "proof": CLASS.get(f["kind"], "failing test"),
+                        "rerun": f"sampo prove {where} --only {only_id(key)}"})
+    for key, r in rows.items():
+        lead = r.get("lead")
+        rel = _inside(str(lead.get("file")), base) if isinstance(lead, dict) else None
+        if rel is None or lead.get("finder") not in OWN:
+            continue
+        f = {**lead, "file": rel, "key": key}
+        if r["hash"] == proof_hash(texts, f) and not r.get("fixed"):  # a mutant is fixed by a test, its function as it was
+            claim = r.get("claim", f["finder"] == "repro")
+            (claims if claim else out).append({**f, "proof": OWN[f["finder"]] + (", a claim" if claim else ""),
+                                               "rerun": f"sampo prove {where} --only {only_id(key)}"})
+    return out + advisories(p, root, texts), claims
+
+
+def undo(p, root):
+    """T-3887: take back what fm find and fm prove left in this project's state for the tree at root: its kept proofs and
+    model-written tests, and the tasks filed from it that nobody has started. (proofs, tasks undone, tasks kept). The
+    tree itself was never written. An undone task says nothing about its finder: no false alarm, no refutation."""
+    from sampo.prove import proof_id
+    base = _under(p, root)
+
+    def ours(key):  # finder:file:symbol:message, and a ladder finder is tool:NAME or ts:RULE
+        parts = key.split(":")
+        rel = parts[2 if parts[0] in ("tool", "ts") else 1] if len(parts) > 2 else None
+        return rel is not None and _inside(rel, base) is not None
+    undone, kept = [], []
+    with c.lock(p.dir):
+        got = _proof_file(p)
+        gone = [k for k in got if ours(k)]
+        for k in gone:
+            del got[k]
+            for ext in ("py", "js", "rb", "json"):
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(p.dir, "prove-tests", f"{proof_id(k)}.{ext}"))
+        if gone:
+            c.write_atomic(os.path.join(p.dir, PROOFS), json.dumps(got))
+        for b in c.load_briefs(p):
+            key = b.meta.get("find_key")
+            if not key or not b.meta.get("finder") or b.status in c.CLOSED or not ours(str(key)):
+                continue
+            if b.status not in ("captured", "planned") or b.meta.get("lane_branch"):
+                kept.append(b.id)
+                continue
+            for name in ("finder", "find_key"):
+                b.meta.pop(name)
+            b.meta.update(status="dropped", dropped_as="undone")
+            b.append_log("dropped: sampo find --undo took back what the scan filed")
+            c.save_brief(p, b)
+            c.log_event(p, "task_drop", task=b.id, data={"reason": "sampo find --undo"})
+            undone.append(b.id)
+        if undone:
+            c.regen_views(p)
+    return len(gone), undone, kept
 
 
 def precision(p):
@@ -800,7 +954,10 @@ def blindspots(p, b):
         return []
     # --relative: paths are p.root's, as the flags keys are, even when p.root is a folder inside the git root
     opts = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--relative")
-    files = (git("diff", "--name-only", *opts, base, tree) or b"").decode("utf-8", "replace").splitlines()
+    raw = git("diff", "-z", "--name-only", *opts, base, tree)
+    files = c.git_paths(raw.decode("utf-8", "replace")) if raw is not None else None  # -z: literal names
+    if files is None:  # display only: an unreadable diff ranks no candidates, never a short list shown as the list
+        return []
     theirs = set(cli._theirs(p, b, files))
     files = [f for f in files if f not in theirs and os.path.splitext(f)[1].lower() in LANG and not TEST.search(f)][:50]
     files = [f for f in files if "blob" not in flags.get(f, {})  # flags for a file that changed since the capture mean nothing
@@ -891,13 +1048,35 @@ TOOLS = (
      "stream": 0, "kind": "vuln"},
 )
 TOOL_T, TOOL_MAX = 120, 8 << 20  # a run's seconds, and the bytes each stream may hold (the run is killed past it)
+SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def _plain_name(name):
+    """Keep printable names unchanged, including non-ASCII spaces. Reject invisible or unassigned characters."""
+    return c.plain(name) == name and not any(unicodedata.category(ch) in ("Cs", "Co", "Cn") for ch in name)
+
+
+def _uri_file(uri, root):
+    """Read a SARIF artifact URI once, with the same scheme and path checks for find and secscan."""
+    if not isinstance(uri, str) or len(uri) > 4096:
+        return None
+    try:
+        dec = urllib.parse.unquote(uri, errors="strict")
+    except UnicodeDecodeError:
+        return None  # invalid UTF-8 must not alias an unrelated file whose name contains U+FFFD
+    if any(SCHEME.match(u) and not u.startswith("file://") for u in (uri, dec)):
+        return None
+    return _rel(dec, root)
 
 
 def _rel(path, root):
     """path as a relative name inside root, or None: tool output is data (an absolute path elsewhere, .. or a URI is dropped)."""
-    if not isinstance(path, str) or "\x00" in path:
+    if not isinstance(path, str) or not _plain_name(path):  # check even components that normpath would erase
         return None
-    path = path[7:] if path.startswith("file://") else path
+    if path.startswith("file://"):
+        path = path[7:]
+    elif (scheme := SCHEME.match(path)) and path.startswith("//", scheme.end()):
+        return None  # raw tool filenames may contain a colon, but a URL is not a filename
     if os.path.isabs(path):
         path = os.path.relpath(os.path.normpath(path), root)
     path = os.path.normpath(path)
@@ -919,7 +1098,7 @@ def _parse_sarif(text, root):
         for x in run.get("results") or []:
             for loc in (x.get("locations") or [])[:1]:
                 phys = loc.get("physicalLocation") or {}
-                r = _rel((phys.get("artifactLocation") or {}).get("uri"), root)
+                r = _uri_file((phys.get("artifactLocation") or {}).get("uri"), root)
                 if r:
                     out.append((r, _int((phys.get("region") or {}).get("startLine")),
                                 f"{x.get('ruleId')}: {(x.get('message') or {}).get('text')}"))
@@ -1069,7 +1248,9 @@ def ladder(root, p=None, sandbox=False):
         if name == "go" and (st := _lstat(os.path.join(root, "vendor", "modules.txt"))) and stat.S_ISREG(st.st_mode):
             argv = argv[:2] + ("-mod=vendor",) + argv[2:]
         out, err, rc, why = _run_tool(argv, root, env)
-        first = c.fit(c.plain(next((x for x in err.splitlines() if x.strip()), "")), 120)
+        # A rejected path on stderr must not reappear as a different, printable name in the failure note.
+        line = next((x for x in err.split("\n") if x.strip()), "").removesuffix("\r")
+        first = c.fit(line, 120) if _plain_name(line) else "[non-printable diagnostic omitted]"
         rows = []
         if why:
             notes.append(f"tool:{t['name']}: {why}")
@@ -1095,16 +1276,67 @@ def _lstat(path):
         return None
 
 
+def _triage(p, found):
+    """T-5122: one local model read for the scan. Only the existing top 20 enter the nightly shadow queue. Once the
+    steward's lead-triage is live (a cited model-live decision) and its newest exam beats the finder-precision rule
+    (T-4315: steward_exam.beats_rule), a lead it calls noise with p >= steward_exam.BAR is held
+    back too, last in the list and not filed; a held lead is never dropped. Before that, the shadow row is all it does."""
+    from sampo import models, steward_exam, steward_head as head
+    model = head.load(p, "lead-triage") if found else None
+    for index, f in enumerate(found):
+        text = f"{f['kind']} {f['file']}:{f['line']} {f['symbol'] or '-'}: {f['says']}"
+        f["steward"] = head.guess(model, text)
+        if index < 20:
+            models.shadow(p, "lead-triage", text, "noise" if f.get("held") else "real", steward_guess=f["steward"])
+    if found and models.live(p, "steward-lead-triage") and steward_exam.beats_rule(p, "lead-triage"):
+        for f in found:
+            guess = f["steward"]
+            if not f.get("held") and guess and guess["choice"] == "noise" and guess["p"] >= steward_exam.BAR:
+                f["held"] = "steward noise"
+        found.sort(key=lambda f: bool(f.get("held")))  # stable: the held leads go last, each group keeps its order
+
+
+def tree_digest(root):
+    """T-3887: a digest of every directory and file under root, .git included, by path, size and mtime (a read of the
+    stat table, never the contents). A scan that writes into the target changes it."""
+    h = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in dirnames + sorted(filenames):
+            full = os.path.join(dirpath, name)
+            try:
+                info = os.lstat(full)
+            except OSError:  # gone between the listing and the stat: the next digest will show the change
+                h.update(f"gone\0{full}\n".encode("utf-8", "surrogateescape"))
+                continue
+            h.update(f"{os.path.relpath(full, root)}\0{info.st_size}\0{info.st_mtime_ns}\0{info.st_mode}\n"
+                     .encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
 def cmd_find(args):
     from sampo import cli
     root, cap = os.path.abspath(args.path), getattr(args, "capture", None)
-    ranked = bool(getattr(args, "rank", False) or cap)
+    proven = bool(getattr(args, "proven", False))  # T-3887: only fm prove's confirmed leads, and the tree must not change
+    ranked = bool(getattr(args, "rank", False) or cap or proven)
     p = c.find_project(os.getcwd()) if ranked or getattr(args, "blindspots", False) else None
     if getattr(args, "blindspots", False):
         if not p:
             print("fm find: --blindspots: run it inside a Sampo project", file=sys.stderr)
             return 2
         return cmd_blindspots(p, args)
+    if getattr(args, "undo", False):  # T-3887
+        p = c.find_project(os.getcwd())
+        if not p or ranked:
+            print("fm find: --undo " + ("goes with no other option" if p else "needs a Sampo project: what it takes back is "
+                                        "kept there"), file=sys.stderr)
+            return 2
+        n, undone, kept = undo(p, root)
+        cli.out(args, {"root": root, "proofs": n, "undone": undone, "kept": kept},
+                f"Taken back for {root}: {n} kept proof(s), {len(undone)} filed task(s)"
+                + (f" ({', '.join(undone)})" if undone else "") + "."
+                + (f" Left alone, work has started: {', '.join(kept)}." if kept else ""))
+        return 0
     bad = (f"not a directory: {args.path}" if not os.path.isdir(root)
            else "--capture N: N is how many tasks to file, at least 1" if cap is not None and cap < 1
            else "--capture files tasks: run it inside a Sampo project" if cap and not p else None)
@@ -1122,6 +1354,10 @@ def cmd_find(args):
     if bad:  # exit 1 means findings here, so a usage slip must read as an error (2), not as a hit
         print(f"fm find: {bad}", file=sys.stderr)
         return 2
+    if proven and not p:
+        print("fm find: --proven needs a Sampo project: fm prove keeps its proofs there", file=sys.stderr)
+        return 2
+    before = tree_digest(root) if proven else None  # before the ladder: an analyzer may write into the tree as well
     tools, notes = ladder(root, p) if getattr(args, "ladder", False) else ([], [])
     for note in notes:
         print(f"fm find: {c.plain(note)}", file=sys.stderr)
@@ -1131,22 +1367,36 @@ def cmd_find(args):
     except Exception as e:  # noqa: BLE001 — exit 1 means findings; a scan that dies must read as an error (2)
         print(f"fm find: the scan failed under {root}: {type(e).__name__}: {c.plain(str(e))[:300]}", file=sys.stderr)
         return 2
+    if proven:  # T-3887: a finder that wrote into the target is a failure, never a result
+        if tree_digest(root) != before:
+            print(f"fm find: the tree under {root} changed during the scan: --proven refuses the result", file=sys.stderr)
+            return 2
+        found, claims = proven_only(p, root, found, dict(_files(root)[0]))
+        apart = "".join([f"\n{len(claims)} claim{'s' * (len(claims) > 1)}, not proven: the command fails, and nothing ties it to the line named"]
+                        + [f"\n      {f['file']}:{f['line']}  {f['symbol'] or '-'}: {f['says']}; again: {f['rerun']}" for f in claims]
+                        ) if claims else ""
+        if not found:
+            cli.out(args, {"root": root, "files": n, "findings": [], "claims": claims}, c.plain_lines(
+                f"Nothing proven under {root}: no lead holds a proof of the code as it is now (sampo prove makes one).{apart}"))
+            return 0
+    if ranked and p:  # before capture: a lead the steward holds back is not filed (T-5122)
+        _triage(p, found)
     made = capture(p, found, cap, root) if cap else None
     if cap:
         save_flags(p, found, root)  # T-2241
-    if ranked and p:  # T-2488: the rank's keep-or-hold call per lead, for the model's shadow pass (top 20 a scan)
-        from sampo import models
-        for f in found[:20]:
-            models.shadow(p, "lead-triage", f"{f['kind']} {f['file']}:{f['line']} {f['symbol'] or '-'}: {f['says']}",
-                            "noise" if f.get("held") else "real")
     rows = [(f"{f['score']:.2f}  " if "score" in f else "") + f"{f['file']}:{f['line']}  {f['kind']}  "
-            f"{f['symbol'] or '-'}: {f['says']}" + (f"  ({f['held']})" if f.get("held") else "") for f in found]
+            f"{f['symbol'] or '-'}: {f['says']}" + (f"  ({f['held']})" if f.get("held") else "")
+            + (f"  [steward {f['steward']['choice']} {f['steward']['p']:.0%}]" if f.get("steward") else "")
+            + (f"\n      proof: {f['proof']}; again: {f['rerun']}" if f.get("proof") else "")
+            for f in found]
     live = [f for f in found if not f.get("held")]
-    held = f" {len(found) - len(live)} more held back (a muted finder or a score under the bar), listed last." \
+    held = f" {len(found) - len(live)} more held back (a muted finder, a score under the bar, or a steward's noise call), listed last." \
         if len(live) < len(found) else ""
-    cli.out(args, {"root": root, "files": n, "findings": found} | ({"captured": made} if cap else {}), c.plain_lines(
-        f"{len(live)} candidate(s) in {n} files under {root}; each is unproven until a failing test shows it.{held}\n"
+    cli.out(args, {"root": root, "files": n, "findings": found} | ({"claims": claims} if proven else {})
+            | ({"captured": made} if cap else {}), c.plain_lines(
+        f"{len(live)} candidate(s) in {n} files under {root}; "
+        + ("each holds a proof of the code as it is now." if proven else "each is unproven until a failing test shows it.") + f"{held}\n"
         + "\n".join(rows) if found else f"Nothing found in {n} files under {root}." if n else
         f"No files to read under {root} (nothing tracked, or all of it skipped).")
-        + (filed_line(p, made) if cap else ""))
+        + (apart if proven else "") + (filed_line(p, made) if cap else ""))
     return 1 if live else 0

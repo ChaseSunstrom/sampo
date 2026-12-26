@@ -24,7 +24,7 @@ INNER = ("1) use what exists: the train's lock and the drive's next-action code.
 SAME_SHAPE = INNER.replace("1) use what exists", "(1) use what exists", 1).replace(" 2) only", " (2) only").replace(" 3) do", " (3) do")
 
 
-def brief(tier="M", ap=INNER, steps=("red test",), scope=None, acs=(("it works", "pytest -k x"),), raw="x", title="T"):
+def brief(tier="M", ap=INNER, steps=("edit tests/test_x.py: red test",), scope=None, acs=(("it works", "pytest -k x"),), raw="x", title="T"):
     b = c.Brief.new("T-0001", title, "FIX", tier, now="2026-01-01T00:00:00Z")
     b.set_section("Raw request", "> " + raw)
     b.set_section("Interpretation", "Reading 1: the gate counts. Reading 2: the gate reads the text.")
@@ -260,6 +260,25 @@ class DoorReadsWhatTheStepActsOn(ForemanTestCase):  # T-4821: a path a step talk
         self.make("data/a.csv", "data/b.csv")
         names = set(sdoors._acted("Delete the following:\n- data/a.csv\n- data/b.csv"))
         self.assertLessEqual({"data/a.csv", "data/b.csv"}, names, names)
+
+    def test_a_fake_file_written_in_a_temp_dir_is_two_way_and_a_real_write_is_one_way(self):  # T-7844
+        self.make("data/settings.json")
+        fake = self.step_door("Write a fake data/settings.json in a temp dir")
+        self.assertEqual((fake["door"], fake["paths"]), ("two-way", []), fake)
+        real = self.step_door("Write data/settings.json")
+        self.assertEqual((real["door"], real["paths"]), ("local", ["data/settings.json"]), real)
+
+    def test_a_destroy_after_a_temp_dir_write_stays_one_way(self):  # T-7844: a real destroy fails closed
+        self.make("data/rows.csv")
+        d = self.step_door("Write a fake file in a temp dir, then delete data/rows.csv")
+        self.assertEqual(d["door"], "local", d)
+        self.assertIn("data/rows.csv", d["paths"], d)
+
+    def test_nothing_after_the_verb_keeps_the_path_and_a_path_before_then_nothing_else_does_not(self):  # T-2444
+        from sampo import doors as sdoors
+        self.assertFalse(sdoors._named("Deletes nothing: data/a.csv stays.", "data/a.csv"))
+        self.assertFalse(sdoors._named("data/a.csv: delete nothing", "data/a.csv"))
+        self.assertTrue(sdoors._named("Delete data/t.db, nothing else", "data/t.db"))
 
     def test_a_test_name_after_a_destroy_clause_stays_out(self):  # T-4821 review: other prose is not a continuation
         self.make("test_apply.py")

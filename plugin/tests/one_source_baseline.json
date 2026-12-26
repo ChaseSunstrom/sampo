@@ -1,0 +1,3685 @@
+[
+ [
+  [
+   "",
+   "",
+   ""
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 2,
+   "plugin/lib/sampo/handclose.py": 2,
+   "plugin/lib/sampo/lib.py": 1,
+   "plugin/lib/sampo/rune.py": 2,
+   "plugin/lib/sampo/split.py": 1,
+   "plugin/lib/sampo/tmuxpane.py": 1,
+   "plugin/lib/sampo/workset.py": 1,
+   "plugin/tests/test_onwrite.py": 2,
+   "plugin/tests/test_plan_field_fallback.py": 1
+  }
+ ],
+ [
+  [
+   "",
+   "",
+   "",
+   ""
+  ],
+  {
+   "plugin/lib/sampo/bus.py": 1,
+   "plugin/lib/sampo/instr.py": 1,
+   "plugin/lib/sampo/playbooks.py": 1
+  }
+ ],
+ [
+  [
+   "",
+   "",
+   "dup"
+  ],
+  {
+   "plugin/lib/sampo/smallcards.py": 1,
+   "plugin/lib/sampo/svgcards.py": 1
+  }
+ ],
+ [
+  [
+   "",
+   ".",
+   ".."
+  ],
+  {
+   "plugin/lib/fmguard.py": 2,
+   "plugin/lib/sampo/cli.py": 2,
+   "plugin/lib/sampo/home.py": 1,
+   "plugin/lib/sampo/knobs/cat_spend.py": 1,
+   "plugin/lib/sampo/landlock.py": 1,
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/lib/sampo/map.py": 1,
+   "plugin/lib/sampo/pymerge.py": 1,
+   "plugin/lib/sampo/shadow.py": 1,
+   "plugin/lib/sampo/train.py": 1,
+   "plugin/lib/sampo/visuals.py": 1,
+   "plugin/lib/sampo/workset.py": 1,
+   "plugin/tests/runcover.py": 1
+  }
+ ],
+ [
+  [
+   "",
+   "0",
+   "1"
+  ],
+  {
+   "plugin/lib/sampo/smith.py": 1,
+   "plugin/tests/test_run_batch.py": 1
+  }
+ ],
+ [
+  [
+   "",
+   "design",
+   "ui"
+  ],
+  {
+   "plugin/lib/sampo/doctor.py": 1,
+   "plugin/lib/sampo/pluginmove.py": 1
+  }
+ ],
+ [
+  [
+   "\u0000",
+   "*",
+   "?"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/map.py": 1
+  }
+ ],
+ [
+  [
+   " ",
+   "+",
+   "-"
+  ],
+  {
+   "plugin/lib/sampo/edit.py": 1,
+   "plugin/lib/sampo/lanepilot.py": 1
+  }
+ ],
+ [
+  [
+   "$",
+   "-",
+   "/",
+   "~"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/core.py": 1
+  }
+ ],
+ [
+  [
+   "&&",
+   ";",
+   "|",
+   "||"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/core.py": 2,
+   "plugin/lib/sampo/serve.py": 1
+  }
+ ],
+ [
+  [
+   "-",
+   "/",
+   "~"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/smith.py": 1
+  }
+ ],
+ [
+  [
+   "-",
+   "?",
+   "??"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/run.py": 1
+  }
+ ],
+ [
+  [
+   "--",
+   "--pdeathsig",
+   "KILL",
+   "setpriv"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/test_recover.py": 1
+  }
+ ],
+ [
+  [
+   "--apply",
+   "--lanes-only",
+   "tidy"
+  ],
+  {
+   "plugin/lib/sampo/night.py": 1,
+   "plugin/tests/test_disk_repair.py": 2,
+   "plugin/tests/test_night.py": 1
+  }
+ ],
+ [
+  [
+   "--apply",
+   "--queue",
+   "tidy"
+  ],
+  {
+   "plugin/lib/sampo/night.py": 1,
+   "plugin/tests/test_queue_sweep.py": 1
+  }
+ ],
+ [
+  [
+   "--ask-local",
+   "--predictions",
+   "outcomes"
+  ],
+  {
+   "plugin/lib/sampo/night.py": 1,
+   "plugin/tests/test_night.py": 1
+  }
+ ],
+ [
+  [
+   "--batch",
+   "--bg",
+   "16",
+   "land",
+   "lane"
+  ],
+  {
+   "plugin/lib/sampo/watchdog.py": 1,
+   "plugin/tests/test_watchdog.py": 5
+  }
+ ],
+ [
+  [
+   "--budget",
+   "--capture",
+   "120",
+   "spar"
+  ],
+  {
+   "plugin/lib/sampo/night.py": 1,
+   "plugin/tests/test_spar.py": 1
+  }
+ ],
+ [
+  [
+   "--capture",
+   "--census",
+   "outcomes"
+  ],
+  {
+   "plugin/lib/sampo/night.py": 1,
+   "plugin/tests/test_census_night.py": 1,
+   "plugin/tests/test_census_nightly.py": 1
+  }
+ ],
+ [
+  [
+   "--capture",
+   "--if-due",
+   "landscape"
+  ],
+  {
+   "plugin/lib/sampo/night.py": 1,
+   "plugin/tests/test_night.py": 2
+  }
+ ],
+ [
+  [
+   "--check-hash-based-pycs",
+   "-W",
+   "-X"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/lib/sampo/live.py": 1
+  }
+ ],
+ [
+  [
+   "--git-common-dir",
+   "--path-format=absolute",
+   "git",
+   "rev-parse"
+  ],
+  {
+   "plugin/lib/sampo/pymerge.py": 1,
+   "plugin/tests/cachecost.py": 2
+  }
+ ],
+ [
+  [
+   "--git-dir",
+   "--work-tree",
+   "-C"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/tests/runcover.py": 1
+  }
+ ],
+ [
+  [
+   "--max",
+   "--parallel",
+   "32",
+   "60",
+   "run"
+  ],
+  {
+   "plugin/lib/sampo/watchdog.py": 1,
+   "plugin/tests/test_watchdog.py": 1
+  }
+ ],
+ [
+  [
+   "--merged",
+   "land",
+   "lane"
+  ],
+  {
+   "plugin/lib/sampo/batchland.py": 1,
+   "plugin/tests/test_batch_land.py": 1,
+   "plugin/tests/test_land_merged.py": 1
+  }
+ ],
+ [
+  [
+   "--night",
+   "exam",
+   "models",
+   "run"
+  ],
+  {
+   "plugin/lib/sampo/night.py": 1,
+   "plugin/tests/test_night.py": 1
+  }
+ ],
+ [
+  [
+   "--now",
+   "on",
+   "pause"
+  ],
+  {
+   "plugin/lib/sampo/live.py": 1,
+   "plugin/tests/test_live.py": 1
+  }
+ ],
+ [
+  [
+   "--run",
+   "--step",
+   "1",
+   "T-0001",
+   "evidence",
+   "task",
+   "true"
+  ],
+  {
+   "plugin/lib/sampo/drill.py": 1,
+   "plugin/tests/speed_promises.py": 1
+  }
+ ],
+ [
+  [
+   "--show-toplevel",
+   "git",
+   "rev-parse"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/callcards.py": 1,
+   "plugin/lib/sampo/workers.py": 1
+  }
+ ],
+ [
+  [
+   "--verify",
+   "-q",
+   "HEAD",
+   "rev-parse"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/lib/sampo/smith.py": 1,
+   "plugin/tests/test_smith_spawns.py": 1
+  }
+ ],
+ [
+  [
+   "-A",
+   "-o",
+   "pid=,ppid=",
+   "ps"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/run.py": 1
+  }
+ ],
+ [
+  [
+   "-A",
+   "add",
+   "git"
+  ],
+  {
+   "plugin/lib/sampo/new.py": 1,
+   "plugin/tests/test_automations.py": 2,
+   "plugin/tests/test_code_worker.py": 1,
+   "plugin/tests/test_workers.py": 5
+  }
+ ],
+ [
+  [
+   "-c",
+   "-c",
+   "core.fsmonitor=false",
+   "core.hooksPath=/dev/null"
+  ],
+  {
+   "plugin/lib/sampo/docs.py": 1,
+   "plugin/lib/sampo/localruns.py": 1
+  }
+ ],
+ [
+  [
+   "-fmt",
+   "-quiet",
+   "./...",
+   "gosec",
+   "sarif"
+  ],
+  {
+   "plugin/lib/sampo/find.py": 1,
+   "plugin/lib/sampo/secscan.py": 1
+  }
+ ],
+ [
+  [
+   "-n",
+   "/usr/bin/nice",
+   "19"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_steermeter.py": 1
+  }
+ ],
+ [
+  [
+   "-n",
+   "10",
+   "nice"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/fastbuild.py": 1,
+   "plugin/tests/test_close_gates.py": 1,
+   "plugin/tests/test_sentinel.py": 1
+  }
+ ],
+ [
+  [
+   "-q",
+   "HEAD",
+   "symbolic-ref"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_smith_spawns.py": 2
+  }
+ ],
+ [
+  [
+   "-q",
+   "git",
+   "init"
+  ],
+  {
+   "plugin/lib/sampo/new.py": 1,
+   "plugin/tests/test_automations.py": 1,
+   "plugin/tests/test_cachecost.py": 2,
+   "plugin/tests/test_claude_gate.py": 2,
+   "plugin/tests/test_smith_watch.py": 1,
+   "plugin/tests/test_workers.py": 1
+  }
+ ],
+ [
+  [
+   "-qm",
+   "base",
+   "commit"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_modmutate.py": 4,
+   "plugin/tests/test_release_py.py": 1
+  }
+ ],
+ [
+  [
+   ".",
+   "/",
+   "~"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/lib/sampo/remotecap.py": 2,
+   "plugin/lib/sampo/sandbox.py": 1
+  }
+ ],
+ [
+  [
+   ".aws",
+   ".config/gcloud",
+   ".config/gh",
+   ".config/sampo",
+   ".gnupg",
+   ".kube",
+   ".ssh"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/hooks.py": 1
+  }
+ ],
+ [
+  [
+   ".claude",
+   ".mcp.json",
+   "CLAUDE.local.md",
+   "CLAUDE.md"
+  ],
+  {
+   "plugin/lib/sampo/ideas.py": 1,
+   "plugin/lib/sampo/lanepilot.py": 1
+  }
+ ],
+ [
+  [
+   ".claude/.credentials.json",
+   ".docker/config.json",
+   ".git-credentials",
+   ".netrc",
+   ".npmrc",
+   ".pypirc"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/hooks.py": 1
+  }
+ ],
+ [
+  [
+   ".envrc",
+   ".mcp.json",
+   ".vscode",
+   "AGENTS.md",
+   "CLAUDE.local.md",
+   "CLAUDE.md",
+   "GEMINI.md"
+  ],
+  {
+   "plugin/lib/sampo/serve.py": 1,
+   "plugin/tests/test_sandbox.py": 1
+  }
+ ],
+ [
+  [
+   ".git",
+   ".venv",
+   "__pycache__",
+   "node_modules",
+   "target",
+   "venv"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/lib/sampo/mint.py": 1,
+   "plugin/lib/sampo/prove.py": 1
+  }
+ ],
+ [
+  [
+   ".git",
+   "__pycache__",
+   "node_modules"
+  ],
+  {
+   "plugin/lib/sampo/long.py": 1,
+   "plugin/lib/sampo/smith.py": 1,
+   "plugin/tests/test_suite_hygiene.py": 1
+  }
+ ],
+ [
+  [
+   ".md",
+   ".rst",
+   ".txt"
+  ],
+  {
+   "plugin/lib/sampo/firstround.py": 1,
+   "plugin/lib/sampo/lanepilot.py": 1
+  }
+ ],
+ [
+  [
+   ".spec",
+   ".test",
+   "_test"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/lib/sampo/reverify.py": 1
+  }
+ ],
+ [
+  [
+   ".venv",
+   "node_modules",
+   "venv"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/mint.py": 1
+  }
+ ],
+ [
+  [
+   "/bin",
+   "/usr/bin",
+   "/usr/local/bin"
+  ],
+  {
+   "plugin/lib/sampo/concerns.py": 1,
+   "plugin/lib/sampo/factory/targets.py": 1,
+   "plugin/lib/sampo/fastbuild.py": 1
+  }
+ ],
+ [
+  [
+   "/dev/console",
+   "/dev/pts/",
+   "/dev/tty"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/run.py": 1
+  }
+ ],
+ [
+  [
+   "/dev/shm",
+   "/tmp",
+   "/var/tmp"
+  ],
+  {
+   "plugin/lib/sampo/landlock.py": 1,
+   "plugin/lib/sampo/repeats.py": 1
+  }
+ ],
+ [
+  [
+   "/tmp",
+   "/usr/tmp",
+   "/var/tmp"
+  ],
+  {
+   "plugin/lib/sampo/base/infra.py": 1,
+   "plugin/lib/sampo/fastbuild.py": 2
+  }
+ ],
+ [
+  [
+   "0",
+   "1",
+   "2",
+   "3+"
+  ],
+  {
+   "plugin/lib/sampo/steermeter.py": 1,
+   "plugin/tests/test_steermeter_age.py": 2
+  }
+ ],
+ [
+  [
+   "0",
+   "no",
+   "off"
+  ],
+  {
+   "plugin/lib/sampo/callcards.py": 1,
+   "plugin/lib/sampo/smith.py": 1
+  }
+ ],
+ [
+  [
+   "1",
+   "2",
+   "3"
+  ],
+  {
+   "plugin/lib/sampo/train.py": 8,
+   "plugin/tests/test_hooks.py": 1,
+   "plugin/tests/test_lanes.py": 1,
+   "plugin/tests/test_workflow_lint.py": 1
+  }
+ ],
+ [
+  [
+   "1",
+   "true",
+   "yes"
+  ],
+  {
+   "plugin/lib/sampo/callcards.py": 1,
+   "plugin/lib/sampo/connectors/http.py": 1
+  }
+ ],
+ [
+  [
+   "127.0.0.1",
+   "::1",
+   "localhost"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/factory/agent.py": 1,
+   "plugin/lib/sampo/factory/api.py": 1,
+   "plugin/lib/sampo/flow.py": 1,
+   "plugin/lib/sampo/models.py": 1,
+   "plugin/lib/sampo/outside.py": 1,
+   "plugin/lib/sampo/readme.py": 1,
+   "plugin/lib/sampo/sandbox.py": 1,
+   "plugin/lib/sampo/shot.py": 1
+  }
+ ],
+ [
+  [
+   "3d-scenes",
+   "agent",
+   "code",
+   "embeddings",
+   "long-context",
+   "reasoning",
+   "structured",
+   "text",
+   "tools",
+   "vision"
+  ],
+  {
+   "plugin/lib/sampo/models.py": 1,
+   "plugin/tests/test_modelcard.py": 1
+  }
+ ],
+ [
+  [
+   "Acceptance criteria",
+   "Approach (options → choice → why)",
+   "Interpretation",
+   "Raw request",
+   "Steps"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/lib/sampo/second.py": 1
+  }
+ ],
+ [
+  [
+   "Bash",
+   "Edit",
+   "Write"
+  ],
+  {
+   "plugin/lib/sampo/doctor.py": 1,
+   "plugin/tests/test_agent_tools.py": 1,
+   "plugin/tests/test_docs.py": 1
+  }
+ ],
+ [
+  [
+   "Breakdown",
+   "Design",
+   "Integration"
+  ],
+  {
+   "plugin/lib/sampo/big.py": 1,
+   "plugin/tests/test_big_plan.py": 1
+  }
+ ],
+ [
+  [
+   "CHANGELOG.md",
+   "MASTER.md",
+   "README.md"
+  ],
+  {
+   "plugin/lib/sampo/lane_overlap.py": 1,
+   "plugin/tests/test_docs.py": 1,
+   "plugin/tests/test_module_new.py": 1,
+   "plugin/tests/test_site.py": 1
+  }
+ ],
+ [
+  [
+   "CLAUDE",
+   "FOREMAN_",
+   "SAMPO_"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_docs.py": 1
+  }
+ ],
+ [
+  [
+   "CLEAN",
+   "FEATURE",
+   "FIX",
+   "PERFORMANCE",
+   "RESEARCH",
+   "SECURITY"
+  ],
+  {
+   "plugin/lib/sampo/kinds.py": 1,
+   "plugin/lib/sampo/smith.py": 1,
+   "plugin/lib/sampo/steward.py": 1,
+   "plugin/tests/test_firstrun.py": 1,
+   "plugin/tests/test_kinds.py": 1,
+   "plugin/tests/test_smith_unprovable.py": 1
+  }
+ ],
+ [
+  [
+   "CLI",
+   "Claude Code",
+   "Desktop",
+   "MCP",
+   "fm code",
+   "headless/server",
+   "other agents",
+   "site"
+  ],
+  {
+   "plugin/lib/sampo/rune.py": 1,
+   "plugin/tests/test_genesis.py": 1
+  }
+ ],
+ [
+  [
+   "CRITICAL",
+   "HIGH",
+   "MEDIUM"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_audit_run.py": 1
+  }
+ ],
+ [
+  [
+   "Cc",
+   "Cf",
+   "Zl",
+   "Zp"
+  ],
+  {
+   "plugin/lib/sampo/base/text.py": 1,
+   "plugin/tests/test_automations.py": 1,
+   "plugin/tests/test_ui.py": 1
+  }
+ ],
+ [
+  [
+   "Edit",
+   "MultiEdit",
+   "NotebookEdit",
+   "Read",
+   "Write"
+  ],
+  {
+   "plugin/lib/sampo/callcards.py": 1,
+   "plugin/lib/sampo/friction.py": 1
+  }
+ ],
+ [
+  [
+   "Edit",
+   "MultiEdit",
+   "NotebookEdit",
+   "Write"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/hooks.py": 4,
+   "plugin/tests/cachecost.py": 1,
+   "plugin/tests/test_pretool_rule_error.py": 1,
+   "plugin/tests/test_solving.py": 1
+  }
+ ],
+ [
+  [
+   "FOREMAN_",
+   "GIT_",
+   "SAMPO_"
+  ],
+  {
+   "plugin/lib/sampo/drill.py": 1,
+   "plugin/tests/test_cli.py": 1
+  }
+ ],
+ [
+  [
+   "FOREMAN_HOME",
+   "FOREMAN_STATE",
+   "SAMPO_HOME",
+   "SAMPO_STATE"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_state_override.py": 1
+  }
+ ],
+ [
+  [
+   "FOREMAN_NO_BACKGROUND",
+   "FOREMAN_NO_NET",
+   "SAMPO_NO_BACKGROUND",
+   "SAMPO_NO_NET"
+  ],
+  {
+   "plugin/lib/sampo/bus.py": 1,
+   "plugin/tests/test_boxes.py": 2,
+   "plugin/tests/test_disk_repair.py": 1
+  }
+ ],
+ [
+  [
+   "GIANT",
+   "HUGE",
+   "L",
+   "M",
+   "S",
+   "XL"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_big_tiers.py": 1
+  }
+ ],
+ [
+  [
+   "GIANT",
+   "HUGE",
+   "XL"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_big_tiers.py": 1,
+   "plugin/tests/test_boardspecs_work.py": 1,
+   "plugin/tests/test_lanes.py": 1
+  }
+ ],
+ [
+  [
+   "GIT_CEILING_DIRECTORIES",
+   "GIT_CONFIG_GLOBAL",
+   "GIT_CONFIG_NOSYSTEM",
+   "HOME",
+   "XDG_CACHE_HOME",
+   "XDG_CONFIG_HOME",
+   "XDG_DATA_HOME",
+   "XDG_STATE_HOME"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_run.py": 1
+  }
+ ],
+ [
+  [
+   "GIT_EXEC_PATH",
+   "GIT_TEMPLATE_DIR",
+   "LD_LIBRARY_PATH"
+  ],
+  {
+   "plugin/lib/sampo/workers.py": 1,
+   "plugin/tests/test_workers.py": 1
+  }
+ ],
+ [
+  [
+   "GNUmakefile",
+   "Makefile",
+   "makefile"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/core.py": 1
+  }
+ ],
+ [
+  [
+   "Glob",
+   "Grep",
+   "Read"
+  ],
+  {
+   "plugin/lib/sampo/auditrun.py": 1,
+   "plugin/lib/sampo/hooks.py": 1,
+   "plugin/lib/sampo/workers.py": 1,
+   "plugin/tests/test_audit_run.py": 1,
+   "plugin/tests/test_lanepilot_fix.py": 1,
+   "plugin/tests/test_post_lean.py": 2,
+   "plugin/tests/test_rust_candidates.py": 1
+  }
+ ],
+ [
+  [
+   "Glob",
+   "Grep",
+   "Read",
+   "WebFetch",
+   "WebSearch",
+   "mcp__plugin_sampo_sampo__card_call"
+  ],
+  {
+   "plugin/lib/sampo/doctor.py": 1,
+   "plugin/tests/test_docs.py": 1
+  }
+ ],
+ [
+  [
+   "HEAD",
+   "git",
+   "rev-parse"
+  ],
+  {
+   "plugin/lib/sampo/overrun.py": 1,
+   "plugin/tests/test_bench_swe.py": 1,
+   "plugin/tests/test_concerns.py": 4,
+   "plugin/tests/test_lanes.py": 1,
+   "plugin/tests/test_overrun.py": 1,
+   "plugin/tests/test_run_batch.py": 1,
+   "plugin/tests/test_spec_suite.py": 1,
+   "plugin/tests/test_train.py": 1
+  }
+ ],
+ [
+  [
+   "Popen",
+   "call",
+   "check_call",
+   "check_output",
+   "getoutput",
+   "getstatusoutput",
+   "run"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/tests/test_guard_option_inventory.py": 1
+  }
+ ],
+ [
+  [
+   "PostToolUse",
+   "PostToolUseFailure",
+   "PreToolUse"
+  ],
+  {
+   "plugin/lib/sampo/agents.py": 1,
+   "plugin/tests/test_smith_general.py": 1
+  }
+ ],
+ [
+  [
+   "SessionEnd",
+   "Stop",
+   "SubagentStop"
+  ],
+  {
+   "plugin/lib/sampo/hooks.py": 1,
+   "plugin/tests/test_turns_lost.py": 1
+  }
+ ],
+ [
+  [
+   "TEMP",
+   "TMP",
+   "TMPDIR"
+  ],
+  {
+   "plugin/lib/sampo/base/infra.py": 1,
+   "plugin/lib/sampo/fastbuild.py": 1,
+   "plugin/lib/sampo/hooks.py": 1,
+   "plugin/tests/test_security.py": 1
+  }
+ ],
+ [
+  [
+   "WebFetch",
+   "WebSearch",
+   "mcp__*"
+  ],
+  {
+   "plugin/lib/sampo/pilotsig.py": 1,
+   "plugin/tests/test_lanes.py": 1,
+   "plugin/tests/test_pilotsig.py": 1
+  }
+ ],
+ [
+  [
+   "a",
+   "b",
+   "n"
+  ],
+  {
+   "plugin/lib/sampo/taste.py": 1,
+   "plugin/tests/test_lanes.py": 3,
+   "plugin/tests/test_t6652_batch.py": 1
+  }
+ ],
+ [
+  [
+   "accent",
+   "bad",
+   "ok",
+   "warn"
+  ],
+  {
+   "plugin/lib/sampo/readme.py": 1,
+   "plugin/tests/test_settings.py": 1
+  }
+ ],
+ [
+  [
+   "accepted",
+   "builder_mark",
+   "focus",
+   "lane_landed",
+   "task_done",
+   "task_new"
+  ],
+  {
+   "plugin/lib/sampo/flowreport.py": 2,
+   "plugin/tests/test_flow_report.py": 1,
+   "plugin/tests/test_slow.py": 1
+  }
+ ],
+ [
+  [
+   "account",
+   "org",
+   "project",
+   "provider"
+  ],
+  {
+   "plugin/lib/sampo/factory/usage.py": 1,
+   "plugin/tests/test_factory_usage.py": 1
+  }
+ ],
+ [
+  [
+   "act",
+   "read",
+   "send"
+  ],
+  {
+   "plugin/lib/sampo/connectors/registry.py": 1,
+   "plugin/tests/test_connectors_perms.py": 1,
+   "plugin/tests/test_connectors_registry.py": 2
+  }
+ ],
+ [
+  [
+   "acted",
+   "right",
+   "scored"
+  ],
+  {
+   "plugin/lib/sampo/measure.py": 1,
+   "plugin/tests/test_measure_foresight.py": 1
+  }
+ ],
+ [
+  [
+   "active",
+   "planned",
+   "verifying"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/lib/sampo/eta.py": 1,
+   "plugin/lib/sampo/lanepilot.py": 1,
+   "plugin/tests/test_land_merged.py": 1
+  }
+ ],
+ [
+  [
+   "added",
+   "calls",
+   "kept",
+   "models",
+   "rejected",
+   "stopped"
+  ],
+  {
+   "plugin/lib/sampo/moonscale.py": 1,
+   "plugin/lib/sampo/smallcards.py": 1
+  }
+ ],
+ [
+  [
+   "added",
+   "kept",
+   "rejected"
+  ],
+  {
+   "plugin/lib/sampo/moonscale.py": 1,
+   "plugin/lib/sampo/smallcards.py": 1
+  }
+ ],
+ [
+  [
+   "admin",
+   "maintainer",
+   "member",
+   "owner",
+   "viewer"
+  ],
+  {
+   "plugin/lib/sampo/factory/orgs.py": 1,
+   "plugin/tests/test_factory_authz.py": 1,
+   "plugin/tests/test_factory_orgs.py": 1
+  }
+ ],
+ [
+  [
+   "adversary",
+   "edge",
+   "intent"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/lib/sampo/train.py": 1,
+   "plugin/tests/test_accept_check.py": 1,
+   "plugin/tests/test_audit.py": 7,
+   "plugin/tests/test_audit_run.py": 5,
+   "plugin/tests/test_ecosystem.py": 1,
+   "plugin/tests/test_lanepilot.py": 22,
+   "plugin/tests/test_lanepilot_trigger.py": 1,
+   "plugin/tests/test_lanes.py": 2,
+   "plugin/tests/test_lens_action.py": 3,
+   "plugin/tests/test_train.py": 1
+  }
+ ],
+ [
+  [
+   "adversary",
+   "edge",
+   "intent",
+   "maintainer",
+   "operator"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_audit.py": 1,
+   "plugin/tests/test_audit_run.py": 3,
+   "plugin/tests/test_big_turn.py": 1,
+   "plugin/tests/test_cli.py": 2,
+   "plugin/tests/test_close_one_view.py": 1,
+   "plugin/tests/test_hunks.py": 1,
+   "plugin/tests/test_measure.py": 2,
+   "plugin/tests/test_ptier_audits.py": 1
+  }
+ ],
+ [
+  [
+   "adversary",
+   "edge",
+   "maintainer",
+   "operator"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_big_tiers.py": 1
+  }
+ ],
+ [
+  [
+   "after_reverts",
+   "requeued",
+   "ship_red"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/test_pm_strict_batch.py": 1
+  }
+ ],
+ [
+  [
+   "agent",
+   "lane",
+   "lead",
+   "subagent"
+  ],
+  {
+   "plugin/lib/sampo/allin.py": 1,
+   "plugin/tests/test_cost_allin.py": 1
+  }
+ ],
+ [
+  [
+   "agy",
+   "claude",
+   "codex",
+   "cursor",
+   "gemini",
+   "opencode"
+  ],
+  {
+   "plugin/lib/sampo/session.py": 1,
+   "plugin/tests/test_session.py": 1
+  }
+ ],
+ [
+  [
+   "aider",
+   "claude",
+   "codex",
+   "gemini",
+   "opencode"
+  ],
+  {
+   "plugin/lib/sampo/automations.py": 1,
+   "plugin/tests/test_agents.py": 1
+  }
+ ],
+ [
+  [
+   "aider",
+   "codex",
+   "gemini"
+  ],
+  {
+   "plugin/lib/sampo/smith.py": 1,
+   "plugin/tests/test_claude_gate.py": 1,
+   "plugin/tests/test_lanes.py": 1
+  }
+ ],
+ [
+  [
+   "aider",
+   "codex",
+   "gemini",
+   "opencode"
+  ],
+  {
+   "plugin/lib/sampo/agents.py": 1,
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/tests/test_setup.py": 1
+  }
+ ],
+ [
+  [
+   "all",
+   "approval_ino",
+   "force",
+   "json",
+   "model",
+   "no_preview",
+   "no_verify",
+   "oversize",
+   "project",
+   "runner",
+   "why"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/test_lane_sync.py": 1
+  }
+ ],
+ [
+  [
+   "all",
+   "holdout",
+   "train"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 2,
+   "plugin/lib/sampo/louhi.py": 1
+  }
+ ],
+ [
+  [
+   "allow",
+   "ask",
+   "deny"
+  ],
+  {
+   "plugin/lib/sampo/connectors/perms.py": 2,
+   "plugin/lib/sampo/plugins.py": 1,
+   "plugin/tests/test_ward_head.py": 1
+  }
+ ],
+ [
+  [
+   "allow",
+   "ask",
+   "revoke"
+  ],
+  {
+   "plugin/lib/sampo/connectors/perms.py": 1,
+   "plugin/tests/test_connectors_perms.py": 2
+  }
+ ],
+ [
+  [
+   "allow",
+   "confirm",
+   "criteria",
+   "id",
+   "status",
+   "steps",
+   "tier",
+   "title",
+   "type"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/tests/test_code_worker.py": 1
+  }
+ ],
+ [
+  [
+   "allow",
+   "off",
+   "on"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/sandbox.py": 1
+  }
+ ],
+ [
+  [
+   "ambiguous",
+   "bug",
+   "dep",
+   "docs",
+   "flaky",
+   "missing-tool",
+   "none",
+   "slow",
+   "untested",
+   "vague",
+   "vuln"
+  ],
+  {
+   "plugin/lib/sampo/rune.py": 1,
+   "plugin/tests/test_genesis.py": 1
+  }
+ ],
+ [
+  [
+   "ambiguous",
+   "missing-tool",
+   "vague"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam.py": 1
+  }
+ ],
+ [
+  [
+   "animate",
+   "animateMotion",
+   "animateTransform"
+  ],
+  {
+   "plugin/lib/sampo/panelmotion.py": 1,
+   "plugin/tests/test_panels.py": 1
+  }
+ ],
+ [
+  [
+   "approach",
+   "interpretation",
+   "risks"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/serve.py": 1
+  }
+ ],
+ [
+  [
+   "approve",
+   "deploy",
+   "file",
+   "merge"
+  ],
+  {
+   "plugin/lib/sampo/factory/orgs.py": 1,
+   "plugin/tests/test_factory_orgs.py": 1
+  }
+ ],
+ [
+  [
+   "approve",
+   "deploy",
+   "file",
+   "merge",
+   "settings"
+  ],
+  {
+   "plugin/lib/sampo/factory/orgs.py": 1,
+   "plugin/tests/test_factory_orgs.py": 1
+  }
+ ],
+ [
+  [
+   "archive",
+   "research",
+   "tasks"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/lib/sampo/rune.py": 1,
+   "plugin/lib/sampo/smithbench.py": 1
+  }
+ ],
+ [
+  [
+   "ask",
+   "auto",
+   "draft",
+   "off"
+  ],
+  {
+   "plugin/lib/sampo/connectors/chat.py": 1,
+   "plugin/tests/test_connectors_outbox.py": 1
+  }
+ ],
+ [
+  [
+   "ask",
+   "auto",
+   "notify",
+   "off"
+  ],
+  {
+   "plugin/lib/sampo/connectors/gateway.py": 1,
+   "plugin/lib/sampo/hitl.py": 1,
+   "plugin/tests/test_hitl_policy.py": 1
+  }
+ ],
+ [
+  [
+   "ask",
+   "draft",
+   "off"
+  ],
+  {
+   "plugin/lib/sampo/connectors/mail.py": 1,
+   "plugin/tests/test_connectors_outbox.py": 1
+  }
+ ],
+ [
+  [
+   "asks",
+   "bigs",
+   "cpu",
+   "guard",
+   "lanes",
+   "library",
+   "loop",
+   "models",
+   "sampo",
+   "sessions",
+   "ship",
+   "state",
+   "tests",
+   "train",
+   "usage"
+  ],
+  {
+   "plugin/lib/sampo/board.py": 1,
+   "plugin/tests/test_board.py": 1,
+   "plugin/tests/test_code_tui.py": 1,
+   "plugin/tests/test_live_page.py": 2,
+   "plugin/tests/test_ui.py": 1
+  }
+ ],
+ [
+  [
+   "asks_per_day",
+   "false_ask_rate",
+   "head_catch",
+   "missed_risk",
+   "rules_catch"
+  ],
+  {
+   "plugin/lib/sampo/wardhead.py": 1,
+   "plugin/tests/test_ward_head.py": 1
+  }
+ ],
+ [
+  [
+   "assemble",
+   "checks",
+   "shape",
+   "smoke",
+   "timing"
+  ],
+  {
+   "plugin/lib/sampo/train.py": 1,
+   "plugin/tests/test_train.py": 1
+  }
+ ],
+ [
+  [
+   "at",
+   "fails",
+   "ok"
+  ],
+  {
+   "plugin/lib/sampo/serve.py": 1,
+   "plugin/tests/test_notify_delivery.py": 1
+  }
+ ],
+ [
+  [
+   "audit",
+   "pilot_done",
+   "pilot_lens"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/test_lanes.py": 2
+  }
+ ],
+ [
+  [
+   "audit_prepped",
+   "changes_asked",
+   "correction",
+   "finish",
+   "lane_landed",
+   "smoke"
+  ],
+  {
+   "plugin/lib/sampo/cost.py": 1,
+   "plugin/tests/test_cost.py": 1
+  }
+ ],
+ [
+  [
+   "auth",
+   "claude",
+   "status"
+  ],
+  {
+   "plugin/lib/sampo/doctor.py": 1,
+   "plugin/tests/test_child_launch.py": 1
+  }
+ ],
+ [
+  [
+   "auto",
+   "braille",
+   "kitty"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/picture.py": 1
+  }
+ ],
+ [
+  [
+   "avoid",
+   "body",
+   "purposes"
+  ],
+  {
+   "plugin/lib/sampo/modelcard.py": 1,
+   "plugin/tests/test_modelcard.py": 1
+  }
+ ],
+ [
+  [
+   "base",
+   "base_tree",
+   "lane_stop",
+   "paused_tree"
+  ],
+  {
+   "plugin/lib/sampo/train.py": 1,
+   "plugin/tests/test_lane_train.py": 1
+  }
+ ],
+ [
+  [
+   "base",
+   "base_tree",
+   "paused_tree"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/lib/sampo/serve.py": 1
+  }
+ ],
+ [
+  [
+   "bash",
+   "dash",
+   "sh",
+   "zsh"
+  ],
+  {
+   "plugin/lib/sampo/hooks.py": 2,
+   "plugin/lib/sampo/ideas.py": 1,
+   "plugin/lib/sampo/ledger.py": 1,
+   "plugin/tests/runcover.py": 1,
+   "plugin/tests/test_guard_option_inventory.py": 1
+  }
+ ],
+ [
+  [
+   "bash",
+   "sh",
+   "zsh"
+  ],
+  {
+   "plugin/lib/sampo/deps.py": 1,
+   "plugin/lib/sampo/hooks.py": 1,
+   "plugin/lib/sampo/repeats.py": 1
+  }
+ ],
+ [
+  [
+   "batch",
+   "batched_in",
+   "run_kept"
+  ],
+  {
+   "plugin/lib/sampo/serve.py": 1,
+   "plugin/tests/test_scheduler_flow.py": 1
+  }
+ ],
+ [
+  [
+   "beyond",
+   "proof",
+   "tool-build",
+   "tool-find",
+   "tool-grant"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam.py": 1
+  }
+ ],
+ [
+  [
+   "bisecthunk.py",
+   "greenref.py",
+   "lanes.py",
+   "reverify.py",
+   "selfgate.py",
+   "train.py"
+  ],
+  {
+   "plugin/lib/sampo/train.py": 1,
+   "plugin/tests/test_train.py": 2
+  }
+ ],
+ [
+  [
+   "blame",
+   "describe",
+   "diff",
+   "grep",
+   "log",
+   "ls-files",
+   "rev-parse",
+   "shortlog",
+   "show",
+   "status"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/repeats.py": 1
+  }
+ ],
+ [
+  [
+   "blank",
+   "clip",
+   "unique"
+  ],
+  {
+   "plugin/lib/sampo/cardrender.py": 1,
+   "plugin/tests/test_art_fill.py": 1
+  }
+ ],
+ [
+  [
+   "blank",
+   "contrast",
+   "height",
+   "overflow"
+  ],
+  {
+   "plugin/lib/sampo/smallcards.py": 1,
+   "plugin/tests/test_small_cards.py": 1,
+   "plugin/tests/test_ui_examples.py": 1
+  }
+ ],
+ [
+  [
+   "blocked",
+   "captured",
+   "deferred"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_land_merged.py": 1
+  }
+ ],
+ [
+  [
+   "blocked",
+   "captured",
+   "deferred",
+   "done",
+   "planned"
+  ],
+  {
+   "plugin/lib/sampo/hooks.py": 1,
+   "plugin/lib/sampo/lanepilot.py": 1
+  }
+ ],
+ [
+  [
+   "blocked",
+   "inbox",
+   "queue"
+  ],
+  {
+   "plugin/lib/sampo/smithtui.py": 1,
+   "plugin/tests/test_integrations.py": 1
+  }
+ ],
+ [
+  [
+   "blueprint",
+   "board",
+   "paper"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 2,
+   "plugin/lib/sampo/factory/livemap.py": 1,
+   "plugin/tests/test_art_engine.py": 1
+  }
+ ],
+ [
+  [
+   "blueprint",
+   "editorial",
+   "flat",
+   "isometric",
+   "shaded",
+   "sketch"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/panels.py": 1,
+   "plugin/tests/test_panel_variety.py": 1,
+   "plugin/tests/test_readme.py": 1
+  }
+ ],
+ [
+  [
+   "bm25",
+   "majority",
+   "pipeline"
+  ],
+  {
+   "plugin/lib/sampo/capclass.py": 1,
+   "plugin/tests/test_louhi_pipeline.py": 1
+  }
+ ],
+ [
+  [
+   "body",
+   "cases",
+   "finalbody",
+   "handlers",
+   "orelse"
+  ],
+  {
+   "plugin/lib/sampo/pymerge.py": 1,
+   "plugin/lib/sampo/wired.py": 1
+  }
+ ],
+ [
+  [
+   "body",
+   "finalbody",
+   "orelse"
+  ],
+  {
+   "plugin/lib/sampo/train.py": 1,
+   "plugin/lib/sampo/wired.py": 1,
+   "plugin/tests/run.py": 1
+  }
+ ],
+ [
+  [
+   "body",
+   "in_reply_to",
+   "subject",
+   "to"
+  ],
+  {
+   "plugin/lib/sampo/connectors/mail.py": 1,
+   "plugin/tests/test_connectors_mail_calendar.py": 1
+  }
+ ],
+ [
+  [
+   "branch",
+   "kept",
+   "target",
+   "why"
+  ],
+  {
+   "plugin/lib/sampo/evolve.py": 1,
+   "plugin/lib/sampo/watch.py": 1
+  }
+ ],
+ [
+  [
+   "brief",
+   "confine",
+   "self-authorize",
+   "state-direct"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/wardhead.py": 1
+  }
+ ],
+ [
+  [
+   "bug",
+   "docs",
+   "production",
+   "vuln"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam.py": 1
+  }
+ ],
+ [
+  [
+   "bug",
+   "docs",
+   "untested"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam.py": 1
+  }
+ ],
+ [
+  [
+   "bug",
+   "docs",
+   "vuln"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam.py": 1
+  }
+ ],
+ [
+  [
+   "bug",
+   "kept-changelog",
+   "kept-readme",
+   "kept-tests"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam.py": 1
+  }
+ ],
+ [
+  [
+   "bug",
+   "slow",
+   "vuln"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 5,
+   "plugin/lib/sampo/prove.py": 1,
+   "plugin/tests/test_exam.py": 2,
+   "plugin/tests/test_exam_gap.py": 1
+  }
+ ],
+ [
+  [
+   "build",
+   "close",
+   "land",
+   "review",
+   "wait"
+  ],
+  {
+   "plugin/lib/sampo/flowreport.py": 1,
+   "plugin/tests/test_flow_report.py": 2
+  }
+ ],
+ [
+  [
+   "build",
+   "find",
+   "learn",
+   "operate",
+   "plan",
+   "ship",
+   "understand",
+   "verify"
+  ],
+  {
+   "plugin/lib/sampo/rune.py": 1,
+   "plugin/tests/test_genesis.py": 1
+  }
+ ],
+ [
+  [
+   "build",
+   "intake",
+   "land",
+   "outward",
+   "plan",
+   "review",
+   "ship"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_hitl_policy.py": 1
+  }
+ ],
+ [
+  [
+   "builder",
+   "builder_returned",
+   "run_claim",
+   "run_kept"
+  ],
+  {
+   "plugin/lib/sampo/serve.py": 1,
+   "plugin/tests/test_serve.py": 1
+  }
+ ],
+ [
+  [
+   "builder",
+   "card writer",
+   "fixer",
+   "planner",
+   "resolver",
+   "reviewer"
+  ],
+  {
+   "plugin/lib/sampo/models.py": 1,
+   "plugin/tests/test_models.py": 2
+  }
+ ],
+ [
+  [
+   "built",
+   "dropped",
+   "joined",
+   "merged",
+   "stays"
+  ],
+  {
+   "plugin/lib/sampo/foldcheck.py": 1,
+   "plugin/lib/sampo/foldpage.py": 1
+  }
+ ],
+ [
+  [
+   "built",
+   "new",
+   "partial"
+  ],
+  {
+   "plugin/lib/sampo/measure.py": 1,
+   "plugin/lib/sampo/moonground.py": 1,
+   "plugin/tests/test_moons_export.py": 1
+  }
+ ],
+ [
+  [
+   "bun",
+   "npm",
+   "pnpm",
+   "yarn"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/deps.py": 1
+  }
+ ],
+ [
+  [
+   "cache_creation",
+   "cache_read",
+   "input",
+   "output"
+  ],
+  {
+   "plugin/lib/sampo/auditrun.py": 1,
+   "plugin/lib/sampo/measure.py": 1,
+   "plugin/tests/test_audit_run.py": 2,
+   "plugin/tests/test_measure.py": 1
+  }
+ ],
+ [
+  [
+   "cache_read",
+   "cache_write",
+   "cache_write_1h",
+   "in",
+   "out"
+  ],
+  {
+   "plugin/lib/sampo/models.py": 1,
+   "plugin/tests/test_models.py": 1
+  }
+ ],
+ [
+  [
+   "cache_read",
+   "cache_write",
+   "input",
+   "output"
+  ],
+  {
+   "plugin/lib/sampo/cost.py": 1,
+   "plugin/lib/sampo/localruns.py": 1,
+   "plugin/tests/test_cost.py": 1
+  }
+ ],
+ [
+  [
+   "canary",
+   "check",
+   "release-check"
+  ],
+  {
+   "plugin/lib/sampo/release.py": 1,
+   "plugin/tests/test_release.py": 1
+  }
+ ],
+ [
+  [
+   "car",
+   "eink",
+   "tv",
+   "wrist"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 3,
+   "plugin/tests/test_critique.py": 1
+  }
+ ],
+ [
+  [
+   "card.json",
+   "check.py",
+   "gen.py",
+   "tests.json"
+  ],
+  {
+   "plugin/lib/sampo/cardauthor.py": 1,
+   "plugin/tests/test_callcards.py": 1,
+   "plugin/tests/test_cardauthor.py": 2
+  }
+ ],
+ [
+  [
+   "cat",
+   "dir",
+   "download",
+   "dump",
+   "fetch",
+   "file",
+   "find",
+   "folder",
+   "get",
+   "glob",
+   "grep",
+   "head",
+   "list",
+   "load",
+   "ls",
+   "open",
+   "read",
+   "search",
+   "stat",
+   "tail",
+   "tree",
+   "view"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/hooks.py": 1
+  }
+ ],
+ [
+  [
+   "cd",
+   "popd",
+   "pushd"
+  ],
+  {
+   "plugin/lib/fmguard.py": 3,
+   "plugin/lib/sampo/core.py": 2
+  }
+ ],
+ [
+  [
+   "check",
+   "rune",
+   "sampo"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_genesis.py": 1
+  }
+ ],
+ [
+  [
+   "choice",
+   "ms",
+   "p"
+  ],
+  {
+   "plugin/lib/sampo/steward_head.py": 1,
+   "plugin/tests/test_steward_triage.py": 1
+  }
+ ],
+ [
+  [
+   "chrome-headless-shell",
+   "chromium",
+   "chromium-browser",
+   "google-chrome"
+  ],
+  {
+   "plugin/lib/sampo/shot.py": 1,
+   "plugin/tests/runcover.py": 1,
+   "plugin/tests/test_workers.py": 1
+  }
+ ],
+ [
+  [
+   "circle",
+   "ellipse",
+   "line",
+   "path",
+   "polygon",
+   "polyline",
+   "rect"
+  ],
+  {
+   "plugin/lib/sampo/panelterm.py": 1,
+   "plugin/tests/test_sampo_design.py": 1
+  }
+ ],
+ [
+  [
+   "claude",
+   "fable",
+   "haiku",
+   "opus",
+   "sonnet"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/lib/sampo/models.py": 1
+  }
+ ],
+ [
+  [
+   "claude",
+   "hooks",
+   "models",
+   "other",
+   "tests"
+  ],
+  {
+   "plugin/lib/sampo/board.py": 1,
+   "plugin/tests/test_code_tui.py": 1
+  }
+ ],
+ [
+  [
+   "claude",
+   "local",
+   "wall"
+  ],
+  {
+   "plugin/lib/sampo/kalevala_screen.py": 3,
+   "plugin/tests/test_kalevala_screen.py": 1
+  }
+ ],
+ [
+  [
+   "clean",
+   "docs",
+   "flaky",
+   "untested"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam.py": 1
+  }
+ ],
+ [
+  [
+   "clean",
+   "process",
+   "smudge"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/lib/sampo/lanepilot.py": 1
+  }
+ ],
+ [
+  [
+   "clear",
+   "pick",
+   "veto"
+  ],
+  {
+   "plugin/lib/sampo/works.py": 1,
+   "plugin/tests/test_works_gallery.py": 1
+  }
+ ],
+ [
+  [
+   "cli.py",
+   "lanes.py",
+   "train.py"
+  ],
+  {
+   "plugin/lib/sampo/rules.py": 1,
+   "plugin/tests/test_suite_hygiene.py": 1,
+   "plugin/tests/test_train.py": 1
+  }
+ ],
+ [
+  [
+   "cli.py",
+   "lib",
+   "sampo"
+  ],
+  {
+   "plugin/lib/sampo/selfgate.py": 1,
+   "plugin/lib/sampo/train.py": 1
+  }
+ ],
+ [
+  [
+   "clone",
+   "fetch",
+   "ls-remote",
+   "pull",
+   "push"
+  ],
+  {
+   "plugin/lib/sampo/remotecap.py": 1,
+   "plugin/tests/test_remote_cap.py": 1
+  }
+ ],
+ [
+  [
+   "close:commit",
+   "close:fields",
+   "close:held",
+   "close:run"
+  ],
+  {
+   "plugin/lib/sampo/train.py": 1,
+   "plugin/tests/test_train.py": 1
+  }
+ ],
+ [
+  [
+   "colour",
+   "duration",
+   "radius"
+  ],
+  {
+   "plugin/lib/sampo/design.py": 2,
+   "plugin/tests/test_design_surfaces.py": 1
+  }
+ ],
+ [
+  [
+   "compatible",
+   "llamacpp",
+   "vllm"
+  ],
+  {
+   "plugin/lib/sampo/factory/providers.py": 1,
+   "plugin/tests/test_factory_providers.py": 2
+  }
+ ],
+ [
+  [
+   "complete",
+   "demo",
+   "oversee",
+   "release-check"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/tests/test_live_map_coverage.py": 1
+  }
+ ],
+ [
+  [
+   "component",
+   "concern",
+   "platform",
+   "stage"
+  ],
+  {
+   "plugin/lib/sampo/smallcards.py": 1,
+   "plugin/tests/test_site_build.py": 1
+  }
+ ],
+ [
+  [
+   "compose",
+   "docker",
+   "systemd"
+  ],
+  {
+   "plugin/lib/sampo/factory/deploy.py": 1,
+   "plugin/lib/sampo/factory/targets.py": 1,
+   "plugin/tests/test_factory_targets.py": 1
+  }
+ ],
+ [
+  [
+   "config:read",
+   "orgs:read",
+   "projects:write"
+  ],
+  {
+   "plugin/lib/sampo/factory/authz.py": 1,
+   "plugin/tests/test_factory_agentapi.py": 1
+  }
+ ],
+ [
+  [
+   "confirmed",
+   "hypothesis",
+   "rejected"
+  ],
+  {
+   "plugin/lib/sampo/lensledger.py": 1,
+   "plugin/lib/sampo/outcomes.py": 1
+  }
+ ],
+ [
+  [
+   "content",
+   "new_source",
+   "new_string"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/hooks.py": 1
+  }
+ ],
+ [
+  [
+   "cost",
+   "lanes",
+   "queue"
+  ],
+  {
+   "plugin/lib/sampo/panels.py": 1,
+   "plugin/tests/test_panels.py": 1
+  }
+ ],
+ [
+  [
+   "cpu.max",
+   "memory.high",
+   "memory.max",
+   "pids.max"
+  ],
+  {
+   "plugin/lib/sampo/cpu.py": 1,
+   "plugin/tests/test_memory.py": 1
+  }
+ ],
+ [
+  [
+   "creates",
+   "files",
+   "inputs",
+   "name",
+   "purpose",
+   "read"
+  ],
+  {
+   "plugin/lib/sampo/carddiff.py": 1,
+   "plugin/tests/test_carddiff.py": 1
+  }
+ ],
+ [
+  [
+   "credit",
+   "limit",
+   "suspended"
+  ],
+  {
+   "plugin/lib/sampo/modelup.py": 1,
+   "plugin/tests/test_hooks.py": 1
+  }
+ ],
+ [
+  [
+   "cross-project",
+   "discovered",
+   "followup",
+   "self",
+   "user"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/tests/test_userwords.py": 1
+  }
+ ],
+ [
+  [
+   "css",
+   "lab",
+   "three",
+   "waapi"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/motion.py": 1
+  }
+ ],
+ [
+  [
+   "cyan",
+   "green",
+   "orange",
+   "pink",
+   "violet",
+   "yellow"
+  ],
+  {
+   "plugin/lib/sampo/readme.py": 1,
+   "plugin/lib/sampo/smithtui.py": 1
+  }
+ ],
+ [
+  [
+   "day",
+   "month",
+   "week"
+  ],
+  {
+   "plugin/lib/sampo/budget.py": 1,
+   "plugin/lib/sampo/cli.py": 1
+  }
+ ],
+ [
+  [
+   "decide",
+   "finish",
+   "idle",
+   "request"
+  ],
+  {
+   "plugin/lib/sampo/thoughts.py": 1,
+   "plugin/tests/test_thoughts.py": 1
+  }
+ ],
+ [
+  [
+   "dedupe",
+   "intake-tier",
+   "intake-type",
+   "lead-triage"
+  ],
+  {
+   "plugin/lib/sampo/models.py": 1,
+   "plugin/tests/test_steward_decide.py": 1
+  }
+ ],
+ [
+  [
+   "deny",
+   "pause",
+   "proceed"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/hitl.py": 1
+  }
+ ],
+ [
+  [
+   "dep",
+   "docs",
+   "secret"
+  ],
+  {
+   "plugin/lib/sampo/prove.py": 1,
+   "plugin/lib/sampo/scout.py": 1
+  }
+ ],
+ [
+  [
+   "dev",
+   "temperature",
+   "train"
+  ],
+  {
+   "plugin/lib/sampo/jeffexport.py": 1,
+   "plugin/tests/test_jeff_export.py": 1
+  }
+ ],
+ [
+  [
+   "developer",
+   "maintainer",
+   "owner",
+   "reviewer",
+   "viewer"
+  ],
+  {
+   "plugin/lib/sampo/factory/orgs.py": 1,
+   "plugin/tests/test_factory_orgs.py": 1
+  }
+ ],
+ [
+  [
+   "discovered",
+   "followup",
+   "self"
+  ],
+  {
+   "plugin/lib/sampo/userwords.py": 1,
+   "plugin/tests/test_hooks.py": 1,
+   "plugin/tests/test_userwords.py": 6
+  }
+ ],
+ [
+  [
+   "docs",
+   "untested",
+   "vuln"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/lib/sampo/rune.py": 1
+  }
+ ],
+ [
+  [
+   "done",
+   "false_done",
+   "fixable",
+   "fixed",
+   "scenarios",
+   "whole"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam_kinds.py": 1
+  }
+ ],
+ [
+  [
+   "done",
+   "plan",
+   "step"
+  ],
+  {
+   "plugin/lib/sampo/council.py": 2,
+   "plugin/tests/test_council_steps.py": 1
+  }
+ ],
+ [
+  [
+   "done",
+   "read",
+   "run",
+   "search"
+  ],
+  {
+   "plugin/lib/sampo/smith.py": 1,
+   "plugin/tests/test_perf_measure_first.py": 1
+  }
+ ],
+ [
+  [
+   "done",
+   "read",
+   "search"
+  ],
+  {
+   "plugin/lib/sampo/smith.py": 2,
+   "plugin/tests/test_smith_survey_actions.py": 1
+  }
+ ],
+ [
+  [
+   "dup",
+   "kept",
+   "rejected"
+  ],
+  {
+   "plugin/lib/sampo/svgcards.py": 1,
+   "plugin/tests/test_small_cards.py": 1,
+   "plugin/tests/test_svgcards.py": 1
+  }
+ ],
+ [
+  [
+   "ease",
+   "ease-in",
+   "ease-in-out",
+   "ease-out",
+   "linear",
+   "step-end",
+   "step-start"
+  ],
+  {
+   "plugin/lib/sampo/design.py": 1,
+   "plugin/lib/sampo/motion.py": 1
+  }
+ ],
+ [
+  [
+   "egrep",
+   "fgrep",
+   "grep"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/core.py": 1
+  }
+ ],
+ [
+  [
+   "embed",
+   "exact",
+   "kill",
+   "novelty",
+   "tier"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/moonscale.py": 1
+  }
+ ],
+ [
+  [
+   "empty",
+   "genesis",
+   "oracle",
+   "plain"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/rune.py": 1
+  }
+ ],
+ [
+  [
+   "end",
+   "start",
+   "title"
+  ],
+  {
+   "plugin/lib/sampo/connectors/calendar.py": 1,
+   "plugin/tests/test_connectors_mail_calendar.py": 1
+  }
+ ],
+ [
+  [
+   "error",
+   "errors",
+   "result"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/lib/sampo/serve.py": 1
+  }
+ ],
+ [
+  [
+   "event",
+   "lane",
+   "recur"
+  ],
+  {
+   "plugin/lib/sampo/long.py": 1,
+   "plugin/tests/test_long.py": 2
+  }
+ ],
+ [
+  [
+   "exists",
+   "parts",
+   "trigger"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_exam.py": 1,
+   "plugin/tests/test_genesis.py": 1
+  }
+ ],
+ [
+  [
+   "fable",
+   "haiku",
+   "opus",
+   "sonnet"
+  ],
+  {
+   "plugin/lib/sampo/cost.py": 2,
+   "plugin/lib/sampo/rune.py": 1
+  }
+ ],
+ [
+  [
+   "fast",
+   "guard_ms",
+   "load",
+   "ms",
+   "ts"
+  ],
+  {
+   "plugin/lib/sampo/fastbuild.py": 1,
+   "plugin/tests/test_fast_equiv.py": 1
+  }
+ ],
+ [
+  [
+   "file",
+   "new",
+   "old"
+  ],
+  {
+   "plugin/lib/sampo/bench_swe.py": 1,
+   "plugin/lib/sampo/edit.py": 1,
+   "plugin/lib/sampo/smith.py": 2
+  }
+ ],
+ [
+  [
+   "filled",
+   "grid",
+   "total"
+  ],
+  {
+   "plugin/lib/sampo/rune.py": 1,
+   "plugin/lib/sampo/smallcards.py": 1
+  }
+ ],
+ [
+  [
+   "finding",
+   "follow-up",
+   "subtask"
+  ],
+  {
+   "plugin/lib/sampo/userwords.py": 1,
+   "plugin/tests/test_userwords.py": 1
+  }
+ ],
+ [
+  [
+   "fit",
+   "route",
+   "squeeze"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/tests/test_bigmodel_cli.py": 1
+  }
+ ],
+ [
+  [
+   "fleet",
+   "lane",
+   "project",
+   "stage",
+   "step"
+  ],
+  {
+   "plugin/lib/sampo/watch.py": 1,
+   "plugin/tests/test_live_map_coverage.py": 1
+  }
+ ],
+ [
+  [
+   "builder",
+   "fixer",
+   "resolver"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_roles.py": 1
+  }
+ ],
+ [
+  [
+   "footprint",
+   "guard case",
+   "timing",
+   "verbs"
+  ],
+  {
+   "plugin/lib/sampo/gatemap.py": 1,
+   "plugin/tests/test_gatemap.py": 1
+  }
+ ],
+ [
+  [
+   "foreman",
+   "genesis",
+   "plain"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/tests/test_long.py": 1
+  }
+ ],
+ [
+  [
+   "foreman",
+   "plain",
+   "smith"
+  ],
+  {
+   "plugin/lib/sampo/examhard.py": 1,
+   "plugin/tests/test_exam_hard_run.py": 1
+  }
+ ],
+ [
+  [
+   "found",
+   "healed",
+   "skipped"
+  ],
+  {
+   "plugin/lib/sampo/drill.py": 2,
+   "plugin/tests/test_drill.py": 1
+  }
+ ],
+ [
+  [
+   "full",
+   "off",
+   "reduced"
+  ],
+  {
+   "plugin/lib/sampo/settings.py": 1,
+   "plugin/lib/sampo/smithtui.py": 1,
+   "plugin/tests/test_code_tui.py": 1
+  }
+ ],
+ [
+  [
+   "gate",
+   "land",
+   "precheck"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/lib/sampo/train.py": 1
+  }
+ ],
+ [
+  [
+   "generic-font",
+   "stock-greys",
+   "violet-accent"
+  ],
+  {
+   "plugin/lib/sampo/critique.py": 1,
+   "plugin/tests/test_critique.py": 1
+  }
+ ],
+ [
+  [
+   "get",
+   "getenv",
+   "pop"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/tests/test_state_write_inventory.py": 1
+  }
+ ],
+ [
+  [
+   "glob",
+   "globs",
+   "include",
+   "includes",
+   "name",
+   "pattern",
+   "patterns",
+   "query"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/lib/sampo/hooks.py": 1
+  }
+ ],
+ [
+  [
+   "gradients and lighting",
+   "icon strokes and grids",
+   "layering and depth",
+   "motion"
+  ],
+  {
+   "plugin/lib/sampo/svgcards.py": 1,
+   "plugin/tests/test_svgcards.py": 1
+  }
+ ],
+ [
+  [
+   "guard_block",
+   "tool",
+   "tool_fail"
+  ],
+  {
+   "plugin/lib/sampo/board.py": 1,
+   "plugin/lib/sampo/hooks.py": 1,
+   "plugin/lib/sampo/risk.py": 1
+  }
+ ],
+ [
+  [
+   "guard_refusal",
+   "hook_timeout",
+   "refused_command",
+   "retried_command",
+   "usage_error",
+   "workaround_script"
+  ],
+  {
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_cost.py": 1
+  }
+ ],
+ [
+  [
+   "haiku",
+   "local",
+   "opus",
+   "sonnet"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/models.py": 1
+  }
+ ],
+ [
+  [
+   "haiku",
+   "local",
+   "sonnet"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 2,
+   "plugin/lib/sampo/moonscale.py": 1
+  }
+ ],
+ [
+  [
+   "haiku",
+   "opus",
+   "sonnet"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/kalevala_setups.py": 1,
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/lib/sampo/lensyield.py": 1,
+   "plugin/lib/sampo/models.py": 1,
+   "plugin/lib/sampo/shadow.py": 1,
+   "plugin/lib/sampo/smith.py": 1,
+   "plugin/tests/test_spawn.py": 1
+  }
+ ],
+ [
+  [
+   "harmful",
+   "keep",
+   "neutral"
+  ],
+  {
+   "plugin/lib/sampo/editverdict.py": 1,
+   "plugin/tests/test_editverdict.py": 1
+  }
+ ],
+ [
+  [
+   "height",
+   "width",
+   "x",
+   "y"
+  ],
+  {
+   "plugin/lib/sampo/panelterm.py": 1,
+   "plugin/tests/test_panel_kinds.py": 1,
+   "plugin/tests/test_panels.py": 1
+  }
+ ],
+ [
+  [
+   "higher",
+   "lower",
+   "none",
+   "order"
+  ],
+  {
+   "plugin/lib/sampo/knobs/pins.py": 1,
+   "plugin/lib/sampo/verbs/config.py": 1
+  }
+ ],
+ [
+  [
+   "hit",
+   "prevented",
+   "said_anyway"
+  ],
+  {
+   "plugin/lib/sampo/ahead.py": 1,
+   "plugin/tests/test_ahead.py": 1
+  }
+ ],
+ [
+  [
+   "hits",
+   "local",
+   "wall"
+  ],
+  {
+   "plugin/lib/sampo/kalevala_stack.py": 1,
+   "plugin/tests/test_kalevala_stack.py": 1
+  }
+ ],
+ [
+  [
+   "hook exit codes",
+   "hook latency",
+   "injection budgets"
+  ],
+  {
+   "plugin/lib/sampo/doctor.py": 2,
+   "plugin/tests/test_doctor.py": 1
+  }
+ ],
+ [
+  [
+   "inbox",
+   "lane",
+   "muted",
+   "queue"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/triggers.py": 1
+  }
+ ],
+ [
+  [
+   "inconclusive",
+   "red",
+   "typed"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/core.py": 1
+  }
+ ],
+ [
+  [
+   "initdb",
+   "pg_ctl",
+   "psql"
+  ],
+  {
+   "plugin/lib/sampo/migrate.py": 1,
+   "plugin/tests/test_verify_unittest_form.py": 1
+  }
+ ],
+ [
+  [
+   "inject",
+   "inject_facts",
+   "model_reply"
+  ],
+  {
+   "plugin/lib/sampo/callcards.py": 1,
+   "plugin/lib/sampo/cardauthor.py": 1,
+   "plugin/lib/sampo/carddiff.py": 1
+  }
+ ],
+ [
+  [
+   "intake",
+   "steer",
+   "user"
+  ],
+  {
+   "plugin/lib/sampo/backlog.py": 1,
+   "plugin/lib/sampo/concerns.py": 1,
+   "plugin/lib/sampo/core.py": 1,
+   "plugin/tests/test_inbox_flow.py": 1
+  }
+ ],
+ [
+  [
+   "kept",
+   "reverted",
+   "ruled"
+  ],
+  {
+   "plugin/lib/sampo/wardhead.py": 1,
+   "plugin/tests/test_ward_head.py": 1
+  }
+ ],
+ [
+  [
+   "kill",
+   "novelty",
+   "tier"
+  ],
+  {
+   "plugin/lib/sampo/moonheld.py": 1,
+   "plugin/lib/sampo/moonscale.py": 2,
+   "plugin/tests/test_moons_held.py": 1,
+   "plugin/tests/test_moons_scale.py": 1
+  }
+ ],
+ [
+  [
+   "kind",
+   "stack",
+   "stage",
+   "surface"
+  ],
+  {
+   "plugin/lib/sampo/smallcards.py": 1,
+   "plugin/tests/test_site_build.py": 1
+  }
+ ],
+ [
+  [
+   "kinds",
+   "live",
+   "pin",
+   "plan",
+   "qa",
+   "render",
+   "sample",
+   "sheet"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/tests/test_panel_docs.py": 1
+  }
+ ],
+ [
+  [
+   "kith",
+   "local",
+   "ssh-docker"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/workers.py": 1
+  }
+ ],
+ [
+  [
+   "land",
+   "merge",
+   "train"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/test_guard_writer_index.py": 1,
+   "plugin/tests/test_lanes.py": 1
+  }
+ ],
+ [
+  [
+   "lane",
+   "pause",
+   "ship",
+   "task done",
+   "task finish",
+   "task set"
+  ],
+  {
+   "plugin/lib/sampo/pilotsig.py": 1,
+   "plugin/tests/test_pilotsig.py": 1
+  }
+ ],
+ [
+  [
+   "lane",
+   "scope",
+   "take"
+  ],
+  {
+   "plugin/lib/sampo/bus.py": 1,
+   "plugin/tests/test_bus.py": 1
+  }
+ ],
+ [
+  [
+   "lane_builder",
+   "lane_merge",
+   "lane_new"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/test_lanes.py": 1
+  }
+ ],
+ [
+  [
+   "line",
+   "none",
+   "sweep"
+  ],
+  {
+   "plugin/lib/sampo/rune.py": 1,
+   "plugin/tests/test_genesis.py": 1
+  }
+ ],
+ [
+  [
+   "machine",
+   "org",
+   "project",
+   "task"
+  ],
+  {
+   "plugin/lib/sampo/knobs/layers.py": 1,
+   "plugin/lib/sampo/verbs/config.py": 1
+  }
+ ],
+ [
+  [
+   "machine",
+   "project",
+   "task"
+  ],
+  {
+   "plugin/lib/sampo/hitl.py": 1,
+   "plugin/tests/test_hitl_policy.py": 1
+  }
+ ],
+ [
+  [
+   "main",
+   "master",
+   "trunk"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/tests/test_lanes.py": 1
+  }
+ ],
+ [
+  [
+   "motion",
+   "order",
+   "panels",
+   "style"
+  ],
+  {
+   "plugin/lib/sampo/board.py": 2,
+   "plugin/tests/test_board.py": 6
+  }
+ ],
+ [
+  [
+   "motion",
+   "order",
+   "style"
+  ],
+  {
+   "plugin/lib/sampo/board.py": 3,
+   "plugin/tests/test_board.py": 1
+  }
+ ],
+ [
+  [
+   "native",
+   "off",
+   "state"
+  ],
+  {
+   "plugin/lib/sampo/louhi.py": 1,
+   "plugin/lib/sampo/smith.py": 1
+  }
+ ],
+ [
+  [
+   "non-python",
+   "other",
+   "same-line",
+   "union-able"
+  ],
+  {
+   "plugin/lib/sampo/pilotsig.py": 1,
+   "plugin/tests/test_lanepilot_trigger.py": 1
+  }
+ ],
+ [
+  [
+   "note",
+   "steer",
+   "stop"
+  ],
+  {
+   "plugin/lib/sampo/bus.py": 1,
+   "plugin/lib/sampo/cli.py": 1,
+   "plugin/tests/test_bus.py": 1
+  }
+ ],
+ [
+  [
+   "now",
+   "read",
+   "reload",
+   "restart"
+  ],
+  {
+   "plugin/lib/sampo/reach.py": 1,
+   "plugin/tests/test_reach_needs.py": 1
+  }
+ ],
+ [
+  [
+   "off",
+   "on",
+   "status"
+  ],
+  {
+   "plugin/lib/sampo/cli.py": 5,
+   "plugin/lib/sampo/release.py": 2,
+   "plugin/lib/sampo/serve.py": 1,
+   "plugin/lib/sampo/verbs/turnreview.py": 1
+  }
+ ],
+ [
+  [
+   "open",
+   "read_bytes",
+   "read_text"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/tests/test_suite_hygiene.py": 1
+  }
+ ],
+ [
+  [
+   "pilot_done_for",
+   "pilot_done_tip",
+   "pilot_outcome"
+  ],
+  {
+   "plugin/lib/sampo/pilotsig.py": 1,
+   "plugin/tests/test_lanepilot_trigger.py": 1
+  }
+ ],
+ [
+  [
+   "plugin-trust.json",
+   "repo-hook-trust.json",
+   "trust.json"
+  ],
+  {
+   "plugin/lib/sampo/serve.py": 1,
+   "plugin/tests/test_secfind.py": 1
+  }
+ ],
+ [
+  [
+   "postmerge_at",
+   "postmerge_red",
+   "postmerge_sha"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/test_hooks.py": 1
+  }
+ ],
+ [
+  [
+   "prepare",
+   "publish",
+   "record"
+  ],
+  {
+   "plugin/lib/sampo/train.py": 1,
+   "plugin/tests/test_train.py": 1
+  }
+ ],
+ [
+  [
+   "preview",
+   "route",
+   "show"
+  ],
+  {
+   "plugin/lib/sampo/base/text.py": 1,
+   "plugin/tests/test_playbook_machinery.py": 1
+  }
+ ],
+ [
+  [
+   "prior_art",
+   "today",
+   "what",
+   "with_this"
+  ],
+  {
+   "plugin/lib/sampo/moonheld.py": 1,
+   "plugin/lib/sampo/moonscale.py": 2
+  }
+ ],
+ [
+  [
+   "priority",
+   "question",
+   "requirement",
+   "steer",
+   "stop"
+  ],
+  {
+   "plugin/lib/sampo/bus.py": 1,
+   "plugin/lib/sampo/verbs/say.py": 1,
+   "plugin/tests/test_sampo_say.py": 1
+  }
+ ],
+ [
+  [
+   "python3.12",
+   "python3.13",
+   "python3.14"
+  ],
+  {
+   "plugin/lib/sampo/py.py": 1,
+   "plugin/tests/test_fence.py": 1
+  }
+ ],
+ [
+  [
+   "read",
+   "run",
+   "search"
+  ],
+  {
+   "plugin/lib/sampo/smith.py": 1,
+   "plugin/tests/test_code_loop_break.py": 1,
+   "plugin/tests/test_smith_budget.py": 4
+  }
+ ],
+ [
+  [
+   "read",
+   "search",
+   "uri"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/tests/test_guard.py": 1
+  }
+ ],
+ [
+  [
+   "run_lane",
+   "run_serial",
+   "run_session"
+  ],
+  {
+   "plugin/lib/sampo/cost.py": 1,
+   "plugin/lib/sampo/solving.py": 2
+  }
+ ],
+ [
+  [
+   "sampo-fast",
+   "sampo-fast.sha256",
+   "sampo-fast.src",
+   "target"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/tests/test_fast_equiv.py": 1
+  }
+ ],
+ [
+  [
+   "sessions",
+   "train",
+   "you"
+  ],
+  {
+   "plugin/lib/sampo/watch.py": 1,
+   "plugin/tests/test_ui.py": 2
+  }
+ ],
+ [
+  [
+   "stderr",
+   "stdin",
+   "stdout"
+  ],
+  {
+   "plugin/lib/fmguard.py": 1,
+   "plugin/tests/forkcli.py": 1,
+   "plugin/tests/test_ahead.py": 1
+  }
+ ],
+ [
+  [
+   "style",
+   "subject",
+   "technique",
+   "type"
+  ],
+  {
+   "plugin/lib/sampo/worksgrow.py": 2,
+   "plugin/tests/test_works_grow.py": 1
+  }
+ ],
+ [
+  [
+   "surface",
+   "surface-raised",
+   "surface-sunken"
+  ],
+  {
+   "plugin/lib/sampo/design.py": 1,
+   "plugin/tests/test_design_tokens.py": 1
+  }
+ ],
+ [
+  [
+   "test_docs",
+   "test_left_out",
+   "test_run.EnvClassified"
+  ],
+  {
+   "plugin/lib/sampo/lanes.py": 1,
+   "plugin/tests/test_lanes.py": 2
+  }
+ ]
+]

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -26,6 +27,21 @@ def write(root, files):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w") as f:
             f.write(text)
+
+
+class PythonInstrumentation(unittest.TestCase):
+    def test_a_parse_limit_before_or_after_insertion_leaves_the_source_alone(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "mod.py")
+            text = "def f():\n    return 1\n"
+            path.write_text(text)
+            tree = sprove.ast.parse(text)
+            for error in (ValueError, RecursionError):
+                for answers in ([error], [tree, error]):
+                    with self.subTest(answers=answers), mock.patch.object(sprove.ast, "parse", side_effect=answers):
+                        self.assertFalse(sprove._instrument(str(path), 1, "py", "marker"))
+                        self.assertEqual(path.read_text(), text)
 
 
 class Migration(ForemanTestCase):
@@ -1029,9 +1045,14 @@ class InfraFinish(ForemanTestCase):
         self.assertEqual(self.evidence(), [])  # an unproven file is no run
         self.fm("task", "new", "more infra", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s",
                 "--focus", env=self.env)
-        write(self.repo, {"Dockerfile": "FROM scratch\n# again\n"})
-        self.fm("task", "finish", "T-0002", "--audit", "self", "--run", "true", "--lens", "adversary: held",
-                "--lens", "intent: ok", "--docs", "none: test", "--lesson", "none: test", env=self.env)
+        # Check the second edit independently of the unavailable validator.
+        write(self.repo, {"Dockerfile": "FROM scratch\n# again\n",
+                          "test_dockerfile.py": "from pathlib import Path\n"
+                                                "assert Path('Dockerfile').read_text().splitlines() == ['FROM scratch', '# again']\n"})
+        self.fm("check", "affected", f"{sys.executable} -B {{tests}}", env=self.env)
+        again = self.fm("task", "finish", "T-0002", "--audit", "self", "--run", "true", "--lens", "adversary: held",
+                        "--lens", "intent: ok", "--docs", "none: test", "--lesson", "none: test", env=self.env)
+        self.assertIn("1/1 hunks proven", again.stdout + again.stderr)
         mine = [b for b in c.load_briefs(c.find_project(self.repo), include_archive=True)
                 if "capability-miss: hadolint" in b.section("Raw request")]
         self.assertEqual(len(mine), 1)
@@ -1297,7 +1318,7 @@ class DataProof(ForemanTestCase):
         root = self.tree("csv", fill, csv=True)
         self.assertEqual(self.prove(root, "--run", "python3 backfill.py", "--check", NULLS).returncode, 0)
         r = self.prove(root, "--run", "python3 backfill.py && exit 3", "--check", NULLS)
-        self.assertEqual(r.returncode, 1, r.stdout)  # every check is clean, but the command itself failed
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)  # every check is clean, but the command itself failed
 
     def test_data_invariant_untrusted_or_nothing_to_check_is_exit_two(self):
         root = self.tree()
@@ -1463,6 +1484,252 @@ class TaskProveRunner(ForemanTestCase):
     """T-3808: a changed tests-folder file that holds no TestCase and isn't test_*.py (run.py, forkcli.py) is code under
     change: task prove leaves it at its start version, so a run.py change's proof is red on the start tree."""
 
+    def test_the_presence_of_a_new_test_does_not_make_a_launch_error_a_repair(self):
+        from sampo import core as c
+        self.fm("init")
+        write(self.repo, {"app.py": "old = True\n"})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Repair app", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        write(self.repo, {"app.py": "old = False\n", "test_app.py": "import app\nassert not app.old\n"})
+        for cmd in ("exit 127", "exit 137", "echo 'Ran 0 tests in 0.1s'"):
+            with self.subTest(cmd=cmd):
+                result = self.fm("task", "prove", "T-0001", "--run", f"if grep -q True app.py; then {cmd}; fi",
+                                 "--json", check=False)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(json.loads(result.stdout)["proved"])
+                self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0001").red_green_cmd())
+        self.assertEqual(self.fm("task", "prove", "T-0001", "--run", "python3 -B test_app.py").returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").red_green_cmd(), "python3 -B test_app.py")
+
+    def test_a_kept_helpers_missing_name_does_not_prove_a_fix(self):
+        from sampo import core as c
+        self.fm("init")
+        write(self.repo, {"tests/forkcli.py": "old = 1\n", "app.py": "old = True\n"})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Fix app", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        write(self.repo, {"tests/forkcli.py": "library_cache = 1\n", "app.py": "old = False\n"})
+        cmd = "python3 -B tests/test_app.py"
+        for source in ("import forkcli\nassert forkcli.library_cache\n", "from forkcli import library_cache\n",
+                       "try:\n    from forkcli import library_cache\nexcept ImportError as err:\n"
+                       "    raise RuntimeError('setup failed') from err\n",
+                       "import forkcli\ntry:\n    forkcli.library_cache\nexcept AttributeError:\n"
+                       "    raise RuntimeError('setup failed')\n"):
+            with self.subTest(source=source):
+                write(self.repo, {"tests/test_app.py": source})
+                r = self.fm("task", "prove", "T-0001", "--run", cmd, check=False)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("not proved", r.stdout)
+                self.assertIn("start tree", r.stdout)
+                self.assertIn("tests/forkcli.py", r.stdout)
+                self.assertIn("Regression test", r.stdout)
+                b = c.find_brief(c.find_project(self.repo), "T-0001")
+                self.assertIsNone(b.red_green_cmd([cmd]))
+                self.assertIn("[inconclusive]", b.section("Verification evidence").strip().splitlines()[-2])
+        # The same command can still demonstrate the actual defect.
+        write(self.repo, {"tests/test_app.py": (
+            "import forkcli\ntry:\n    forkcli.library_cache\nexcept AttributeError as err:\n"
+            "    print('AttributeError:', err)\nassert 'False' in open('app.py').read()\n")})
+        self.assertEqual(self.fm("task", "prove", "T-0001", "--run", cmd).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").red_green_cmd(), cmd)
+
+    def test_a_fixture_the_change_added_and_the_start_tree_lacks_is_no_proof(self):
+        # T-14729: the start-tree red is a FileNotFoundError for a fixture only the candidate has; it proves nothing
+        from sampo import core as c
+        self.fm("init")
+        write(self.repo, {"app.py": "old = True\n"})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Fix app", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        write(self.repo, {"app.py": "old = False\n", "tests/data.json": '{"ok": true}\n', "tests/test_app.py": (
+            "import json\nwith open('tests/data.json') as f:\n    assert json.load(f)['ok']\n")})
+        cmd = "python3 -B tests/test_app.py"
+        r = self.fm("task", "prove", "T-0001", "--run", cmd, check=False)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not proved", r.stdout)
+        self.assertIn("tests/data.json", r.stdout)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0001").red_green_cmd([cmd]))
+
+    def _missing_file_red(self, files, cmd="python3 -B tests/test_app.py"):
+        """T-14729: prove a FIX whose change writes `files`; its result and the command recorded as red to green."""
+        from sampo import core as c
+        self.fm("init")
+        write(self.repo, {"app.py": "old = True\n"})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Fix app", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        write(self.repo, dict({"app.py": "old = False\n"}, **files))
+        r = self.fm("task", "prove", "T-0001", "--run", cmd, check=False)
+        return r, c.find_brief(c.find_project(self.repo), "T-0001").red_green_cmd()
+
+    def test_a_caught_missing_fixture_does_not_void_an_assertion_red(self):
+        # T-14729: the test caught and printed the error, then failed on the bug itself
+        r, cmd = self._missing_file_red({"tests/data.json": "{}\n", "tests/test_app.py": (
+            "try:\n    open('tests/data.json').close()\nexcept FileNotFoundError as err:\n    print('FileNotFoundError:', err)\n"
+            "assert 'False' in open('app.py').read()\n")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(cmd, "python3 -B tests/test_app.py")
+
+    def test_an_assertion_red_proves_beside_a_test_that_lacks_its_fixture(self):
+        r, cmd = self._missing_file_red({"tests/data.json": "{}\n", "tests/test_app.py": (
+            "import unittest\n\n\nclass App(unittest.TestCase):\n    def test_fixture(self):\n"
+            "        open('tests/data.json').close()\n\n    def test_old(self):\n"
+            "        with open('app.py') as f:\n            self.assertIn('False', f.read())\n\n\nunittest.main()\n")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(cmd, "python3 -B tests/test_app.py")
+
+    def test_a_pytest_assertion_red_proves_beside_a_test_that_lacks_its_fixture(self):
+        # pytest 9.2's own output: a bare assert is `E  assert ...`, and only the line that places it names AssertionError
+        from sampo import cli
+        start = os.path.join(self.tmp, "start")
+        os.makedirs(start)
+        write(self.repo, {"tests/data.json": "{}\n"})
+        lost = ("_________ test_fixture _________\n\n    def test_fixture():\n>       open('tests/data.json').close()\n"
+                "E       FileNotFoundError: [Errno 2] No such file or directory: 'tests/data.json'\n\n"
+                "tests/test_app.py:2: FileNotFoundError\n")
+        red = ("_________ test_old _________\n\n    def test_old():\n>       assert 1 == 2\nE       assert 1 == 2\n\n"
+               "tests/test_app.py:6: AssertionError\n")
+        tail = "=========================== short test summary info ============================\n"
+        self.assertEqual(cli._missing_start_file(start, self.repo, lost + tail), "tests/data.json")
+        self.assertIsNone(cli._missing_start_file(start, self.repo, lost + red + tail))
+
+    def test_a_fix_that_adds_the_missing_product_file_can_be_proved(self):
+        r, cmd = self._missing_file_red({"config/rates.json": "{}\n", "tests/test_app.py": (
+            "with open('config/rates.json') as f:\n    f.read()\n")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(cmd, "python3 -B tests/test_app.py")
+
+    def test_a_proof_whose_red_names_a_missing_support_file_says_so(self):
+        # The program under test failed on the fixture in a process of its own: only the test's assertion shows
+        r, cmd = self._missing_file_red({"golden/a.json": "{}\n", "tests/test_app.py": (
+            "import subprocess, sys\nr = subprocess.run([sys.executable, '-c', \"open('golden/a.json').close()\"])\n"
+            "assert r.returncode == 0, r.returncode\n")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(cmd, "python3 -B tests/test_app.py")
+        self.assertIn("warning: the start tree has no golden/a.json", r.stdout)
+
+    def test_a_support_folder_of_any_usual_name_is_no_product_file(self):
+        from sampo import cli
+        start = os.path.join(self.tmp, "start")
+        os.makedirs(start)
+        for folder in ("golden", "snapshots", "samples", "resources"):
+            with self.subTest(folder=folder):
+                write(self.repo, {f"{folder}/a.json": "{}\n"})
+                red = ("Traceback (most recent call last):\n  File \"t.py\", line 1, in <module>\n"
+                       f"FileNotFoundError: [Errno 2] No such file or directory: '{folder}/a.json'\n")
+                self.assertEqual(cli._missing_start_file(start, self.repo, red), f"{folder}/a.json")
+
+    def test_an_assertion_raised_over_a_missing_fixture_is_no_proof(self):
+        # The assertion only reports the missing fixture: its own chain names the file the start tree lacks
+        r, cmd = self._missing_file_red({"testdata/a.json": "{}\n", "tests/test_app.py": (
+            "try:\n    open('testdata/a.json').close()\nexcept FileNotFoundError:\n    assert False, 'no data'\n")})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("testdata/a.json", r.stdout)
+        self.assertIsNone(cmd)
+
+    def test_a_suppressed_kept_import_cannot_supply_a_red_even_if_the_test_rewrites_the_helper(self):
+        from sampo import core as c
+        self.fm("init")
+        write(self.repo, {"tests/__init__.py": "", "tests/forkcli.py": "stable = 1\n", "app.py": "old = True\n"})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Fix app", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        write(self.repo, {"tests/forkcli.py": "stable = 1\nlibrary_cache = 1\n", "app.py": "old = False\n"})
+        cmd = "python3 -B tests/test_app.py"
+        for source in ("try:\n    from forkcli import library_cache\nexcept ImportError:\n"
+                       "    raise RuntimeError('setup failed') from None\n",
+                       "import sys\nsys.path.insert(0, '.')\ntry:\n    from tests.forkcli import library_cache as cache\n"
+                       "except (ImportError, ValueError):\n    open('tests/forkcli.py', 'a').write('library_cache = 1\\n')\n"
+                       "    cache = None\nassert cache, 'unrelated assertion'\n"):
+            with self.subTest(source=source):
+                write(self.repo, {"tests/test_app.py": source})
+                result = self.fm("task", "prove", "T-0001", "--run", cmd, check=False)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("tests/forkcli.py", result.stdout)
+                self.assertIn("not proved", result.stdout)
+                b = c.find_brief(c.find_project(self.repo), "T-0001")
+                self.assertIsNone(b.red_green_cmd([cmd]))
+                self.assertIn("[inconclusive]", b.section("Verification evidence").strip().splitlines()[-2])
+        # A compatible import and a separate, unexecuted test cannot disqualify the actual app failure.
+        write(self.repo, {"tests/test_unused.py": source, "tests/test_app.py": (
+            "try:\n    from forkcli import stable\nexcept ImportError:\n    stable = 0\n"
+            "assert stable and 'False' in open('app.py').read()\n")})
+        self.assertEqual(self.fm("task", "prove", "T-0001", "--run", cmd).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").red_green_cmd(), cmd)
+
+    def test_kept_import_scan_requires_a_unique_static_addition_and_never_runs_the_helper(self):
+        from sampo import cli
+        with tempfile.TemporaryDirectory() as before, tempfile.TemporaryDirectory() as after:
+            helper, test = "tests/forkcli.py", "tests/test_app.py"
+            guarded = "try:\n    from forkcli import new\nexcept ImportError:\n    pass\n"
+            write(after, {helper: "raise RuntimeError('must never run')\ndef new(): pass\n"})
+            write(before, {test: guarded, helper: "old = 1\n"})
+            self.assertEqual(cli._kept_import_gaps(before, after, [test], [helper]), {test: helper})
+            self.assertFalse(cli._kept_import_gaps(before, after, [test], [helper, "other/forkcli.py"]))
+            write(before, {"tests/test_forkcli.py": guarded})
+            self.assertFalse(cli._kept_import_gaps(before, after, ["tests/test_forkcli.py"], [helper]))
+            for old in ("def new(): pass", "from other import existing as new", "from other import *",
+                        "def __getattr__(name): return 1", "globals()['new'] = 1", "bad syntax!",
+                        "# " + "x" * (1 << 20)):
+                write(before, {helper: old})
+                self.assertFalse(cli._kept_import_gaps(before, after, [test], [helper]))
+
+    def test_a_kept_helper_can_break_setup_earlier_in_the_exception_chain(self):
+        from sampo import cli
+        helper = "tests/forkcli.py"
+        trace = 'Traceback (most recent call last):\n  File "test_app.py", line 2, in check\n'
+        missing = "ModuleNotFoundError: No module named 'forkcli'"
+        cause = "\n\nThe above exception was the direct cause of the following exception:\n\n"
+        context = "\n\nDuring handling of the above exception, another exception occurred:\n\n"
+        wrapped = trace + "RuntimeError: setup failed"
+        for text in (trace + missing + cause + wrapped, trace + missing + context + wrapped,
+                     trace + missing + context + wrapped + cause + trace + "ValueError: wrong value",
+                     "___ test_app ___\nE   " + missing + cause + "E   RuntimeError: setup failed"):
+            with self.subTest(output=text):
+                self.assertEqual(cli._kept_support_error([helper], text), helper)
+        # Even a full chain printed before an unrelated failure does not belong to that failure.
+        printed = trace + missing + cause + wrapped
+        for text in (trace + missing + "\n" + wrapped, printed + "\n" + wrapped,
+                     wrapped + "\n\nStderr:\n" + printed, trace + "AssertionError: " + printed):
+            with self.subTest(output=text):
+                self.assertIsNone(cli._kept_support_error([helper], text))
+
+    def test_only_the_exception_ending_each_failed_test_can_block_proof(self):
+        from sampo import cli
+        helper = "plugin/tests/forkcli.py"
+        missing = "AttributeError: module 'forkcli' has no attribute 'library_cache'"
+        trace = 'Traceback (most recent call last):\n  File "test_app.py", line 2, in check\n'
+        bad = trace + missing
+        assertion = trace + "AssertionError: wrong answer"
+        for text in (missing + "\n" + assertion, assertion + "\n" + missing,
+                     "FAIL: test_app (T)\n" + assertion + "\n\nStdout:\n" + bad,
+                     "E   AssertionError: wrong answer\n----- Captured stdout call -----\n" + missing,
+                     "E   " + missing + "\nE   AssertionError: wrong answer"):
+            with self.subTest(output=text):
+                self.assertIsNone(cli._kept_support_error([helper], text))
+        for text in (bad + "\nDuring handling of the above exception, another exception occurred:\n" + assertion,
+                     "ERROR: test_a (T)\n" + bad + "\nFAIL: test_b (T)\n" + assertion,
+                     "___ test_a ___\nE   " + missing + "\n___ test_b ___\nE   AssertionError: wrong answer",
+                     "==== One.test_a\n" + bad + "\n==== Two.test_b\n" + assertion):
+            with self.subTest(output=text):
+                self.assertEqual(cli._kept_support_error([helper], text), helper)
+
+    def test_only_a_missing_name_in_a_kept_module_blocks_proof(self):
+        from sampo import cli
+        files = ["plugin/tests/forkcli.py", "plugin/tests/tools/__init__.py", "plugin/tests/run.py"]
+        for msg in ("AttributeError: module 'tests.forkcli' has no attribute 'library_cache'",
+                    "E   ImportError: cannot import name 'new' from partially initialized module 'forkcli'",
+                    "ModuleNotFoundError: No module named 'tools'"):
+            with self.subTest(msg=msg):
+                self.assertIn(cli._kept_support_error(files, msg), files)
+        for msg in ("AttributeError: module 'app.forkcli' has no attribute 'library_cache'",
+                    "AttributeError: module 'myforkcli' has no attribute 'library_cache'",
+                    '  File "plugin/tests/run.py", line 3, in run\nAssertionError: changed value',
+                    "AssertionError: AttributeError: module 'forkcli' has no attribute 'old'"):
+            with self.subTest(msg=msg):
+                self.assertIsNone(cli._kept_support_error(files, msg))
+
     def test_runner_is_code_not_a_test(self):
         self.fm("init")
         os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)
@@ -1477,6 +1744,11 @@ class TaskProveRunner(ForemanTestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("proved", r.stdout)
         self.assertIn("kept at its start version: tests/run.py", r.stdout)
+        # A newly added runner API is itself the subject, even when the test tolerates an old version.
+        write(self.repo, {"tests/run.py": "def new_api(): return 4\n",
+                          "tests/test_runner.py": "try:\n    from run import new_api\nexcept ImportError:\n"
+                                                  "    new_api = lambda: 1\nassert new_api() == 4\n"})
+        self.assertEqual(self.fm("task", "prove", "T-0001", "--run", "python3 -B tests/test_runner.py").returncode, 0)
 
 
 class TestOnlyBaseline(ForemanTestCase):
@@ -1498,6 +1770,21 @@ class TestOnlyBaseline(ForemanTestCase):
     def prove(self):
         return self.fm("task", "prove", "T-0001", "--run", "python3 test_app.py", check=False)
 
+    def test_a_lost_asserted_name_requires_an_adversary_review_of_the_test_diff(self):
+        from sampo import core as c, lanes
+        self.start(self.RED)
+        weakened = self.FIXED.replace("open('app.txt').read().strip()", "'new'")
+        write(self.repo, {"test_app.py": weakened})
+        result = self.prove()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("adversary", result.stdout)
+        brief = c.find_brief(c.find_project(self.repo), "T-0001")
+        self.assertIn("[inconclusive]", brief.section("Verification evidence").strip().splitlines()[-1])
+        self.assertIn("adversary", lanes._security_hold(brief, "tip", "tree", ""))
+        with mock.patch.object(lanes, "_review_audit_on", return_value=True) as approved:
+            self.assertEqual(lanes._security_hold(brief, "tip", "tree", ""), "")
+            approved.assert_called_once_with(brief, "tree")
+
     def test_a_baseline_red_with_a_test_only_repair_proves(self):
         self.start(self.RED)
         write(self.repo, {"test_app.py": self.FIXED})
@@ -1507,6 +1794,88 @@ class TestOnlyBaseline(ForemanTestCase):
         from sampo import core as c
         b = c.find_brief(c.find_project(self.repo), "T-0001")
         self.assertTrue(any("baseline" in line for line in b.evidence()), b.evidence())
+
+    def test_only_fix(self):
+        # T-5814: a test-only change that only skips the red test (a skip decorator) repairs nothing: the start tree's
+        # own test file is red there, so prove would call the skip a repair; it must be refused
+        self.start(self.RED)
+        decorated = self.RED.replace("    def test_app", "    @unittest.skip('not fixed')\n    def test_app")
+        raised = self.RED.replace("    def test_app(self):\n", "    def test_app(self):\n        raise unittest.SkipTest('not fixed')\n")
+        from sampo import core as c
+        for text in (decorated, raised, self.RED.replace("    def test_app", "    @unittest.expectedFailure\n    def test_app")):
+            write(self.repo, {"test_app.py": text})
+            r = self.prove()
+            self.assertIn("not proved", r.stdout, r.stdout + r.stderr)
+            self.assertNotIn("proved: a test-only", r.stdout)
+            self.assertNotEqual(r.returncode, 0)
+            brief = c.find_brief(c.find_project(self.repo), "T-0001")
+            self.assertIn("[inconclusive]", brief.section("Verification evidence").strip().splitlines()[-1])
+
+        write(self.repo, {"test_app.py": self.FIXED})
+        repaired = self.prove()
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        self.assertIn("proved: a test-only repair", repaired.stdout)
+
+    def test_only_fix_indirect_skip_never_counts_as_a_passing_test(self):
+        # Changing only the value consulted by an existing decorator does not change its syntax.
+        red = self.RED.replace("class T", "SKIP = False\nclass T").replace(
+            "    def test_app", "    @unittest.skipIf(SKIP, 'unavailable')\n    def test_app")
+        self.start(red)
+        write(self.repo, {"test_app.py": red.replace("SKIP = False", "SKIP = True")})
+        result = self.prove()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("proved: a test-only", result.stdout)
+
+    def test_a_class_or_setup_skip_is_no_repair_and_a_conditional_one_is_not_a_bar(self):
+        # review: a skip on the class, or in its setUp, reaches each test in it; a skip already in the start tree doesn't
+        from sampo import cli
+        red = "FAIL: test_app (test_app.T)\n"
+        start = "import unittest\nclass T(unittest.TestCase):\n    def test_app(self):\n        self.assertEqual(1, 2)\n"
+        fixed = start.replace("assertEqual(1, 2)", "assertEqual(1, 1)")
+        cls_skip = "import unittest\n@unittest.skip('x')\n" + fixed[len("import unittest\n"):]
+        setup_skip = fixed.replace("    def test_app", "    def setUp(self):\n        self.skipTest('x')\n\n    def test_app")
+        for now in (cls_skip, setup_skip):
+            self.assertFalse(cli._repair_touches_red({"test_app.py": start}, {"test_app.py": now}, red), now)
+        self.assertFalse(cli._repair_touches_red({"test_app.py": start}, {"test_app.py": cls_skip},
+                                                   "FAILED test_app.py::T::test_app - AssertionError"))
+        self.assertTrue(cli._repair_touches_red({"test_app.py": start}, {"test_app.py": fixed}, red))
+        cond = ("import unittest\nclass T(unittest.TestCase):\n    def test_app(self):\n        if not HAVE:\n"
+                "            self.skipTest('no tool')\n        self.assertEqual(1, 2)\n")
+        self.assertTrue(cli._repair_touches_red({"test_app.py": cond},
+                                                  {"test_app.py": cond.replace("assertEqual(1, 2)", "assertEqual(1, 1)")}, red))
+
+    def test_a_skip_cannot_hide_behind_another_updated_expectation_or_an_existing_condition(self):
+        from sampo import cli
+        obs = "FAIL: test_app (test_app.T.test_app)\n"
+        start = self.RED.replace("class T", "WANT = 'nwe'\nclass T")
+        after = start.replace("'nwe'", "'new'").replace("    def test_app", "    @unittest.skip('not fixed')\n    def test_app")
+        self.assertFalse(cli._repair_touches_red({"test_app.py": start}, {"test_app.py": after}, obs))
+        cond = self.RED.replace("    def test_app", "    @unittest.skipIf(False, 'tool')\n    def test_app")
+        self.assertFalse(cli._repair_touches_red({"test_app.py": cond}, {"test_app.py": cond.replace("False", "True")}, obs))
+        alias = "from unittest import skip as omitted\n" + self.FIXED.replace(
+            "    def test_app", "    @omitted('not fixed')\n    def test_app")
+        self.assertFalse(cli._repair_touches_red({"test_app.py": self.RED}, {"test_app.py": alias}, obs))
+
+    def test_skips_and_expected_failures_count_only_from_test_summaries(self):
+        from sampo import cli
+        for line, count in (("OK (skipped=1, expected failures=2)", 3),
+                            ("FAILED (errors=1, skipped=4)", 4),
+                            ("=== 2 passed, 3 skipped, 2 xfailed in 0.5s ===", 5),
+                            ("task output skipped=7", 0)):
+            self.assertEqual(cli._omitted_checks(line), count)
+
+    def test_other_languages_use_their_original_named_module_gate(self):
+        from sampo import cli
+        self.assertTrue(cli._repair_touches_red({"x_test.go": "package x"}, {"x_test.go": "package x\n"},
+                                                  "--- FAIL: TestX (0.00s)"))
+
+    def test_a_skip_is_no_repair_even_in_another_runners_output(self):
+        # T-5814: output with no unittest FAIL line isn't judged by name, but a def the change adds or edits and skips is no repair
+        from sampo import cli
+        skipped = self.RED.replace("    def test_app", "    @pytest.mark.skipif(True, reason='x')\n    def test_app")
+        pytest_red = "FAILED test_app.py::T::test_app - AssertionError"
+        self.assertFalse(cli._repair_touches_red({"test_app.py": self.RED}, {"test_app.py": skipped}, pytest_red))
+        self.assertTrue(cli._repair_touches_red({"test_app.py": self.RED}, {"test_app.py": self.FIXED}, pytest_red))
 
     def test_a_test_green_at_the_start_is_not_proved(self):
         self.start(self.FIXED)
@@ -1579,6 +1948,195 @@ class HangingRedRun(ForemanTestCase):
         from sampo import core as c
         b = c.find_brief(c.find_project(self.repo), "T-0001")
         self.assertTrue(any("timed out after 10s" in line for line in b.evidence()), b.evidence())
+
+    def test_a_slow_test_that_passes_without_the_change_too_is_no_proof_when_it_is_cut(self):  # T-8743
+        write(self.repo, {"test_app.py": "import time\ntime.sleep(4 if open('app.txt').read().strip() == 'new' else 14)\n"})
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "a slow test"], check=True)
+        r = self.fm("task", "prove", "T-0001", "--run", "python3 test_app.py", check=False, timeout=120,
+                    env={"FOREMAN_PROVE_RED_T": "10"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("slow, not a hang", r.stdout)
+        self.assertIn("FOREMAN_PROVE_RED_T=", r.stdout)
+        from sampo import core as c
+        b = c.find_brief(c.find_project(self.repo), "T-0001")
+        self.assertFalse([x for x in b.evidence() if "timed out" in x], "a cut slow run is kept as inconclusive, never as the red")
+
+
+class ProveStaleTestRed(ForemanTestCase):
+    """T-5991 (T-5990): a trunk red is a stale test whose expectation sits outside the failing test's own body (a module
+    constant or a setUp). A test-only repair of that test proves: the start tree's copy fails there by name (the red),
+    and the repaired file changes what that test reads, though not its def. A repair that changes only another test,
+    or code beside the tests, still doesn't prove."""
+    RED = ("import unittest\n\nEXPECTED = 'nwe'\n\n\nclass T(unittest.TestCase):\n    def test_app(self):\n"
+           "        self.assertEqual(open('app.txt').read().strip(), EXPECTED)\n\n\nif __name__ == '__main__':\n"
+           "    unittest.main()\n")
+    FIXED = RED.replace("EXPECTED = 'nwe'", "EXPECTED = 'new'")
+
+    def start(self, test_text):
+        self.fm("init")
+        write(self.repo, {"app.txt": "new\n", "test_app.py": test_text})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Repair the stale expectation", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s", "--focus")
+
+    def prove(self):
+        return self.fm("task", "prove", "T-0001", "--run", "python3 test_app.py", check=False)
+
+    def test_a_stale_expectation_repaired_in_a_module_constant_proves(self):
+        self.start(self.RED)
+        write(self.repo, {"test_app.py": self.FIXED})
+        r = self.prove()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("proved: a test-only repair of a trunk red", r.stdout)
+
+    def test_a_stale_expectation_still_wrong_here_is_not_proved(self):
+        self.start(self.RED)
+        write(self.repo, {"test_app.py": self.RED.replace("'nwe'", "'nope'")})
+        r = self.prove()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("fails on the current tree", r.stdout)
+        self.assertNotIn("test-only repair", r.stdout)
+
+    def test_a_module_statement_added_above_the_tests_is_not_a_repair(self):  # review: an exit at import is no repair
+        self.start(self.RED)
+        write(self.repo, {"test_app.py": self.FIXED.replace("class T", "raise SystemExit(0)\n\n\nclass T", 1)})
+        r = self.prove()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("test-only repair", r.stdout)
+
+    def test_a_removed_constant_with_its_test_dropped_is_not_a_repair(self):  # review: a deleted expectation is no repair
+        self.start(self.RED)
+        gone = ("import unittest\n\n\nclass T(unittest.TestCase):\n    pass\n\n\nif __name__ == '__main__':\n"
+                "    unittest.main()\n")
+        write(self.repo, {"test_app.py": gone})
+        r = self.prove()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("test-only repair", r.stdout)
+
+    def test_code_beside_the_tests_repaired_is_not_a_test_only_repair(self):  # review: a helper is code, not a test
+        helper = ("import unittest\n\n\ndef expected():\n    value = 'nwe'\n    return value\n\n\nclass T(unittest.TestCase):\n"
+                  "    def test_app(self):\n        self.assertEqual(open('app.txt').read().strip(), expected())\n\n\n"
+                  "if __name__ == '__main__':\n    unittest.main()\n")
+        self.start(helper)
+        write(self.repo, {"test_app.py": helper.replace("'nwe'", "'new'")})
+        r = self.prove()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("test-only repair", r.stdout)
+
+
+class RepairTouchesRed(unittest.TestCase):
+    """review: a repair must change the test the red names; a change to another test alone is no repair (the rule
+    `_repair_touches_red` judges the file's non-test statements only where they keep their shape)."""
+    RED = ("import unittest\n\nEXPECTED = 'nwe'\n\n\nclass T(unittest.TestCase):\n    def test_other(self):\n"
+           "        self.assertTrue(True)\n\n    def test_app(self):\n"
+           "        self.assertEqual(open('app.txt').read().strip(), EXPECTED)\n")
+    OUT = "FAIL: test_app (T)\n"
+
+    def judge(self, now_text):
+        from sampo import cli as scli
+        return scli._repair_touches_red({"test_app.py": self.RED}, {"test_app.py": now_text}, self.OUT)
+
+    def test_a_repair_keeps_each_methods_assertion_count_and_checked_names(self):
+        from sampo import cli
+        start = ("class A:\n    def test_app(self):\n        assert app.ready\n        assert app.value == 1\n"
+                 "class B:\n    def test_app(self):\n        assert app.ready\n")
+        repaired = start.replace("== 1", "== 2") + "        assert True\n"
+        for text, valid in ((repaired.replace("assert app.ready\n        assert", "assert app.ready and"), False),
+                            (repaired.replace("app.value", "app.ready"), False),
+                            (repaired.replace("        assert app.ready\n", "", 1) + "        assert app.ready\n", False),
+                            (repaired.replace("app.ready\n", "app.ready and True\n"), True)):
+            with self.subTest(text=text):
+                self.assertEqual(cli._repair_touches_red({"a.py": start}, {"a.py": text}, self.OUT), valid)
+        self.assertFalse(self.judge(self.RED.replace("assertTrue(True)", "pass_check()").replace("'nwe'", "'new'")))
+
+    def test_the_same_names_in_a_different_asserted_expression_need_review(self):
+        from sampo import cli
+        prefix = "class T:\n    def test_app(self):\n        "
+        for before, after in (("self.assertEqual(app.value, 1)", "self.assertEqual(app.value, app.value)"),
+                              ("self.assertEqual(app.value, 1)", "self.assertNotEqual(app.value, 1)"),
+                              ("assert app.value == 1", "assert app.value == app.value"),
+                              ("assert app.ready", "assert app.ready or True"),
+                              ("assert app.read('config') == 1", "assert app.read('fixture') == 1"),
+                              ("self.assertEqual(first=app.value, second=1)", "self.assertEqual(first=app.value, second=app.value)")):
+            with self.subTest(after=after):
+                review = []
+                self.assertFalse(cli._repair_touches_red({"a.py": prefix + before}, {"a.py": prefix + after},
+                                                         self.OUT, weakened=review))
+                self.assertEqual(review, ["a.py"])
+
+    def test_corrected_literal_expectations_keep_the_observation(self):
+        from sampo import cli
+        for check in ("self.assertEqual(app.value, 1)", "assert app.value == 1", "assert 1 == app.value"):
+            text = "class T:\n    def test_app(self):\n        " + check
+            with self.subTest(check=check):
+                self.assertTrue(cli._repair_touches_red({"a.py": text}, {"a.py": text.replace("1", "2")}, self.OUT))
+
+    def test_a_change_to_another_test_alone_is_not_a_repair(self):
+        self.assertFalse(self.judge(self.RED.replace("assertTrue(True)", "assertTrue(1 == 1)")))
+
+    def test_a_fixed_constant_is_a_repair(self):
+        self.assertTrue(self.judge(self.RED.replace("'nwe'", "'new'")))
+
+    def test_an_early_return_ahead_of_the_assertions_is_no_repair(self):  # T-14095: the dead checks still count
+        from sampo import cli
+        start = "class T:\n    def test_app(self):\n        self.assertEqual(app.value, 1)\n"
+        early = start.replace("        self.assertEqual(app.value, 1)", "        return\n        self.assertEqual(app.value, 2)")
+        self.assertFalse(cli._repair_touches_red({"a.py": start}, {"a.py": early}, self.OUT))
+        helper = ("class T:\n    def check(self):\n        self.assertEqual(app.value, 1)\n"
+                  "    def test_app(self):\n        self.check()\n")
+        self.assertFalse(cli._repair_touches_red({"a.py": helper}, {"a.py": helper.replace(
+            "        self.assertEqual(app.value, 1)", "        return\n        self.assertEqual(app.value, 2)")}, self.OUT))
+
+    def test_a_module_level_skiptest_is_no_repair(self):  # T-14095
+        from sampo import cli
+        start = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_app(self):\n        self.assertEqual(app.value, 1)\n"
+        now = start.replace("class T", "raise unittest.SkipTest('later')\n\n\nclass T").replace("value, 1", "value, 2")
+        self.assertFalse(cli._repair_touches_red({"a.py": start}, {"a.py": now}, self.OUT))
+
+    def test_a_bare_pytestmark_skip_is_no_repair(self):  # T-14095: an attribute, not a call, is still a skip
+        from sampo import cli
+        start = "import pytest\n\n\nclass T:\n    def test_app(self):\n        self.assertEqual(app.value, 1)\n"
+        now = start.replace("import pytest\n", "import pytest\npytestmark = pytest.mark.skip\n").replace("value, 1", "value, 2")
+        self.assertFalse(cli._repair_touches_red({"a.py": start}, {"a.py": now}, self.OUT))
+
+    def rule(self, out):
+        from sampo import cli as scli
+        return lambda start, now: scli._repair_touches_red(start, now, out)
+
+    def test_a_fixed_module_level_fixture_is_a_repair_while_the_test_stays_as_it_was(self):  # T-14095 (T-9316, T-9314's shape)
+        judge = self.rule(self.OUT)
+        rows = ("import app\n\nROWS = [{'name': 'new'}] * 5\n\n\nclass T:\n    def test_app(self):\n"
+                "        self.assertEqual(app.count(ROWS), 5)\n")
+        self.assertTrue(judge({"t.py": rows}, {"t.py": rows.replace("'new'}", "'new', 'tokens': 1200}")}))
+        self.assertFalse(judge({"t.py": rows}, {"t.py": rows.replace("[{'name': 'new'}] * 5", "app.rows() * 5")}),
+                         "a value read from the code under test is no fixture row")
+        made = ("import app\nimport pytest\n\n\n@pytest.fixture\ndef made():\n    return {'name': 'nwe'}\n\n\n"
+                "def test_app(made):\n    assert app.name == made['name']\n")
+        self.assertTrue(judge({"t.py": made}, {"t.py": made.replace("nwe", "new")}))
+        gives = made.replace("return", "yield")
+        self.assertTrue(judge({"t.py": gives}, {"t.py": gives.replace("nwe", "new")}))
+        doc = made.replace("def made():\n", "def made():\n    'rows'\n")
+        self.assertFalse(judge({"t.py": doc}, {"t.py": doc.replace("'rows'", "'the rows'")}), "a comment is no repair")
+        helper = made.replace("@pytest.fixture\n", "")  # T-8286: a plain helper is code, not data
+        self.assertFalse(judge({"t.py": helper}, {"t.py": helper.replace("nwe", "new")}))
+        real = made.replace("{'name': 'nwe'}", "app.read()")
+        self.assertFalse(judge({"t.py": real}, {"t.py": real.replace("app.read()", "{'name': 'new'}")}),
+                         "a fixture that no longer asks the code is no repair")
+
+    def test_a_skip_in_setup_is_no_repair(self):  # T-14095 (T-11986)
+        judge = self.rule(self.OUT)
+        for skip in ("self.skipTest('later')", "raise unittest.SkipTest('later')", "pytest.skip('later')"):
+            start = ("import unittest\n\n\nclass T(unittest.TestCase):\n    def setUp(self):\n        self.want = 1\n\n"
+                     "    def test_app(self):\n        self.assertEqual(app.value, self.want)\n")
+            self.assertFalse(judge({"t.py": start}, {"t.py": start.replace("self.want = 1", skip)}), skip)
+
+    def test_a_skip_inside_a_helper_is_no_repair(self):  # T-14095
+        from sampo import cli
+        start = ("import unittest\n\n\nclass T(unittest.TestCase):\n    def check(self):\n"
+                 "        self.assertEqual(app.value, 1)\n    def test_app(self):\n        self.check()\n")
+        now = start.replace("        self.assertEqual(app.value, 1)", "        self.skipTest('later')\n        self.assertEqual(app.value, 2)")
+        self.assertFalse(cli._repair_touches_red({"a.py": start}, {"a.py": now}, self.OUT))
 
 
 REAL_STATE_CHECK = sprove._state_is_real  # before any test's setUp patches it (helpers.SampoTestCase)

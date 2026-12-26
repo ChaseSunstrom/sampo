@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -59,6 +60,32 @@ class HookFallback(ForemanTestCase):
         self.assertIn("1 from code changed since", r.detail)
         self.log("PreToolUse the working copy of fmguard failed; using the committed guard (HEAD):\n" + TB)
         self.fails("committed guard (HEAD)", "NameError")  # a fallback the code still has stays a FAIL
+
+    def test_a_failed_import_the_library_no_longer_makes_is_counted_not_failed(self):
+        # T-11018: the working copy was caught between two edits of a move (core imported a name its new home had just
+        # dropped); once no module imports it from there, the fallback is stale. One the library still makes stays a FAIL
+        line = ("Stop the working copy of Sampo's library failed to import (ImportError(\"cannot import name '{n}' from "
+                "'{m}' (/home/someone/plugin/lib/x.py)\")); using the committed library (fix plugin/lib)")
+        self.log(line.format(n="no_such_name_anywhere", m="sampo.base.paths"))
+        r = d.check_hook_fallback()
+        self.assertEqual((r.name, r.status), ("hooks on fallback", "PASS"), r.detail)
+        self.assertIn("1 from code changed since", r.detail)
+        self.log(line.format(n="clock", m="sampo.base.clock"))  # base.clock defines it: the import would succeed now
+        self.passes()
+        self.log(line.format(n="plain_but_gone", m="sampo.base.text"))
+        with mock.patch.object(d, "_import_gone", return_value=False):
+            self.fails("committed library (HEAD)", "plain_but_gone")  # an import the library still makes stays a FAIL
+
+    def test_import_gone_reads_the_library_by_ast(self):
+        self.assertFalse(d._import_gone("SyntaxError('x')"), "not an import error: not judged here")
+        self.assertTrue(d._import_gone("ImportError(\"cannot import name 'clock' from 'sampo.base.clock' (x)\")"))
+        # core imports plain from sampo.base.text, so if base.text lacked it the import would still be the code's own
+        self.assertTrue(d._import_gone("ImportError(\"cannot import name 'plain' from 'sampo.base.text' (x)\")"),
+                        "base.text defines plain")
+        self.assertTrue(d._import_gone("ImportError(\"cannot import name 'real_state_dirs' from 'sampo.base.paths' (x)\")"),
+                        "nothing imports real_state_dirs from base.paths any more (it stayed in core)")
+        self.assertFalse(d._import_gone("ImportError(\"cannot import name 'nope' from 'sampo.no_such_module' (x)\")"),
+                         "an unreadable module is not gone")
 
     def test_no_log_or_only_other_lines_pass(self):
         self.passes()

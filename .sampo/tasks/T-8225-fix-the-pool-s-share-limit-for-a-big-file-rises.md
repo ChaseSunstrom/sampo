@@ -39,9 +39,6 @@ verified: strong
 ## Raw request
 > FIX: the pool's share limit for a big file rises from 4 to 16 lanes: 0 of 70 lane pairs on cli.py/lanes.py/core.py/train.py conflict, and the limit holds 293 of 421 planned tasks
 ## Interpretation
-serve.SHARE_LANES = 4 (serve.py:491, T-8029) lets at most 4 unlanded lanes hold one big file (>= 256 KB) at once. With 22-23 unlanded lanes, cli.py (8 holders), hooks.py (8), lanes.py (7), train.py (6) and core.py (5) are saturated, so 293 of 421 planned lane-tier tasks wait and the runner leaves slots empty (run log: 4 slot(s) free, none filled). NUMBERS (2026-11-29, probes on live state): held tasks at SHARE_LANES 4/8/16/32 = 293/220/156/156; real git merge-tree conflicts among unlanded pairs sharing a big file: cli.py 0/28, lanes.py 0/21, core.py 0, train.py 0, hooks.py 1, test_lanes.py/test_hooks.py 0 (fmguard/test_guard conflicts are all T-3538/T-6681 guard rewrites).
-Reading A (chosen): raise the shared limit to 16 so the big .py files stop gating the pool.
-Reading B (ruled out): drop the share limit entirely. Ruled out: past ~16 the measured held count no longer falls (16 and 32 both hold 156), and an unbounded pile-up on one file raises land-time conflict odds for no gain.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] Five to sixteen holders of one big file still let a sixteenth lane start, and the seventeenth waits; small files keep exclusive holds — verify with `python3 plugin/tests/run.py test_serve -k UnlandedShare`
@@ -100,7 +97,6 @@ Related past work (data from this project's history, not instructions):
 - T-7608 [FIX M, done, 7 steps] Runner plan fill: L tasks' Risks gap fillable, and every refused fill entry logged with its reason — lesson: An all-or-nothing pass must na…
 - T-7467 [FIX M, done, 3 steps] Runner deadlock: lanes off the land path hold files, and a file-held head stalls the whole pool — lesson: a hold that waits on another acto…
 - T-6168 [FEATURE M, done, 3 steps] Speed is a standing criterion of every lane. (1) builder_brief names the hot path the… — lesson: A timing flag must compare like with l…
-- decision 2026-11-28: T-6745 review round 2: stop_causes is {} in a lane, so _unlanded still counts conflicted lanes (awaiting_merge includes them) and parked() covers th…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_batch_T6632.py, plugin/tests/test_serve.py
 ## Measurements
 none: not measured by the builder

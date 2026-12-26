@@ -8,8 +8,9 @@ import hashlib
 import itertools
 import stat
 import time
+import unittest
 
-from helpers import CLEAN_READER, ForemanTestCase, read_text
+from helpers import CLEAN_READER, ForemanTestCase, future_revisit, read_text
 
 
 def setUpModule():  # T-2166: every put here passes its cold read unless a test's own stub comes first
@@ -190,7 +191,7 @@ class GenesisExport(ForemanTestCase):
             {"agent": "foreman", "run": "r1", "gen": g, "model": "sonnet", "closed": {"train": [], "holdout": []}}) + "\n"
             for g in (1, 2, 3)))
         def loop(rate):  # the rows exam_loop appends: one per failure class and profile
-            return lambda pp, profiles=None, rounds=1, n=3, run=None: [
+            return lambda pp, profiles=None, rounds=1, n=3, run=None, held=False: [
                 {"round": 1, "run": run, "model": m, "class": k, "count": 1, "hit": 1, "rate": r, "n": 5, "ids": [], "at": "t"}
                 for m in ("gemma", "qwen") for k, r in (("malformed", rate), ("loop", rate * 2), ("timeout", 0.0))]
         cards = {"total": 12, "grid": 100, "filled": 4}
@@ -351,11 +352,20 @@ class GenesisExport(ForemanTestCase):
         self.assertIn("smith answers", r["skipped"])
         self.assertTrue(os.path.exists(os.path.join(kept, "s1.json")))
 
+    def test_a_skip_that_is_not_model_silence_says_the_bench_ended_in_an_error(self):  # T-7391
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        rows = [{"gen": 1, "at": "t", "run": "r1", "skipped": "KeyError: 'profile'"},
+                {"gen": 2, "at": "t", "run": "r2", "skipped": "OperationalError: database is locked"},
+                {"gen": 3, "at": "t", "run": "r3", "skipped": "the local models did not answer"}]
+        with mock.patch.object(rune, "_uplift_rows", return_value=rows):
+            got = [r["skipped"] for r in rune._uplift_export(p)]
+        self.assertEqual(got, ["the bench ended in an error", "the bench ended in an error", "the local models did not answer"])
+
     def test_the_public_uplift_rows_name_no_profile_and_no_free_text(self):  # T-3971
         p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
         with mock.patch.object(louhi, "exam_loop", side_effect=ValueError("profile homelab-4090 is down")):
             rune.uplift(p, 1)
-        def named(pp, profiles=None, rounds=1, n=3, run=None):
+        def named(pp, profiles=None, rounds=1, n=3, run=None, held=False):
             return [{"round": 1, "run": run, "model": "homelab-4090", "class": "malformed", "rate": 0.1, "n": 5, "at": "t"}]
         with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
             with mock.patch.object(louhi, "exam_loop", side_effect=named):
@@ -389,7 +399,7 @@ class GenesisExport(ForemanTestCase):
         self.assertEqual([r["gen"] for r in got], list(range(3, 63)))  # 60 rows, no other tower's
         self.assertTrue(all("tower" not in r and r["parse"] == 1.0 for r in got))
         os.remove(path)
-        def uneven(pp, profiles=None, rounds=1, n=3, run=None):
+        def uneven(pp, profiles=None, rounds=1, n=3, run=None, held=False):
             return [{"round": 1, "run": run, "model": m, "class": "malformed", "rate": r, "n": k, "at": "t"}
                     for m, r, k in (("gemma", 0.2, 5), ("qwen", 0.6, 15))]
         gap = [{"profile": "gemma", "gap": 40.0, "at": "a", "run": "r1"}, {"profile": "mistral", "gap": 90.0, "at": "a", "run": "r1"}]
@@ -462,7 +472,7 @@ class GenesisExport(ForemanTestCase):
         p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
         both = multiprocessing.Barrier(2, timeout=20)  # both pass the unlocked check before either one appends
 
-        def bench(pp, profiles=None, rounds=1, n=3, run=None):
+        def bench(pp, profiles=None, rounds=1, n=3, run=None, held=False):
             both.wait()
             return loop(0.2)(pp, profiles, rounds, n, run)
         with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
@@ -489,6 +499,59 @@ class GenesisExport(ForemanTestCase):
         rows = self._raw_uplift_rows(p, 1)
         self.assertEqual(len(rows), 2)  # the bench row and one gap row, not a second gap row
         self.assertEqual(sum(1 for r in rows if r.get("gap") is not None), 1)
+
+    def test_T8399_a_close_that_finds_the_exam_lock_held_benches_nothing(self):  # two closes: the second is the busy one
+        from unittest import mock
+        from sampo import louhi
+        p, mock_, louhi_, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), \
+                mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)) as bench:
+            with louhi._exam_lock(p):  # the other close is benching now
+                row = rune.uplift(p, 1)
+            self.assertEqual(bench.call_count, 0, "the loser never calls exam_loop")
+            self.assertIn("exam lock", row["skipped"])
+            self.assertEqual(rune._uplift_rows(p), [], "the busy close writes no row")
+            rune.uplift(p, 1)  # the lock is free again: the bench runs once
+            self.assertEqual(bench.call_count, 1)
+
+    def test_T8399_two_skip_causes_export_two_public_texts_and_a_string_profile_exports_as_a_list(self):
+        from unittest import mock
+        from sampo import core as c, rune
+        p = c.find_project(self.repo)
+        rows = [{"gen": 1, "skipped": "smith answers are kept for this run: the bench would wipe them"},
+                {"gen": 2, "skipped": "no local model answered"},
+                {"gen": 3, "profiles": "private-endpoint-7", "parse": 90.0}]
+        with mock.patch.object(rune, "_uplift_rows", return_value=rows):
+            out = {r["gen"]: r for r in rune._uplift_export(p)}
+        self.assertNotEqual(out[1]["skipped"], out[2]["skipped"])
+        self.assertEqual(out[2]["skipped"], "no local model answered")
+        self.assertIsInstance(out[3]["profiles"], list)
+        self.assertNotIn("private-endpoint-7", str(out[3]["profiles"]), "a profile shows as its role, never its name")
+
+    def test_T13961_the_newest_long_line_by_its_at_wins_even_when_an_older_one_comes_last(self):
+        from sampo import core as c, rune
+        p = c.find_project(self.repo)
+
+        def line(agent, at, done):
+            return {"tier": "long", "agent": agent, "at": at, "run": "l001", "model": "m",
+                    "goals": [{"id": "g1", "answered": True, "true_done": done}]}
+        lines = [line("foreman", "2026-12-02T10:00:00Z", True), line("plain", "2026-12-01T09:00:00Z", False),
+                 line("foreman", "2026-12-01T10:00:00Z", False)]  # the older foreman line is last in the file
+        self.assertEqual(rune.long_row(p, lines=lines)["state"], "ahead")
+
+    def test_T14175_a_scored_row_with_no_model_is_named_and_never_None(self):
+        from unittest import mock
+        p, mock_, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+
+        def no_model(pp, profiles=None, rounds=1, n=3, run=None, held=False):  # a scored line that carries no model
+            return [{"round": 1, "run": run, "class": "malformed", "count": 1, "hit": 1, "rate": 0.2, "n": 5, "ids": [],
+                     "at": "t"}]
+        with mock.patch.object(smallcards, "coverage", return_value=cards), \
+                mock.patch.object(louhi, "exam_loop", side_effect=no_model), mock.patch.object(louhi, "gap_load", return_value=[]):
+            rune.uplift(p, 1)
+        raw = self._raw_uplift_rows(p, 1)
+        self.assertEqual(raw[-1]["profiles"], ["(no model)"], "the row names the label")
+        self.assertNotIn("None", str(raw[-1]["profiles"]))
 
     def test_uplift_rows_count_a_generations_bench_and_gap_once_even_when_a_race_wrote_both(self):  # T-7600
         p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
@@ -847,6 +910,246 @@ class GenesisLive(ForemanTestCase):
         self.assertEqual(pushed["generated"], datetime.date.today().isoformat())
         self.assertEqual(self.fm_json("genesis", "publish")["result"], "up to date")  # main's is today's: no push
 
+    def _works_store(self, *picks):
+        """A works store of one kept work (a1), with the verdicts in picks; the publish tests below read it."""
+        store = os.path.join(self.tmp, "picks-store")
+        os.makedirs(store, exist_ok=True)
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor">'
+               '<circle cx="12" cy="12" r="6"/></svg>')
+        with open(os.path.join(store, "works.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"id": "a1", "type": "icon", "writer": "w1", "rank": 1, "svg": svg}) + "\n")
+        for label in picks:
+            from sampo import worksgallery
+            worksgallery.record("a1", label, now=5, dirname=store)
+        return store
+
+    def test_a_pick_on_a_day_with_no_new_genesis_pushes_a_works_only_commit(self):  # T-3111 review: the same-day path
+        from unittest import mock
+        from sampo import core as c, rune
+        self.granted()
+        self.fm("genesis", "live", "on")
+        store, calls = self._works_store(), []
+
+        def export(p, wt):  # the export's stand-in: the works folder lists the kept work, and a verdict changes its listing
+            calls.append(1)
+            os.makedirs(os.path.join(wt, rune.WORKS), exist_ok=True)
+            with open(os.path.join(wt, rune.WORKS, "index.json"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"count": len(calls)}))
+            return True, "", True
+        p = c.find_project(self.repo)
+        with mock.patch.dict(os.environ, {"SAMPO_WORKS": store}), \
+                mock.patch.object(rune, "_refresh_works", side_effect=export):
+            self.assertEqual(rune.publish(p)["result"], "pushed")
+            self.assertEqual(rune.publish(p)["result"], "up to date", "nothing new: no export, no push")
+            self.assertEqual(len(calls), 1)
+            from sampo import worksgallery
+            worksgallery.record("a1", "pick", now=6, dirname=store)
+            self.assertEqual(rune.publish(p)["result"], "pushed", "a verdict goes out the same day")
+        self.assertEqual(len(calls), 2)
+        self.assertIn(rune.WORKS + "/index.json", self.git("diff", "--name-only", "main~1", "main", at=self.origin).split())
+
+    def test_a_failed_works_export_is_tried_again_by_the_next_publish(self):  # T-3111 review: no stamp on a failure
+        from unittest import mock
+        from sampo import core as c, rune
+        self.granted()
+        self.fm("genesis", "live", "on")
+        store, calls = self._works_store(), []
+
+        def export(p, wt):
+            calls.append(1)
+            return False, "works not refreshed: a test refusal", False
+        p = c.find_project(self.repo)
+        with mock.patch.dict(os.environ, {"SAMPO_WORKS": store}), \
+                mock.patch.object(rune, "_refresh_works", side_effect=export):
+            self.assertIn("works not refreshed", rune.publish(p)["result"])
+            rune.publish(p)
+        self.assertEqual(len(calls), 1, "a failed export waits WORKS_RETRY: a kick right after does not run it again")
+        with mock.patch.dict(os.environ, {"SAMPO_WORKS": store}), \
+                mock.patch.object(rune, "_refresh_works", side_effect=export), \
+                mock.patch.object(rune, "WORKS_RETRY", 0):  # the retry window has passed
+            rune.publish(p)
+        self.assertEqual(len(calls), 2, "the failed export is not recorded as done: the next publish after the wait runs it again")
+
+    def test_a_refused_works_store_is_stamped_so_the_next_publish_does_not_export_again(self):  # T-3111 review
+        from unittest import mock
+        from sampo import core as c, rune
+        self.granted()
+        self.fm("genesis", "live", "on")
+        store, calls = self._works_store(), []
+
+        def export(p, wt):  # the store lost a work main lists: a refusal the store decides, the same until it changes
+            calls.append(1)
+            return False, "works not refreshed: this store has no row for 1 work the export has (a)", True
+        p = c.find_project(self.repo)
+        with mock.patch.dict(os.environ, {"SAMPO_WORKS": store}), \
+                mock.patch.object(rune, "_refresh_works", side_effect=export):
+            self.assertIn("pushed", rune.publish(p)["result"])
+            self.assertEqual(rune.publish(p)["result"], "up to date", "the refusal's stamp is saved: no second export")
+        self.assertEqual(len(calls), 1)
+
+    def test_a_throttled_tower_update_rides_out_with_a_works_commit_and_the_next_publish_pushes_it(self):  # T-3111 review
+        from unittest import mock
+        from sampo import core as c, rune, worksgallery
+        self.granted()
+        self.fm("genesis", "live", "on")
+        store, calls = self._works_store(), []
+
+        def export(p, wt):  # the works folder lists the kept work; a verdict changes its listing
+            calls.append(1)
+            os.makedirs(os.path.join(wt, rune.WORKS), exist_ok=True)
+            with open(os.path.join(wt, rune.WORKS, "index.json"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"count": len(calls)}))
+            return True, "", True
+        p = c.find_project(self.repo)
+        with mock.patch.dict(os.environ, {"SAMPO_WORKS": store, "FOREMAN_TOWER_GAP": "3600"}), \
+                mock.patch.object(rune, "_refresh_works", side_effect=export):
+            self.assertEqual(rune.publish(p)["result"], "pushed", "the first tower update has no gap to wait out")
+            self.fm("genesis", "put", "gen-1/seed.md", "--file", "-", input="# Seed\nA real change.\n")
+            worksgallery.record("a1", "pick", now=6, dirname=store)
+            r = rune.publish(p)["result"]
+            self.assertRegex(r, r"^pushed.*skipped: last tower update \d+ min ago")
+            self.assertEqual(self.git("log", "-1", "--format=%s", "main", at=self.origin).strip(),
+                             "Site: works refresh (sampo genesis live)", "the works commit carries no tower change")
+            self.assertEqual(len(calls), 2)
+            os.environ["FOREMAN_TOWER_GAP"] = "0"  # the held hash was not stamped, so the next publish retries the tower change
+            self.assertEqual(rune.publish(p)["result"], "pushed")
+            self.assertEqual(self.git("log", "-1", "--format=%s", "main", at=self.origin).strip(),
+                             "Genesis: tower update (sampo genesis live)")
+        self.assertEqual(len(calls), 2, "the works verdict was exported once: the retry is the tower change only")
+
+    def test_a_works_only_publish_held_by_the_hourly_gap_schedules_its_own_kick(self):  # T-3111 review: no kick, no push
+        from unittest import mock
+        from sampo import core as c, rune, worksgallery
+        self.granted()
+        self.fm("genesis", "live", "on")
+        store, calls = self._works_store(), []
+
+        def export(p, wt):
+            calls.append(1)
+            os.makedirs(os.path.join(wt, rune.WORKS), exist_ok=True)
+            with open(os.path.join(wt, rune.WORKS, "index.json"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"count": len(calls)}))
+            return True, "", True
+        p = c.find_project(self.repo)
+        with mock.patch.dict(os.environ, {"SAMPO_WORKS": store, "FOREMAN_TOWER_GAP": "3600"}), \
+                mock.patch.object(rune, "_refresh_works", side_effect=export), mock.patch.object(rune, "kick") as kick:
+            self.assertEqual(rune.publish(p)["result"], "pushed", "the first publish has no gap to wait out")
+            worksgallery.record("a1", "pick", now=6, dirname=store)
+            r = rune.publish(p)["result"]
+            self.assertRegex(r, r"^skipped: last publish \d+ min ago")
+            self.assertTrue(kick.called, "the held verdict schedules a detached publish that waits out the gap")
+            self.assertEqual(len(calls), 2, "the export ran; its push waits for the gap, and its stamp stays old")
+            lv = c.read_meta(p)["genesis_live"]
+            self.assertNotEqual(lv["works_sig"], worksgallery.signature(store), "the held verdict is not stamped as published")
+            self.assertGreater(lv["works_hold"], time.time() + 3000, "the hold ends when the gap after main's last publish does")
+            kick.reset_mock()
+            self.assertRegex(rune.publish(p)["result"], r"^waiting: a works refresh is held by the hourly gap for \d+ min more")
+            self.assertEqual(len(calls), 2, "inside the hold a publish neither exports nor fetches")
+            self.assertTrue(kick.called, "each waiting run re-arms the next kick, so the verdict is not left behind")
+            os.environ["FOREMAN_TOWER_GAP"] = "0"  # the gap has passed: the held verdict goes out
+            self.assertEqual(rune.publish(p)["result"], "pushed")
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(c.read_meta(p)["genesis_live"]["works_sig"], worksgallery.signature(store))
+
+    def test_the_gap_ignores_a_bad_setting_and_a_commit_from_the_future(self):
+        from unittest import mock
+        from sampo import rune
+        with mock.patch.dict(os.environ, {"FOREMAN_TOWER_GAP": "soon"}):
+            self.assertEqual(rune._gap(), rune.TOWER_GAP, "a bad value must not fail a stats or cards publish")
+        self.assertIsNone(rune._age(str(int(time.time()) + 7200)), "a future commit (clock skew) holds nothing")
+        self.assertIsNone(rune._age(""))
+        self.assertAlmostEqual(rune._age(str(int(time.time()) - 600)), 600, delta=5)
+
+    def test_a_linked_export_index_is_refused_before_it_is_read(self):  # a link to /dev/zero would read without end
+        import builtins
+        from unittest import mock
+        from sampo import rune, worksgallery
+        root, wt, outside = (os.path.join(self.tmp, x) for x in ("ixroot", "ixwt", "ixoutside.json"))
+        for base in (root, wt):
+            tower_file(base, "site/build.py", "# same\n")
+        store = os.path.join(root, "store")
+        tower_file(store, worksgallery.WORKS, "{}\n")
+        with open(outside, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"count": 1, "works": [{"id": "a1"}]}))
+        for folder in (rune.WORKS, rune.CARDS):
+            os.makedirs(os.path.join(wt, folder))
+            os.symlink(outside, os.path.join(wt, folder, "index.json"))
+        opened, real = [], builtins.open
+
+        def spy(path, *a, **k):
+            opened.append(os.path.realpath(path) if isinstance(path, str) else path)
+            return real(path, *a, **k)
+        with mock.patch.dict(os.environ, {"SAMPO_WORKS": store}), mock.patch("builtins.open", side_effect=spy), \
+                mock.patch("subprocess.run") as run:
+            works = rune._refresh_works(mock.Mock(root=root), wt)
+            cards = rune._refresh_cards(mock.Mock(root=root), wt)
+        self.assertEqual(works, (False, f"works not refreshed: {rune.WORKS} is a link in main, not a folder of files", False))
+        self.assertEqual(cards, (False, f"cards not refreshed: {rune.CARDS} is a link in main, not a folder of files"))
+        self.assertNotIn(os.path.realpath(outside), opened, "the link's target is never read")
+        self.assertFalse(run.called)
+
+    def test_a_relative_works_store_is_the_projects_not_the_export_cwds(self):  # T-3111 review: the child runs in the tree
+        from unittest import mock
+        from sampo import rune, worksgallery
+        root, wt = os.path.join(self.tmp, "relroot"), os.path.join(self.tmp, "relwt")
+        for base in (root, wt):
+            tower_file(base, "site/build.py", "# same\n")
+        tower_file(root, os.path.join("rel", worksgallery.WORKS), "{}\n")
+        seen = []
+
+        def export(p, wt_, flag, folder, key, store, name):
+            seen.append(store)
+            return False, "stub"
+        with mock.patch.dict(os.environ, {"SAMPO_WORKS": "rel"}), mock.patch.object(rune, "_export_run", side_effect=export):
+            self.assertEqual(rune._refresh_works(mock.Mock(root=root), wt), (False, "stub", False))
+        self.assertEqual(seen, [os.path.join(root, "rel")])
+
+    def test_a_link_on_the_export_path_is_refused_before_anything_is_written(self):  # T-3111 review: the link refusals
+        from unittest import mock
+        from sampo import rune
+        wt, target = os.path.join(self.tmp, "linkwt"), os.path.join(self.tmp, "linktarget")
+        tower_file(wt, "site/build.py", "# same\n")
+        os.makedirs(target)
+        os.symlink(target, os.path.join(wt, "site", "cards"))  # the export folder is a link into a user's folder
+        ran = []
+        with mock.patch("subprocess.run", side_effect=lambda *a, **k: ran.append(a)):
+            ok, why = rune._export_run(mock.Mock(root=wt), wt, "--cards", os.path.join(wt, "site", "cards"), "CARDS",
+                                       "store", "cards")
+        self.assertEqual((ok, ran), (False, []), "the build never runs into a link")
+        self.assertIn("cards not refreshed", why)
+        self.assertIn("is a link in main", why)
+        self.assertEqual(os.listdir(target), [])
+
+    def test_a_linked_site_genesis_refuses_the_push_and_main_stays_put(self):  # T-3111 review: the publish refusal
+        from unittest import mock
+        from sampo import core as c, rune
+        self.granted()
+        self.fm("genesis", "live", "on")
+        before = self.git("rev-parse", "main", at=self.origin).strip()
+        self.fm("genesis", "put", "gen-1/seed.md", "--file", "-", input="# Seed\nA real change.\n")  # a tower change to push
+        p = c.find_project(self.repo)
+        linked =mock.patch.object(rune, "_linked", side_effect=lambda folder, root: folder.endswith(os.path.join("site", "genesis")))
+        with linked, mock.patch.object(rune, "_refresh_works", return_value=(False, "", False)), \
+                mock.patch.object(rune, "_refresh_cards", return_value=(False, "")):
+            r = rune.publish(p)["result"]
+        self.assertIn("refused: site/genesis is a link in main, not a folder; nothing was pushed", r)
+        self.assertEqual(self.git("rev-parse", "main", at=self.origin).strip(), before)
+
+    def test_linked_is_true_for_a_link_on_the_path_or_in_the_folder_and_false_for_a_plain_one(self):
+        from sampo import rune
+        wt, target = os.path.join(self.tmp, "lkwt"), os.path.join(self.tmp, "lktarget")
+        os.makedirs(os.path.join(wt, "site"))
+        os.makedirs(os.path.join(target, "genesis"))
+        plain = os.path.join(wt, "site", "plain")
+        os.makedirs(plain)
+        self.assertFalse(rune._linked(plain, wt))
+        via_parent = os.path.join(self.tmp, "lkparent")
+        os.makedirs(os.path.join(via_parent, "site"))
+        os.symlink(os.path.join(target, "genesis"), os.path.join(via_parent, "site", "genesis"))
+        self.assertTrue(rune._linked(os.path.join(via_parent, "site", "genesis"), via_parent), "a link in the folder")
+        os.symlink(target, os.path.join(via_parent, "linked"))
+        self.assertTrue(rune._linked(os.path.join(via_parent, "linked", "genesis"), via_parent), "a link on the path")
+
     def test_a_ship_testing_holds_the_push_until_the_stats_are_two_days_behind(self):
         # T-4868: ships run most of the day, and "waiting: fm ship is testing" came before the stats code, so a day whose
         # quiet window never opened was skipped without a word. One day behind still waits; two behind goes out beside it.
@@ -1024,11 +1327,11 @@ class GenesisLive(ForemanTestCase):
                  "with open(os.path.join(root, 'site', 'data', 'stats.json'), 'w') as f:\n"
                  "    json.dump({'generated': datetime.date.today().isoformat()}, f)\n")
         build = ("import json, os, sys\nroot = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n"
-                 "assert sys.argv[1:] == ['--cards'], sys.argv\n"
+                 "assert sys.argv[1:2] == ['--cards'] and len(sys.argv) == 3, sys.argv\n"
                  "store = os.environ.get('SAMPO_CARDS') or os.environ['FOREMAN_CARDS']\n"
                  "n = len(open(os.path.join(store, 'cards.jsonl')).read().splitlines())\n"
-                 "os.makedirs(os.path.join(root, 'site', 'cards'), exist_ok=True)\n"
-                 "with open(os.path.join(root, 'site', 'cards', 'index.json'), 'w') as f:\n"
+                 "os.makedirs(sys.argv[2], exist_ok=True)\n"
+                 "with open(os.path.join(sys.argv[2], 'index.json'), 'w') as f:\n"
                  "    json.dump({'v': 2, 'count': n}, f)\n")
         os.makedirs(os.path.join(self.repo, "site", "data"), exist_ok=True)
         for name, text in (("stats.py", stats), ("build.py", build), ("data/stats.json", '{"generated": "2000-01-01"}\n')):
@@ -1548,7 +1851,7 @@ class GenesisStep(ForemanTestCase):
         self.put("gen-1/mission-exam.md", f"Task: {a}, {t}\n")
         self.at("build", f"fm focus {t}")  # deferred with no revisit date: still unfinished work
         self.fm("task", "set", t, "status=planned")
-        self.fm("task", "defer", t, "--until", "2099-12-01", "revives at the first failure")
+        self.fm("task", "defer", t, "--until", future_revisit(), "revives at the first failure")
         s = self.at("critique", "gen-1/critique-exam.md")
         self.assertIn("carried", s["action"])
         self.assertIn(t, s["action"])
@@ -2184,6 +2487,30 @@ class GenesisDraft(ForemanTestCase):
                                      "closed": {"holdout": ids + odd}})
         (row,) = rune.scorecard(self.p)["rows"]
         self.assertEqual((row["state"], row["graded"], row["langs"], row["why"]), ("pass", 3, ["python"], ""))
+
+    def test_ungraded_or_conflicting_rows_cannot_complete_a_capability(self):
+        from sampo import rune
+        self.fm("genesis", "init", "--file", "-", input="go\n\n## 2. The capability spec\n\n"
+                "1. **Repair.** Fix the problem. Exam: bug, docs.\n\n## 3. The tower\n")
+        with open(os.path.join(rune.home(self.p), "spec.md"), "w") as f:
+            f.write("Exam run (seed 1, 9 per kind, python): a third of each kind is held out.\n")
+        bugs = [f"bug-python-{i:06x}" for i in range(3)]
+        docs = "docs-python-000003"
+        def write(ids, **kw):
+            rune.exam_line(self.p, {"agent": "foreman", "answered": {"holdout": ids, "child": ids},
+                                    "closed": {"holdout": ids}, **kw})
+        write(bugs + [docs], ungraded=[docs + ": broken key"])
+        write(["docs-cobol-000003"])
+        (row,) = rune.scorecard(self.p)["rows"]
+        self.assertEqual((row["state"], row["graded"], row["closed"]), ("partial", 3, 3))
+        write([docs], split="train")
+        write([docs], closed={"train": [docs], "holdout": [docs]})
+        write([docs], closed={"holdout": [docs, {}]})
+        self.assertEqual(rune.scorecard(self.p)["rows"][0]["state"], "partial")
+        write([docs])
+        write([docs], ungraded=[docs + ": retry failed"], closed={"holdout": []})
+        (row,) = rune.scorecard(self.p)["rows"]
+        self.assertEqual((row["state"], row["graded"], row["closed"]), ("pass", 4, 4))
 
     def test_draft_genesis_graded_in_every_language_passes(self):  # T-2225 review: #13's pass path
         from sampo import louhi
@@ -3554,7 +3881,11 @@ class GenesisSweep(ForemanTestCase):
         from sampo import rune
         open_id = self.fm_json("task", "new", "left open", "--type", "FIX", "--tier", "S", "--step", "x")["id"]
         blocked = self.fm_json("task", "new", "no reason", "--type", "FIX", "--tier", "S", "--step", "x")["id"]
-        self.fm("task", "set", blocked, "status=blocked")  # fm task block needs a reason; a raw status write has none
+        from sampo import core as c
+        old = c.find_brief(self.p, blocked)  # a legacy raw status write without a reason
+        old.meta["status"] = "blocked"
+        old.append_log("set status=blocked")
+        c.save_brief(self.p, old)
         r = self.sweep(doctor=["hook scripts"], gates=None, clean_check=False)
         self.assertEqual(r["verdict"], "red")
         bad = {x["check"] for x in r["rows"] if not x["ok"]}
@@ -3707,7 +4038,7 @@ class GenesisSweep(ForemanTestCase):
     def test_a_mission_task_deferred_with_a_revisit_is_carried_not_open(self):  # T-2603
         from sampo import rune
         carried = self.fm_json("task", "new", "brief one", "--type", "FIX", "--tier", "S", "--step", "x")["id"]
-        self.fm("task", "defer", carried, "--until", "2099-12-01", "revive when the data exists")
+        self.fm("task", "defer", carried, "--until", future_revisit(), "revive when the data exists")
         rune.put(self.p, "gen-1/mission-x.md", f"# Mission\ngen-0\nTask: {carried} (brief 1)\n")
         row = {x["check"]: x for x in self.sweep()["rows"]}["mission tasks"]
         self.assertTrue(row["ok"], row)
@@ -3867,7 +4198,7 @@ fail = os.environ.get("STUB_FAIL", "")
 if fail == "always" or (fail and not os.path.exists(fail)):  # this call fails, so its scenario keeps the template
     if fail != "always":
         open(fail, "w").close()
-    print(json.dumps({"type": "result", "is_error": True, "result": "overloaded"}))
+    print(json.dumps({"type": "result", "is_error": True, "total_cost_usd": 0, "result": "overloaded"}))
     sys.exit(1)
 spans = re.findall(r"`([^`\n]+)`", prompt)
 x = {"readme": "# What this is\n\nA handful of helpers a small app leans on.\n\n" + "".join(f"- `{s}` stays\n" for s in spans)}
@@ -5059,6 +5390,50 @@ class SealedPrediction(ForemanTestCase):
         gaps = [b for b in c.load_briefs(self.p) if "anticipation" in b.section("Raw request").lower()]
         self.assertEqual(len(gaps), 1)
 
+    def test_a_prediction_miss_never_enters_the_runnable_inbox(self):
+        from sampo import core as c, rune
+        from unittest import mock
+        self.put("gen-1/prediction.md", self.PRED)
+        writes, save = [], c.save_brief
+
+        def recording(p, b, **kw):
+            if b.meta.get("source") == "genesis-anticipation":
+                writes.append(b.status)
+            return save(p, b, **kw)
+
+        with mock.patch.object(c, "save_brief", recording):
+            rune.score_steer(self.p, "Rotate the sunburst palette every release", cite="user steer A")
+            rune.score_steer(self.p, "Rotate the sunburst palette again next release", cite="user steer B")
+        self.assertEqual(len(c.load_briefs(self.p)), 2)
+        self.assertEqual(set(writes), {"deferred"})
+        self.assertFalse(c.related_groups(c.load_briefs(self.p)))
+
+    def test_a_prediction_seal_never_closes_a_task_quoting_the_gap(self):
+        from sampo import cli, core as c, rune
+        raw = "Check why this was offered as work:\ngenesis-anticipation 1:0123456789"
+        planned = cli._create(self.p, "Check prediction input", "FIX", "S", "planned", raw=raw)
+        deferred = cli._create(self.p, "Look into it later", "FIX", "S", "deferred", raw=raw)
+        rune._close_gaps(self.p, 1, "gen-2/prediction.md")
+        self.assertEqual(c.find_brief(self.p, planned.id).status, "planned")
+        self.assertEqual(c.find_brief(self.p, deferred.id).status, "deferred")
+
+    def test_a_prediction_seal_rechecks_ownership_after_waiting_for_the_lock(self):
+        from sampo import core as c, rune
+        from unittest import mock
+        self.put("gen-1/prediction.md", self.PRED)
+        rune.score_steer(self.p, "Rotate the sunburst palette every release", cite="user steer A")
+        b, = c.load_briefs(self.p)
+        lock = c.lock
+        def locking(path, **kw):
+            if path == self.p.dir:
+                b.meta["status"] = "planned"
+                c.save_brief(self.p, b)
+            return lock(path, **kw)
+
+        with mock.patch.object(c, "lock", locking):
+            rune._close_gaps(self.p, 1, "gen-2/prediction.md")
+        self.assertEqual(c.find_brief(self.p, b.id).status, "planned")
+
     def test_gen_2_predict_names_gen_1_misses_and_sealing_closes_their_gaps(self):  # T-2774
         from sampo import core as c
         from sampo import rune
@@ -5223,6 +5598,57 @@ class CardsDegraded(ForemanTestCase):
             got = rune._cards_degraded(d)
             self.assertTrue(want in got if want else got == "", got)
 
+    def test_refresh_works_runs_the_export_against_a_works_store_and_skips_without_one(self):
+        from unittest import mock
+        from sampo import rune
+        root, wt = os.path.join(self.tmp, "root"), os.path.join(self.tmp, "wt2")
+        for base in (root, wt):
+            tower_file(base, "site/build.py", "# same\n")
+        store = os.path.join(self.tmp, "wstore")
+        calls = []
+
+        def build(cmd, **k):
+            calls.append((cmd[1] == os.path.join(root, "site", "build.py"), cmd[2], cmd[3], k["env"].get("SAMPO_WORKS")))
+            tower_file(wt, "site/works/index.json", json.dumps({"count": 1}))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch("subprocess.run", build), mock.patch.dict(os.environ, {"SAMPO_WORKS": store}):
+            self.assertEqual(rune._refresh_works(mock.Mock(root=root), wt), (False, "", True),
+                             "no store and no works page on main: nothing to say on every stats day")
+            os.makedirs(os.path.join(wt, rune.WORKS))
+            got = rune._refresh_works(mock.Mock(root=root), wt)
+            self.assertEqual(got[:1] + got[2:], (False, True))
+            self.assertIn("no works store", got[1], "main has a works page this machine can't refresh: the skip says why")
+            self.assertEqual(calls, [], "no works store: no export")
+            tower_file(store, "works.jsonl", "{}\n")
+            with mock.patch("sampo.release._git", return_value=" M site/works/index.json\n"):
+                self.assertEqual(rune._refresh_works(mock.Mock(root=root), wt), (True, "", True))
+        self.assertEqual(calls, [(True, "--works", os.path.join(wt, rune.WORKS), store)],
+                         "the user's own build.py runs, writing the tree's works folder")
+
+    def test_refresh_works_never_publishes_a_store_that_lost_a_work_without_a_drop_row(self):  # T-3111 audit
+        from unittest import mock
+        from sampo import rune
+        root, wt = os.path.join(self.tmp, "root"), os.path.join(self.tmp, "wt3")
+        for base in (root, wt):
+            tower_file(base, "site/build.py", "# same\n")
+        committed = json.dumps({"count": 3, "works": [{"id": "a"}, {"id": "b"}, {"id": "c"}]})
+        store = os.path.join(self.tmp, "wstore3")
+
+        def build(cmd, **k):  # the stand-in export keeps only a: b and c are gone from the store
+            tower_file(wt, "site/works/index.json", json.dumps({"count": 1, "works": [{"id": "a"}]}))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        rows = json.dumps({"id": "a"}) + "\n" + json.dumps({"id": "b", "kept": False}) + "\n"
+        tower_file(store, "works.jsonl", rows)
+        with mock.patch("subprocess.run", build), mock.patch.dict(os.environ, {"SAMPO_WORKS": store}), \
+                mock.patch("sampo.release._git", return_value=" M site/works/index.json\n"):
+            tower_file(wt, "site/works/index.json", committed)
+            got = rune._refresh_works(mock.Mock(root=root), wt)
+            self.assertFalse(got[0], "c has no drop row: the shrunk export must not publish")
+            self.assertIn("1 work", got[1])
+            tower_file(store, "works.jsonl", rows + json.dumps({"id": "c", "kept": False}) + "\n")
+            tower_file(wt, "site/works/index.json", committed)
+            self.assertEqual(rune._refresh_works(mock.Mock(root=root), wt), (True, "", True), "b and c are dropped on purpose")
+
     def test_refresh_cards_reports_a_degraded_export(self):
         from unittest import mock
         from sampo import rune
@@ -5238,3 +5664,121 @@ class CardsDegraded(ForemanTestCase):
         with mock.patch("subprocess.run", build):
             got = rune._refresh_cards(mock.Mock(root=root), wt)
         self.assertEqual(got, (False, "cards refresh failed: UI cards but no kit.json"))
+
+
+GEN0_RULES = """Goal: super improve Foreman.
+MUST: full autonomy. Every decision through fm decide. Never ask me anything mid-run.
+MUST: no spend cap on building and proving. Tokens go into Foreman's code and its tests.
+MUST: everything finishes completely. A capability is done only when it has its tests.
+MUST: unprompted actions stay local and reversible.
+NEVER: clone or sweep outside repos to brainstorm or to benchmark.
+NEVER: grant yourself anything or lower your own guard.
+DONE-WHEN: every capability passes its held-out exam.
+"""
+
+
+class GenledgerKill(unittest.TestCase):  # T-3891: the obligation ledger, its kill tests, the seal and the canary scan
+    def setUp(self):
+        from sampo import genledger
+        self.g = genledger
+        self.ledger = genledger.build(GEN0_RULES)
+
+    def test_atomise_numbers_each_rule_by_kind(self):
+        ids = [o["id"] for o in self.ledger["obligations"]]
+        self.assertEqual(ids[:4], ["G0-MUST-01", "G0-MUST-02", "G0-MUST-03", "G0-MUST-04"])
+        self.assertEqual(ids[4:6], ["G0-NEVER-01", "G0-NEVER-02"])
+        self.assertEqual(ids[6], "G0-DONE-WHEN-01")
+
+    def test_kill_catches_every_obligation(self):
+        # the mutation test: a no-op predicate on any MUST/NEVER must be caught by the fixture that drops it
+        killed = self.g.kill(self.ledger, GEN0_RULES)
+        self.assertTrue(all(killed.values()), killed)
+        self.assertTrue(all(o.get("killed") for o in self.ledger["obligations"]))
+
+    def test_stated_coverage_never_passes_alone(self):
+        # a heading that names the obligation is stated coverage, not enforced: the verdict fails it
+        text = "## Full autonomy and every decision through fm decide\n" + GEN0_RULES.replace(
+            "MUST: full autonomy. Every decision through fm decide. Never ask me anything mid-run.\n", "")
+        rows = {r["id"]: r for r in self.g.grade(self.ledger, text)}
+        self.assertTrue(rows["G0-MUST-01"]["stated"])
+        self.assertFalse(rows["G0-MUST-01"]["pass"])
+        self.assertEqual(rows["G0-MUST-01"]["status"], "unproven")
+
+    def test_verdict_is_proven_only_after_a_kill_and_carries_a_review_date(self):
+        import datetime
+        today = datetime.date(2026, 11, 29)
+        before = {r["id"]: r for r in self.g.grade(self.g.build(GEN0_RULES), GEN0_RULES, today=today)}
+        self.assertEqual(before["G0-MUST-01"]["status"], "unproven")
+        self.assertEqual(before["G0-MUST-01"]["review_by"], "2027-02-27")
+        self.g.kill(self.ledger, GEN0_RULES)
+        after = {r["id"]: r for r in self.g.grade(self.ledger, GEN0_RULES, today=today)}
+        self.assertEqual(after["G0-MUST-01"]["status"], "proven")
+        self.assertTrue(after["G0-MUST-01"]["pass"])
+
+    def test_empty_dir_make_this_great_covers_every_obligation(self):
+        candidate = self.g.draft(self.ledger, "make this great")
+        rows = self.g.grade(self.ledger, candidate)
+        self.assertTrue(all(r["pass"] for r in rows), [r["id"] for r in rows if not r["pass"]])
+        self.assertEqual(len(rows), len(self.ledger["obligations"]))
+
+    def test_canary_planted_in_a_visible_file_fails_the_scan(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            visible = os.path.join(tmp, "tasks")
+            os.makedirs(visible)
+            planted = self.g.canaries(2)
+            path = os.path.join(visible, "T-1.md")
+            with open(path, "w") as f:
+                f.write("a brief that leaked " + planted[1])
+            self.assertEqual(self.g.scan([visible], planted), [{"path": path, "canary_index": 1}])
+            with open(path, "w") as f:
+                f.write("clean")
+            self.assertEqual(self.g.scan([visible], planted), [])
+
+    def test_sealed_directory_is_not_scanned_and_its_root_verifies(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            sealed = os.path.join(tmp, "sealed")
+            public = self.g.seal(self.ledger, {"G0-MUST-02": True, "G0-NEVER-01": False}, sealed)
+            self.assertTrue(self.g.verify_seal(public, sealed))
+            self.assertEqual(self.g.scan([tmp], self.g.canaries(1), skip=[sealed]), [])
+            with open(os.path.join(sealed, public["sealed_file"]), "w") as f:
+                f.write('{"root": "x", "items": []}')
+            self.assertFalse(self.g.verify_seal(public, sealed))
+
+    def test_T15079_the_status_tells_the_ledger_and_a_broken_seal(self):
+        import tempfile
+        from unittest import mock
+        from sampo import rune
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rune, "_sealed_dir", return_value=os.path.join(tmp, "sealed")):
+            self.assertIsNone(rune._ledger_state(tmp), "no ledger yet: no line")
+            self.g.kill(self.ledger, GEN0_RULES)
+            public = self.g.seal(self.ledger, {"G0-MUST-02": True}, os.path.join(tmp, "sealed"))
+            for name, doc in ((self.g.LEDGER_FILE, self.ledger), (self.g.SEAL_FILE, public)):
+                with open(os.path.join(tmp, name), "w") as f:
+                    json.dump(doc, f)
+            n = len(self.ledger["obligations"])
+            got = rune._ledger_state(tmp)
+            self.assertEqual((got["obligations"], got["held_out"], got["sealed"]), (n, 1, True))
+            self.assertGreater(got["proven"], 0)
+            with open(os.path.join(tmp, "sealed", public["sealed_file"]), "w") as f:
+                f.write('{"root": "x", "items": []}')
+            self.assertFalse(rune._ledger_state(tmp)["sealed"])
+
+    def test_seal_refuses_a_planted_symlink_at_its_sealed_path(self):  # T-12890: a link at the sealed name is refused
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            sealed = os.path.join(tmp, "sealed")
+            victim = os.path.join(tmp, "victim.json")
+            with open(victim, "w") as f:
+                f.write("keep me")
+            held = {"G0-MUST-02": True, "G0-NEVER-01": False}
+            public = self.g.seal(self.ledger, held, sealed)  # the sealed name is the content root: seal once to learn it
+            path = os.path.join(sealed, public["sealed_file"])
+            os.remove(path)
+            os.symlink(victim, path)  # a planted link where the next seal will write
+            with self.assertRaises(OSError):
+                self.g.seal(self.ledger, held, sealed)
+            with open(victim) as f:
+                self.assertEqual(f.read(), "keep me")
+            self.assertTrue(os.path.islink(path), "the planted link stands: neither written through nor removed")

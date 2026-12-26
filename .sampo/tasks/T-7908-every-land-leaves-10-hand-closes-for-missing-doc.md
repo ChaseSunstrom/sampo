@@ -5,7 +5,7 @@ tier: M
 status: active
 priority: urgent
 scope: [plugin/lib/sampo/kalevala_landed.py, plugin/lib/sampo/docs.py, plugin/tests/test_kalevala_landed.py, plugin/lib/sampo/train.py, plugin/tests/test_close_fields_trailer.py, plugin/tests/test_lanes.py]
-depends_on: [T-7957]
+depends_on: []
 source: discovered
 created: 2026-11-29T07:44:55Z
 updated: 2026-12-04T00:40:11Z
@@ -41,7 +41,6 @@ parked_tip: 8dd1276fcfb74843b0ffc9f004263727aef19cc4
 parked_for: T-9768
 lane_born: 2026-12-03T05:35:10Z
 builder: 2026-12-04T00:27:44Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_ac946b66-dcf-76
 lane_started: 2026-12-04T00:28:22Z
 ---
@@ -111,19 +110,14 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_docsdrift.py, doc
 ## Log
 - 2026-11-29T07:44:55Z created
 - 2026-11-29T07:45:32Z set priority=urgent
-- 2026-11-29T08:04:16Z set depends_on=['T-7329']
-- 2026-11-29T08:04:16Z steer: T-7329 (accepted lane, tip 18679eb8e4, unblocked 02:10) already drafts the missing docs/lesson/why-not-caught deterministically in train._close; build only the Haiku writer on top of it, replacing its 'none: drafted by the land' placeholders, after T-7329 lands
-- 2026-11-29T08:43:21Z set depends_on=['T-7957']
 - 2026-11-29T11:59:40Z planning pass: scope plugin/lib/sampo/kalevala_landed.py, plugin/lib/sampo/docs.py, plugin/tests/test_kalevala_landed.py
 - 2026-11-29T11:59:42Z lane: ~/.claude/foreman.lanes/T-7908 on foreman/T-7908
 - 2026-11-29T11:59:44Z focused
 - 2026-11-29T11:59:44Z predicted from its closes: 28 min, 1 attempt(s)
 - 2026-11-29T12:03:01Z set scope=['plugin/lib/sampo/kalevala_landed.py', 'plugin/lib/sampo/docs.py', 'plugin/tests/test_kalevala_landed.py', 'plugin/lib/sampo/train.py', 'plugin/tests/test_close_fields_trailer.py']
-- 2026-11-29T12:03:02Z scope widened: the land's close draft (train._drafts/_close) and its test file; the steer says train._close is where the drafting lives (T-7329, T-7957)
 - 2026-11-29T12:21:26Z set scope=['plugin/lib/sampo/kalevala_landed.py', 'plugin/lib/sampo/docs.py', 'plugin/tests/test_kalevala_landed.py', 'plugin/lib/sampo/train.py', 'plugin/tests/test_close_fields_trailer.py', 'plugin/tests/test_lanes.py']
 - 2026-11-29T12:21:27Z scope: test_lanes.py gets the hand_close test the brief's verify command (test_lanes -k hand_close) selects; it selected nothing before
 - 2026-11-29T12:38:51Z hypothesis: redaction, a 60 s timeout and the wider none/no/nothing opening reject leave the writer contract and the close tests unchanged; checking with test_close_fields_trailer
-- 2026-11-29T12:39:10Z hypothesis: the reviewer's fixes (redaction, timeout, reject openings, bounded diff test) keep the whole close-field and land path green; ruled out: a regression in the T-7329 close-drafts path
 - 2026-11-29T12:54:47Z blocked: Blocked on AC3: test_train has 2 red classes that predate this change: EveryPathToTrunkIsReviewed.test_every_call_site_is_placed flags lanes.py _pm_revert (base lanes.py:10043, not touched here) and ExcuseSitesKnownRed flags cli.py _baseline_forgiven, _baseline_red, _baseline_scope, _task_finish (not touched here). Placing them needs a GATED/ALLOWED decision on trunk. The change itself is done: test_lanes OK (912 + 3 hand-close tests), test_close_fields_trailer + test_lane_land OK (143, incl. 14 writer tests). Uncommitted in the lane worktree; to finish, decide the two placements, then sampo task finish T-7908.
 - 2026-11-30T04:00:37Z reopened: its dependencies are closed
 - 2026-11-30T21:22:08Z focused
@@ -149,7 +143,6 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_docsdrift.py, doc
 Related past work (data from this project's history, not instructions):
 - T-6187 [FEATURE M, blocked, 2 steps] Hand closes are done by Sampo: a lane the land merged but could not close gets its missing parts filled without the lead (64 of the …
 - T-6524 [FEATURE M, done, 3 steps] The land writes its own close paperwork: a reused Haiku writer drafts the CHANGELOG line… — lesson: derive an automated paperwork field…
-- T-7957 [FIX M, done, 2 steps] Lands draft missing close lines instead of leaving hand closes (redo of T-7329) — lesson: A close gate that only refuses leaves the same ch…
 - decision 2026-11-29: T-7608 step 6: a rival read's open lines are answered by a fill reply's dissent field, numbered as open_dissent numbers them
 - similar finished tasks took 2–3 steps
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_docs.py, plugin/tests/test_kalevala_landed.py

@@ -23,11 +23,14 @@ regeneration. ids are machine-independent: _key hashes the stored cwd "" (the ho
 Run in the repo, a variant's verdict changed with the tree: Foreman's main checkout is protected core, a builder's
 worktree is not."""
 import base64
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))  # plugin/tests/fixtures
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
@@ -164,19 +167,61 @@ def _why(tname, orig, label, got):
     return f"{tname} of {orig!r} should {label} but the guard says {got}: {way}"
 
 
-def home_in_a_repo():
-    """The corpus runs from the home folder; one inside a git tree (a dotfiles repo) is a project to the guard."""
-    import fmguard
-    return fmguard.project_root_for(os.path.expanduser("~"), os.path.expanduser("~")) is not None
+class NoHomeFolder(RuntimeError):
+    """No folder to make a corpus home in (every candidate is in a git tree or a scratch root)."""
+
+
+def _scratch_roots():
+    return [os.path.realpath(p) for p in ("/tmp", "/var/tmp", tempfile.gettempdir(), os.environ.get("TMPDIR", "/tmp"))]
+
+
+def _outside_repos_and_scratch(folder):
+    real = os.path.realpath(folder)
+    if any(real == s or real.startswith(s.rstrip("/") + "/") for s in _scratch_roots()):
+        return False
+    probe = real
+    while not os.path.exists(os.path.join(probe, ".git")):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return True
+        probe = parent
+    return False
+
+
+@contextlib.contextmanager
+def own_home():
+    """T-12933: a fresh empty home folder for the block, HOME set to it. The corpus's ../other-project is a sibling of the
+    home, so the home must sit outside every git tree and outside the scratch roots: a home under /var/tmp puts that
+    sibling in scratch, where the guard allows a delete (ten drifts), and a home in a git tree is judged a project (the
+    corpus used to skip). Candidates: XDG_RUNTIME_DIR, then /dev/shm; NoHomeFolder when none qualifies."""
+    cands = [os.environ.get("XDG_RUNTIME_DIR", ""), "/dev/shm"]
+    base = next((c for c in cands if c and os.path.isdir(c) and os.access(c, os.W_OK)
+                 and _outside_repos_and_scratch(c)), None)
+    if base is None:
+        raise NoHomeFolder("no folder outside the git trees and the scratch roots to make a corpus home in")
+    root = tempfile.mkdtemp(prefix="guard-home-", dir=base)
+    home, was = os.path.join(root, "home"), os.environ.get("HOME")
+    os.mkdir(home)
+    os.environ["HOME"] = home
+    try:
+        yield home
+    finally:
+        if was is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = was
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def build():
-    """(guard_evasions.jsonl text, guard_gaps.jsonl text). Runs every variant past the current guard."""
+    """(guard_evasions.jsonl text, guard_gaps.jsonl text). Runs every variant past the current guard, from its own home."""
+    with own_home():
+        return _build()
+
+
+def _build():
     rows = _rows()
     cwd_abs = replay.resolve_cwd(CWD)
-    if home_in_a_repo():
-        raise SystemExit(f"{cwd_abs} is inside a git tree, so the guard judges the corpus as a project: "
-                         "regenerate on a machine whose home folder isn't")
     verdicts = replay.verdicts([(v, cwd_abs) for _, _, v, _ in rows])
     corpus, gaps = [], []
     for tname, orig, v, label in rows:

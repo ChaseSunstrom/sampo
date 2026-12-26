@@ -34,6 +34,25 @@ class Lake(SampoTestCase):
         c.update_meta(c.find_project(self.hidden), sensitive=True)
         self.out = os.path.join(self.tmp, "lake")
 
+    def test_kind_of_judges_the_project_not_the_folders_above_it(self):  # T-8993: a real project under fixtures/ or smoke/ is real
+        self.assertEqual(lake.kind_of("/home/u/src/fixtures/app"), "real")
+        self.assertEqual(lake.kind_of("/home/u/smoke/app"), "real")
+        self.assertEqual(lake.kind_of("/home/u/app/fixtures"), "fixture")
+        self.assertEqual(lake.kind_of("/home/u/app/.fm-scratch"), "fixture")
+        self.assertEqual(lake.kind_of("/home/u/app/.fm-scratch/x"), "real")  # a project under .fm-scratch is real
+        self.assertEqual(lake.kind_of("/home/u/claude-ops/bench/x"), "bench")  # the path-component checks run, no NameError
+        self.assertEqual(lake.kind_of("/home/u/claude-ops/exam/x"), "exam")
+
+    def test_kind_of_matches_folder_names_whatever_their_case(self):  # T-8993: SMOKE and smoke are the same folder on a case-insensitive disk
+        self.assertEqual(lake.kind_of("/home/u/SMOKE"), "fixture")
+        self.assertEqual(lake.kind_of("/home/u/smoke"), "fixture")
+        self.assertEqual(lake.kind_of("/home/u/Fixtures/app"), "real")
+        self.assertEqual(lake.kind_of("/home/u/app/FIXTURES"), "fixture")
+        self.assertEqual(lake.kind_of("/home/u/CLAUDE-OPS/Bench/x"), "bench")
+
+    def test_kind_of_ignores_the_brief_text(self):  # the agent writes the brief: its own kind tag never drops a close
+        self.assertEqual(lake.kind_of("/home/u/src/app"), "real")
+
     def sub(self, name):
         root = os.path.join(self.tmp, name)
         os.makedirs(root)

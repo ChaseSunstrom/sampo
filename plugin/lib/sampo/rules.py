@@ -35,6 +35,7 @@ NOT_A_RULE = {
     "test_rename_scan.OLD_NS_ALLOWED": "the reviewed old-namespace lines, each with its reason",
     "test_fast_equiv.VOLATILE": "the answer fields two runs may differ in: the comparison's own vocabulary",
     "test_fast_equiv.OS_ADDED": "the environment names an OS adds: the comparison's own vocabulary",
+    "test_fast_equiv.SPAWN_KEYS": "host overrides cleared by native parity fixtures to exercise the default spawn limits",
 }
 
 
@@ -128,8 +129,8 @@ def _pairs(node):
     return out
 
 
-def _origin_sites(root):
-    tree = _tree(root, "test_run")
+def _origin_sites(read):
+    tree = read("test_run")
     got = tree and _class_where(tree, lambda f: any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "sites"
                                                                                    for t in n.targets) for n in ast.walk(f)))
     if not got:
@@ -157,11 +158,9 @@ def _origin_sites(root):
                  constants=("LISTED_GIVEN",), sites=sites, listed=listed)
 
 
-def _operator_switches(root):
-    try:
-        with open(os.path.join(root, "plugin", "tests", "run.py"), encoding="utf-8") as f:
-            tree = ast.parse(f.read())
-    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+def _operator_switches(read):
+    tree = read("run")
+    if tree is None:
         return None
     base = _assigned(tree, "OPERATOR_SWITCHES")
     got = _value(base) if base is not None else None
@@ -176,28 +175,28 @@ def _operator_switches(root):
     return out
 
 
-def _env(root):
-    tree = _tree(root, "test_run")
+def _env(read):
+    tree = read("test_run")
     got = tree and _class_where(tree, lambda f: "OPERATOR_SWITCHES" in _names(f))
-    harness = _value(_assigned(tree, "HARNESS_ENV")) if tree and _assigned(tree, "HARNESS_ENV") is not None else None
-    ops = _operator_switches(root)
+    lists = read("run")  # T-12264: both lists are the runner's own
+    harness = _value(_assigned(lists, "HARNESS_ENV")) if lists and _assigned(lists, "HARNESS_ENV") is not None else None
+    ops = _operator_switches(read)
     if not got or harness is None or ops is None:
         return None
     cls, fn = got
     pat = next((s for s in _strings(fn) if "FOREMAN" in s and "SAMPO" in s and "(" in s), None)
-    subs = next((tuple(e.value for e in n.elts) for n in ast.walk(fn) if isinstance(n, ast.Tuple) and n.elts
-                 and all(isinstance(e, ast.Constant) and e.value in ("lib", "hooks", "bin") for e in n.elts)), None)
+    subs = _value(_assigned(lists, "CODE_DIRS")) if _assigned(lists, "CODE_DIRS") is not None else None  # the runner's too
     if not pat or not subs:
         return None
     return _rule("test_run", cls, "env-switch", fn.name,
                  "every FOREMAN_/SAMPO_ name a file under plugin/lib, hooks or bin reads is an operator switch (a test clears it) "
                  "or a named harness name (a test may inherit it)",
-                 "OPERATOR_SWITCHES in plugin/tests/run.py (it changes behaviour under test) or HARNESS_ENV in plugin/tests/test_run.py",
+                 "OPERATOR_SWITCHES in plugin/tests/run.py (it changes behaviour under test) or HARNESS_ENV beside it (tests must inherit it); a new name needs neither",
                  constants=("HARNESS_ENV",), pattern=pat, dirs=list(subs), harness=sorted(harness), operator=sorted(ops))
 
 
-def _shim(root):
-    tree = _tree(root, "test_rename_aliases")
+def _shim(read):
+    tree = read("test_rename_aliases")
     got = tree and _class_where(tree, lambda f: "shims" in _names(f))
     if not got or not _function(tree, "shims") or _assigned(tree, "SHIM") is None:
         return None
@@ -207,8 +206,8 @@ def _shim(root):
                  "a new file plugin/lib/fmNAME.py holding the shim text", constants=("SHIM",))
 
 
-def _master(root):
-    tree = _tree(root, "test_docs")
+def _master(read):
+    tree = read("test_docs")
     got = tree and _class_where(tree, lambda f: any("### plugin/lib modules" in s for s in _strings(f)))
     if not got:
         return None
@@ -216,11 +215,11 @@ def _master(root):
     return _rule("test_docs", cls, "master-bullet", fn.name,
                  "each plugin/lib module has one bullet in MASTER.md's '### plugin/lib modules' (the map's one-Read index, linking its "
                  "docs/map shard line)",
-                 "a `- `fmNAME` (...)` bullet in MASTER.md and its full line in the docs/map/files-lib-N.md shard")
+                 "a MASTER.md bullet for `sampo/NAME.py` and its full entry in the linked docs/map shard")
 
 
-def _map_size(root):
-    tree = _tree(root, "test_docs")
+def _map_size(read):
+    tree = read("test_docs")
 
     def size_of(f):
         return next((n.args[1].value for n in ast.walk(f) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "assertLessEqual"
@@ -240,9 +239,9 @@ def _map_size(root):
                  "split the shard (a new docs/map/files-lib-N.md, linked from MASTER.md) or shorten the line", size=size, line=line)
 
 
-def _left_out(root):
-    tree = _tree(root, "test_left_out")
-    got = _function(tree, "silent_sites") if tree else None
+def _left_out(read):
+    tree = read("test_left_out")
+    got = (_function(tree, "file_sites") or _function(tree, "silent_sites")) if tree else None
     user = tree and (_class_where(tree, lambda f: "silent_sites" in _names(f) and "silent" in f.name)
                      or _class_where(tree, lambda f: "silent_sites" in _names(f)))
     if not got or not user:
@@ -259,8 +258,8 @@ def _left_out(root):
                  "use c.more / c.joinmore at the cut, or the `# not a list: <why>` comment", pattern=pat, near=list(near), skip=skip)
 
 
-def _fast(root):
-    tree = _tree(root, "test_fast_equiv")
+def _fast(read):
+    tree = read("test_fast_equiv")
     got = _class_where(tree, lambda f: f.name == "test_mirrored_python_is_unchanged") if tree else None
     watched = _value(_assigned(tree, "WATCHED")) if tree and _assigned(tree, "WATCHED") is not None else None
     mirrored = _value(_assigned(tree, "MIRRORED")) if tree and _assigned(tree, "MIRRORED") is not None else None
@@ -273,8 +272,8 @@ def _fast(root):
                  constants=("WATCHED", "MIRRORED"), watched=list(watched), mirrored=list(mirrored))
 
 
-def _surfaces(root):
-    tree = _tree(root, "test_rename_scan")
+def _surfaces(read):
+    tree = read("test_rename_scan")
     got = _class_where(tree, lambda f: "leftover" in _names(f)) if tree else None
     surf = _value(_assigned(tree, "SURFACES")) if tree and _assigned(tree, "SURFACES") is not None else None
     base = _value(_assigned(tree, "BASELINE")) if tree and _assigned(tree, "BASELINE") is not None else None
@@ -286,8 +285,8 @@ def _surfaces(root):
                  surfaces=list(surf), baseline=base)
 
 
-def _spelling(root):
-    tree = _tree(root, "test_rename_scan")
+def _spelling(read):
+    tree = read("test_rename_scan")
     got = _class_where(tree, lambda f: "fm_spellings" in _names(f)) if tree else None
     teach = _value(_assigned(tree, "TEACH_SURFACES")) if tree and _assigned(tree, "TEACH_SURFACES") is not None else None
     pat = _value(_assigned(tree, "FM_SPELLING")) if tree and _assigned(tree, "FM_SPELLING") is not None else None
@@ -298,14 +297,142 @@ def _spelling(root):
                  "write `sampo` for the command", constants=("TEACH_SURFACES",), surfaces=list(teach), pattern=pat)
 
 
-RULES = (_origin_sites, _env, _shim, _master, _map_size, _left_out, _fast, _surfaces, _spelling)
+FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _class_with(tree, *names):
+    """The first class of the module whose body assigns every one of `names`, as (the ClassDef, {name: value node}), else None."""
+    for n in tree.body if tree else ():
+        if isinstance(n, ast.ClassDef):
+            got = {t.id: m.value for m in n.body if isinstance(m, ast.Assign) for t in m.targets if isinstance(t, ast.Name)}
+            if all(k in got for k in names):
+                return n, got
+    return None
+
+
+def _site_table(node):
+    """{file.py: {function: reason}} from a dict keyed by (file.py, function) pairs, else None."""
+    if not isinstance(node, ast.Dict):
+        return None
+    out = {}
+    for k, v in zip(node.keys, node.values):
+        if isinstance(k, ast.Tuple) and len(k.elts) == 2 and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in k.elts):
+            out.setdefault(k.elts[0].value, {})[k.elts[1].value] = v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else ""
+    return out or None
+
+
+def _regex_of(node):
+    """The pattern of a `re.compile("...")` call, else None."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "compile" and node.args \
+            and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+        return node.args[0].value
+    return None
+
+
+def _first_test(cls):
+    return next((m.name for m in cls.body if isinstance(m, FUNCS) and m.name.startswith("test_")), None)
+
+
+def _excuse_sites(read):
+    tree = read("test_train")
+    got = _class_with(tree, "EXCUSE", "OWN", "SEEDS", "ALLOW")
+    if not got:
+        return None
+    cls, a = got
+    seeds, allow = _value(a["SEEDS"]), _site_table(a["ALLOW"])
+    ex, own, test = _regex_of(a["EXCUSE"]), _regex_of(a["OWN"]), _first_test(cls)
+    if not isinstance(seeds, dict) or not allow or not ex or not own or not test:
+        return None
+    return _rule("test_train", cls.name, "excuse-sites", test,
+                 "every function of train.py, lanes.py and cli.py whose names say it excuses or forgives a red (EXCUSE) also consults the "
+                 "lane's own tests (OWN), or is in ALLOW with the reason it need not",
+                 "consult the lane's own tests (c.is_own_test) in the function, or add it to ALLOW in ExcuseSitesKnownRed, plugin/tests/test_train.py",
+                 allow=allow, seeds=seeds, excuse=ex, own=own)
+
+
+def _path_to_trunk(read):
+    tree = read("test_train")
+    got = _class_with(tree, "GATED", "ALLOWED", "GITMERGE", "NAMES")
+    if not got:
+        return None
+    cls, a = got
+    gated, allowed, test = _site_table(a["GATED"]), _site_table(a["ALLOWED"]), _first_test(cls)
+    git, names = _value(a["GITMERGE"]), _value(a["NAMES"])
+    if not gated or not allowed or not git or not names or not test:
+        return None
+    return _rule("test_train", cls.name, "trunk-paths", test,
+                 "every call site that moves lane commits onto a trunk (a git merge, a fast-forward, the train's merge, lanes.merge, a "
+                 "land_holds call) is in GATED (it reaches review_hold) or in ALLOWED with the reason it needs no lane review",
+                 "place the function in GATED or ALLOWED in EveryPathToTrunkIsReviewed, plugin/tests/test_train.py",
+                 gated=gated, allowed=allowed, git=sorted(git), names=sorted(names))
+
+
+def _exported_case(read, module, name):
+    # Follow only explicit, unaliased exports. No test code runs in the rule reader.
+    tree = read("test_canary")
+    if not tree or not any(isinstance(n, ast.ImportFrom) and n.level == 0 and n.module == module
+                           and any(a.name == name and not a.asname for a in n.names) for n in tree.body):
+        return None
+    source = read(module)
+    case = source and next((n for n in source.body if isinstance(n, ast.ClassDef) and n.name == name), None)
+    return case if case and _first_test(case) else None
+
+
+def _pipeline_canary(read):
+    case = _exported_case(read, "test_lane_train", "PipelineCanary")
+    if not case:
+        return None
+    return _rule("test_canary", case.name, "pipeline-canary", _first_test(case),
+                 "land each reviewed lane once and hold back unreviewed lanes",
+                 "run python3 plugin/tests/run.py test_canary and check both landing counts")
+
+
+def _accept_scan(read, module, name, requirement):
+    case = _exported_case(read, module, name)
+    if case:
+        return _rule(module, name, "accept-scan", _first_test(case), requirement,
+                     f"run python3 plugin/tests/run.py {module}.{name}")
+
+
+def _lazy_patterns(read):
+    return _accept_scan(read, "test_core", "LazyPatterns", "defer regex compilation during hook imports")
+
+
+def _stage_clock(read):
+    return _accept_scan(read, "test_hooks", "StageClock", "keep hook stages observable and time each note builder")
+
+
+def _playbook_repo(read):
+    return _accept_scan(read, "test_playbook_check", "Repo", "keep the bundled playbooks valid and reachable")
+
+
+RULES = (_origin_sites, _env, _shim, _master, _map_size, _left_out, _fast, _surfaces, _spelling, _excuse_sites,
+         _path_to_trunk, _pipeline_canary, _lazy_patterns, _stage_clock, _playbook_repo)
+
+
+def _extract(root, tables=None):
+    """Read adjacent extractors together. Retain at most two syntax trees and nothing between calls."""
+    from functools import lru_cache
+    modules = c.repo_shape_modules() if tables is not None else ()
+
+    @lru_cache(maxsize=2)
+    def read(name):
+        tree = _tree(root, name)
+        if name in modules:
+            tables[name] = structured_constants(tree) if tree else []
+        return tree
+
+    results = [(ex, ex(read)) for ex in RULES]
+    for mod in modules:
+        if mod not in tables:  # a new module with no extractor still needs the unclaimed-table check
+            read(mod)
+    return results
 
 
 def index(root=None):
     """The rules the repo-shape tests hold, as records: id (module.Class), kind, test (the method), requirement, edit and the
     kind's own data. A kind whose test module no longer has its shape is not in the list (see unindexed)."""
-    root = root or root_dir()
-    return [r for r in (ex(root) for ex in RULES) if r]
+    return [r for _, r in _extract(root or root_dir()) if r]
 
 
 # ---------------------------------------------------------------- the completeness check
@@ -330,11 +457,12 @@ def unindexed(root=None):
     """What a repo-shape module holds that has no index entry, each as one line: a core.REPO_SHAPE entry no rule is read from,
     an extractor whose test shape is gone, a table of names no rule claims and NOT_A_RULE does not excuse, and a NOT_A_RULE
     entry for a table that is gone."""
-    root = root or root_dir()
-    rules = index(root)
+    tables = {}
+    results = _extract(root or root_dir(), tables)
+    rules = [r for _, r in results if r]
     out = []
-    for ex in RULES:
-        if ex(root) is None:
+    for ex, result in results:
+        if result is None:
             out.append(f"{ex.__name__.lstrip('_')}: its test no longer has the shape this index reads (plugin/lib/sampo/rules.py {ex.__name__})")
     for name in c.REPO_SHAPE:
         mod, _, cls = name.partition(".")
@@ -343,8 +471,7 @@ def unindexed(root=None):
     claimed = {k for r in rules for k in r["constants"]}
     seen = set()
     for mod in c.repo_shape_modules():
-        tree = _tree(root, mod)
-        for name in (structured_constants(tree) if tree else ()):
+        for name in tables[mod]:
             key = f"{mod}.{name}"
             seen.add(key)
             if key not in claimed and key not in NOT_A_RULE:
@@ -403,8 +530,28 @@ def _touch_env(rule, rel, text, root):
     if not names:
         return None
     new = [n for n in names if n not in rule["operator"] and n not in rule["harness"]]
-    return {"owed": bool(new), "literals": names, "unclassified": new,
-            "note": (f"unclassified: {', '.join(new)}" if new else f"{len(names)} name(s), all classified")}
+    return {"owed": False, "literals": names, "unclassified": new,  # T-12264: a new name is kept from the tests by itself
+            "note": (f"new: {', '.join(new)}: kept from every test, no entry needed (HARNESS_ENV only if tests must inherit it)"
+                     if new else f"{len(names)} name(s), all classified")}
+
+
+def _legacy_paths(root):
+    """An old command and the module it exports can have different names."""
+    aliases = {}
+    try:
+        files = sorted(os.listdir(os.path.join(root, "plugin", "lib")))
+    except OSError:
+        return {}
+    for file in files:
+        legacy = re.fullmatch(r"fm(\w+)\.py", file)
+        if not legacy:
+            continue
+        path = f"plugin/lib/{file}"
+        head = (_text(root, path, None) or "")[:400]
+        found = re.search(r"the module is sampo\.(\w+)\.", head)
+        if found and legacy[1] != found[1]:
+            aliases[found[1]] = path
+    return aliases
 
 
 def _touch_shim(rule, rel, text, root):
@@ -412,31 +559,72 @@ def _touch_shim(rule, rel, text, root):
     if not name:
         return None
     shim = f"plugin/lib/fm{name}.py"
+    if not os.path.exists(os.path.join(root, shim)):
+        if "aliases" not in rule:
+            rule["aliases"] = _legacy_paths(root)
+        shim = rule["aliases"].get(name, shim)
     got = _text(root, shim, None)
     want = SHIM_TEXT.format(n=name)
     return {"owed": got != want, "shim": shim, "note": f"{shim} " + ("is the shim" if got == want else
             "is missing" if got is None else "is not exactly the shim text")}
 
 
+def _module_links(root):
+    master = _text(root, "MASTER.md", None) or ""
+    section = master.partition("\n### plugin/lib modules\n")[2].partition("\n#")[0]
+    links = {}
+    for name, rest in re.findall(r"^- `sampo/(\w+)\.py`(.*)$", section, re.M):
+        link = re.search(r"\]\(docs/map/([\w.-]+\.md)\)", rest)
+        links[name] = link[1] if link else None
+    return links
+
+
+def _map_entries(root, shard):
+    entries = []
+    for line in (_text(root, "docs/map/" + shard, None) or "").splitlines():
+        if not line.startswith("- "):
+            continue
+        title = re.match(r"^- `([^`]+)`", line)
+        if title:
+            entries.append(title[1])
+        # Some operations have a prose title and identify the module in the task header.
+        header = re.match(r"^- [^(]+ \(T-\d+, [^:)]*?`(sampo/\w+\.py)`", line)
+        if header and (not title or title[1] == header[1][6:-3]):
+            entries.append(header[1])
+    return entries
+
+
 def _touch_master(rule, rel, text, root):
     name = _module_name(rel)
     if not name:
         return None
-    master = _text(root, "MASTER.md", None) or ""
-    sect = master.split("\n### plugin/lib modules\n", 1)[1].split("\n#", 1)[0] if "\n### plugin/lib modules\n" in master else ""
-    bullet = f"- `fm{name}`" in sect
+    if "links" not in rule:
+        rule["links"] = _module_links(root)
+        rule["entries"] = {}
+    link = rule["links"].get(name)
+    bullet = name in rule["links"]
+    module = f"sampo/{name}.py"
     shard = None
-    for dp, _, fs in os.walk(os.path.join(root, "docs", "map")):
-        for f in sorted(fs):
-            if f.startswith("files-lib") and f"\n- `fm{name}`" in (_text(root, os.path.join("docs", "map", f), None) or ""):
-                shard = f
-    owed = []
+    if link:
+        if link not in rule["entries"]:
+            rule["entries"][link] = _map_entries(root, link)
+        entries = rule["entries"][link]
+        legacy = f"fm{name}"
+        if module not in entries and not os.path.exists(os.path.join(root, "plugin/lib", legacy + ".py")):
+            if "aliases" not in rule:
+                rule["aliases"] = _legacy_paths(root)
+            legacy = os.path.basename(rule["aliases"].get(name, legacy + ".py"))[:-3]
+        if module in entries or legacy in entries:
+            shard = link
     if not bullet:
-        owed.append("MASTER.md has no bullet")
-    if not shard:
-        owed.append("no docs/map/files-lib-N.md line")
-    return {"owed": bool(owed), "master_bullet": bullet, "shard": shard,
-            "note": f"`fm{name}`: " + ("; ".join(owed) if owed else f"bullet in MASTER.md, line in docs/map/{shard}")}
+        note = "MASTER.md has no bullet"
+    elif not link:
+        note = "MASTER.md bullet needs a docs/map link"
+    elif not shard:
+        note = f"no entry in docs/map/{link}"
+    else:
+        note = f"bullet in MASTER.md, line in docs/map/{shard}"
+    return {"owed": not shard, "master_bullet": bullet, "shard": shard, "note": f"`{module}`: {note}"}
 
 
 def _touch_size(rule, rel, text, root):
@@ -487,9 +675,103 @@ def _touch_surface(rule, rel, text, root):
     return {"owed": False, "surface": hit, "baseline": rule["baseline"], "note": f"surface {hit} (baseline {rule['baseline']} lines)"}
 
 
+def _lib_tree(rel, text):
+    """(the file's name, its syntax tree) for a plugin/lib/sampo/*.py file with text, else None (a file that does not parse is no match)."""
+    if text is None or not rel.startswith(LIB) or not rel.endswith(".py") or "/" in rel[len(LIB):]:
+        return None
+    try:
+        return rel[len(LIB):], ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return None
+
+
+def _touch_excuse(rule, rel, text, root):
+    got = _lib_tree(rel, text)
+    if not got or (got[0] not in ("train.py", "lanes.py", "cli.py") and got[0] not in rule["seeds"]):
+        return None
+    name, tree = got
+    try:
+        excuse, own = re.compile(rule["excuse"]), re.compile(rule["own"])
+    except re.error:
+        return None
+    funcs = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, FUNCS):
+            ids = funcs.setdefault(fn.name, set())
+            ids.add(fn.name)
+            for n in ast.walk(fn):
+                ids.add(n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else n.arg if isinstance(n, ast.arg)
+                        else n.name if isinstance(n, FUNCS) else fn.name)
+    allowed = rule["allow"].get(name, {})
+    bad = sorted(f for f, ids in funcs.items() if any(excuse.search(i) for i in ids) and not any(own.search(i) for i in ids)
+                 and f not in allowed)
+    return {"owed": bool(bad), "unplaced": bad, "allowed": sorted(allowed),
+            "note": (f"excuses a red without consulting the lane's own tests: {', '.join(bad)}" if bad else
+                     f"{len(allowed)} function(s) listed in ALLOW, every other excuse site asks for the lane's own tests")}
+
+
+def _trunk_sites(tree, rule):
+    """[qualified function] for each call site in the tree that moves commits onto a trunk (EveryPathToTrunkIsReviewed._scan's reading)."""
+    parents = {ch: n for n in ast.walk(tree) for ch in ast.iter_child_nodes(n)}
+
+    def qual(fn):
+        names = [fn.name]
+        while fn in parents:
+            fn = parents[fn]
+            if isinstance(fn, FUNCS):
+                names.append(fn.name)
+        return ".".join(reversed(names))
+
+    out = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        fn = n.func
+        name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+        cs = {a.value for a in ast.walk(n) if isinstance(a, ast.Constant) and isinstance(a.value, str)}
+        lane_merge = name == "merge" and (isinstance(fn, ast.Name) or (isinstance(fn.value, ast.Name) and fn.value.id == "lanes"))
+        if name in rule["names"] or lane_merge or ("merge" in cs and cs & set(rule["git"])):
+            up = n
+            while up in parents and not isinstance(up, FUNCS):
+                up = parents[up]
+            out.append(qual(up) if isinstance(up, FUNCS) else "<module>")
+    return out
+
+
+def _touch_trunk(rule, rel, text, root):
+    got = _lib_tree(rel, text)
+    if not got:
+        return None
+    name, tree = got
+    placed = {**rule["allowed"].get(name, {}), **rule["gated"].get(name, {})}
+    sites = sorted(set(_trunk_sites(tree, rule)))
+    if not placed and not sites:
+        return None
+    bad = [s for s in sites if s not in placed]
+    return {"owed": bool(bad), "sites": sites, "unplaced": bad,
+            "note": (f"a path to trunk in no table: {', '.join(bad)}" if bad else
+                     f"{len(sites)} path(s) to trunk, each placed in GATED or ALLOWED")}
+
+
+def _touch_accept_scan(rule, rel, text, root):
+    mod = rule["module"]
+    own = rel in ("plugin/tests/test_canary.py", f"plugin/tests/{mod}.py")
+    if (own or mod == "test_hooks" and _module_name(rel) == "hooks"
+            or mod == "test_core" and (_module_name(rel) in ("core", "hooks") or rel == "plugin/lib/fmguard.py")
+            or mod == "test_playbook_check" and (rel.startswith("plugin/skills/playbooks/") or _module_name(rel) == "playbook_check")):
+        return {"owed": False, "note": "checked in the acceptance run, use the named scan to verify this edit"}
+
+
+def _touch_canary(rule, rel, text, root):
+    if _module_name(rel) in ("serve", "lanes", "lanepilot", "train", "board") or rel in (
+            "plugin/tests/test_canary.py", "plugin/tests/test_lane_train.py"):
+        return {"owed": False, "note": "merge-time pipeline check applies, run it to verify the change"}
+
+
 TOUCH = {"origin-sites": _touch_origin, "env-switch": _touch_env, "shim": _touch_shim, "master-bullet": _touch_master,
          "map-size": _touch_size, "silent-cut": _touch_cut, "fast-mirror": _touch_fast, "rename-surface": _touch_surface,
-         "fm-spelling": _touch_surface}
+         "fm-spelling": _touch_surface, "excuse-sites": _touch_excuse, "trunk-paths": _touch_trunk,
+         "pipeline-canary": _touch_canary, "accept-scan": _touch_accept_scan}
 
 
 def rel_path(path, root):
@@ -532,12 +814,32 @@ def render(data):
     return "\n".join(lines)
 
 
-def cmd_rules(args):
-    """`sampo rules PATH...`: per path, the repo-shape rules it touches (test class, requirement, what to edit); --json the same."""
+def changed_paths(root, base):
+    """T-10647: the files the diff against `base` adds, copies, modifies or renames, and the untracked ones (repo-relative)."""
     from sampo import cli
-    if not args.paths:
-        raise cli.UsageError("sampo rules needs a path (sampo rules plugin/lib/sampo/NAME.py)")
+    changed = c.git_names(root, "diff", "--name-only", "--diff-filter=ACMR", base, "--", timeout=120)
+    if changed is None:  # T-14145: a failed listing is refused, never read as "no files changed"
+        raise cli.UsageError(f"sampo rules --diff: no diff against {base} (git could not list it); "
+                             "name a base: sampo rules --diff BASE")
+    new = c.git_names(root, "ls-files", "--others", "--exclude-standard", timeout=120)
+    if new is None:
+        raise cli.UsageError("sampo rules --diff: git could not list the untracked files")
+    return sorted({*changed, *new})
+
+
+def cmd_rules(args):
+    """`sampo rules PATH...`: per path, the repo-shape rules it touches (test class, requirement, what to edit); --json the same.
+    T-10647: `sampo rules --diff [BASE]`: only the owed ones, over the files the diff against BASE (main) changes, before a run."""
+    from sampo import cli
     root = root_dir()
     rules = index(root)
+    if getattr(args, "diff", None) is not None:
+        base = args.diff or "main"
+        data = {p: [h for h in touches(os.path.join(root, p), root, rules) if h["owed"]] for p in changed_paths(root, base)}
+        data = {p: hits for p, hits in data.items() if hits}
+        cli.out(args, data, render(data) or f"no owed rule in the diff against {base}")
+        return
+    if not args.paths:
+        raise cli.UsageError("sampo rules needs a path (sampo rules plugin/lib/sampo/NAME.py), or --diff [BASE]")
     data = {p: touches(os.path.abspath(p), root, rules) for p in args.paths}
     cli.out(args, data, render(data))

@@ -10,13 +10,11 @@ source: discovered
 created: 2026-11-28T17:02:45Z
 updated: 2026-11-30T19:21:19Z
 asked: derived
-inferred_deps: [T-7329, T-7722]
-inferred_why: T-7329: named in its request; T-7722: drafts the close lines T-7722 must first require
+inferred_deps: []
 done_in: T-8374
 ---
 # A cheap Haiku close-field writer drafts real lesson and docs lines from a lane's diff,…
 ## Raw request
-> A cheap Haiku close-field writer drafts real lesson and docs lines from a lane's diff, replacing T-7329's 'none: drafted by the land' placeholders
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

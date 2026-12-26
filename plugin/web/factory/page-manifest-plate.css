@@ -1,0 +1,180 @@
+/* page-manifest-plate.css: the manifest-plate look's Overview page (T-13761). An engineering sheet in ink on paper (light)
+   or bone on graphite (dark). Every colour and face is an --fx-* token from looks.css, so the scheme switch needs no JS.
+   Sized for 1440x900: the title block, the headline and two figure rows end above the frame's bottom edge. Type floor 12px;
+   the secondary ink is a mix of the text colour, so the small type stays dark enough on the paper. */
+.page-host[data-look="manifest-plate"] .pg-manifest-plate,
+.pg-manifest-plate{
+  box-sizing:border-box;
+  min-width:0;
+  min-height:100%;
+  padding:12px 18px 14px;
+  background:var(--fx-ground);
+  color:var(--fx-text);
+  font-family:var(--fx-font-text);
+  font-size:13px;
+  line-height:1.4;
+  font-variant-numeric:tabular-nums;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  --mp-mute:color-mix(in srgb,var(--fx-text) 74%,var(--fx-ground));
+}
+.pg-manifest-plate *{box-sizing:border-box}
+.pg-manifest-plate [hidden]{display:none !important}
+
+/* title block */
+.pg-manifest-plate .mp-tb{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border:1.5px solid var(--fx-border);background:var(--fx-solid-1)}
+.pg-manifest-plate .mp-tb>div{padding:6px 10px 5px;border-right:1px solid var(--fx-hair);min-width:0}
+.pg-manifest-plate .mp-tb>div:last-child{border-right:0}
+.pg-manifest-plate .mp-tb small{display:block;font-size:12.5px;color:var(--mp-mute);letter-spacing:.01em}
+.pg-manifest-plate .mp-tb b{display:block;font-size:14px;font-weight:620;overflow-wrap:anywhere;margin-top:1px;line-height:1.25}
+
+/* headline */
+.pg-manifest-plate .mp-hero{padding:0 2px;min-width:0}
+.pg-manifest-plate .mp-hero h1{margin:0;font-family:var(--fx-font-display);font-size:34px;line-height:1.1;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
+.pg-manifest-plate .mp-hero h1 .n{color:var(--fx-accent)}
+.pg-manifest-plate .mp-hero p{margin:4px 0 0;color:var(--mp-mute);font-size:13.5px;overflow-wrap:anywhere}
+
+/* figures: the plate grid and its corner ticks */
+.pg-manifest-plate .mp-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:start}
+.pg-manifest-plate .mp-fig{position:relative;min-width:0;background:var(--fx-solid-1);border:1.5px solid var(--fx-border);display:flex;flex-direction:column;min-height:0}
+.pg-manifest-plate .mp-fig.w2{grid-column:span 2}
+.pg-manifest-plate .mp-fig:before,.pg-manifest-plate .mp-fig:after{content:"";position:absolute;width:9px;height:9px;border:1.5px solid var(--fx-border);pointer-events:none}
+.pg-manifest-plate .mp-fig:before{left:-1px;top:-1px;border-right:0;border-bottom:0}
+.pg-manifest-plate .mp-fig:after{right:-1px;bottom:-1px;border-left:0;border-top:0}
+.pg-manifest-plate .mp-cap{display:flex;align-items:baseline;gap:8px;padding:7px 12px 6px;border-bottom:1px solid var(--fx-hair);font-size:14px;min-width:0}
+.pg-manifest-plate .mp-cap i{font-style:normal;font-weight:700;font-size:12.5px;letter-spacing:.04em;color:var(--fx-accent);white-space:nowrap}
+.pg-manifest-plate .mp-cap b{font-weight:620;min-width:0;overflow-wrap:anywhere}
+.pg-manifest-plate .mp-capr{margin-left:auto;color:var(--mp-mute);font-size:12.5px;text-align:right;min-width:0;overflow-wrap:anywhere}
+.pg-manifest-plate .mp-body{flex:1;min-width:0;padding:8px 12px 10px}
+.pg-manifest-plate .mp-note{margin-top:6px;font-size:12.5px;color:var(--mp-mute)}
+
+/* FIG 1: task counts and the queue, one row per task: the id in its own column, the title beside it, two lines at most */
+.pg-manifest-plate .mp-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px 10px;margin-bottom:6px}
+.pg-manifest-plate .mp-tile{border-top:1.5px solid var(--fx-border);padding-top:5px;min-width:0}
+.pg-manifest-plate .mp-num{display:block;font-family:var(--fx-font-display);font-size:26px;line-height:1.05;font-weight:600}
+.pg-manifest-plate .mp-lbl{display:block;font-size:12.5px;color:var(--mp-mute)}
+.pg-manifest-plate .mp-empty{border:1px dashed var(--fx-border);padding:6px 10px;margin-top:6px;font-size:12.5px;color:var(--mp-mute);min-width:0;overflow-wrap:anywhere}
+.pg-manifest-plate .mp-empty b{display:block;color:var(--fx-text);font-weight:600;font-size:12.5px;margin-bottom:1px}
+
+/* FIG 2: one hatched bar per stage, lanes tagged beneath */
+.pg-manifest-plate .mp-lanes{display:flex;flex-direction:column;min-width:0}
+.pg-manifest-plate .mp-lrow{display:grid;grid-template-columns:112px minmax(0,1fr);gap:10px;align-items:center;padding:4px 0 5px;border-bottom:1px dotted var(--fx-hair);min-width:0}
+.pg-manifest-plate .mp-lrow:last-child{border-bottom:0}
+.pg-manifest-plate .mp-idle{margin-top:6px;padding-top:6px;border-top:1px dotted var(--fx-hair);font-size:12.5px;color:var(--mp-mute);overflow-wrap:anywhere}
+.pg-manifest-plate .mp-lhead{display:flex;flex-direction:row;align-items:baseline;gap:6px;min-width:0}
+.pg-manifest-plate .mp-lcount{font-family:var(--fx-font-display);font-size:16px;line-height:1.05;font-weight:600}
+.pg-manifest-plate .mp-lname{font-size:12.5px;color:var(--mp-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pg-manifest-plate .mp-track{min-width:0;padding-top:2px}
+.pg-manifest-plate .mp-bar{height:14px;max-width:100%;border:1px solid var(--c);border-bottom-width:2px;background:repeating-linear-gradient(-45deg,var(--c) 0 1.5px,transparent 1.5px 6px);transition:width .9s cubic-bezier(.2,.7,.2,1)}
+.pg-manifest-plate .mp-tags{display:flex;flex-wrap:wrap;gap:4px 5px;align-items:center;margin-top:6px;min-width:0}
+.pg-manifest-plate .mp-tag{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.3;padding:1px 5px;border:1px solid var(--fx-hair);background:var(--fx-ground-2);color:var(--fx-text);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.pg-manifest-plate .mp-more{font-size:12.5px;color:var(--mp-mute);white-space:nowrap}
+.pg-manifest-plate .mp-more:empty{display:none}
+.pg-manifest-plate .mp-lrow.k-block{--c:var(--fx-accent)}
+.pg-manifest-plate .mp-lrow.k-a{--c:var(--fx-area-tasks)}
+.pg-manifest-plate .mp-lrow.k-b{--c:var(--fx-area-lanes)}
+.pg-manifest-plate .mp-lrow.k-c{--c:var(--fx-area-trains)}
+.pg-manifest-plate .mp-lrow.k-d{--c:var(--fx-area-costs)}
+.pg-manifest-plate .mp-lrow.k-e{--c:var(--fx-area-deploy)}
+.pg-manifest-plate .mp-lrow .mp-tags{gap:3px;margin-top:0}
+.pg-manifest-plate .mp-dot2{display:block;width:7px;height:7px;border-radius:50%;background:var(--c)}
+.pg-manifest-plate .mp-lrow.k-block .mp-dot2{border-radius:1px;width:8px;height:8px}
+.pg-manifest-plate .mp-lrow.k-trunk{--c:var(--fx-text)}
+.pg-manifest-plate .mp-lrow.k-trunk .mp-dot2{background:transparent;border:1.5px solid var(--c)}
+.pg-manifest-plate .mp-qlist{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+.pg-manifest-plate .mp-qrow{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:4px 10px;align-items:start;font-size:12.5px;min-width:0;padding:5px 0 5px 7px;border-top:1px dotted var(--fx-hair);border-left:2px solid transparent}
+.pg-manifest-plate .mp-qrow:first-child{border-top:0}
+.pg-manifest-plate .mp-qrow b{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;font-weight:600;white-space:nowrap;line-height:1.5}
+.pg-manifest-plate .mp-qrow span{display:-webkit-box;-webkit-line-clamp:3;padding-bottom:.22em;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;color:var(--mp-mute);line-height:1.35;min-width:0}
+.pg-manifest-plate .mp-qrow em{font-style:normal;font-size:12.5px;font-weight:600;color:var(--mp-mute);white-space:nowrap;line-height:1.5;padding-left:2px}
+.pg-manifest-plate .mp-qrow.is-focus{border-left-color:var(--fx-accent)}
+.pg-manifest-plate .mp-qrow.is-focus b{color:var(--fx-accent)}
+.pg-manifest-plate .mp-focus{margin-top:8px;padding-top:8px;border-top:1.5px solid var(--fx-border)}
+.pg-manifest-plate .mp-focus p{margin:0;font-size:13px;line-height:1.4}
+.pg-manifest-plate .mp-focus small{display:block;margin-top:3px;font-size:12.5px;color:var(--mp-mute)}
+
+/* FIG 3, FIG 5: big numbers, the landings record, tanks */
+.pg-manifest-plate .mp-big{font-family:var(--fx-font-display);font-size:36px;font-weight:600;line-height:1;letter-spacing:-.01em}
+.pg-manifest-plate .mp-sub{color:var(--mp-mute);font-size:12.5px;margin-top:3px;overflow-wrap:anywhere}
+.pg-manifest-plate .mp-lgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px 12px;margin-top:6px;font-size:12.5px}
+.pg-manifest-plate .mp-lgrid div{display:flex;justify-content:space-between;gap:6px;min-width:0}
+.pg-manifest-plate .mp-lgrid b{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;font-weight:600;white-space:nowrap}
+.pg-manifest-plate .mp-lgrid span{color:var(--mp-mute);font-variant-numeric:tabular-nums}
+.pg-manifest-plate .mp-tanks{display:flex;justify-content:center;gap:36px;margin-top:6px}
+.pg-manifest-plate .mp-tank{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0}
+.pg-manifest-plate .mp-tank b{font-size:13px;font-weight:620;white-space:nowrap}
+.pg-manifest-plate .mp-tank small{font-size:12.5px;color:var(--mp-mute)}
+.pg-manifest-plate .mp-glass{position:relative;width:46px;height:64px;border:1.5px solid var(--fx-border);border-top:0;background:var(--fx-ground-2)}
+.pg-manifest-plate .mp-glass i{position:absolute;left:0;right:0;bottom:0;height:0;transition:height .9s cubic-bezier(.2,.7,.2,1)}
+.pg-manifest-plate .t-spend .mp-glass i{background:color-mix(in srgb,var(--fx-area-costs) 80%,transparent)}
+.pg-manifest-plate .t-week .mp-glass i{background:color-mix(in srgb,var(--fx-area-trains) 80%,transparent)}
+.pg-manifest-plate .mp-wbar{position:relative;height:9px;margin-top:8px;border:1.5px solid var(--fx-border);background:var(--fx-ground-2)}
+.pg-manifest-plate .mp-wbar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--fx-area-trains)}
+.pg-manifest-plate .mp-wbar b{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:var(--fx-text)}
+
+/* FIG 4: machines, one row each: the name and its sessions, then the report line (offline says so) */
+.pg-manifest-plate .mp-mrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 9px;align-items:baseline;padding:5px 0;border-bottom:1px dotted var(--fx-hair)}
+.pg-manifest-plate .mp-mrow:last-child{border-bottom:0}
+.pg-manifest-plate .mp-mrow b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pg-manifest-plate .mp-mrow em{font-style:normal;color:var(--mp-mute);font-size:12.5px;white-space:nowrap}
+.pg-manifest-plate .mp-mrow small{grid-column:2 / -1;color:var(--mp-mute);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-manifest-plate .mp-dot{width:9px;height:9px;border:1.5px solid var(--mp-mute);align-self:center}
+.pg-manifest-plate .mp-dot.on{background:var(--fx-success);border-color:var(--fx-success)}
+/* FIG 4 fills the row's height: its lanes-by-stage strip and key, then the missing-feed box at the foot */
+.pg-manifest-plate .mp-fig.row-fill{align-self:stretch}
+.pg-manifest-plate .mp-fig.row-fill .mp-body{display:flex;flex-direction:column;gap:0}
+.pg-manifest-plate .mp-mstrip{grid-column:2 / -1;display:flex;gap:1px;height:9px;margin-top:4px;border:1px solid var(--fx-border);background:var(--fx-ground-2);min-width:0}
+.pg-manifest-plate .mp-mstrip i{display:block;height:100%;min-width:2px;background:var(--c)}
+.pg-manifest-plate .mp-mstrip i.k-block{--c:var(--fx-accent)}
+.pg-manifest-plate .mp-mstrip i.k-a{--c:var(--fx-area-tasks)}
+.pg-manifest-plate .mp-mstrip i.k-b{--c:var(--fx-area-lanes)}
+.pg-manifest-plate .mp-mstrip i.k-c{--c:var(--fx-area-trains)}
+.pg-manifest-plate .mp-mstrip i.k-d{--c:var(--fx-area-costs)}
+.pg-manifest-plate .mp-mstrip i.k-e{--c:var(--fx-area-deploy)}
+.pg-manifest-plate .mp-mkey{grid-column:2 / -1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 12px;margin-top:4px;font-size:12.5px;line-height:1.35;color:var(--mp-mute);min-width:0}
+.pg-manifest-plate .mp-mkey span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-manifest-plate .mp-miss-box{margin-top:auto;display:flex;flex-direction:column;gap:3px;padding-top:8px;border-top:1px dashed var(--fx-border);font-size:12.5px;color:var(--mp-mute);min-width:0}
+.pg-manifest-plate .mp-miss-box>b{font-weight:600;color:var(--fx-text)}
+.pg-manifest-plate .mp-miss-line{display:flex;gap:8px;min-width:0;overflow-wrap:anywhere;line-height:1.35}
+.pg-manifest-plate .mp-miss-line i{flex:none;font-style:normal;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;color:var(--fx-text);font-weight:600}
+
+/* foot: the feeds the hub does not send */
+.pg-manifest-plate .mp-foot{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding-top:6px;border-top:1px dashed var(--fx-border);font-size:12.5px;color:var(--mp-mute)}
+.pg-manifest-plate .mp-foot b{font-weight:600;color:var(--fx-text);margin-right:4px}
+.pg-manifest-plate .mp-miss{border:1px solid var(--fx-hair);padding:1px 6px;font-size:12.5px;max-width:100%;overflow-wrap:anywhere}
+
+/* the row of three under the lanes: trains, machines, cost */
+.pg-manifest-plate .mp-fig.row3{min-height:0}
+
+/* phone and narrow: the plate stacks, the title block folds to two columns */
+@media (max-width:980px){
+  .pg-manifest-plate{padding:10px 12px 14px}
+  .pg-manifest-plate .mp-grid{grid-template-columns:minmax(0,1fr)}
+  .pg-manifest-plate .mp-fig.w2{grid-column:auto}
+  .pg-manifest-plate .mp-tb{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pg-manifest-plate .mp-tb>div:nth-child(2n){border-right:0}
+  .pg-manifest-plate .mp-tb>div:nth-child(-n+4){border-bottom:1px solid var(--fx-hair)}
+  .pg-manifest-plate .mp-hero h1{font-size:27px}
+  .pg-manifest-plate .mp-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:620px){
+  .pg-manifest-plate .mp-tb b{white-space:normal;overflow-wrap:anywhere;font-size:13px}
+  .pg-manifest-plate .mp-lrow{grid-template-columns:minmax(0,1fr);gap:4px}
+  .pg-manifest-plate .mp-lhead{flex-direction:row;align-items:baseline;gap:8px}
+  .pg-manifest-plate .mp-lcount{font-size:18px}
+  .pg-manifest-plate .mp-lname{white-space:normal}
+  .pg-manifest-plate .mp-big{font-size:38px}
+  .pg-manifest-plate .mp-qrow{grid-template-columns:auto auto minmax(0,1fr);gap:1px 8px}
+  .pg-manifest-plate .mp-qrow span{grid-column:3;grid-row:1}
+  .pg-manifest-plate .mp-qrow em{grid-column:2;grid-row:1;padding-left:0}
+  .pg-manifest-plate .mp-lgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (prefers-reduced-motion:reduce){
+  .pg-manifest-plate .mp-bar,.pg-manifest-plate .mp-hbar{transition:none}
+}
+/* a sheen crosses each plate every few seconds, as light on a printed sheet: a background layer moved by offset */
+.pg-manifest-plate .mp-fig{background:linear-gradient(100deg,transparent 42%,color-mix(in srgb,var(--fx-accent) 16%,transparent) 50%,transparent 58%) 0 0/260% 100% no-repeat,var(--fx-solid-1);animation:mpSheen 7s linear infinite}
+.pg-manifest-plate .mp-fig:nth-of-type(2n){animation-delay:-3.5s}
+@keyframes mpSheen{from{background-position:130% 0,0 0}to{background-position:-130% 0,0 0}}
+@media (prefers-reduced-motion:reduce){.pg-manifest-plate .mp-fig{animation:none}}

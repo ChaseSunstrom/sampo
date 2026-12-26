@@ -30,6 +30,7 @@ Run it red, add the component, run it green, then `claude plugin validate .`.
 - One dispatcher script per hook event beats many small scripts.
 - Everything is namespaced under the plugin name (`plugin:skill`), so keep component names short.
 - Keep a `README.md` and a `LICENSE`; keep `CLAUDE.md` out of the plugin (it is not loaded as context).
+- Before installing a third-party plugin, count what loads into every session: agents and skill descriptions cost context, hooks run on every call. Skills-only, hook-free plugins can go user-wide; a plugin with many agents (promptfoo ships 11) goes in project scope: `claude plugin install <id> --scope project`. The curated picks are behind `setup-plugins.sh --picks` (T-12153).
 
 ## Avoid
 - Putting `skills/` or `hooks/` inside `.claude-plugin/`: only `plugin.json` belongs there. Move them up.

@@ -12,7 +12,7 @@ from unittest import mock
 from helpers import ForemanTestCase, read_text
 
 RULES = ("_ask_prompt", "_taint_check", "_gate_pipe_deny", "_builder_check_deny", "_wait_loop", "_rm_var",
-         "_self_match", "_stdin_hang", "_state_env_ask")
+         "_self_match", "_deadline_wait", "_stdin_hang", "_state_env_ask")
 
 
 class RuleError(ForemanTestCase):

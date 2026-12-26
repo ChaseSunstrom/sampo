@@ -1,0 +1,96 @@
+{"preview": {"arms": ["plain", "guided"], "cases": ["citations", "board", "runner", "rotation"], "digest": "32abe837143dc09f25e0ed2a18ff95498ddb65627eb0c14dc6f8f8d5eb9a3e7a", "max_calls": 9, "model": "qwen3.5:4b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "d8b0f5e9760c"}, "run": "truncated"}
+{"call": 1, "case": "control", "output": 55, "prompt": 142, "run": "truncated", "seconds": 2.793, "stage": "control", "stop": "stop", "tokens": 197, "usage_complete": true}
+{"case": "control", "passed": true, "run": "truncated"}
+{"call": 2, "case": "citations", "output": 215, "prompt": 262, "run": "truncated", "seconds": 1.355, "stage": "plain", "stop": "stop", "tokens": 674, "usage_complete": true}
+{"call": 3, "case": "citations", "output": 215, "prompt": 505, "run": "truncated", "seconds": 1.333, "stage": "guided", "stop": "stop", "tokens": 1394, "usage_complete": true}
+{"call": 4, "case": "board", "output": 19, "prompt": 357, "run": "truncated", "seconds": 0.18, "stage": "guided", "stop": "stop", "tokens": 1770, "usage_complete": true}
+{"call": 5, "case": "board", "output": 30, "prompt": 264, "run": "truncated", "seconds": 0.234, "stage": "plain", "stop": "stop", "tokens": 2064, "usage_complete": true}
+{"call": 6, "case": "runner", "output": 433, "prompt": 309, "run": "truncated", "seconds": 2.582, "stage": "plain", "stop": "stop", "tokens": 2806, "usage_complete": true}
+{"call": 7, "case": "runner", "output": 295, "prompt": 386, "run": "truncated", "seconds": 1.82, "stage": "guided", "stop": "stop", "tokens": 3487, "usage_complete": true}
+{"call": 8, "case": "rotation", "output": 20, "prompt": 661, "run": "truncated", "seconds": 0.216, "stage": "guided", "stop": "stop", "tokens": 4168, "usage_complete": true}
+{"call": 9, "case": "rotation", "output": 512, "prompt": 585, "run": "truncated", "seconds": 3.072, "stage": "plain", "stop": "length", "tokens": 5265, "usage_complete": true}
+{"complete": false, "error": "truncated response or context limit", "run": "truncated"}
+{"preview": {"arms": ["plain", "guided"], "cases": ["runner"], "digest": "b554f6b552fba8d873218f76cc48298468accd39b5c6ebf5e87d1e3abc64a88b", "max_calls": 3, "model": "qwen3.5:4b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "d8b0f5e9760c"}, "run": "pressure"}
+{"call": 1, "case": "control", "output": 55, "prompt": 142, "run": "pressure", "seconds": 4.179, "stage": "control", "stop": "stop", "tokens": 197, "usage_complete": true}
+{"case": "control", "passed": true, "run": "pressure"}
+{"complete": false, "error": "insufficient headroom, ending the local trial", "run": "pressure"}
+{"preview": {"arms": ["plain", "guided"], "cases": ["citations", "board", "runner", "rotation"], "digest": "e5c704bce1788b78679daf6581571a3af88d8e0e93c6942e95ac3ee442f0a4eb", "max_calls": 9, "model": "qwen3.5:4b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "d8b0f5e9760c"}, "run": "pair4"}
+{"call": 1, "case": "control", "output": 55, "prompt": 142, "run": "pair4", "seconds": 2.188, "stage": "control", "stop": "stop", "tokens": 197, "usage_complete": true}
+{"case": "control", "passed": true, "run": "pair4"}
+{"call": 2, "case": "citations", "output": 215, "prompt": 262, "run": "pair4", "seconds": 1.351, "stage": "plain", "stop": "stop", "tokens": 674, "usage_complete": true}
+{"call": 3, "case": "citations", "output": 215, "prompt": 505, "run": "pair4", "seconds": 1.336, "stage": "guided", "stop": "stop", "tokens": 1394, "usage_complete": true}
+{"call": 4, "case": "board", "output": 19, "prompt": 357, "run": "pair4", "seconds": 0.184, "stage": "guided", "stop": "stop", "tokens": 1770, "usage_complete": true}
+{"call": 5, "case": "board", "output": 30, "prompt": 264, "run": "pair4", "seconds": 0.247, "stage": "plain", "stop": "stop", "tokens": 2064, "usage_complete": true}
+{"call": 6, "case": "runner", "output": 433, "prompt": 309, "run": "pair4", "seconds": 2.626, "stage": "plain", "stop": "stop", "tokens": 2806, "usage_complete": true}
+{"call": 7, "case": "runner", "output": 295, "prompt": 386, "run": "pair4", "seconds": 1.828, "stage": "guided", "stop": "stop", "tokens": 3487, "usage_complete": true}
+{"call": 8, "case": "rotation", "output": 20, "prompt": 661, "run": "pair4", "seconds": 0.217, "stage": "guided", "stop": "stop", "tokens": 4168, "usage_complete": true}
+{"call": 9, "case": "rotation", "output": 512, "prompt": 585, "run": "pair4", "seconds": 3.055, "stage": "plain", "stop": "length", "tokens": 5265, "usage_complete": true}
+{"accepted": true, "arm": "plain", "case": "citations", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "pair4"}
+{"accepted": true, "arm": "guided", "case": "citations", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "pair4"}
+{"accepted": false, "arm": "guided", "case": "board", "passed": false, "run": "pair4"}
+{"accepted": false, "arm": "plain", "case": "board", "passed": false, "run": "pair4"}
+{"accepted": false, "arm": "plain", "case": "runner", "passed": false, "run": "pair4"}
+{"accepted": false, "arm": "guided", "case": "runner", "passed": false, "run": "pair4"}
+{"accepted": true, "arm": "guided", "case": "rotation", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "pair4"}
+{"accepted": false, "arm": "plain", "case": "rotation", "passed": false, "run": "pair4"}
+{"complete": true, "run": "pair4", "tokens": 5265}
+{"preview": {"arms": ["plain", "guided"], "cases": ["citations", "board", "runner", "rotation"], "digest": "b3c0c2da63462fd4c6c79aecb5812e7eaf345f6ab5b9518f0aba8b2942fd336c", "max_calls": 9, "model": "qwen3.5:9b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "56671c2ab938"}, "run": "pair9"}
+{"call": 1, "case": "control", "output": 53, "prompt": 142, "run": "pair9", "seconds": 19.189, "stage": "control", "stop": "stop", "tokens": 195, "usage_complete": true}
+{"case": "control", "passed": true, "run": "pair9"}
+{"call": 2, "case": "citations", "output": 215, "prompt": 262, "run": "pair9", "seconds": 1.983, "stage": "plain", "stop": "stop", "tokens": 672, "usage_complete": true}
+{"call": 3, "case": "citations", "output": 215, "prompt": 505, "run": "pair9", "seconds": 1.994, "stage": "guided", "stop": "stop", "tokens": 1392, "usage_complete": true}
+{"call": 4, "case": "board", "output": 6, "prompt": 357, "run": "pair9", "seconds": 0.145, "stage": "guided", "stop": "stop", "tokens": 1755, "usage_complete": true}
+{"call": 5, "case": "board", "output": 99, "prompt": 264, "run": "pair9", "seconds": 0.934, "stage": "plain", "stop": "stop", "tokens": 2118, "usage_complete": true}
+{"call": 6, "case": "runner", "output": 307, "prompt": 309, "run": "pair9", "seconds": 2.744, "stage": "plain", "stop": "stop", "tokens": 2734, "usage_complete": true}
+{"call": 7, "case": "runner", "output": 307, "prompt": 386, "run": "pair9", "seconds": 2.762, "stage": "guided", "stop": "stop", "tokens": 3427, "usage_complete": true}
+{"call": 8, "case": "rotation", "output": 20, "prompt": 661, "run": "pair9", "seconds": 0.309, "stage": "guided", "stop": "stop", "tokens": 4108, "usage_complete": true}
+{"call": 9, "case": "rotation", "output": 14, "prompt": 585, "run": "pair9", "seconds": 0.246, "stage": "plain", "stop": "stop", "tokens": 4707, "usage_complete": true}
+{"accepted": true, "arm": "plain", "case": "citations", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "pair9"}
+{"accepted": true, "arm": "guided", "case": "citations", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "pair9"}
+{"accepted": false, "arm": "guided", "case": "board", "passed": false, "run": "pair9"}
+{"accepted": false, "arm": "plain", "case": "board", "passed": false, "run": "pair9"}
+{"accepted": false, "arm": "plain", "case": "runner", "passed": false, "run": "pair9"}
+{"accepted": false, "arm": "guided", "case": "runner", "passed": false, "run": "pair9"}
+{"accepted": true, "arm": "guided", "case": "rotation", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "pair9"}
+{"accepted": true, "arm": "plain", "case": "rotation", "passed": false, "result": {"errors": [], "failed": ["intended", "adjacent"], "passed": [], "ran": 2, "skipped": 0}, "run": "pair9"}
+{"complete": true, "run": "pair9", "tokens": 4707}
+{"preview": {"arms": ["plain", "guided"], "cases": ["runner"], "digest": "b554f6b552fba8d873218f76cc48298468accd39b5c6ebf5e87d1e3abc64a88b", "max_calls": 3, "model": "qwen3.5:4b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "d8b0f5e9760c"}, "run": "runner4"}
+{"call": 1, "case": "control", "output": 55, "prompt": 142, "run": "runner4", "seconds": 1.998, "stage": "control", "stop": "stop", "tokens": 197, "usage_complete": true}
+{"case": "control", "passed": true, "run": "runner4"}
+{"call": 2, "case": "runner", "output": 312, "prompt": 325, "run": "runner4", "seconds": 1.914, "stage": "plain", "stop": "stop", "tokens": 834, "usage_complete": true}
+{"call": 3, "case": "runner", "output": 307, "prompt": 402, "run": "runner4", "seconds": 1.84, "stage": "guided", "stop": "stop", "tokens": 1543, "usage_complete": true}
+{"accepted": true, "arm": "plain", "case": "runner", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "runner4"}
+{"accepted": true, "arm": "guided", "case": "runner", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "runner4"}
+{"complete": true, "run": "runner4", "tokens": 1543}
+{"preview": {"arms": ["plain", "guided"], "cases": ["runner"], "digest": "273e7472046dfa93007a5abd21a8913eaa01345449f541de22825fdb9f21c301", "max_calls": 3, "model": "qwen3.5:9b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "56671c2ab938"}, "run": "runner9"}
+{"call": 1, "case": "control", "output": 53, "prompt": 142, "run": "runner9", "seconds": 4.864, "stage": "control", "stop": "stop", "tokens": 195, "usage_complete": true}
+{"case": "control", "passed": true, "run": "runner9"}
+{"call": 2, "case": "runner", "output": 292, "prompt": 325, "run": "runner9", "seconds": 2.674, "stage": "plain", "stop": "stop", "tokens": 812, "usage_complete": true}
+{"call": 3, "case": "runner", "output": 323, "prompt": 402, "run": "runner9", "seconds": 2.893, "stage": "guided", "stop": "stop", "tokens": 1537, "usage_complete": true}
+{"accepted": true, "arm": "plain", "case": "runner", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "runner9"}
+{"accepted": true, "arm": "guided", "case": "runner", "passed": false, "result": {"errors": ["intended", "adjacent"], "failed": [], "passed": [], "ran": 2, "skipped": 0}, "run": "runner9"}
+{"complete": true, "run": "runner9", "tokens": 1537}
+{"preview": {"arms": ["gap"], "cases": ["citations", "board", "runner", "rotation"], "digest": "61116fe1ea509196c93775e6a186becc4f6c3c9bda4e328828dcf4c63b2898f5", "max_calls": 5, "model": "qwen3.5:4b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "d8b0f5e9760c"}, "run": "gap4"}
+{"call": 1, "case": "control", "output": 55, "prompt": 142, "run": "gap4", "seconds": 2.313, "stage": "control", "stop": "stop", "tokens": 197, "usage_complete": true}
+{"case": "control", "passed": true, "run": "gap4"}
+{"call": 2, "case": "citations", "output": 84, "prompt": 596, "run": "gap4", "seconds": 0.601, "stage": "gap", "stop": "stop", "tokens": 877, "usage_complete": true}
+{"call": 3, "case": "board", "output": 8, "prompt": 391, "run": "gap4", "seconds": 0.13, "stage": "gap", "stop": "stop", "tokens": 1276, "usage_complete": true}
+{"call": 4, "case": "runner", "output": 24, "prompt": 451, "run": "gap4", "seconds": 0.224, "stage": "gap", "stop": "stop", "tokens": 1751, "usage_complete": true}
+{"call": 5, "case": "rotation", "output": 16, "prompt": 683, "run": "gap4", "seconds": 0.202, "stage": "gap", "stop": "stop", "tokens": 2450, "usage_complete": true}
+{"accepted": true, "arm": "gap", "case": "citations", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "gap4"}
+{"accepted": false, "arm": "gap", "case": "board", "passed": false, "run": "gap4"}
+{"accepted": true, "arm": "gap", "case": "runner", "passed": false, "result": {"errors": ["intended", "adjacent"], "failed": [], "passed": [], "ran": 2, "skipped": 0}, "run": "gap4"}
+{"accepted": true, "arm": "gap", "case": "rotation", "passed": false, "result": {"errors": [], "failed": ["intended", "adjacent"], "passed": [], "ran": 2, "skipped": 0}, "run": "gap4"}
+{"complete": true, "run": "gap4", "tokens": 2450}
+{"preview": {"arms": ["gap"], "cases": ["citations", "board", "runner", "rotation"], "digest": "58a0c01246088b6804256ee55a0b1620aa6afb58427e9459b617f1eba789df9f", "max_calls": 5, "model": "qwen3.5:9b", "port": 11434, "retries": 0, "token_stop": 18000, "weights": "56671c2ab938"}, "run": "gap9"}
+{"call": 1, "case": "control", "output": 53, "prompt": 142, "run": "gap9", "seconds": 2.994, "stage": "control", "stop": "stop", "tokens": 195, "usage_complete": true}
+{"case": "control", "passed": true, "run": "gap9"}
+{"call": 2, "case": "citations", "output": 98, "prompt": 596, "run": "gap9", "seconds": 1.009, "stage": "gap", "stop": "stop", "tokens": 889, "usage_complete": true}
+{"call": 3, "case": "board", "output": 6, "prompt": 391, "run": "gap9", "seconds": 0.16, "stage": "gap", "stop": "stop", "tokens": 1286, "usage_complete": true}
+{"call": 4, "case": "runner", "output": 62, "prompt": 451, "run": "gap9", "seconds": 0.647, "stage": "gap", "stop": "stop", "tokens": 1799, "usage_complete": true}
+{"call": 5, "case": "rotation", "output": 15, "prompt": 683, "run": "gap9", "seconds": 0.291, "stage": "gap", "stop": "stop", "tokens": 2497, "usage_complete": true}
+{"accepted": true, "arm": "gap", "case": "citations", "passed": false, "result": {"errors": [], "failed": ["intended"], "passed": ["adjacent"], "ran": 2, "skipped": 0}, "run": "gap9"}
+{"accepted": true, "arm": "gap", "case": "board", "passed": false, "result": {"errors": ["intended", "adjacent"], "failed": [], "passed": [], "ran": 2, "skipped": 0}, "run": "gap9"}
+{"accepted": true, "arm": "gap", "case": "runner", "passed": true, "result": {"errors": [], "failed": [], "passed": ["intended", "adjacent"], "ran": 2, "skipped": 0}, "run": "gap9"}
+{"accepted": true, "arm": "gap", "case": "rotation", "passed": false, "result": {"errors": [], "failed": ["intended", "adjacent"], "passed": [], "ran": 2, "skipped": 0}, "run": "gap9"}
+{"complete": true, "run": "gap9", "tokens": 2497}

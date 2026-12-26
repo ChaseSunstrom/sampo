@@ -20,13 +20,117 @@ from helpers import ForemanTestCase
 
 from sampo import cli
 from sampo import core as c
-from sampo import cost, cpu, selfcheck, targets
+from sampo import cost, cpu, selfcheck, setup, targets
 
-KEYS = ["usage_run_out", "accept_to_merge", "rework_rounds", "tokens_per_change",
+KEYS = ["usage_run_out", "accept_to_merge", "landing_throughput", "rework_per_lane", "rework_rounds", "tokens_per_change",
         "push_lag", "lead_context", "compactions", "disk_growth", "steers",  # T-5973: what a user steered on
-        "sampo_vs_bare", "cpu_per_lane", "cpu", "turn_waste"]  # T-5731: the top wasted-turn cause, per day
-PROVISIONAL = {"accept_to_merge", "tokens_per_change", "disk_growth", "cpu_per_lane"}  # starting values, marked provisional in targets.json
+        "sampo_vs_bare", "cpu_per_lane", "cpu", "turn_waste",  # T-5731: the top wasted-turn cause, per day
+        "allin_per_lane",  # T-9657: the all-in bill's daily ratchet, today over the 7-day median
+        "conflicts_per_lane",  # T-10735: the K-9B44EB conflict share of the landed lanes, daily
+        "foresight_replay"]  # T-5568: the held-out replay's false alarms a day
+PROVISIONAL = {"rework_per_lane", "accept_to_merge", "landing_throughput", "tokens_per_change", "disk_growth", "cpu_per_lane", "foresight_replay"}  # starting values, marked provisional in targets.json
 DAY = 86400
+
+
+class GuardWasteLabels(unittest.TestCase):
+    def test_refusal_with_a_long_tool_name_keeps_only_its_known_category_in_the_title(self):
+        from sampo import hooks
+        project = types.SimpleNamespace(slug="fixture")
+        tool = "mcp__synthetic_" + "very_long_name" * 4
+        payload = {"tool_input": {"query": "private example"}, "session_id": "s1"}
+        with unittest.mock.patch.object(hooks, "_event"), unittest.mock.patch.object(c, "log_event") as log:
+            hooks._record_refusal(payload, project, tool, "outward", "private diagnostic")
+        rows = [call.kwargs["data"] for call in log.call_args_list if call.args[1] == "turn_waste"]
+        self.assertEqual(rows, [{"cause": "guard_refusal", "what": "", "gap": "outward"}])
+        ranked = cost.turn_waste_rank([{"data": rows[0]}])
+        self.assertEqual(targets.turn_waste_title("guard_refusal", 1, ranked),
+                         "guard_refusal · 1 event in a day · category outward")
+        self.assertEqual(rows[0]["what"], "")  # reading never rewrites the ledger
+
+    def test_t8831_the_rule_labels_the_refusal_and_an_escalated_capture_still_stops_a_second(self):
+        from sampo import hooks
+        self.assertEqual(hooks._refusal_label("core:edit-state"), "core:edit-state")
+        self.assertEqual(hooks._refusal_label("core:" + "x" * 40), "", "too long for a label: the category reads instead")
+        self.assertEqual(hooks._refusal_label(None), "")
+        title = "Turns lost to guard_refusal behind core:edit-state: 4 in a day"
+        escalated = c.Brief.new("T-14777", title, "FIX", "M", source="discovered", status="captured", priority="high")
+        self.assertIs(selfcheck._pending_waste([escalated], "guard_refusal", "core:edit-state"), escalated)
+        scoped = c.Brief.new("T-14778", title, "FIX", "M", source="discovered", status="captured",
+                             scope=("plugin/lib",))
+        self.assertIs(selfcheck._pending_waste([scoped], "guard_refusal", "core:edit-state"), scoped)
+        assigned = c.Brief.new("T-14779", title, "FIX", "M", source="discovered", status="captured")
+        assigned.meta["owner"] = "a builder"
+        self.assertIsNone(selfcheck._pending_waste([assigned], "guard_refusal", "core:edit-state"))
+
+    def test_only_missing_guard_labels_get_categories_in_each_report_and_capture(self):
+        from sampo import selfaware
+        # T-14777's 63 of 113 split is synthetic. No tool identity can be recovered from the empty field.
+        def event(what, gap, sid="s1", cause="guard_refusal"):
+            return {"session_id": sid, "ts": "2026-12-21T00:00:00Z", "data": {"cause": cause, "gap": gap, "what": what}}
+
+        tools = ("Bash", "Edit", "Write", "check", "lane", "ask", "Read", "Agent", "task")
+        events = ([event("", "core")] * 45 + [event("", "core", "s2")] + [event("", "outward")] * 14
+                  + [event("", "unrecognized"), event("", "private example"), event("", "")]
+                  + [event(tools[i % len(tools)], "core") for i in range(50)]
+                  + [event("", "usage_hold"), event("", "core", c.GUARD_PROBE_SESSION)])
+        p = object()
+        with unittest.mock.patch.object(c, "ledger_events", return_value=events), unittest.mock.patch.object(c, "flush_turn_waste"), \
+                unittest.mock.patch.object(targets, "filed_recently", return_value=False):
+            ranked = cost.turn_waste_classes(p, 1)
+            daily = cost.turn_waste_by_day(p, 1)["2026-12-21"]
+            total, title = targets.turn_waste(p, 0, None, None)
+            hit = selfcheck.turn_waste_fix(p, [], 0)
+        self.assertEqual(total, 113)
+        self.assertEqual(title, "guard_refusal · 113 events in a day · 12 labels (category core 46 of 113)")
+        self.assertEqual(hit.action[-1], title)
+        self.assertEqual(ranked[0]["sessions"], 2)
+        self.assertIn("behind category core", selfaware.turn_waste_line(ranked)[1])
+        self.assertIn("behind category core", selfaware.turn_waste_days_lines({"2026-12-21": daily}, 1)[1])
+        prior = c.Brief.new("T-14777", title, "FIX", "M", source="discovered", status="captured")
+        self.assertIs(selfcheck._pending_waste([prior], "guard_refusal", ranked[0]["what"]), prior)
+        self.assertEqual([(r["what"], r["count"]) for r in ranked], [(r["what"], r["count"]) for r in daily])
+        counts = {r["what"]: r["count"] for r in ranked}
+        self.assertEqual((counts[""], counts["category outward"], counts["Bash"]), (3, 14, 6))
+        top, = cost.turn_waste_rank(events, per_cause=True)
+        self.assertEqual((top["what"], top["sessions"], top["count"]), ("category core", 2, 113))
+        text = cost._turns_text({"lead_turns": 0, "days": 1, "median_turn_tokens": None, "causes": [top], "top": top})
+        self.assertIn("behind category core.", text)
+        self.assertNotIn("category core core", text)
+        self.assertEqual(cost.turn_waste_rank([event("", "core", cause="hook_timeout")])[0]["what"], "")
+
+    def test_legacy_empty_guard_labels_still_track_the_relabelled_cause(self):
+        for title in ("Turns lost to guard_refusal behind unlabelled: 4 in a day",
+                      "Turns lost to guard_refusal behind 3 labels, most unlabelled: 7 in a day",
+                      "guard_refusal · 7 events in a day · 3 labels (unlabelled 4 of 7)"):
+            with self.subTest(title=title):
+                b = c.Brief.new("T-14777", title, "FIX", "M", source="discovered", status="captured")
+                b.meta["asked"] = "derived"
+                before = b.render()
+                for gap in ("core", "outward", "unknown"):
+                    events = [{"data": {"cause": "guard_refusal", "gap": gap, "what": ""}}] * 8
+                    with (unittest.mock.patch.object(c, "ledger_events", return_value=events),
+                          unittest.mock.patch.object(c, "flush_turn_waste"),
+                          unittest.mock.patch.object(targets, "filed_recently", return_value=False)):
+                        hit = selfcheck.turn_waste_fix(object(), [b], 0)
+                    self.assertIsNone(hit.action, hit)
+                    self.assertIn(b.id, hit)
+                    self.assertIn("unlabelled" if gap == "unknown" else f"category {gap}", hit)
+                self.assertEqual(b.render(), before)
+                self.assertIsNone(selfcheck._pending_waste([b], "guard_refusal", "Bash"))
+                b.meta["owner"] = "already assigned"
+                self.assertIsNone(selfcheck._pending_waste([b], "guard_refusal", "category core"))
+
+    def test_distinct_guard_categories_remain_distinct(self):
+        b = c.Brief.new("T-14777", "guard_refusal · 7 events in a day · category core", "FIX", "M",
+                        source="discovered", status="captured")
+        self.assertIsNone(selfcheck._pending_waste([b], "guard_refusal", "category outward"))
+        self.assertIsNone(selfcheck._pending_waste([b], "guard_refusal", ""))
+
+    def test_unrecognized_gaps_stay_unlabelled_even_if_they_look_like_tools_or_categories(self):
+        for gap in ("Bash", "core: private", "core ", "unknown", ["core"], None):
+            rows = cost.turn_waste_rank([{"data": {"cause": "guard_refusal", "gap": gap}}])
+            self.assertEqual(targets.turn_waste_title("guard_refusal", 1, rows),
+                             "guard_refusal · 1 event in a day · unlabelled")
 
 
 class Targets(ForemanTestCase):
@@ -66,7 +170,7 @@ class Targets(ForemanTestCase):
         rows = targets.load()
         self.assertEqual([r["name"] for r in rows], KEYS)
         for r in rows:
-            self.assertTrue(r["label"] and r["unit"] and isinstance(r["target"], (int, float)), r)
+            self.assertTrue(r["label"] and r["unit"] and isinstance(targets.target_of(r), (int, float)), r)  # T-14634: or a share
             self.assertIn(r["reader"], targets.READERS, r)
         sampo = next(r for r in rows if r["name"] == "sampo_vs_bare")
         self.assertEqual(sampo["target"], 0.5, "the user's 2026-11-22 bar: at most half of plain Claude Code's cost")
@@ -156,6 +260,34 @@ class Targets(ForemanTestCase):
         self.assertIn("1 of 2", v["notes"]["tokens_per_change"])
         self.assertIn("1 of 2", self.row("tokens_per_change")["note"])
 
+    def test_refresh_derives_the_rework_rounds_note_with_its_split_and_worst_lane(self):
+        """T-6286: the note splits the rounds of the reviewed lanes into preps and delta asks the way
+        outcomes.review_rounds counts them, names the worst lane, and leaves the unreviewed lane out of the divisor."""
+        c.log_event(self.p, "audit_prepped", task="T-9001", data={"tree": "aaa"})
+        c.log_event(self.p, "changes_asked", task="T-9001", data={"tree": "aaa"})  # a round the prep already covers: no extra
+        c.log_event(self.p, "changes_asked", task="T-9001", data={"tree": "bbb"})  # a delta round by message: an extra
+        for tree in ("ccc", "ddd", "eee"):
+            c.log_event(self.p, "audit_prepped", task="T-9002", data={"tree": tree})
+        for tid in ("T-9001", "T-9002", "T-9003"):
+            c.log_event(self.p, "lane_landed", task=tid, data={"tasks": [tid]})  # T-9003 never reviewed: no divisor slot
+        v = targets.refresh(self.p, self.now, force=True)["values"]
+        self.assertEqual(v["rework_rounds"], 2.5, "(2 + 3) rounds over the 2 reviewed lanes")
+        note = "2 of 3 landed lanes were reviewed: 4 preps + 1 delta ask; worst T-9002 with 3"
+        self.assertEqual(v["notes"]["rework_rounds"], note)
+        self.assertEqual(self.row("rework_rounds")["note"], note, "evaluate surfaces the note")
+
+    def test_rework_rounds_unreviewed_lanes_leave_the_value_unmeasured_with_its_note(self):
+        """T-6286: landed lanes with no review row leave the value unmeasured (never zero rounds) and the note says so."""
+        for tid in ("T-9001", "T-9002"):
+            c.log_event(self.p, "lane_landed", task=tid, data={"tasks": [tid]})
+        v = targets.refresh(self.p, self.now, force=True)["values"]
+        self.assertNotIn("rework_rounds", v, "a lane never reviewed is unmeasured, not zero rounds")
+        note = "none of the 2 landed lanes had a review row"
+        self.assertEqual(v["notes"]["rework_rounds"], note)
+        row = self.row("rework_rounds")
+        self.assertEqual(row["status"], "unmeasured", row)
+        self.assertEqual(row["note"], note)
+
     def test_refresh_is_bounded_no_brief_read_and_single_flight(self):
         tid = "T-9001"
         c.log_event(self.p, "accepted", task=tid, data={"at": self.now - 600})
@@ -191,6 +323,29 @@ class Targets(ForemanTestCase):
         self.assertTrue(hit.lead, "a regressed target sorts first in sampo next")
         self.assertIn("Outcome target regressed: sampo_vs_bare", hit)
 
+    def test_rework_rounds_title_carries_its_note(self):
+        """T-6286: the filed capture's title carries the breakdown (as turn_waste's and allin_per_lane's do), so the FIX
+        it files can aim at the lane and the kind of round, not just the bare number."""
+        t = targets.title({"name": "rework_rounds", "actual": 4.1, "unit": "review rounds per landed lane, 14 days",
+                           "target": 1.5, "note": "worst T-9 with 7"})
+        self.assertTrue(t.startswith(targets.PREFIX), t)
+        self.assertIn("worst T-9 with 7", t)
+
+    def test_regression_rework_rounds_files_a_capture_with_its_breakdown(self):
+        """T-6286: with only rework_rounds regressed, the capture it files names the split and the worst lane."""
+        note = "1 of 1 landed lanes were reviewed: 1 prep + 2 delta asks; worst T-9001 with 3"
+        self.values(accept_to_merge=12.0, rework_rounds=3.0, tokens_per_change=1_000_000, sampo_vs_bare=0.4,
+                    notes={"rework_rounds": note})
+        self.write_state("cpu.json", {"samples": {}})
+        hit = selfcheck.targets_regressed(self.p, [], self.now)
+        self.assertIsInstance(hit, selfcheck.Hit, hit)
+        self.assertEqual(hit.action[-4:-1], ["capture", "--source", "discovered"], hit.action)
+        title = hit.action[-1]
+        self.assertTrue(title.startswith("Outcome target regressed: rework_rounds 3"), title)
+        self.assertIn("1 prep + 2 delta asks", title)
+        self.assertIn("worst T-9001 with 3", title)
+        self.assertTrue(hit.lead, "a regressed firm target sorts first in sampo next")
+
     def test_escalate_open(self):
         """T-9063: a target that regresses again while its capture is still open escalates that capture (the new reading
         logged, urgent, and at the second refire the queue front) instead of filing another. A target with no open
@@ -216,6 +371,20 @@ class Targets(ForemanTestCase):
         third = selfcheck.targets_regressed(self.p, [closed], third_at)
         self.assertEqual(third.action[-4:-1], ["capture", "--source", "discovered"],
                          "a closed capture is not open: the next regression files one")
+
+    def test_a_capture_closed_into_another_open_task_leaves_that_task_as_the_record(self):  # T-6366, T-6375
+        import types as _types
+        from sampo import targets as _t
+        host = _types.SimpleNamespace(id="T-9027", title="Feature: cut avoidable steers", status="planned", meta={})
+        batch = _types.SimpleNamespace(id="T-6824", title="Batch: outcome targets", status="planned", meta={})
+        same = _types.SimpleNamespace(id="T-6366", title=f"{_t.PREFIX}sampo_vs_bare x", status="done", meta={"same_as": "T-9027"})
+        batched = _types.SimpleNamespace(id="T-6375", title=f"{_t.PREFIX}cpu x", status="done", meta={"batched_in": "T-6824"})
+        briefs = [host, batch, same, batched]
+        self.assertEqual(_t.open_capture(briefs, "sampo_vs_bare").id, "T-9027")
+        self.assertEqual(_t.open_capture(briefs, "cpu").id, "T-6824")
+        done_host = _types.SimpleNamespace(id="T-9027", title="Feature: cut avoidable steers", status="done", meta={})
+        self.assertIsNone(_t.open_capture([done_host, same], "sampo_vs_bare"), "a closed host is no record: the next one files")
+        self.assertIsNone(_t.open_capture([same], "sampo_vs_bare"), "nothing open to follow: the next regression files")
 
     def test_escalate_open_verb_logs_the_reading_raises_urgent_and_counts_refires(self):
         """T-9063 review: named escalate_open so the criterion's -k escalate_open slice runs the real verb too."""
@@ -346,6 +515,130 @@ class Targets(ForemanTestCase):
                       tell=lambda p, t: None)
         self.assertIsNone(selfcheck.turn_waste_fix(self.p, [], self.now + 60),
                           "one FIX per cause per day, not one per verb")
+
+    def test_turn_waste_filer_and_target_rank_causes_before_selecting_a_label(self):
+        # A single frequent verb used to outrank a larger problem spread across tools.
+        for _ in range(5):
+            c.log_turn_waste(self.p, "refused_command", "check")
+        for what in ("Bash", "Bash", "Bash", "task", "task", "Edit"):
+            c.log_turn_waste(self.p, "guard_refusal", what, "private detail")
+        total, note = targets.turn_waste(self.p, self.now, None, None)
+        self.assertEqual(total, 6)
+        hit = selfcheck.turn_waste_fix(self.p, [], self.now)
+        self.assertEqual(hit.target, "turn_waste:guard_refusal:")
+        self.assertIn("guard_refusal", note)
+        self.assertNotIn("private detail", hit.action[-1])
+        self.assertTrue(targets.claim_filing(self.p, hit.target, self.now))
+        self.assertEqual(selfcheck.turn_waste_fix(self.p, [], self.now).target, "turn_waste:refused_command:")
+
+    def test_workflow_stage_failures_count_toward_a_fix_but_usage_holds_do_not(self):
+        # T-10423: the same tool can be held for budget or refused for a failed stage check.
+        for gap in ("workflow", "usage_hold", "workflow"):
+            c.log_turn_waste(self.p, "guard_refusal", "Workflow", gap)
+        self.assertEqual(targets.turn_waste(self.p, self.now, None, None)[0], 2)
+        self.assertIsNone(selfcheck.turn_waste_fix(self.p, [], self.now))
+        c.log_turn_waste(self.p, "guard_refusal", "Workflow", "workflow")
+        total, note = targets.turn_waste(self.p, self.now, None, None)
+        self.assertEqual(total, 3)
+        self.assertIn("Workflow", note)
+        self.assertEqual(selfcheck.turn_waste_fix(self.p, [], self.now).action[-1], note)
+
+    def test_turn_waste_guard_report_counts_events_across_tools_and_verbs(self):
+        # T-14673. Each row represents one blocked call. Holds and usage errors stay excluded.
+        counts = {"Bash": 90, "check": 17, "task": 14, "Edit": 12, "Read": 4, "Write": 4, "lease": 3,
+                  "Agent": 2, "lane": 2, "Glob": 2, "bench": 2, "ask": 2, "find": 1, "edit": 1, "Grep": 1, "run": 1}
+        events = [{"data": {"cause": "guard_refusal", "what": label, "gap": "core"}}
+                  for label, n in counts.items() for _ in range(n)]
+        events += [{"data": {"cause": "guard_refusal", "what": "Workflow", "gap": "usage_hold"}}] * 56
+        events.append({"data": {"cause": "usage_error", "what": "check"}})
+        with unittest.mock.patch.object(c, "ledger_events", return_value=events):
+            total, note = targets.turn_waste(self.p, self.now, None, None)
+            hit = selfcheck.turn_waste_fix(self.p, [], self.now)
+        self.assertEqual(total, 158)
+        for text in (note, hit.action[-1]):
+            self.assertIn("16 labels", text)
+            self.assertIn("Bash 90 of 158", text)
+            self.assertNotIn("sampo verbs", text)
+        self.assertIn("158 events", hit.action[-1])
+        self.assertNotIn("Turns lost", hit.action[-1])
+
+        # The dashboard reads the cached number and its metadata separately from the filing.
+        # Reporting this same value as 158 distinct turns would misstate the cost.
+        with unittest.mock.patch.object(c, "ledger_events", return_value=events):
+            targets.refresh_heavy(self.p, self.now, keys=["turn_waste"], force=True)
+        row = self.row("turn_waste")
+        self.assertEqual((row["actual"], row["status"]), (158, "regressed"))
+        self.assertEqual(row["note"], note)
+        for field in ("label", "unit"):
+            self.assertIn("event", row[field].lower(), field)
+        self.assertRegex(row["unit"], r"24 hours|day")
+        self.assertRegex(row["why"].lower(), r"turn.*(?:several|multiple|more than one) events")
+
+    def waste_capture(self, title, tid="T-14374"):
+        b = c.Brief.new(tid, title, "FIX", "M", source="discovered", status="captured")
+        b.meta["asked"] = "derived"
+        return b
+
+    def test_a_repeated_reading_keeps_one_untouched_capture_and_the_new_total_visible(self):
+        for label in ("Bash", "Bash", "Bash", "Edit"):
+            c.log_turn_waste(self.p, "guard_refusal", label, "core")
+        current = selfcheck.turn_waste_fix(self.p, [], self.now).action[-1]
+        for prior in ("Turns lost to guard_refusal behind 39 sampo verbs, most Bash: 2128 in a day", current):
+            b = self.waste_capture(prior)
+            before = b.render()
+            hit = selfcheck.turn_waste_fix(self.p, [b], self.now)
+            self.assertIsNone(hit.action)
+            self.assertTrue(hit.lead)
+            self.assertIn(b.id, hit)
+            self.assertIn(current, hit)
+            self.assertEqual(b.render(), before)
+            self.assertEqual(selfcheck.act(self.p, [b], self.now, checks=(selfcheck.turn_waste_fix,),
+                                           spawn=lambda *_: self.fail("duplicate launch"),
+                                           tell=lambda *_: self.fail("unexpected notification")), [])
+        for _ in range(3):
+            c.log_turn_waste(self.p, "refused_command", "task")
+        hit = selfcheck.turn_waste_fix(self.p, [b], self.now)
+        self.assertEqual(hit.target, "turn_waste:refused_command:")
+        self.assertEqual(hit.action[1], "capture")
+        self.assertIn(b.id, hit)
+
+    def test_a_repeated_problem_reuses_the_original_listing_across_causes(self):
+        for _ in range(3):
+            c.log_turn_waste(self.p, "guard_refusal", "Bash")
+            c.log_turn_waste(self.p, "refused_command", "task")
+        first = self.waste_capture("Turns lost to refused_command behind task: 3 in a day")
+        second = self.waste_capture("Turns lost to guard_refusal behind Bash: 4 in a day", "T-14552")
+        hit = selfcheck.turn_waste_fix(self.p, iter([first, second]), self.now)
+        self.assertIsNone(hit.action)
+        self.assertIn(second.id, hit)
+
+    def test_a_new_problem_or_an_assigned_or_rewritten_brief_never_suppresses_a_discovery(self):
+        for _ in range(3):
+            c.log_turn_waste(self.p, "guard_refusal", "Bash", "core")
+        text = "Turns lost to guard_refusal behind Bash: 4 in a day"
+        rows = [self.waste_capture(text.replace("Bash", "Edit")),
+                self.waste_capture(text.replace("guard_refusal", "retried_command"))]
+        for field, value in (("status", "done"), ("source", "user"), ("asked", "user"), ("owner", "someone"),
+                             ("lane_branch", "branch")):
+            b = self.waste_capture(text)
+            b.meta[field] = value
+            rows.append(b)
+        rows.append(self.waste_capture(text))
+        rows[-1].set_section("Raw request", "a different goal")
+        for b in rows:
+            hit = selfcheck.turn_waste_fix(self.p, [b], self.now)
+            self.assertEqual(hit.action[1], "capture")
+        # T-8831: escalated, planned, scoped or batched, it is still this cause's open record
+        kept = []
+        for field, value in (("priority", "urgent"), ("updated", "later"), ("batched_in", "T-1000"),
+                             ("scope", ["code.py"]), ("depends_on", ["T-1001"])):
+            kept.append(self.waste_capture(text))
+            kept[-1].meta[field] = value
+        for section in ("Acceptance criteria", "Interpretation", "Log"):
+            kept.append(self.waste_capture(text))
+            kept[-1].set_section(section, "a plan for it")
+        for b in kept:
+            self.assertIsNone(selfcheck.turn_waste_fix(self.p, [b], self.now).action)
 
     def test_turn_waste_the_outcome_target_does_not_file_a_second_capture(self):
         self.values(accept_to_merge=12.0, rework_rounds=0.5, tokens_per_change=1_000_000, sampo_vs_bare=0.4, turn_waste=3)
@@ -485,6 +778,7 @@ class Steered(ForemanTestCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write("".join(json.dumps(r) + "\n" for r in rows))
+        os.utime(path, (self.now, self.now))  # noon is ahead of the clock all morning: a file older than its lines is skipped
 
     def ts(self, ago_s):
         return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(self.now - ago_s))
@@ -585,14 +879,43 @@ class Steered(ForemanTestCase):
         self.write_lines(where, rows)
 
     def test_lead_context_is_the_median_cache_read_per_lead_turn(self):
-        self.lead_turns([180_000, 200_000, 160_000, 220_000, 190_000])
+        self.lead_turns([380_000, 400_000, 360_000, 420_000, 390_000])  # T-14634: past half the lead window, 375K
         self.lead_turns([900_000] * 9, name="agent-9", sidechain=True)  # a subagent's context is not the lead's
         self.heavy("lead_context")
         r = self.row("lead_context")
-        self.assertEqual((r["status"], r["actual"]), ("regressed", 190_000.0), r)
+        self.assertEqual((r["status"], r["actual"]), ("regressed", 390_000.0), r)
         self.lead_turns([40_000, 60_000, 50_000, 70_000, 45_000])
         self.heavy("lead_context")
         self.assertEqual(self.row("lead_context")["status"], "ok")
+
+    def test_lead_context_uses_final_turn_blocks_without_reducing_the_bill(self):
+        rows = [{"type": "assistant", "timestamp": self.ts(60), "sessionId": "s",
+                 "message": {"id": f"m{i}", "usage": {"cache_read_input_tokens": n}, "content": []}}
+                for i in range(5) for n in (1000 + i, 10 + i)]
+        self.write_lines(os.path.join(self.folder, "s.jsonl"), rows)
+        run = targets._Run()
+        with unittest.mock.patch.object(targets, "_walk", wraps=targets._walk) as walk:
+            actual, _ = targets.lead_context(self.p, self.now, {}, run)
+            billed = targets._pass(self.p, self.now, run)["replies"]
+            self.assertEqual(actual, 12)
+            self.assertEqual(sorted(u["cache_read_input_tokens"] for _, u, *_ in billed), list(range(1000, 1005)))
+            self.assertEqual(walk.call_count, 1)
+
+    def test_lead_context_and_turns_keep_the_newer_copy_even_in_the_first_file(self):
+        def write(name, ts, n):
+            rows = [{"type": "assistant", "timestamp": ts, "sessionId": "s",
+                     "message": {"id": f"m{i}", "usage": {"cache_read_input_tokens": n + i}, "content": []}}
+                    for i in range(5)]
+            self.write_lines(os.path.join(self.folder, name + ".jsonl"), rows)
+        # A stale export can sort last. Fractional timestamps also sort before the trailing Z.
+        write("a-live", self.ts(60).replace(".000Z", ".125Z"), 10)
+        write("z-old", self.ts(60).replace(".000Z", "Z"), 1000)
+        run = targets._Run()
+        actual, _ = targets.lead_context(self.p, self.now, {}, run)
+        billed = targets._pass(self.p, self.now, run)["replies"]
+        self.assertEqual(sorted(u["cache_read_input_tokens"] for _, u, *_ in billed), list(range(1000, 1005)))
+        sample = cost._lead_turn_tokens([self.folder], self.ts(600), with_count=True)
+        self.assertEqual((actual, sample), (12, (5, 12)))
 
     def test_lead_context_with_too_few_turns_is_unmeasured(self):
         self.lead_turns([180_000, 200_000])
@@ -1078,3 +1401,452 @@ class Steered(ForemanTestCase):
         self.assertIs(cost._equiv, cost.equiv)
         self.assertIs(cost._BLOB, cost.BLOB)
         self.assertIs(steermeter._read_rows, steermeter.read_rows)
+
+
+class ConflictsPerLane(ForemanTestCase):
+    """T-10735 (K-9B44EB): the share of the lanes that landed in 7 days that hit a merge conflict on the way, a daily
+    heavy key (34 percent on 2026-12-04, 65 of 194; target under 5 percent). Fixtures are real ledger events, which the
+    reader and refresh both read."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.now = time.time()
+
+    def event(self, kind, task, age_s=60, data=None):
+        c.log_event(self.p, kind, task=task, data=data or {}, ts=c.iso(self.now - age_s))
+
+    def row(self):
+        return next(r for r in targets.evaluate(self.p, self.now) if r["name"] == "conflicts_per_lane")
+
+    def test_the_table_names_the_row_with_the_bar_and_lower_is_better(self):
+        r = next(x for x in targets.load() if x["name"] == "conflicts_per_lane")
+        self.assertEqual(r["target"], 0.05, "under 5 percent, the K-9B44EB closing criterion")
+        self.assertTrue(r.get("higher_is_worse"), "a share: over the bar is the regression")
+        self.assertIn(r["reader"], targets.READERS)
+        self.assertIn("conflicts_per_lane", targets.HEAVY, "a daily heavy key: refresh_heavy reads it, not each tick")
+
+    def test_a_landed_lane_that_hit_a_conflict_counts_against_the_landed_lanes(self):
+        for t in ("T-1", "T-2", "T-3", "T-4"):
+            self.event("lane_landed", t)
+        self.event("lane_conflict", "T-1", data={"files": ["plugin/lib/sampo/x.py"]})
+        self.event("lane_stop", "T-2", data={"kind": "conflict", "files": ["a.py"]})
+        v, note = targets.conflicts_per_lane(self.p, self.now, {}, None)
+        self.assertAlmostEqual(v, 0.5, places=6, msg="2 of the 4 landed lanes conflicted")
+        self.assertIn("2 of 4", note)
+
+    def test_a_lane_that_conflicted_three_times_counts_once_and_a_lane_never_landed_does_not_count(self):
+        self.event("lane_landed", "T-1")
+        for _ in range(3):
+            self.event("lane_conflict", "T-1")
+        self.event("lane_conflict", "T-9")  # never landed: not a landed lane's conflict
+        v, _ = targets.conflicts_per_lane(self.p, self.now, {}, None)
+        self.assertAlmostEqual(v, 1.0, places=6)
+
+    def test_a_lane_that_stopped_for_another_reason_is_not_a_conflict(self):
+        self.event("lane_landed", "T-1")
+        self.event("lane_stop", "T-1", data={"kind": "refused"})
+        v, _ = targets.conflicts_per_lane(self.p, self.now, {}, None)
+        self.assertEqual(v, 0.0)
+
+    def test_no_lane_landed_in_the_window_is_unmeasured_not_zero(self):
+        self.event("lane_conflict", "T-1")
+        self.event("lane_landed", "T-2", age_s=8 * DAY)  # outside 7 days
+        self.assertIsNone(targets.conflicts_per_lane(self.p, self.now, {}, None)[0])
+
+    def test_refresh_stores_the_share_and_the_row_reads_it_as_regressed(self):
+        for t in ("T-1", "T-2"):
+            self.event("lane_landed", t)
+        self.event("lane_conflict", "T-1")
+        targets.refresh_heavy(self.p, self.now, keys=["conflicts_per_lane"], force=True)
+        r = self.row()
+        self.assertAlmostEqual(r["actual"], 0.5, places=6)
+        self.assertEqual(r["status"], "regressed")
+
+
+class LandThroughput(ForemanTestCase):
+    """T-10604: lanes per train-hour over 7 days, read from the land_train events (target 49.6: twice the 24.8 of 2026-11-22),
+    with the landing share beside it. Fixtures are ledger-shaped dicts for the pure reader, and real ledger events for refresh."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.now = time.time()
+
+    def ev(self, age_s, lanes=0, seconds=0.0, left_out=None):
+        """One land_train ledger row, as train._train_times writes it: `lanes` landed, or none with `left_out` named."""
+        data = {"lanes": [f"T-{i}" for i in range(lanes)], "seconds": seconds, "gate_s": 0.0, "wait_s": 0.0,
+                "at": self.now - age_s}
+        if left_out is not None:
+            data["left_out"] = list(left_out)
+        return {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - age_s)), "event": "land_train", "data": data}
+
+    def row(self):
+        return next(r for r in targets.evaluate(self.p, self.now) if r["name"] == "landing_throughput")
+
+    def head(self):
+        return c._git(self.repo, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+
+    def test_the_table_names_the_landing_row_with_the_bar_and_higher_is_better(self):
+        r = next(x for x in targets.load() if x["name"] == "landing_throughput")
+        self.assertEqual(r["target"], 49.6, "twice the Nov 22 level of 24.8, the user's bar of 2026-12-03")
+        self.assertFalse(r["higher_is_worse"], "a rate: a value under the bar is the regression")
+        self.assertTrue(r.get("provisional"), "the Nov 22 figure's basis is not in the repo: it tells, files nothing, until checked")
+        self.assertIn(r["reader"], targets.READERS)
+
+    def test_lanes_over_the_train_hours_of_the_window(self):
+        trains = [self.ev(100, lanes=30, seconds=1800), self.ev(200, lanes=20, seconds=1800)]
+        v, note = targets.landing_throughput(trains, self.now)
+        self.assertAlmostEqual(v, 50.0, places=6, msg="50 lanes in one train-hour")
+        self.assertIn("2 of 2", note, "both trains landed lanes")
+
+    def test_replaying_a_fast_train_cannot_turn_a_missed_target_into_a_pass(self):
+        from sampo import measure
+        fast, held = self.ev(1800, lanes=40, seconds=1800), self.ev(60, left_out=["T-99"], seconds=1800)
+        fast["data"].update(land="L1", train=1, fast=True)
+        held["data"].update(land="L1", train=2)
+        for row in (fast, fast, held):
+            c.log_event(self.p, "land_train", ts=row["ts"], data=row["data"])
+        rows = c.ledger_events(self.p, ["land_train"])
+        targets.refresh(self.p, self.now, force=True)
+        row = self.row()
+        self.assertEqual((row["actual"], row["status"]), (40, "regressed"))
+        self.assertIn("1 of 2", row["note"])
+        self.assertEqual(measure.lanes_per_train_hour(rows, 0)["all"], dict(trains=2, lanes=40, hours=1, per_hour=40))
+        self.assertEqual(measure.lanes_per_train_hour_fast(rows, 0), [80])
+
+    def test_the_latest_valid_train_record_wins_without_combining_different_lands_or_legacy_rows(self):
+        original = self.ev(600, lanes=40, seconds=1800)
+        original["data"].update(land="first", train=1)
+        corrected = self.ev(500, left_out=["T-1"], seconds=1800)
+        corrected["data"].update(land="first", train=1)
+        other = self.ev(400, lanes=5, seconds=1800)
+        other["data"].update(land="second", train=1)
+        damaged = dict(original, data=dict(original["data"], seconds=-1))
+        future = dict(original, ts=c.iso(self.now + 60))
+        legacy = self.ev(300, lanes=1, seconds=900)
+        rows = [original, corrected, damaged, future, other, legacy, legacy]
+        rate, note = targets.landing_throughput(rows, self.now)
+        self.assertAlmostEqual(rate, 7 / 1.5)
+        self.assertIn("3 of 4", note)
+
+    def test_an_as_of_measurement_excludes_a_correction_after_its_cutoff(self):
+        from sampo import measure
+        stamp = int(self.now) - 3600
+        base = dict(land="L", train=1, lanes=["T-1"], seconds=1800, fast=True)
+        c.log_event(self.p, "land_train", ts=c.iso(stamp + 3600)[:-1] + "+01:00", data=base)
+        c.log_event(self.p, "land_train", ts=c.iso(stamp + 1), data=dict(base, lanes=[], fast=False))
+        for name, before, after in (("lanes-per-train-hour", [2], [0]), ("lanes-per-train-hour-fast", [2], []),
+                                    ("lanes-per-train-hour-train", [], [0])):
+            with self.subTest(name=name):
+                self.assertEqual(measure.read(self.p, name, 7, now=stamp)[0], before)
+                self.assertEqual(measure.read(self.p, name, 7, now=stamp + 1)[0], after)
+
+    def test_one_snapshot_per_report_keeps_rates_with_their_own_evidence(self):
+        # A concurrent refresh replaces a whole file. An old rate must never gain the newer tip coverage.
+        reads = {"targets.json": 0, targets.HEAVY_FILE: 0}
+
+        def replaced(path):
+            name = os.path.basename(path)
+            if name not in reads:
+                return None
+            reads[name] += 1
+            if name == "targets.json":
+                value = reads[name]
+                return {"ts": self.now, "values": {"landing_throughput": value, "cpu_per_lane": value,
+                        "cpu_largest": ["gates", value], "notes": {"landing_throughput": f"{value} lanes in one hour"}}}
+            value = reads[name]
+            return {"at": {"tokens_per_change": self.now}, "values": {"tokens_per_change": value},
+                    "notes": {"tokens_per_change": f"{value} tokens"}}
+
+        with unittest.mock.patch.object(targets, "_read", side_effect=replaced):
+            for n in (1, 2):
+                rows = {row["name"]: row for row in targets.evaluate(self.p, self.now)}
+                rate, tokens = rows["landing_throughput"], rows["tokens_per_change"]
+                self.assertEqual((rate["actual"], rate["note"]), (n, f"{n} lanes in one hour"))
+                self.assertEqual((tokens["actual"], tokens["note"]), (n, f"{n} tokens"))
+                self.assertEqual(rows["cpu_per_lane"]["largest"], ("gates", n))
+                self.assertEqual(reads, {"targets.json": n, targets.HEAVY_FILE: n})
+
+    def test_a_train_that_landed_nothing_adds_train_time_and_is_red_only_when_it_left_lanes_out(self):
+        trains = [self.ev(100, lanes=30, seconds=1800), self.ev(200, lanes=20, seconds=1800),
+                  self.ev(300, lanes=0, seconds=1800, left_out=["T-9"])]
+        v, note = targets.landing_throughput(trains, self.now)
+        self.assertAlmostEqual(v, 50 / 1.5, places=3, msg="the red train's 30 minutes are train time")
+        self.assertIn("2 of 3", note, "the red train tried a lane and it did not land: the share is 2 of 3")
+        quiet = [self.ev(100, lanes=10, seconds=3600), self.ev(200, lanes=0, seconds=3600)]  # nothing tried, nothing left out
+        v, note = targets.landing_throughput(quiet, self.now)
+        self.assertAlmostEqual(v, 5.0, places=6)
+        self.assertIn("1 of 1", note, "an empty train that tried no lane is not counted against the share")
+
+    def test_a_train_outside_seven_days_is_not_counted(self):
+        trains = [self.ev(100, lanes=30, seconds=1800), self.ev(200, lanes=20, seconds=1800),
+                  self.ev(8 * DAY, lanes=500, seconds=3600)]
+        v, _ = targets.landing_throughput(trains, self.now)
+        self.assertAlmostEqual(v, 50.0, places=6, msg="the old train's 500 lanes are outside the window")
+
+    def test_future_train_time_and_lanes_wait_for_their_own_window(self):
+        # A five-minute refresh interval must not extend the measurement into the future.
+        self.now = int(self.now)
+        trains = [self.ev(7 * DAY, lanes=1, seconds=1800), self.ev(0, lanes=2, seconds=1800),
+                  self.ev(-1, lanes=100, seconds=1800), self.ev(-2, left_out=["T-9"], seconds=1800)]
+        rate, note = targets.landing_throughput(trains, self.now)
+        self.assertEqual(rate, 3)
+        self.assertIn("2 of 2", note)
+
+    def test_train_window_uses_the_instant_including_offsets_and_subseconds(self):
+        self.now = int(self.now)
+        edge = c.iso(self.now - 7 * DAY + 3600)[:-1] + "+01:00"
+        now = c.iso(self.now + 3600)[:-1] + "+01:00"
+        trains = [dict(self.ev(0, lanes=1, seconds=1800), ts=edge),
+                  dict(self.ev(0, lanes=2, seconds=1800), ts=now)]
+        for stamp in (c.iso(self.now) + "junk", c.iso(self.now)[:-1] + ".001Z",
+                      c.iso(self.now - 60)[:-1] + "-01:00", c.iso(self.now - 60)[:-1] + "+00:75"):
+            trains.append(dict(self.ev(0, lanes=50, seconds=1800), ts=stamp))
+        rate, note = targets.landing_throughput(trains, self.now)
+        self.assertEqual(rate, 3)
+        self.assertIn("2 of 2", note)
+
+    def test_only_receipts_after_a_valid_landing_and_by_the_report_instant_count(self):
+        self.now = int(self.now)
+        tip, tree = self.head()
+        c.log_event(self.p, "lane_landed", ts=c.iso(self.now + 3540)[:-1] + "+01:00", data={"tip": tip})
+        c.log_event(self.p, "lane_landed", ts=c.iso(self.now - 15) + "junk", data={"tip": "a" * 40})
+        path = self.pstate("postmerge/.full.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ran = dict(sha=tip, tree=tree, complete=True, env="abc123", cmd="python3 plugin/tests/run.py")
+        self.write_json(path, [dict(ran, at=stamp) for stamp in (
+            c.iso(self.now - 30) + "junk", c.iso(self.now)[:-1] + ".001Z",
+            c.iso(self.now - 1)[:-1] + "+01:00", c.iso(self.now - 1)[:-1] + "-01:00")])
+        targets.refresh(self.p, self.now, force=True)
+        self.assertIn("trunk verification unmeasured for all 1 landed tips", self.row()["note"])
+        self.write_json(path, [dict(ran, at=c.iso(self.now + 3599)[:-1] + ".99+01:00")])
+        targets.refresh(self.p, self.now, force=True)
+        self.assertIn("historical trunk green confirmed for 1 of 1 landed tips", self.row()["note"])
+
+    def test_no_train_in_the_window_is_unmeasured_not_zero(self):
+        self.assertEqual(targets.landing_throughput([], self.now)[0], None)
+        self.assertEqual(targets.landing_throughput([self.ev(8 * DAY, lanes=5, seconds=60)], self.now)[0], None)
+
+    def test_a_receipted_landing_without_train_time_still_shows_its_own_coverage(self):
+        tip, tree = self.head()
+        c.log_event(self.p, "lane_landed", ts=c.iso(self.now - 60), data={"tip": tip, "tasks": ["T-1"]})
+        path = self.pstate("postmerge/.full.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.write_json(path, [dict(sha=tip, tree=tree, complete=True, env="abc123",
+                                    cmd="python3 plugin/tests/run.py", at=c.iso(self.now - 20))])
+        targets.refresh(self.p, self.now, force=True)
+        row = self.row()
+        self.assertEqual((row["status"], row["actual"]), ("unmeasured", None))
+        self.assertIn("no train time measured", row["note"])
+        self.assertIn("historical trunk green confirmed for 1 of 1 landed tips", row["note"])
+
+    def test_short_train_displays_the_nonzero_time_behind_the_rate(self):
+        rate, note = targets.landing_throughput([self.ev(60, lanes=1, seconds=6)], self.now)
+        self.assertEqual(rate, 600)
+        self.assertIn("6 seconds", note)
+        self.assertNotIn("0.00 train-hours", note)
+
+    def test_a_malformed_train_row_is_read_as_no_time_and_no_lanes(self):
+        bad = {"ts": "not a time", "event": "land_train", "data": {"lanes": "x", "seconds": "junk"}}
+        good = self.ev(100, lanes=50, seconds=3600)
+        v, _ = targets.landing_throughput([bad, good], self.now)
+        self.assertAlmostEqual(v, 50.0, places=6)
+
+    def test_invalid_hours_and_missing_lane_lists_cannot_move_the_rate(self):
+        from sampo import measure
+        good = self.ev(100, lanes=1, seconds=3600)
+        for seconds in (None, -1, float("nan"), True, 10 ** 500):
+            with self.subTest(seconds=seconds):
+                rows = [good, self.ev(100, lanes=49, seconds=seconds)]
+                self.assertEqual(targets.landing_throughput(rows, self.now)[0], 1.0)
+        malformed = self.ev(100, lanes=30, seconds=3600)
+        malformed["data"]["lanes"] = "T-1"
+        unrelated = self.ev(100, lanes=100, seconds=60)
+        unrelated["event"] = "other"
+        rows = [good, malformed, unrelated]
+        value, note = targets.landing_throughput(rows, self.now)
+        self.assertEqual(value, measure.lanes_per_train_hour(rows, 0.0)["all"]["per_hour"])
+        self.assertIn("1 of 1", note)
+
+    def test_refresh_reads_the_land_train_events_and_the_row_shows_the_trunk_green_share(self):
+        for lanes, left_out in ((30, []), (20, []), (0, ["T-9"])):
+            c.log_event(self.p, "land_train", ts=c.iso(self.now),
+                        data={"lanes": [f"T-{i}" for i in range(lanes)], "seconds": 1800, "left_out": left_out,
+                              "at": self.now})
+        out = targets.refresh(self.p, self.now, force=True)
+        self.assertAlmostEqual(out["values"]["landing_throughput"], 33.33, delta=0.01)
+        r = self.row()
+        self.assertEqual(r["status"], "regressed", "33.3 is under the bar of 49.6")
+        self.assertAlmostEqual(r["actual"], 33.33, delta=0.01)
+        self.assertIn("landed one", r["note"])
+        self.assertNotIn("trunk green", r["note"], "the land_train row has no trunk-state field: the note must not claim one")
+        self.assertIn("2 of 3", r["note"])
+        self.assertIn("trunk verification unmeasured", r["note"])
+
+    def test_only_complete_uncached_passes_at_the_landed_tip_count_as_historical_trunk_green(self):
+        # One train landing several lanes is one trunk tip. An unrelated green commit proves nothing about it.
+        a, tree = self.head()
+        subprocess.run(["git", "commit", "--allow-empty", "-qm", "another tip"], cwd=self.repo, check=True)
+        b, old = self.head()[0], "c" * 40
+        c.log_event(self.p, "land_train", ts=c.iso(self.now - 30), data={"lanes": ["T-1", "T-2"], "seconds": 60})
+        for tip, age in ((a, 30), (a, 30), (b, 30), (old, 8 * DAY), ("truncated", 30)):
+            c.log_event(self.p, "lane_landed", ts=c.iso(self.now - age), data={"tasks": ["T-1", "T-2"], "tip": tip})
+        path = self.pstate("postmerge/.full.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ran = dict(sha=a, tree=tree, complete=True, env="ab123456", cmd="python3 plugin/tests/run.py",
+                   at=c.iso(self.now - 20))
+        self.write_json(path, [ran, ran, dict(ran, sha=old)] + [dict(ran, sha=b, **bad) for bad in (
+            dict(cached=True), dict(partial=True), dict(narrowed=True), dict(complete=False), dict(complete=1),
+            dict(covered_by=a), dict(reused_from=a), dict(flaky=True), dict(env=""), dict(cmd=None), dict(tree=""),
+            dict(at=c.iso(self.now + 100)), dict(at=c.iso(self.now - 60)))])
+        targets.refresh(self.p, self.now, force=True)
+        row = self.row()
+        self.assertEqual(row["actual"], 120)
+        self.assertIn("historical trunk green confirmed for 1 of 2 landed tips", row["note"])
+        self.assertIn("1 unmeasured", row["note"])
+        self.assertIn("uncached", row["note"])
+        self.write_json(path, [])
+        targets.refresh(self.p, self.now, force=True)
+        self.assertIn("trunk verification unmeasured for all 2 landed tips", self.row()["note"])
+
+    def test_the_commit_must_own_the_recorded_tree_in_one_local_batch(self):
+        tip, tree = self.head()
+        missing = [f"{n:040x}" for n in range(1, 40)]
+        tips = {sha: self.now - 60 for sha in [tip, tree, *missing]}
+        ran = dict(sha=tip, tree=tree, complete=True, env="abc123", cmd="python3 plugin/tests/run.py",
+                   at=c.iso(self.now - 20))
+        path = self.pstate("postmerge/.full.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        # A tree id itself resolves as ^{tree}. None of these are the claimed commit/tree pair.
+        bad = [dict(ran, tree="b" * 40), dict(ran, sha=tree)] + [dict(ran, sha=sha) for sha in missing]
+        self.write_json(path, bad)
+        self.assertIn("unmeasured for all 41 landed tips", targets._trunk_share(self.p, tips, self.now))
+        self.write_json(path, bad + [ran, ran])
+        with unittest.mock.patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            note = targets._trunk_share(self.p, tips, self.now)
+        self.assertIn("confirmed for 1 of 41 landed tips", note)
+        calls.assert_called_once()
+        with unittest.mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)):
+            self.assertIn("unmeasured for all 41 landed tips", targets._trunk_share(self.p, tips, self.now))
+
+    def test_at_or_over_the_bar_is_ok_and_under_it_regressed(self):
+        self.write_json(self.pstate("targets.json"), {"ts": self.now, "values": {"landing_throughput": 49.6}})
+        self.assertEqual(self.row()["status"], "ok")
+        self.write_json(self.pstate("targets.json"), {"ts": self.now, "values": {"landing_throughput": 24.8}})
+        self.assertEqual(self.row()["status"], "regressed")
+
+    def test_a_full_pass_cannot_claim_checks_that_omit_or_contradict_its_suite(self):
+        tip, tree = self.head()
+        cmd = "python3 plugin/tests/run.py"
+        c.log_event(self.p, "lane_landed", ts=c.iso(self.now - 60), data={"tip": tip, "tasks": ["T-1"]})
+        path = self.pstate("postmerge/.full.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        receipt = dict(sha=tip, tree=tree, env="abc123", complete=True, cmd=cmd, at=c.iso(self.now - 20))
+        self.write_json(path, [dict(receipt, checks=checks) for checks in (
+            [], None, cmd, ["unrelated"], ["other", cmd], [cmd, None], [cmd, " "])])
+        targets.refresh(self.p, self.now, force=True)
+        self.assertIn("trunk verification unmeasured", self.row()["note"])
+        self.write_json(path, [dict(receipt, checks=[cmd, "another required check"])])
+        targets.refresh(self.p, self.now, force=True)
+        self.assertIn("historical trunk green confirmed for 1 of 1 landed tips", self.row()["note"])
+
+    def test_a_complete_label_does_not_turn_a_selective_or_cached_command_into_a_full_pass(self):
+        tip, tree = self.head()
+        tips = {tip: self.now - 60}
+        path = self.pstate("postmerge/.full.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        suite = "python3 plugin/tests/run.py"
+        ran = dict(sha=tip, tree=tree, env="abc123", complete=True, at=c.iso(self.now - 10))
+        cases = (suite + " test_targets", suite + " -k Train", "SAMPO_CACHE_FULL=1 " + suite,
+                 "FOREMAN_CACHE_FULL=1 " + suite, "true")
+        self.write_json(path, [dict(ran, cmd=cmd, checks=[cmd]) for cmd in cases])
+        self.assertIn("trunk verification unmeasured", targets._trunk_share(self.p, tips, self.now))
+        self.write_json(path, [dict(ran, cmd=suite + " --jobs=4")])
+        self.assertIn("confirmed for 1 of 1 landed tips", targets._trunk_share(self.p, tips, self.now))
+
+    def test_an_alternate_suite_must_match_the_project_command(self):
+        tip, tree = self.head()
+        tips = {tip: self.now - 60}
+        path = self.pstate("postmerge/.full.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        cmd = "verify all"
+        self.write_json(path, [dict(sha=tip, tree=tree, env="abc123", complete=True, cmd=cmd, at=c.iso(self.now))])
+        with unittest.mock.patch("sampo.lanes.pm_cmd", return_value="verify another suite"):
+            self.assertIn("trunk verification unmeasured", targets._trunk_share(self.p, tips, self.now))
+        with unittest.mock.patch("sampo.lanes.pm_cmd", return_value=cmd):
+            self.assertIn("confirmed for 1 of 1 landed tips", targets._trunk_share(self.p, tips, self.now))
+
+    def test_a_train_just_below_the_bar_does_not_round_up_to_a_pass(self):
+        data = self.ev(10, lanes=31, seconds=2250)["data"]
+        c.log_event(self.p, "land_train", ts=c.iso(self.now - 10), data=data)
+        targets.refresh(self.p, self.now, force=True)
+        self.assertEqual(self.row()["status"], "ok")
+        # Two tenths of a second spent on an empty train put the real rate below 49.6.
+        c.log_event(self.p, "land_train", ts=c.iso(self.now - 5), data={"lanes": [], "seconds": 0.2})
+        targets.refresh(self.p, self.now, force=True)
+        row = self.row()
+        self.assertEqual(row["status"], "regressed")
+        self.assertLess(row["actual"], row["target"])
+        self.assertNotEqual(targets._fmt(row["actual"]), targets._fmt(row["target"]))
+
+    def write_json(self, path, obj):
+        with open(path, "w") as f:
+            json.dump(obj, f)
+
+    def pstate(self, name):
+        return os.path.join(self.p.dir, name)
+
+
+class ReworkBounced(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_distinct_bounced_lanes_do_not_replace_the_split_or_change_the_rounds(self):
+        for tid in ("T-9001", "T-9001", "T-9002"):
+            c.log_event(self.p, "precheck_bounced", task=tid, data={"checks": ["scope"]})
+        c.log_event(self.p, "precheck_shadow", task="T-9003", data={"checks": ["numbers"]})
+        c.log_event(self.p, "audit_prepped", task="T-9001", data={"tree": "aaa"})
+        c.log_event(self.p, "changes_asked", task="T-9001", data={"tree": "bbb"})
+        c.log_event(self.p, "lane_landed", task="T-9001", data={"tasks": ["T-9001"]})
+        now = time.time()
+        v = targets.refresh(self.p, now, force=True)["values"]
+        self.assertEqual((v["rework_rounds"], v["rework_per_lane"]), (2.0, 1.0))
+        note = v["notes"]["rework_rounds"]
+        self.assertIn("1 prep + 1 delta ask", note)
+        self.assertIn("2 lanes bounced before review", note)
+        row = next(r for r in targets.evaluate(self.p, now) if r["name"] == "rework_rounds")
+        self.assertEqual(row["note"], note)
+        self.assertEqual(row["target"], 1.5)
+
+    def test_bounce_without_a_landing_reports_no_invented_rate_and_ages_out(self):
+        c.log_event(self.p, "precheck_bounced", task="T-9002", data={"checks": ["scope"]})
+        now = time.time()
+        v = targets.refresh(self.p, now, force=True)["values"]
+        self.assertNotIn("rework_rounds", v)
+        self.assertIn("1 lane bounced before review", v["notes"].get("rework_rounds", ""))
+        aged = targets.refresh(self.p, now + 15 * DAY, force=True)["values"]
+        self.assertNotIn("bounced", aged.get("notes", {}).get("rework_rounds", ""))
+
+
+class LeadContextTarget(unittest.TestCase):  # T-14634: the lead_context target is a share of the configured lead window
+    def row(self):
+        return next(r for r in targets.load() if r["name"] == "lead_context")
+
+    def verdict(self, reading):
+        with unittest.mock.patch.object(targets, "load", return_value=[self.row()]), \
+                unittest.mock.patch.object(targets, "_cached_reading", return_value=(reading, None)):
+            return targets.evaluate(None, 0)[0]
+
+    def test_T14634_the_target_is_half_the_configured_lead_window(self):
+        self.assertEqual(targets.target_of(self.row()), setup.LEAD_WINDOW * 0.5)
+
+    def test_T14634_a_long_window_session_within_its_share_is_not_a_regression(self):
+        self.assertEqual(self.verdict(300_000)["status"], "ok")
+
+    def test_T14634_a_session_above_its_share_is_a_regression(self):
+        self.assertEqual(self.verdict(400_000)["status"], "regressed")

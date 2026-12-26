@@ -17,7 +17,7 @@ from sampo import core as c
 SECTION = "Invariants"
 DATA = re.compile(r"(?i)\.(db|sqlite3?|csv)$")
 RUN_T, FINISH_T, ROWS, CAP = 120, 60, 5, 10000  # seconds; violating rows shown; rows counted at most
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "target"}
+DIR_LIMIT = 10000  # T-7276: entries examined per directory of the private copy for implicit discovery
 READ_OPS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, getattr(sqlite3, "SQLITE_RECURSIVE", 33)}
 
 
@@ -38,18 +38,28 @@ def _db(work, name):
         if not os.path.isfile(path):
             raise Nothing(f"{name}: no such file in the tree")
         return path
-    found = {"db": [], "csv": []}
-    for d, dirs, files in os.walk(work):
-        dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
-        for f in files:
-            m = DATA.search(f)
-            if m:
-                found["csv" if m.group(1).lower() == "csv" else "db"].append(os.path.join(d, f))
+    # prove._copy already excludes VCS and build artifacts. Every directory
+    # actually present counts. A partial scan cannot prove a file is unique.
+    pending, first, counts = [work], {}, {"db": 0, "csv": 0}
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for n, entry in enumerate(entries, 1):
+                    if n > DIR_LIMIT:
+                        raise Nothing(f"more than {DIR_LIMIT} entries in one directory: name the input with --db FILE")
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif (m := DATA.search(entry.name)) and entry.is_file(follow_symlinks=False):
+                        kind = "csv" if m.group(1).lower() == "csv" else "db"
+                        counts[kind] += 1
+                        first.setdefault(kind, entry.path)
+    except OSError as exc:
+        raise Nothing("cannot scan every directory in the copy: name the input with --db FILE") from exc
     for kind in ("db", "csv"):
-        if len(found[kind]) == 1:
-            return found[kind][0]
-        if found[kind]:
-            raise Nothing(f"{len(found[kind])} {kind} files here: name one with --db FILE")
+        if counts[kind] == 1:
+            return first[kind]
+        if counts[kind]:
+            raise Nothing(f"{counts[kind]} {kind} files here: name one with --db FILE")
     raise Nothing("no sqlite or CSV file in the tree: name one with --db FILE")
 
 
@@ -57,27 +67,111 @@ def _ident(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def _open(db, end):
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _csv_columns(header, limit):
+    """T-6815. Keep explicitly named columns. SQLite ignores ASCII case in identifiers.
+    Suffix repeat names without colliding with later columns or restarting the suffix search."""
+    if not header or len(header) > limit or any("\0" in name for name in header):
+        raise Nothing(f"CSV needs a readable header with 1 to {limit} columns")
+    reserved = {name.translate(_ASCII_LOWER) for name in header if name}
+    used, last, out = set(), {}, []
+    for i, label in enumerate(header, 1):
+        name = label or f"c{i}"
+        key = name.translate(_ASCII_LOWER)
+        if key in used or (not label and key in reserved):
+            n = last.get(key, 1) + 1
+            while f"{key}_{n}" in used or f"{key}_{n}" in reserved:
+                n += 1
+            last[key] = n
+            name, key = f"{name}_{n}", f"{key}_{n}"
+        used.add(key)
+        out.append(name)
+    return out
+
+
+def _load_csv(conn, db, end, *, skip_blank=False):
+    # Stream into SQLite. Neither source rows nor normalized records need a second in-memory table.
+    with open(db, newline="", encoding="utf-8-sig") as f:
+        if time.time() > end:
+            raise Nothing("CSV import exceeded the data proof deadline")
+        reader = csv.reader(f, strict=True)
+        stream = reader
+        if skip_blank:  # T-5628: the interactive query skips blank lines. A data proof still inspects every row.
+            reader = (row for row in stream if row)
+        header = next(reader, None)
+        if time.time() > end:
+            raise Nothing("CSV import exceeded the data proof deadline")
+        if header is None:
+            return
+        limit = conn.getlimit(sqlite3.SQLITE_LIMIT_COLUMN) if hasattr(conn, "getlimit") else 2000
+        fields = _csv_columns(header, limit)
+        width = len(fields)
+        table = _ident(os.path.splitext(os.path.basename(db))[0])
+        conn.execute(f"CREATE TABLE {table} ({', '.join(_ident(h) for h in fields)})")
+
+        def records():
+            for row in reader:
+                if time.time() > end:
+                    raise Nothing("CSV import exceeded the data proof deadline")
+                if len(row) > width:
+                    raise Nothing(f"CSV record ending on line {stream.line_num} has more columns than its header")
+                yield [v or None for v in row] + [None] * (width - len(row))
+
+        conn.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * width)})", records())
+
+
+def not_a_read(sql):
+    """T-5628: allow only a SELECT or WITH after leading comments. SQLite's authorizer guards the actual operations."""
+    # Scan each comment only once. A repeated backtracking expression can hang on many adjacent block comments.
+    pos = 0
+    while match := _SQL_PREFIX.match(sql, pos):
+        pos = match.end()
+    return not re.match(r"(?:SELECT|WITH)\b", sql[pos:], re.I)
+
+
+_SQL_PREFIX = re.compile(r"\s+|--[^\n]*|/\*.*?\*/", re.S)
+
+
+def _readonly(conn, end):
+    """T-8128: after import, require query-only mode as well as the allowlist of SQLite read operations."""
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        if conn.execute("PRAGMA query_only").fetchone() != (1,):
+            raise Nothing("SQLite did not confirm query-only mode")
+        conn.set_authorizer(lambda op, *a: sqlite3.SQLITE_OK if op in READ_OPS else sqlite3.SQLITE_DENY)
+        conn.set_progress_handler(lambda: time.time() > end, 10000)
+    except (Nothing, sqlite3.Error):
+        conn.close()
+        raise Nothing("SQLite could not establish query-only checks") from None
+    return conn
+
+
+def _open(db, end, *, skip_blank=False):
     """A read-only connection to db: the sqlite file itself (mode=ro), or the CSV loaded into memory."""
     if db.lower().endswith(".csv"):
         conn = sqlite3.connect(":memory:")
-        with open(db, newline="", encoding="utf-8", errors="replace") as f:
-            rows = list(csv.reader(f))
-        if rows:
-            head = [h or f"c{i}" for i, h in enumerate(rows[0], 1)]
-            table = os.path.splitext(os.path.basename(db))[0]
-            conn.execute(f"CREATE TABLE {_ident(table)} ({', '.join(_ident(h) for h in head)})")
-            conn.executemany(f"INSERT INTO {_ident(table)} VALUES ({', '.join('?' * len(head))})",
-                             [[v if v != "" else None for v in (r + [""] * len(head))[:len(head)]] for r in rows[1:]])
+        try:
+            _load_csv(conn, db, end, skip_blank=skip_blank)
+        except Nothing:
+            conn.close()
+            raise
+        except (csv.Error, sqlite3.Error, OSError, ValueError):
+            conn.close()
+            raise Nothing("CSV import failed. Check the encoding, quoting and column names") from None
     else:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    conn.set_authorizer(lambda op, *a: sqlite3.SQLITE_OK if op in READ_OPS else sqlite3.SQLITE_DENY)
-    conn.set_progress_handler(lambda: time.time() > end, 10000)
-    return conn
+        from pathlib import Path
+        conn = sqlite3.connect(Path(db).absolute().as_uri() + "?mode=ro", uri=True)
+    return _readonly(conn, end)
 
 
 def _look(db, checks, end):
     """({table: rows}, [(violating count, first rows)]) of db now. A check that can't run raises Nothing."""
+    for i, sql in enumerate(checks, 1):  # T-8128: VACUUM INTO has no authorizer action and writes any file: reads only
+        if not_a_read(sql):
+            raise Nothing(f"check {i} is not one SELECT or WITH: a check is one query that reads and returns the "
+                          "violating rows")
     conn = _open(db, end)
     try:
         names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]

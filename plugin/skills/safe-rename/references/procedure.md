@@ -1,5 +1,7 @@
 # Sampo: safe rename, the procedure
 
+Paths in this file are relative to the skill folder.
+
 Nothing a user already has may break. A rename is four parts, in this order, and the old name keeps working through all of them.
 
 1. **Scan.** List every surface of the old name and split it in two: prose (docs, help text: change freely) and strings that code matches (paths, ids, env vars, command names, import paths, hook ids, trailers). The second kind changes only behind an alias. `plugin/tests/test_rename_scan.py` counts the lines still saying the old name: a ratchet that only goes down, so lower its BASELINE in the same commit.

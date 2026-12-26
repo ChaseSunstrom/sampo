@@ -29,7 +29,7 @@
   Done when: there are at least 4 plants in install.sh, a unit file, a README claim and mod JS, each graded by a check native to its type (shellcheck, `systemd-analyze verify`, anchor check).
 
 - **Budget and score repair cost per plant** — PERFORMANCE — value 3 — effort S — risk low — category: spend
-  Why: the goal "spend where it decides something" and the $1000 cap. A repair that fixes a one-line plant for 10x the median spend is a bad loop.
+  Why: the goal "spend where it decides something" and the $N cap. A repair that fixes a one-line plant for 10x the median spend is a bad loop.
   Done when: every plant run records tokens, tool calls and wall time. The scorecard shows the median per plant class and flags runs above 3x.
 
 - **Require an oracle fix and a red-green pair for every plant** — CLEAN — value 4 — effort S — risk low — category: exam validity

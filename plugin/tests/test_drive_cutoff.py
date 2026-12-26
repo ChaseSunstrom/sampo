@@ -96,6 +96,40 @@ class DriveDuringLandWithCutoff(HookCase):
     def train(self):
         return c.lock(os.path.join(self.project().dir, "train"))
 
+    def test_the_weekly_stop_never_spends_a_turn_starting_another_queued_feature(self):
+        self.fm("init")
+        first = self.task("Rewrite the parser", type_="FEATURE", tier="M", focus=False)
+        self.task("Rewrite the UI", type_="FEATURE", tier="L", focus=False)
+        self.usage(95.0, 1.8)
+        for _ in range(2):
+            reply = self.stop("Ready.")
+            self.assertNotIn("decision", reply)
+            self.assertIn("weekly usage 95%", self.said(reply))
+            self.assertIn("reset", self.said(reply))
+            self.assertNotIn(first, self.said(reply))
+        self.usage(10.0, 0.1)
+        self.assertIn(first, self.said(self.stop("Ready.")))
+
+    def test_a_weekly_hold_names_a_landed_close_once_without_offering_another_start(self):
+        self.fm("init")
+        free = self.task("New feature", type_="FEATURE", focus=False)
+        merged = self.task("Landed work", focus=False)
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "--allow-empty", "-m",
+                        f"{merged}: delivered in a batch"], check=True, capture_output=True)
+        self.usage(95.0, 1.8)
+        first = self.said(self.stop("Ready."))
+        self.assertIn(merged, first)
+        self.assertIn("lane land --merged", first)
+        self.assertNotIn(free, first)
+        self.assertNotIn("decision", self.stop("Ready."))
+
+    def test_an_explicit_weekly_opt_out_still_allows_the_drive(self):
+        self.fm("init")
+        tid = self.task("Explicit project setting", focus=False)
+        c.update_meta(self.project(), pace_drops=False)
+        self.usage(95.0, 1.8)
+        self.assertIn(tid, self.said(self.stop("Ready.")))
+
     def test_the_cutoff_holding_names_no_lane_and_waits_on_the_land(self):
         self.fm("init")
         small = self.task("Small fix", focus=False)

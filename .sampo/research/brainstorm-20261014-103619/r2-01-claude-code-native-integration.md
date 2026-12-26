@@ -30,7 +30,7 @@
 
 - **Run headless children with budget, fallback and schema flags** — FEATURE — value 3 — effort S — risk low — category: DX/reliability
   Why: assumption: `claude -p` accepts `--max-budget-usd`, `--fallback-model`, `--json-schema` and a bare mode that skips plugin and hook discovery. `fm ideas` and second-session children currently run with Foreman's hooks active. Bare mode would also cut their startup.
-  Done when: a child given a $0.05 cap stops at the cap and exits with a typed error, and a bare-mode child shows no Foreman hook events in its transcript.
+  Done when: a child given a $N cap stops at the cap and exits with a typed error, and a bare-mode child shows no Foreman hook events in its transcript.
 
 - **Inline live state into skills at invoke time** — PERFORMANCE — value 3 — effort S — risk low — category: tokens
   Why: assumption: skills support shell preprocessing and a forked context. Many of the 73 skills open by running `fm state` or `fm task show` and spending a round trip. Preprocessing inlines that output.

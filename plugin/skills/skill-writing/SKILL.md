@@ -7,7 +7,7 @@ description: Use whenever you write, change or review a skill: its triggers, siz
 
 A skill is a procedure the model loads at one moment instead of carrying always. Its worth is the moment it loads at and the one thing it changes there.
 
-The full procedure, with the trigger, test and maintenance rules, is in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps the core.
+Read `references/procedure.md` before starting. To resume after a compaction, re-read only the `##` section that holds your step (`grep -n '^## '`).
 
 ## The core
 

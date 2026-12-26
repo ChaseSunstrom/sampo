@@ -16,9 +16,13 @@ from sampo import core as c
 # 2026-11-30, T-8892: the routines' line (T-3923) and the calling cards' line (T-5611) at the startup, and both again in
 # short forms at the compaction's start, which the cut window lost: SessionStart 1287 with the two cards the live deck
 # fits here; the cards line is held to CARDS_LINE (300) and CARDS_LINE_N (3) cards, so a growing deck adds at most 136
-# at the startup and one name at the compaction: the cap is 1450, the measured bytes plus that bound)
-BUDGET = {"SessionStart": 1450, "UserPromptSubmit": 400, "PreToolUse": 1900, "PostToolUse": 200}
-POINTER = "its notes were shown earlier this session"
+# at the startup and one name at the compaction: the cap is 1450, the measured bytes plus that bound;
+# 2026-12-10, T-11379: a card's Avoid note goes once per task, so each new task in a session re-reads it in full:
+# PreToolUse 3268 over this replay (the 1900 cap was the old once-per-session pointer), so the cap is 3400;
+# 2026-12-22: T-12136 names the playbook run before the skill in a FIX step's hint, at both starts: SessionStart 1540, cap 1600;
+# T-4169's own question at a request ("Think it through. …", 300 characters at most) rides on the prompt: UserPromptSubmit 564,
+# cap 700: its 400 and that line's bound)
+BUDGET = {"SessionStart": 1600, "UserPromptSubmit": 700, "PreToolUse": 3400, "PostToolUse": 200}
 
 
 class ContextTax(_CardCase):
@@ -66,10 +70,10 @@ class ContextTax(_CardCase):
         notes += [self.edit("app.py") for _ in range(3)]
         self.new_task("Third")
         notes += [self.edit("app.py") for _ in range(2)]
-        self.assertEqual(sum(POINTER in n for n in notes), 0, "T-3078: a card's notes come once per session, no pointer")
+        self.assertEqual(sum(bool(n) for n in notes), 3, "T-11379: a card's note comes once per task, one per new task")
         self.start("compact")
         self.new_task("Fourth")
-        self.assertNotIn(POINTER, self.edit("app.py"))
+        self.assertTrue(self.edit("app.py"), "T-11379: a task after a compaction gets the note again, no pointer")
         self.ran_tests()
         self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Done."})
         used = {"SessionStart": -self.long_paths}
@@ -78,6 +82,33 @@ class ContextTax(_CardCase):
         for event, cap in BUDGET.items():
             self.assertLessEqual(used.get(event, 0), cap, f"{event} injected {used.get(event, 0)} bytes: {used}; "
                                  f"the starts said: {self.said}")
+
+    def test_replay_keeps_a_missed_import_even_with_a_language_note_and_an_explicit_read(self):
+        # Both fixture tasks target the same pytest import. Decide relevance before inspecting any hook output.
+        c.write_atomic(os.path.join(self.repo, "test_cart.py"), "import pytest\n")
+        language = card("python", "lang", 5, "ext:.py")
+        self.map([language, card("pytest", "python", 4, "dep:pytest")])
+        call = {"tool_name": "Bash", "tool_input": {"command": "pytest test_cart.py"}}
+
+        def replay():
+            result = self.hook("PreToolUse", call)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            first = self.ctx_of(result)
+            self.assertIn("Sampo: stack card python,", first)
+            self.assertEqual(self.edit("test_cart.py", sid="sess-2"), "", "a new session is still the same task")
+            return first.count("Sampo: stack card pytest,") == 1 and "pytest --collect-only" in first
+
+        served = replay()
+        self.new_task("Recheck cart")
+        second = c.active_brief_fast(self.project()).id
+        self.map([language])  # a stale map can still offer Python, while omitting the imported library
+        self.fm("lib", "show", "pytest", "--section", "verify")
+        missed = replay()
+        self.assertEqual([served, missed], [True, False])
+        by_card = {row["card"]: row["tasks"] for row in self.fm_json("lib", "stats")}
+        self.assertEqual(by_card["pytest"], {self.tid: {"reads": 0, "injected": 1},
+                                            second: {"reads": 1, "injected": 0}})
+        self.assertEqual(by_card["python"], {tid: {"reads": 0, "injected": 1} for tid in (self.tid, second)})
 
     def test_a_compaction_start_still_names_the_cards_a_startup_names(self):  # T-8892 review: compaction drops no addon
         self.map([card("python", "lang", 5, "ext:.py")])

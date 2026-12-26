@@ -10,7 +10,6 @@ source: discovered
 created: 2026-11-26T23:11:42Z
 updated: 2026-12-01T04:13:35Z
 asked: derived
-done_in: T-8305
 ---
 # FIX: sampo capture --new is ignored by the scope fold: a discovered capture naming a…
 ## Raw request
@@ -28,6 +27,4 @@ done_in: T-8305
 ## Verification evidence
 ## Log
 - 2026-11-26T23:11:42Z created
-- 2026-11-29T23:25:37Z batched into T-8305
-- 2026-12-01T04:13:35Z done in T-8305 (batch)
 ## Follow-ups captured

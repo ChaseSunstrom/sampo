@@ -1,0 +1,156 @@
+{
+ "name": "panel-brief",
+ "kind": "py",
+ "deterministic": true,
+ "picture": true,
+ "purpose": "Draw a brief panel as dark and light SVG in the Board look (or blueprint, paper): the words asked flowing into a brief card: the criteria met or not, the steps with the current one lit, the choice's confidence as a ring and the stage track.",
+ "examples": [
+  "draw a brief panel",
+  "a brief diagram of my project",
+  "the words asked flowing into a brief card: the criteria met or not, the steps with the current one lit, the choice's confidence as a ring and the stage track"
+ ],
+ "inputs": {
+  "type": "object",
+  "required": [
+   "out",
+   "title",
+   "data"
+  ],
+  "additionalProperties": false,
+  "properties": {
+   "out": {
+    "type": "string",
+    "format": "newpath",
+    "description": "the file stem: STEM-dark.svg and STEM-light.svg are written"
+   },
+   "title": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 40
+   },
+   "style": {
+    "enum": [
+     "board",
+     "blueprint",
+     "paper"
+    ],
+    "default": "board"
+   },
+   "stat": {
+    "type": "string",
+    "maxLength": 24
+   },
+   "foot": {
+    "type": "string",
+    "maxLength": 70
+   },
+   "w": {
+    "type": "integer",
+    "minimum": 420,
+    "maximum": 2400,
+    "default": 640
+   },
+   "h": {
+    "type": "integer",
+    "minimum": 260,
+    "maximum": 1600,
+    "default": 400
+   },
+   "data": {
+    "type": "object",
+    "properties": {
+     "asked": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 90
+     },
+     "criteria": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "text": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 44
+        },
+        "met": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "text",
+        "met"
+       ],
+       "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 8
+     },
+     "steps": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "text": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 44
+        },
+        "state": {
+         "type": "string",
+         "enum": [
+          "done",
+          "current",
+          "todo"
+         ]
+        }
+       },
+       "required": [
+        "text",
+        "state"
+       ],
+       "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 8
+     },
+     "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+     },
+     "stages": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 14
+      },
+      "minItems": 2,
+      "maxItems": 8
+     },
+     "stage": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 7
+     }
+    },
+    "required": [
+     "asked",
+     "criteria",
+     "steps",
+     "confidence",
+     "stages",
+     "stage"
+    ],
+    "additionalProperties": false,
+    "description": "the brief panel's data: asked, criteria, steps, confidence, stages, stage"
+   }
+  }
+ },
+ "creates": [
+  "$out-dark.svg",
+  "$out-light.svg"
+ ]
+}

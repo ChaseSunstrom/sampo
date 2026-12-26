@@ -45,8 +45,7 @@ changes_asked_at: 2026-11-29T00:17:44Z
 changes_asked_tree: ef5c1f14be40
 pilot_exc_code: fe9c43a1675c
 pilot_exc_at: 2026-11-29T00:20:53Z
-inferred_deps: [T-6831]
-inferred_why: T-6831: named in its request
+inferred_deps: []
 deferred_to: T-7813
 deferred_tree: ef5c1f14be40
 pilot_done_for: tip:392b0931f4a82d2d1a96553544ef568fda5a8234
@@ -57,8 +56,6 @@ unproven: [meaning]
 ---
 # Ship fail-fast on a red trunk: run the last red ship's classes first, refuse in minutes instead of a 55-min full suite
 ## Raw request
-> a ship's wait for a landed fix: skip the recorded-red rerun until a commit since the red touches the class's test file or its baseline task (T-6196's clause, deferred by T-6831)
-> (a follow-up captured on T-6831)
 ## Interpretation
 Reading 1 (chosen): a ship on a red trunk learns it is still red in minutes: the classes the previous red ship (or the open baseline task) named run first; when their input digests are unchanged (run.py known_red) it refuses with no run at all; still red after running them, it refuses without the full suite; all green, the full suite runs as today. Reading 2 (ruled out): stop shipping while trunk is red: a ship is how a fix proves trunk green. Evidence 2026-11-28: more than 22 red ships since 11-27, each ship_test 2668-3353 s, every one refused baseline still red, and the land starts the next at once.
 ## Assumptions (confidence)
@@ -148,7 +145,6 @@ Readings:
 - **Skip only the rerun inside the wait.** The final gate run before landing stays unconditional, and this changes only the early probe that asks whether the red has cleared. It does not cache the red as a verdict for other ships.
 - **Apply it to every consumer of a recorded red.** This would cover manual re-ship and restart as well as the waiting loop. It is the least likely, since the request names "a ship's wait".
 Approaches:
-- **Predicate at the rerun site.** In `train.py`, next to where the wait decides to rerun, add a "could this red have changed?" check using `git log --name-only red_sha..base`. Match the test file path, or the baseline task by the same landed-commit lookup T-6831 uses. This is the smallest change and…
 - **Store the watch set with the red.** When the red is recorded, save its SHA, the resolved test file and the baseline task ID. The wait then only intersects new commits with that set. Old records lack these fields and must fall back to rerunning.
 - **Event-driven wake.** Have the landing path (`train.py` or `lanes.py`) mark matching recorded reds as eligible when a commit lands. This avoids repeated git scans but misses commits that arrive outside the train, such as direct commits or fetches.
 - **Advance a checked-up-to cursor.** Same predicate, but remember the last base SHA examined so each commit is scanned once. The original red SHA must stay separate, and a rerun that is still red must reset the starting point, or one old matching commit triggers reruns forever.
@@ -162,13 +158,11 @@ Failure modes:
 - [ ] rival reading: **"Touches its baseline task" means the `.sampo/tasks/` record changed.** Any commit editing that task file counts, including notes or status churn. The narrower alternative is a commit that delivers the task, identified by its ID in a trailer or message. T-6196's wording decides which, so read it …
 - [ ] rival reading: **Skip only the rerun inside the wait.** The final gate run before landing stays unconditional, and this changes only the early probe that asks whether the red has cleared. It does not cache the red as a verdict for other ships.
 - [ ] rival reading: **Apply it to every consumer of a recorded red.** This would cover manual re-ship and restart as well as the waiting loop. It is the least likely, since the request names "a ship's wait".
-- [ ] rival approach: **Predicate at the rerun site.** In `train.py`, next to where the wait decides to rerun, add a "could this red have changed?" check using `git log --name-only red_sha..base`. Match the test file path, or the baseline task by the same landed-commit lookup T-6831 uses. This is the smallest change and…
 - [ ] rival approach: **Store the watch set with the red.** When the red is recorded, save its SHA, the resolved test file and the baseline task ID. The wait then only intersects new commits with that set. Old records lack these fields and must fall back to rerunning.
 - [ ] rival approach: **Event-driven wake.** Have the landing path (`train.py` or `lanes.py`) mark matching recorded reds as eligible when a commit lands. This avoids repeated git scans but misses commits that arrive outside the train, such as direct commits or fetches.
 - [ ] rival approach: **Advance a checked-up-to cursor.** Same predicate, but remember the last base SHA examined so each commit is scanned once. The original red SHA must stay separate, and a rerun that is still red must reset the starting point, or one old matching commit triggers reruns forever.
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6831 [PERFORMANCE M, blocked, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesso…
 - T-6707 [FIX M, active, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
 - T-6620 [FIX M, active, 8 steps] Batch: A builder edited a file whose lease ano…; A lane's edits are credited to the sess…; A whole-file lease on cli.py…
 - decision 2026-11-27: [confidence: 70%] T-6196's wait for a landed fix is a follow-up: a ship reruns the recorded red classes alone (minutes) and refuses at once if still…

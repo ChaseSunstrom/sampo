@@ -1,7 +1,7 @@
 <!-- Sampo's own index (written for Sampo, not ported). -->
 # Review playbooks
 
-Checklists, also read by sampo:fm-reviewer. Paths are relative to the playbooks skill.
+Checklists, also read by sampo:reviewer. Paths are relative to the playbooks skill.
 
 - `references/review/code-reviewer.md` — Expert code review: quality, security, and maintainability.
 - `references/review/cpp.md` — Expert C++ review: memory safety, modern C++ idioms, concurrency, performance.

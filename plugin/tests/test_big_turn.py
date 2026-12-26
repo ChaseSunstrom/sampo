@@ -2,6 +2,8 @@
 landed-unreviewed child, the Stop hook holds the session once per tree state; a tree only the user can unblock ends
 in one report line. Drive off, paused, or no big task in focus: quiet. sampo big status, estimate and report show the
 tree (n of m, time, turns, cost against an estimate), and the status line carries the segment."""
+# map-links: plugin/lib/sampo/big.py plugin/lib/sampo/core.py plugin/lib/sampo/cli.py
+# map-links: plugin/lib/sampo/bigview.py plugin/lib/sampo/cost.py plugin/lib/sampo/hooks.py plugin/lib/sampo/grants.py
 import copy
 import json
 import os
@@ -111,6 +113,41 @@ class BigTurn(BigCase):
         self.assertEqual(len(got), 1, "one report line, then the stop is released")
         self.assertIn("needs you", got[0])
 
+    def test_waiting_on_grants_names_the_children_once_then_releases(self):
+        from sampo import grants
+        tid = self.big()
+        first, second, third = self.kids(tid)
+        second.set_section(grants.SECTION, grants.row("queued", {"cats": ["install"], "why": "private reason"}))
+        c.save_brief(self.p, second)
+        self.set_kid(third, status="done")
+        pl, sd, gate = {"session_id": "sess-1"}, {"drive": True, "pending": [first.id, third.id]}, {}
+        briefs = c.load_briefs(self.p)
+        text = hooks._big_hold(self.p, sd, briefs, pl, gate)
+        self.assertIn("needs you", text)
+        self.assertIn("grant", text)
+        self.assertIn(first.id, text)
+        self.assertIn(second.id, text)
+        self.assertNotIn(third.id, text)
+        self.assertNotIn("private reason", text)
+        self.assertIsNone(hooks._big_hold(self.p, sd, briefs, pl, gate))
+        sd["pending"] = []
+        self.assertIn(f"take up {first.id}", hooks._big_hold(self.p, sd, briefs, pl, gate))
+        self.assertEqual(grants.rows(c.find_brief(self.p, second.id))[0][0], "queued")
+
+    def test_focused_child_with_an_open_question_is_named_without_repeating_the_question(self):
+        tid = self.big()
+        child, second, third = self.kids(tid)
+        self.fm("focus", child.id)
+        self.set_kid(second, status="done")
+        self.set_kid(third, status="done")
+        pl = {"session_id": "sess-1", "last_assistant_message": "Do you want the private option?"}
+        sd, gate, briefs = {"drive": True}, {}, c.load_briefs(self.p)
+        text = hooks._big_hold(self.p, sd, briefs, pl, gate)
+        self.assertIn(child.id, text)
+        self.assertIn("question", text)
+        self.assertNotIn("private option", text)
+        self.assertIsNone(hooks._big_hold(self.p, sd, briefs, pl, gate))
+
     def test_the_hold_releases_after_its_time_budget_turn(self):
         self.big()
         env = {"FOREMAN_BIG_HOLD_S": "0"}  # a zero budget: the first hold is already past it
@@ -213,10 +250,21 @@ class BigQuiet(BigCase):
             self.assertIsNone(hooks._big_hold(self.p, {"drive": True}, briefs, {"session_id": "s"}, {}))
 
     def test_the_drive_task_worker_is_quiet_quiet(self):
-        self.big()
-        with mock.patch.dict(os.environ, {"FOREMAN_DRIVE_TASK": "T-0001"}):
-            self.assertIsNone(hooks._big_hold(self.p, {"drive": True}, c.load_briefs(self.p),
-                                              {"session_id": "sess-1"}, {}))
+        """T-8319: the worker is quiet with the run window fm run recorded for its own session id; the env name alone, or
+        a window for another session, grants no skip (a nested shell sets the name)."""
+        tid = self.big()
+        pl = {"session_id": "sess-1", "cwd": self.repo}
+        with mock.patch.dict(os.environ, {"FOREMAN_DRIVE_TASK": tid}):
+            self.assertIn("big task", hooks._big_hold(self.p, {"drive": True}, c.load_briefs(self.p), pl, {}) or "",
+                          "the name alone is no worker")
+            b = c.find_brief(self.p, tid)
+            b.meta[c.FIX_WINDOW] = f"{c.fix_window_digest('another')}|{int(time.time()) + 600}|{c.fix_owner()}"
+            c.save_brief(self.p, b)
+            self.assertIn("big task", hooks._big_hold(self.p, {"drive": True}, c.load_briefs(self.p), pl, {}) or "",
+                          "a window for another session is no worker's")
+            b.meta[c.FIX_WINDOW] = f"{c.fix_window_digest('sess-1')}|{int(time.time()) + 600}|{c.fix_owner()}"
+            c.save_brief(self.p, b)
+            self.assertIsNone(hooks._big_hold(self.p, {"drive": True}, c.load_briefs(self.p), pl, {}))
 
     def test_the_big_segment_loads_no_bigview_without_a_big_task_quiet(self):
         self.fm("task", "new", "Small fix", "--type", "FIX", "--tier", "S", "--ac", "works :: true",

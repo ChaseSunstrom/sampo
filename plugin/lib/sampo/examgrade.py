@@ -142,9 +142,8 @@ def _instrument_of(words):
     return None
 
 
-def _instruments(events):
-    """({name: calls that came back ok}, calls tried) from the action events."""
-    used, tried = {}, 0
+def instrument_calls(events):
+    """Yield (instrument, succeeded), without retaining command text or targets."""
     for e in events:
         if not isinstance(e, dict) or e.get("event") != "action" or not isinstance(e.get("action"), str):
             continue
@@ -154,12 +153,20 @@ def _instruments(events):
             names = [n for n in (_instrument_of(s) for s in _segments(e["target"])) if n]
         else:
             continue
-        tried += len(names)
         # Smith marks a run ok unless it was refused or errored, so a run is a use only when its detail says exit 0
         # (a nonzero exit or a timeout is tried, not used): the same test Smith makes on a run's result
-        if e.get("result") == "ok" and (e["action"] != "run" or str(e.get("detail", "")).startswith("exit 0")):
-            for n in names:
-                used[n] = used.get(n, 0) + 1
+        ok = e.get("result") == "ok" and (e["action"] != "run" or str(e.get("detail", "")).startswith("exit 0"))
+        for name in names:
+            yield name, ok
+
+
+def _instruments(events):
+    """({name: calls that came back ok}, calls tried) from the action events."""
+    used, tried = {}, 0
+    for n, ok in instrument_calls(events):
+        tried += 1
+        if ok:
+            used[n] = used.get(n, 0) + 1
     return dict(sorted(used.items())), tried
 
 

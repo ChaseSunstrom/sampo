@@ -9,6 +9,6 @@
    "inputs": {"pattern": "def", "path": "ap.py"}, "expect": "bad_input", "error_has": ["did you mean 'app.py'"]},
   {"name": "environment: this machine has no rg, so the card says so and the call is not the card's fault",
    "files": {"app.py": "def f():\n    pass\n"},
-   "inputs": {"pattern": "def", "path": "app.py"}, "tool_path": "/nonexistent", "expect": "environment",
+   "inputs": {"pattern": "def", "path": "app.py"}, "tool_path": "", "expect": "environment",
    "error_has": ["missing rg"]}
 ]

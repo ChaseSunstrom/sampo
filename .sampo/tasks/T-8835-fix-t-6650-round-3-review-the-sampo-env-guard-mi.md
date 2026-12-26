@@ -68,10 +68,8 @@ lane_stop: merged 2026-11-30T17:03:12Z
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-8155 [SECURITY M, blocked, 2 steps] SECURITY: the state guard misses a state variable set inside a relative script run after…
 - decision 2026-11-30: Dead SAMPO_ pops in release.py and the spawn read got their FOREMAN_ twin
 - research T-7045-review: T-7045 review (sampo:fm-reviewer, round 1), verified findings and disposition
-- T-7540 [FIX S, blocked, 1 steps] FIX: guard review round: env long-option prefixes, FIFO-safe gitdir read, one folder parser, CHANGELOG accuracy (T-5379)
 ## Regression test
 none: the guard now also catches a built SAMPO_ + name read, which no current line has, so the start tree is green too; the match was checked directly (it flags the concatenated read and not an in-test string)
 ## Measured gain

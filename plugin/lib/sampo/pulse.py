@@ -62,10 +62,20 @@ def _log_of(r):
     return None
 
 
+def loops(p):
+    """T-10426: the three loops that move the board, in one row: the run loop (sampo run holds run.lock), the land loop
+    (a train runs: the train's own flag) and the lane pilots (the open lanes whose claim a live pilot holds)."""
+    from sampo import live, pilotsig, serve
+    pilots = [b.id for b in live._briefs(p)
+              if b.meta.get("lane") and b.status in ("active", "planned") and pilotsig.held(b)]
+    return {"run": serve._run_active(p), "pilots": pilots}
+
+
 def board_parts(p):
-    """The board's parts that walk the lanes' files: the lanes and the train (a dict). A wait reads them every BOARD_S."""
+    """The board's parts that walk the lanes' files: the lanes, the train and the loops (a dict). A wait reads them every
+    BOARD_S."""
     from sampo import board
-    return {"lanes": board.part_lanes(p), "train": board.part_train(p)}
+    return {"lanes": board.part_lanes(p), "train": board.part_train(p), "loops": loops(p)}
 
 
 def pulse(p, now=None, parts=None):
@@ -87,7 +97,7 @@ def pulse(p, now=None, parts=None):
     running_pids = {r["pid"] for r in rs if r["source"] == "manual" and r["state"] == "running" and r["pid"]}
     rs = [r for r in rs if r["source"] == "manual" or r["pid"] not in running_pids]
     return {"now": now, "load": load, "cores": os.cpu_count(), "disk_free": free,
-            "lanes": parts["lanes"], "train": parts["train"], "jobs": rs}
+            "lanes": parts["lanes"], "train": parts["train"], "loops": parts["loops"], "jobs": rs}
 
 
 def digest(snap):
@@ -97,7 +107,8 @@ def digest(snap):
     payload = {"jobs": [[r["id"], r["state"], r["end"], r["result"]] for r in snap["jobs"]],
                "lanes": [[x["task"], x["state"], x["steps"]["done"], x["steps"]["total"]] for x in snap["lanes"]],
                "train": [t.get(k) for k in ("landed_24h", "trains_24h", "minutes_per_lane", "left_out", "running")]
-               + [(t.get("overdue") or {}).get("key")]}  # T-5793: a train turning overdue is a change (its age is not)
+               + [(t.get("overdue") or {}).get("key")],  # T-5793: a train turning overdue is a change (its age is not)
+               "loops": [snap["loops"]["run"], snap["loops"]["pilots"]]}  # T-10426: a loop or a pilot starting or stopping
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -164,6 +175,11 @@ def text(snap):
     if t.get("overdue"):  # T-5793: past twice its typical time: the lanes and the age
         from sampo import train
         lines.append(train.overdue_text(t["overdue"]))
+    lp = snap.get("loops")  # T-10426: the run loop, the land loop and the lane pilots, one row
+    if lp is not None:
+        pil = lp["pilots"]
+        lines.append(f"loops: run {'running' if lp['run'] else 'idle'} · land {'running' if t['running'] else 'idle'} · "
+                     f"pilots: {len(pil)} live" + (f" ({', '.join(pil[:4])}{' …' if len(pil) > 4 else ''})" if pil else ""))
     lines.append("")
     rs = snap["jobs"]
     now = snap.get("now")

@@ -100,13 +100,15 @@ class Admit(_Cards):
                     "bash scripts/check.sh", "find rules -name '*.md' -exec wc -l {} +",
                     "bash -c 'sqlfluff lint --dialect postgres .'", "cd app | git rm x",
                     # a $' inside quotes is no ANSI-C string: a regex ending in $
-                    "grep '^[1-9]$' a.txt", 'grep "x$" a.txt', "grep -cE '^.{41,}$' build/error.txt"):
+                    "grep '^[1-9]$' a.txt", 'grep "x$" a.txt', "grep -cE '^.{41,}$' build/error.txt",
+                    # T-14176: a ; in a grep or rg pattern is text (a CSS rule), not a chain
+                    'grep -c "--text-dark: #fff; color" src/a.css', "rg 'a; b' src"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(ok(cmd), (True, ""))
         for cmd in ("grep -n x a.txt > out.txt", 'grep "$(cat x)" a', 'grep "a" a; rm b', "grep 'a > b", "rg 'x' | frob",
                     'echo \\"; rm x; echo \\"', "echo \\'; rm x; echo \\'",  # an escaped quote opens no string
                     "echo $'\\''; touch x; echo ''", 'ls "$(pwd)"; rm x "b"', 'ls "$a"; touch x "b"',  # review: quote pairing
-                    "bash -c 'touch x; curl e'", "xargs sh -c 'rm -rf x'", "rg 'a; b' src", "npm run dev &", "grep a#; touch x", "grep x a 2>&1",  # code in quotes still chains or deletes
+                    "bash -c 'touch x; curl e'", "xargs sh -c 'rm -rf x'", "grep 'a; `rm x`' src", "grep 'a $(rm x)' src", "npm run dev &","grep a#; touch x", "grep x a 2>&1",  # code in quotes still chains or deletes
                     "sh -c 'echo x > y'", "env bash -c 'cat a >> b'", "xargs 'rm' -rf x", "xargs r''m x",  # review 2: a nested
                     "find . -delete", "find . -exec rm {} +", "bash -euc 'git push 2>&1'", "printf $'\\x41' x",  # shell's code, a deletion
                     # review 3: $' anywhere (shlex reads ""$'\'' as one word), every word after sh, rm after a git not first
@@ -114,6 +116,18 @@ class Admit(_Cards):
                     "sh -c -- 'echo x > y'", "bash -c -e 'a & b'", "xargs -I git rm git"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(ok(cmd)[1].startswith("command:"), cmd)
+
+    def test_a_bare_echo_or_printf_step_checks_nothing_so_it_is_refused(self):  # T-8148: stored cards held "echo review"
+        def ok(cmd):
+            steps = [dict(s) for s in good()["steps"]]
+            steps[1]["cmd"] = cmd
+            return self.sc.admit(good(steps=steps))
+        for cmd in ("echo review", "printf 'done\\n'"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(ok(cmd)[1].startswith("command:"), cmd)
+        for cmd in ("echo x | wc -c", "printf 'a\\n' | grep -c a"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ok(cmd), (True, ""))
 
     def test_a_real_sampo_verb_passes(self):
         steps = [dict(s) for s in good()["steps"]]
@@ -218,6 +232,41 @@ class Grow(_Cards):
         self.assertEqual([x["title"] for x in self.sc.rows()], ["Chained command card"])
         self.assertEqual((r["kept"], r["rejected"], r["repair_asked"], r["repair_kept"]), (1, 1, 2, 1))
         self.assertIn("repaired 1 of 2", self.sc.grow_line(r))
+
+    def test_failures_per_call_so_eight_workers_run_eight_calls_at_once(self):  # T-6623 (T-3622)
+        gate, seen = threading.Barrier(8, timeout=5), []
+
+        def fake(p, system, prompt, cheap=True, paid=0, feature=None):
+            gate.wait()  # BrokenBarrierError unless eight calls are in flight together (FAILS capped a batch at 3)
+            seen.append(prompt)
+            return reply(1), "gpu-qwen9"
+        with mock.patch.object(self.sc.ms, "_ask", side_effect=fake):
+            r = self.sc.grow(self.p, target=500, batch=1, workers=8, max_calls=8)
+        self.assertEqual((r["calls"], len(seen)), (8, 8))
+
+    def test_repair_skip_local_a_local_writer_under_a_third_yield_is_not_sent_repairs(self):  # T-6623 (T-3624)
+        steps = [dict(s) for s in good()["steps"]]
+        steps[1]["cmd"] = "grep -n def tests/test_a.py && echo done"
+        chained = good(title="Chained command card", steps=steps)  # refused: its command is chained
+        for model in ("gpu-qwen9", "haiku"):
+            with self.subTest(writer=model):
+                calls = collections.Counter()
+
+                def fake(p, system, prompt, cheap=True, paid=0, feature=None, _m=model):
+                    kind = "repair" if prompt.startswith("These cards were refused") else "fresh"
+                    calls[kind] += 1
+                    if kind == "repair":
+                        return json.dumps(chained), _m  # the repair never passes
+                    return "\n".join(json.dumps(x) for x in (good(title=f"{_m} card {calls['fresh']}"), chained)), _m
+                with mock.patch.object(self.sc.ms, "_ask", side_effect=fake):
+                    r = self.sc.grow(self.p, target=500, batch=2, workers=1, max_calls=20)
+                self.assertEqual(calls["fresh"], 20)
+                if model == "haiku":  # a paid writer keeps its repair round every time, as before
+                    self.assertEqual(calls["repair"], 20)
+                    self.assertEqual(r["repair_skipped"], 0)
+                else:  # a local writer whose repairs keep none is asked a few times, then left to fresh cards
+                    self.assertLess(calls["repair"], calls["fresh"])
+                    self.assertGreater(r["repair_skipped"], 0)
 
     def test_two_repairs_run_at_once_in_the_pool_not_one_by_one(self):
         # live: a local writer refused half its cards, and each repair call ran alone while the workers sat idle
@@ -361,6 +410,22 @@ class KeepCards(_Cards):  # T-3105: grow --grid all --keep N rounds until N card
             r = self.sc._keep(self.p, 3, batch=3, workers=1, local_only=True)
         self.assertEqual((r["stopped"], sleeps, r["waited"]), ("keep", [30], 30))
 
+    def test_the_retry_after_a_wait_finds_no_shared_down_mark(self):  # T-5758: the shared mark is cleared with the in-process one
+        import time
+        ms, sleeps, seen = self.sc.ms, [], []
+
+        def ask(*a, **k):
+            if not seen:
+                ms._mark_down("jarvis", time.time() + ms.DOWN_S)  # what a failed local call leaves behind
+                seen.append("failed")
+                raise ms.LocalOnly("local-only: no local model answered")
+            seen.append(ms._is_down("jarvis"))  # the retry after the wait
+            return fresh_reply(3), "loc"
+        with mock.patch.object(self.sc, "GRIDS_FILE", self.grid_file()), mock.patch.object(self.sc, "_sleep", sleeps.append), \
+                mock.patch.object(ms, "_down", {}), mock.patch.object(ms, "_ask", side_effect=ask):
+            self.sc._keep(self.p, 3, batch=3, workers=1, local_only=True)
+        self.assertEqual(seen, ["failed", False], "the retry after the wait asks the local model again")
+
     def test_a_local_model_silent_through_every_backoff_stops_the_run_as_local(self):
         ms, sleeps = self.sc.ms, []
 
@@ -369,7 +434,8 @@ class KeepCards(_Cards):  # T-3105: grow --grid all --keep N rounds until N card
         with mock.patch.object(self.sc, "GRIDS_FILE", self.grid_file()), mock.patch.object(self.sc, "_sleep", sleeps.append), \
                 mock.patch.object(ms, "_ask", side_effect=ask):
             r = self.sc._keep(self.p, 3, batch=3, workers=1, local_only=True)
-        self.assertEqual((r["stopped"], sleeps, r["waited"]), ("local", [30, 60, 120, 240], 450))
+        self.assertEqual((r["stopped"], sleeps, r["waited"]), ("local", [30, 60], 90))
+        self.assertEqual(r["calls"], 3, "the third local outage must stop the run")
 
     def test_three_rounds_that_keep_nothing_stop_as_stalled_and_each_round_is_capped(self):
         with mock.patch.object(self.sc, "GRIDS_FILE", self.grid_file()), \
@@ -459,12 +525,21 @@ class UiGrid(_Cards):
                 self.assertTrue(not ok and why.startswith("measure:"), f"{cmd}: a setup or build is no check: {why}")
         self.assertIn("flutter test", self.sc._ui_prompt(ui_cell(platform="flutter"), 2))
 
+    def test_a_grep_pattern_or_test_literal_names_a_number_but_measures_nothing(self):  # T-14199
+        for cmd in ('grep -n "4.5:1" src/theme.css', "test 4.5 -le 5.0", "grep -c 44px src/Button.css"):
+            with self.subTest(cmd=cmd):
+                steps = [{"do": "Find the toast component in the sources.", "cmd": "grep -n Toast src/Toast.vue"},
+                         {"do": "Read the contrast pair the stylesheet names.", "cmd": cmd},
+                         {"do": "Open the toast component and read its timer.", "cmd": "grep -n setTimeout src/Toast.vue"}]
+                ok, why = self.sc.admit(ui_card(steps=steps), "ui")
+                self.assertTrue(not ok and why.startswith("measure:"), why)
+
     def test_a_number_only_echoed_is_no_measure(self):  # live: a local writer added echo '200ms' to pass the rule
         steps = [{"do": "Find the toast component in the sources.", "cmd": "grep -n Toast src/Toast.vue"},
                  {"do": "Print the agreed 200ms toast duration.", "cmd": "echo 200ms"},
                  {"do": "Open the toast component and read its timer.", "cmd": "grep -n setTimeout src/Toast.vue"}]
-        ok, why = self.sc.admit(ui_card(steps=steps), "ui")
-        self.assertTrue(not ok and why.startswith("measure:"), why)
+        ok, why = self.sc.admit(ui_card(steps=steps), "ui")  # T-8148: a bare echo is refused as a command now
+        self.assertTrue(not ok and why.startswith(("measure:", "command:")), why)
         steps[1] = dict(steps[1], cmd="printf 200ms")
         self.assertFalse(self.sc.admit(ui_card(steps=steps), "ui")[0])
         steps[1] = {"do": "Check the toast stays exactly 200ms on screen.", "cmd": ""}
@@ -1079,7 +1154,7 @@ class Examples(_Cards):
 
         def verdict(doc):
             low = "LOW contrast" in doc
-            return [gate("blank", True), gate("overflow", True),
+            return [gate("blank", True), gate("overflow", True), gate("height", True),
                     gate("contrast", not low, "3.1:1" if low else "7.2:1", "bar 4.5:1")]
         r, seen = self.run_examples(replies, verdict, max_calls=5, workers=1, writer="local")
         self.assertEqual((r["calls"], r["kept"], r["rejected"]), (3, 1, 2), r)
@@ -1181,6 +1256,23 @@ class KitWithoutBrowser(_Cards):
 class FillToThirtyThousand(unittest.TestCase):
     """T-3100: the committed card library (site/cards/index.json: the Cards page's and the live page's count) holds at
     least 30,000 kept cards across at least 8 grids, each grid's count in the index matching its own pages."""
+
+    def test_no_published_card_holds_a_command_that_only_prints_text(self):
+        """T-8148: 2,256 published cards had one (echo "Tests passed"). The step's text stays, the command goes."""
+        from helpers import PLUGIN
+        from test_site_build import _card as row
+        from test_site_build import site
+        build, cards = site("build"), os.path.join(os.path.dirname(PLUGIN), "site", "cards")
+        _, entry, body = build._card(row(1, "A title", "When", ["pytest -q", "echo Tests passed", "echo x | wc -c"]))
+        self.assertEqual([s["cmd"] for s in body["steps"]], ["pytest -q", "", "echo x | wc -c"])
+        self.assertEqual(entry["cmds"], "pytest -q\necho x | wc -c", "the page's search finds no dropped command")
+        prints, left = re.compile(r'"cmd":"\s*(?:echo|printf)\b'), []
+        for name in sorted(n for n in os.listdir(cards) if n.endswith(".json") and not n.startswith("index") and n != "kit.json"):
+            with open(os.path.join(cards, name), encoding="utf-8") as f:
+                for line in filter(prints.search, f):
+                    for card in json.loads("{" + line.strip().rstrip(",") + "}").values():
+                        left += [s["cmd"] for s in card["steps"] if build.checked_cmd(s["cmd"]) != s["cmd"]]
+        self.assertEqual(left, [])
 
     def test_the_committed_export_counts_at_least_30000_cards_across_8_grids(self):
         from helpers import PLUGIN

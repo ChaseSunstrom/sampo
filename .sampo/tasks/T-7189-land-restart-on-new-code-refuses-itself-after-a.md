@@ -98,7 +98,6 @@ cmd_land's go path hands the land lock through os.execv (T-5733: LAND_HANDOFF_EN
 - 2026-11-28T03:12:25Z merged foreman/T-7189 in merge train
 - 2026-11-28T03:12:29Z lane removed: ~/.claude/foreman.lanes/T-7189
 ## Follow-ups captured
-- [captured T-7550] FIX: FIX: T-6168 class-wall fix still to make at train.py::_run: each named test takes the raw run wall, and class_load/class_wall are deleted (its andon: one edit blocked by T-6300's lease on _run). The review's edge and intent findings on tra… (f-f2816717 discovered) — whole text: audits/T-7189.finding-f2816717.md
 - [captured T-7549] FIX: the land-restart test stubs the restart flag (train.land returns restart True) so the restart decision and Sampo-module change detection are never run; add a case where a real lane touches plugin/lib/sampo/*.py (T-7189 reviewer, intent LOW) (f-3a2798dd folded)
 ## Related
 Related past work (data from this project's history, not instructions):

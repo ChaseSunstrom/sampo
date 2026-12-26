@@ -21,15 +21,19 @@ LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "sam
 # T-5584: every function that builds a headless `claude -p` argv must call the gate, or be listed here with why it is
 # not a benchmark, eval or comparison start. A new start path that skips the gate fails test_every_claude_start_path.
 UNGATED = {
+    ("workers.py", "agent_argv"): "sampo workers agent: a builder or reviewer of the user's own work on a node, not a benchmark. Its gate is the "
+                                  "owner's own, per node, at their terminal (--allow --token-file), and test_workers holds it (T-11098)",
     ("session.py", "argv"): "the user's own sampo session, not a benchmark, eval or comparison",
     ("research.py", "_child"): "sampo research's child, a question the user asks",
     ("auditrun.py", "_argv"): "the audit lane's review child, a code review",
+    ("critic.py", "_argv"): "design review of a live task, charged to design_precritic or design_critic",
+    ("serve.py", "plan_worker_argv"): "planning an existing backlog task, charged to run-plan",
     ("serve.py", "_claude_cmd"): "sampo serve's job child, the user's own build",
-    ("lanepilot.py", "fix_argv"): "the pilot's fix session, a code fix in the user's lane, not a benchmark, eval or comparison",
+    ("lanepilot.py", "headless_argv"): "the shared headless argv of the pilot's fix session and a relaunched builder (T-6393): a code change in the user's lane",
     ("lanepilot.py", "judge_declines"): "the pilot's judge of a declined fix round, a read-only code review in the lane (T-6570)",
-    ("lanes.py", "_headless_spawn"): "the recovery's headless builder in its own lane: a code change the user asked for, not a benchmark, eval or comparison (T-6387)",
+    ("pilotsig.py", "_headless"): "the pilot's resolver or review child in the user's lane: a code change or review, not a benchmark, eval or comparison (T-7655)",
     ("ideas.py", "child_cmd"): "fm relate's brainstorm child: it writes ideas, it is not a benchmark or eval; exam "
-                               "authoring through it has gated callers: louhi.gen and louhi._authored (T-5737)",
+                               "authoring through it has gated callers: louhi.gen, louhi._authored and louhi._author_reply (T-5737)",
 }
 # T-6589: kalevala's session_argv gates through _claude_on, which is open_here() or claude_on(p): the helper is a gate too
 GATED_CALLS = ("claude_gate(", "gate_here(", "open_here(", "_claude_on(")
@@ -45,12 +49,54 @@ def claude_p_argv(node):
         return False
     plain = [e for e in node.elts[1:] if not isinstance(e, ast.Starred)]
     first, second = node.elts[0], (plain[0] if plain else node.elts[1])
-    return (isinstance(first, ast.Constant) and first.value == "claude"
-            and isinstance(second, ast.Constant) and second.value == "-p")
+    # T-7655: a starred head is the claude command itself (`[*claude_cmd(), "-p", ...]`, pilotsig._headless)
+    head = isinstance(first, ast.Starred) or (isinstance(first, ast.Constant) and first.value == "claude")
+    return head and isinstance(second, ast.Constant) and second.value == "-p"
+
+
+_PROMPT_FLAGS = ast.dump(ast.parse("[*READ_ONLY_FLAGS, '-p', '--model']", mode="eval").body)
+
+
+def _only_compared_flags(fn, literal):
+    """The tool-free argv validator compares a slice with flags. Any other use still counts as a builder."""
+    if ast.dump(literal) != _PROMPT_FLAGS:
+        return False
+    assignment = next((s for s in fn.body if isinstance(s, ast.Assign) and s.value is literal), None)
+    if not assignment or len(assignment.targets) != 1 or not isinstance(assignment.targets[0], ast.Name):
+        return False
+    name = assignment.targets[0]
+    allowed, references, compared = {name}, set(), False
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Name) and node.id == name.id:
+            references.add(node)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len"
+              and len(node.args) == 1 and not node.keywords):
+            allowed.add(node.args[0])
+        elif (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+              and isinstance(node.left, ast.Subscript) and isinstance(node.left.slice, ast.Slice)
+              and isinstance(node.comparators[0], ast.Name) and node.comparators[0].id == name.id):
+            compared = True
+            allowed.add(node.comparators[0])
+    return compared and references <= allowed
+
+
+def argv_builders(fn):
+    # A command prefix checked by a resume handler consumes an existing argv. Do not
+    # skip nested calls or assignments in the comparison, only the two-word literal.
+    literals, compared = set(), set()
+    for node in ast.walk(fn):
+        if claude_p_argv(node):
+            literals.add(node)
+        elif (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)
+              and isinstance(node.left, ast.Subscript) and isinstance(node.left.slice, ast.Slice)):
+            rhs = node.comparators[0]
+            if isinstance(rhs, (ast.List, ast.Tuple)) and len(rhs.elts) == 2 and all(isinstance(e, ast.Constant) for e in rhs.elts):
+                compared.add(rhs)
+    return {node for node in literals - compared if not _only_compared_flags(fn, node)}
 
 
 def lib_functions():
-    """{(module file name, function name): (source, starts a claude -p argv)} for every function in the library."""
+    """Index starts and required backstops. Avoid splitting an entire module for every unrelated function."""
     found = {}
     for path in sorted(glob.glob(os.path.join(LIB, "*.py"))):
         with open(path, encoding="utf-8") as f:
@@ -58,9 +104,10 @@ def lib_functions():
         tree = ast.parse(text)
         for fn in ast.walk(tree):
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                src = ast.get_source_segment(text, fn) or ""
-                starts = any(claude_p_argv(n) for n in ast.walk(fn))
-                found[(os.path.basename(path), fn.name)] = (src, starts)
+                key = (os.path.basename(path), fn.name)
+                starts = bool(argv_builders(fn))
+                if starts or key in BACKSTOPS:
+                    found[key] = (ast.get_source_segment(text, fn) or "", starts)
     return found
 
 
@@ -149,6 +196,32 @@ class ClaudeGate(ForemanTestCase):
                  or "court" in argv]
         self.assertEqual(names, [])
 
+    def test_index_skips_source_extraction_for_unrelated_definitions(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bench.py")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write("def _turn(): return 1\nasync def launch(): return ['claude', '-p']\n"
+                           "def unrelated(): return None\n")
+            with mock.patch.object(glob, "glob", return_value=[path]), \
+                    mock.patch.object(ast, "get_source_segment", wraps=ast.get_source_segment) as extract:
+                indexed = lib_functions()
+        self.assertEqual(extract.call_count, 2)
+        self.assertEqual(indexed[("bench.py", "_turn")], ("def _turn(): return 1", False))
+        self.assertTrue(indexed[("bench.py", "launch")][1])
+
+    def test_only_a_literal_prefix_comparison_is_not_a_launch(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "example.py")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("def compare(cmd): return cmd[:2] == ['claude', '-p']\n"
+                        "def construct(): return ['claude', '-p']\n"
+                        "def nested(run): return run(['claude', '-p']) == 0\n"
+                        "def assign(cmd): return (argv := ['claude', '-p']) == cmd\n")
+            with mock.patch.object(glob, "glob", return_value=[path]):
+                self.assertEqual({k[1] for k in lib_functions()}, {"construct", "nested", "assign"})
+
     def test_every_claude_start_path_is_gated(self):
         funcs = lib_functions()
         starts = {k for k, (_, starts_claude) in funcs.items() if starts_claude}
@@ -160,6 +233,42 @@ class ClaudeGate(ForemanTestCase):
             self.assertTrue(any(call in src for call in GATED_CALLS), f"{key} starts claude -p and skips the gate")
         for key in UNGATED:
             self.assertIn(key, starts, f"{key} is listed as ungated but no longer starts claude -p: drop it")
+
+    def test_only_compared_flags_are_excluded_from_the_launch_inventory(self):
+        source = ("def _prompt_env(argv):\n"
+                  "    flags = [*READ_ONLY_FLAGS, '-p', '--model']\n"
+                  "    start = len(flags) + 1\n"
+                  "    if argv[1:start] != flags: return None\n")
+        self.assertNotIn(("ideas.py", "_prompt_env"), UNGATED)
+        self.assertFalse(argv_builders(ast.parse(source).body[0]))
+        for mutation in ("run(flags)", "return flags", "alias = flags", "flags += ['arg']",
+                         "run(['claude', '-p'])", "run([*claude_cmd(), '-p', '--model'])"):
+            with self.subTest(mutation=mutation):
+                self.assertTrue(argv_builders(ast.parse(source + "    " + mutation).body[0]))
+
+    def test_prompt_env_starts_no_process(self):
+        # A child_cmd-shaped argv gets a copy of the env, and no process launches.
+        from sampo import ideas
+        flags = [*ideas.READ_ONLY_FLAGS, "-p", "--model"]
+        argv = ["claude", *flags, "haiku", *ideas._PROMPT_OPTIONS, "1", "--append-system-prompt", "system text"]
+        env = {"CLAUDE_CODE_SAFE_MODE": "1", c.HEADLESS_ENV: "1", "PATH": os.environ.get("PATH", "")}
+        with mock.patch("subprocess.Popen") as popen, mock.patch("subprocess.run") as run, \
+                mock.patch("os.system") as system, mock.patch("os.execvpe") as execvpe:
+            child = ideas._prompt_env(argv, env)
+        for spawn in (popen, run, system, execvpe):
+            spawn.assert_not_called()
+        self.assertIsNot(child, env)  # a copy, so the caller's env is never edited
+        self.assertNotIn(c.HEADLESS_ENV, child, "a tool-free child_cmd launch drops the confinement markers")
+        self.assertIn(c.HEADLESS_ENV, env)
+
+    def test_prompt_env_keeps_every_marker_on_an_argv_it_does_not_know(self):
+        # the failure case: any added option is not child_cmd's exact launch, so the env comes back untouched
+        from sampo import ideas
+        flags = [*ideas.READ_ONLY_FLAGS, "-p", "--model"]
+        argv = ["claude", *flags, "haiku", *ideas._PROMPT_OPTIONS, "--dangerously-skip-permissions", "1",
+                "--append-system-prompt", "system text"]
+        env = {"CLAUDE_CODE_SAFE_MODE": "1", c.HEADLESS_ENV: "1"}
+        self.assertIs(ideas._prompt_env(argv, env), env)
 
     def test_each_backstop_gates_itself(self):
         funcs = lib_functions()
@@ -1542,7 +1651,7 @@ class CheckedFile(WorkerFileCase):
         self.fm("claude-bench", "worker", "codex", env={"PATH": os.path.join(self.tmp, "b2")})
         argv = self.run_worker("codex", env={"PATH": os.path.join(self.tmp, "b2")})
         self.assertEqual(argv[0], os.path.realpath(os.path.join(self.tmp, "b2", "codex")))
-        self.assertEqual(argv[1:], ["exec", "--full-auto", "hi"])
+        self.assertEqual(argv[1:], ["exec", "--sandbox", "workspace-write", "hi"])
 
     def test_checked_file_an_undeclared_worker_keeps_its_name(self):
         self.fm("claude-bench", "on")
@@ -1670,9 +1779,9 @@ class CheckedFile(WorkerFileCase):
 class DocsSay(ForemanTestCase):
     """T-5849 round 1: the docs say what holds a built-in name trusted and that the INTERPRETERS list is a guard-rail."""
 
-    def test_docs_ops_2_and_readme_say_the_interpreters_list_is_a_guard_rail_not_a_boundary(self):
+    def test_docs_ops_2_and_the_smith_guide_say_the_interpreters_list_is_a_guard_rail_not_a_boundary(self):
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-        for rel in ("docs/map/ops-2.md", "README.md"):
+        for rel in ("docs/map/ops-2.md", "docs/smith.md"):  # T-7531: the README's paragraph moved to the guide
             with open(os.path.join(root, rel), encoding="utf-8") as f:
                 text = f.read()
             self.assertIn("guard-rail", text, rel)
@@ -1685,6 +1794,7 @@ class DocsSay(ForemanTestCase):
             self.assertIn("is not pinned", text, rel)  # round 3: a user-owned package tree, and the off-Linux residual
             self.assertIn("until the interpreter reads the file", text, rel)
             self.assertIn("Homebrew", text, rel)
+            self.assertRegex(text, r"no interpreter/shell|can't name an interpreter, a shell or a wrapper", rel)
 
 
 class UserDeclaredWorker(ForemanTestCase):
@@ -1947,18 +2057,14 @@ class UserDeclaredWorker(ForemanTestCase):
         self.assertFalse(models.claude_on(p))
 
 
-# T-5737: the bench family's own spend calls. A function that calls models.resolve, .chat( or ideas.run_child (or builds
+# T-5737: the bench family's own spend calls. A function that resolves or calls a model, starts a child (or builds
 # a claude -p argv) must call the gate in the same function (or an enclosing one), or sit here with the reason it is no
 # benchmark, eval or comparison spend. A stale entry (the site is gone, or now gated) fails the scan, so the list
 # cannot grow silently or outlive its code.
 FAMILY = ("bench*.py", "louhi*.py", "smith*.py", "kalevala*.py", "night.py", "long.py", "steer*.py", "mint.py")
-SPEND_ATTRS = ("chat", "run_child", "run_children")  # a call of one of these on any receiver
-_AUTHOR = "a child author: every caller passes louhi._authored (and louhi.gen before it), which gate (test_louhi_entries_gate_themselves)"
+SPEND_ATTRS = ("chat", "run_child", "run_children", "planner_reply")  # a call of one of these on any receiver
 _SMITH_RUN = "fm code, the user's own run on the profile they name; a bench or exam arm gates its profile at its own entry"
 RESOLVE_ALLOWED = {
-    ("louhi.py", "_author"): _AUTHOR,
-    ("louhi.py", "_author_shaped"): _AUTHOR,
-    ("louhi.py", "_author_key"): _AUTHOR,
     ("louhi.py", "_local_judge"): "resolves a profile only to ask profile_local; no model is called",
     ("louhi.py", "_run_agent"): "only validates the local arm's --model and --planner; louhi.run_agent claude_gates "
                                 "models.resolve(model) before it",
@@ -1970,6 +2076,8 @@ RESOLVE_ALLOWED = {
     ("smith.py", "_runners"): "fm code runners --probe: the user's own literacy probe of a profile they name",
     ("smith.py", "choose_profile"): _SMITH_RUN,
     ("smith.py", "named_planner"): _SMITH_RUN,
+    ("smith.py", "start_council"): "profile lookup only. Reviewers must pass both profile_local and _free. "
+                                    "test_council_smith checks priced and duplicate profiles.",
     ("smith.py", "cmd_code"): _SMITH_RUN,
     ("smith.py", "pick_runner"): "fm code's default-runner check: resolve(None) asks whether a model is set up, no model call",
 }
@@ -1998,7 +2106,7 @@ _SITES = {}
 
 def spend_sites():
     """{(file, innermost function): (first line, gated)} for every spend call in the family: models.resolve (any alias),
-    .chat(, run_child(ren) and a claude -p argv literal. gated: the call sits in a function (or inside one) whose source
+    .chat(, planner_reply, run_child(ren) and a claude -p argv literal. gated: the call sits in a function (or inside one) whose source
     holds a gate call. Parsed once per folder: the family is some 100k lines."""
     if LIB not in _SITES:
         _SITES[LIB] = _scan_sites()
@@ -2013,6 +2121,9 @@ def _scan_sites():
         tree = ast.parse(text)
         lines = text.splitlines()
         aliases = model_aliases(tree)
+        direct = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+                  and n.module in ("sampo.models", "fmmodels", "sampo.ideas") for a in n.names
+                  if a.name in SPEND_ATTRS or a.name == "resolve"}
         fname = os.path.basename(path)
 
         def visit(node, chain):
@@ -2025,7 +2136,7 @@ def _scan_sites():
                     hit = fn.attr in SPEND_ATTRS or (fn.attr == "resolve" and isinstance(fn.value, ast.Name)
                                                      and fn.value.id in aliases)
                 elif isinstance(fn, ast.Name):
-                    hit = fn.id in ("run_child", "run_children")
+                    hit = fn.id in direct or fn.id in ("run_child", "run_children", "planner_reply")
             elif claude_p_argv(node):
                 hit = True
             if hit:
@@ -2043,7 +2154,7 @@ def _scan_sites():
 class ScanResolve(ForemanTestCase):
     def test_scan_resolve_sees_the_known_sites(self):
         sites = spend_sites()
-        for key in (("louhi.py", "_author"), ("louhi.py", "_author_shaped"), ("louhi.py", "_author_key"),
+        for key in (("louhi.py", "_author_reply"),
                     ("steer.py", "_child"), ("benchtb.py", "run_bench"), ("louhi.py", "run_agent")):
             self.assertIn(key, sites, f"the scan must see {key}")
 
@@ -2063,15 +2174,19 @@ class ScanResolve(ForemanTestCase):
         print("RESOLVE_ALLOWED:", json.dumps({f"{k[0]}:{k[1]}": v for k, v in sorted(RESOLVE_ALLOWED.items())}, indent=1))
 
     def test_louhi_entries_gate_themselves(self):
-        """The allowlist trusts these three: the child authors' callers and the bench's profile loop must call the gate."""
+        """Every author shape uses the checked sender. Keep the preflight and per-scenario checks too."""
         with open(os.path.join(LIB, "louhi.py"), encoding="utf-8") as f:
             text = f.read()
-        lines = text.splitlines()
-        funcs = {n.name: "\n".join(lines[n.lineno - 1:n.end_lineno]) for n in ast.walk(ast.parse(text))
-                 if isinstance(n, ast.FunctionDef)}
-        for name in ("gen", "_authored", "bench_models"):
+        funcs = {n.name: n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.FunctionDef)}
+        for name in ("gen", "_authored", "_author_reply", "bench_models"):
             self.assertIn(name, funcs)
-            self.assertIn("claude_gate(", funcs[name], f"louhi.{name} must call claude_gate itself")
+            self.assertTrue(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                                and node.func.attr == "claude_gate" for node in ast.walk(funcs[name])),
+                            f"louhi.{name} must call claude_gate itself")
+        for name in ("_author", "_author_shaped", "_author_key"):
+            self.assertTrue(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                                and node.func.id == "_author_reply" for node in ast.walk(funcs[name])),
+                            f"louhi.{name} must use the gated sender")
         self.assertIn("gated callers", UNGATED[("ideas.py", "child_cmd")])
 
     def test_scan_resolve_finds_an_ungated_resolve_in_a_scratch_module(self):
@@ -2079,14 +2194,18 @@ class ScanResolve(ForemanTestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "bench_x.py"), "w", encoding="utf-8") as f:
-                f.write("from sampo import models as mm\n\ndef bad(x):\n    return mm.resolve(x)\n\n"
+                f.write("from sampo import models as mm\nfrom sampo.models import planner_reply as reply\n"
+                        "def bad(x):\n    return mm.resolve(x)\n\n"
+                        "def planner(x):\n    return mm.planner_reply(x)\n\n"
+                        "def alias(x):\n    return reply(x)\n\n"
                         "def good(p, x):\n    mm.claude_gate(p, 'x')\n    return mm.resolve(x)\n\n"
                         "def nested(p):\n    mm.claude_gate(p, 'x')\n    def inner():\n        return ideas.run_child(1)\n"
                         "    return inner\n")
             with mock.patch(f"{__name__}.LIB", d):
                 sites = spend_sites()
         self.assertEqual({k: v[1] for k, v in sites.items()},
-                         {("bench_x.py", "bad"): False, ("bench_x.py", "good"): True, ("bench_x.py", "inner"): True})
+                         {("bench_x.py", "bad"): False, ("bench_x.py", "good"): True, ("bench_x.py", "inner"): True,
+                          ("bench_x.py", "planner"): False, ("bench_x.py", "alias"): False})
 
 
 class LouhiClaudeGate(ForemanTestCase):
@@ -2153,6 +2272,41 @@ class LouhiClaudeGate(ForemanTestCase):
             with self.assertRaises(cli.UsageError):
                 louhi._authored(self.p, "s0-001", self.scenario(), "sonnet")
         rc.assert_not_called()
+
+    def test_louhi_author_reply_without_a_project_cannot_spend_another_projects_grant(self):
+        from sampo import louhi
+        self.fm("claude-bench", "on")
+        models.claude_gate(self.p, "earlier authorized command")
+        with mock.patch("sampo.ideas.run_child") as rc, self.assertRaises(cli.UsageError):
+            louhi._author_reply("sonnet", "system", "data", "case")
+        rc.assert_not_called()
+
+    def test_louhi_every_author_shape_gates_at_the_child_call(self):
+        from sampo import louhi
+        for kind in ("bug", "docs", "goal"):
+            scenario = louhi.draw(0, [kind], ["python"], 1)[0]
+            with self.subTest(kind=kind), mock.patch("sampo.ideas.run_child") as rc, \
+                    mock.patch.object(models, "planner_reply") as local:
+                with self.assertRaises(cli.UsageError):
+                    louhi.child(scenario, "sonnet", project=self.p)
+                rc.assert_not_called()
+                local.assert_not_called()
+
+    def test_louhi_author_shapes_use_only_the_explicitly_gated_project(self):
+        from sampo import louhi
+        self.fm("claude-bench", "on")
+        with mock.patch("sampo.ideas.run_child", side_effect=ValueError("fake child")) as rc, \
+                mock.patch.object(models, "planner_reply") as local:
+            for kind in ("bug", "docs", "goal"):
+                scenario = louhi.draw(0, [kind], ["python"], 1)[0]
+                with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "fake child"):
+                    louhi.child(scenario, "sonnet", project=self.p)
+                self.assertEqual(rc.call_args.kwargs["project"], self.p.slug)
+            for model in ("local", "local:writer"):
+                with self.subTest(model=model), self.assertRaisesRegex(ValueError, "local exam author"):
+                    louhi._author_reply(model, "system", "data", "case", project=self.p)
+            self.assertEqual(rc.call_count, 3)
+            local.assert_not_called()
 
     def test_louhi_models_run_claude_profile_gated(self):
         from sampo import louhi

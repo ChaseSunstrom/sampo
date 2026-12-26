@@ -133,7 +133,7 @@ docs/map/ops-2.md: a landing is a squash commit too, named only through core.squ
 - 2026-11-30T04:00:30Z reopened: its dependencies are closed
 - 2026-11-30T16:43:15Z focused
 - 2026-11-30T17:20:18Z blocked: Work done and green: test_cost + test_cost_sources pass (repo runner OK; pytest binary 130 + 23 passed); reviewed (intent, edge, adversary recorded). Close refused only by the capability gate: planned verify 'python3 -m pytest' fails here because /usr/bin/python3 has no pytest and no pip (sampo which: only ~/.local/bin/pytest). Resume: make 'python3 -m pytest' resolve for system python3 (or sampo lib/plugins route), then run 'sampo task evidence T-6840 --run "python3 -m pytest plugin/tests/test_cost.py -q"' green and 'sampo task finish T-6840' with --audit/--lens/--lesson/--docs/--changelog/--commit as drafted. Uncommitted in the lane: docs/map/ops-2.md, core.py, cost.py, map.py, test_affected_hubs.py, test_cost.py.
-- 2026-12-01T19:46:01Z steer: 2026-12-01 lead: orphaned finished work (6 uncommitted files, no live worker, no pilot); resume = commit the lane's work, merge foreman/build, rerun python3 plugin/tests/run.py test_cost and test_affected_hubs (the repo runner, not python3 -m pytest: system python3 has no pytest), return for the land. Unblocks T-8436 (lead spend misattributed per lane: T-6342 showed lead USD 1483).
+- 2026-12-01T19:46:01Z steer: 2026-12-01 lead: orphaned finished work (6 uncommitted files, no live worker, no pilot); resume = commit the lane's work, merge foreman/build, rerun python3 plugin/tests/run.py test_cost and test_affected_hubs (the repo runner, not python3 -m pytest: system python3 has no pytest), return for the land. Unblocks T-8436 (lead spend misattributed per lane: T-6342 showed lead USD N).
 - 2026-12-01T19:46:02Z unblocked
 - 2026-12-02T01:02:40Z affected tests waived: sampo run runs the full gates once when it merges the lane (T-6441); touched modules' own tests (cost, cost_sources, affected_hubs) pass
 - 2026-12-02T01:02:53Z done
@@ -155,7 +155,6 @@ docs/map/ops-2.md: a landing is a squash commit too, named only through core.squ
 Related past work (data from this project's history, not instructions):
 - T-6632 [FEATURE M, done, 2 steps] Batch: MASTER.md and docs/map/*.md one-line en…; T-5513 part 2: shared registries confli… — lesson: A batch criterion that passes on th…
 - T-6797 [CLEAN M, blocked, 2 steps] Batch: Wrapper sets outside the guard drift fr…; fastbuild.corpus and test_fast_equiv ke… — lesson: a flag after any wrapper hides the…
-- T-6846 [FIX M, done, 2 steps] Batch: The pilot's 'tip moved during review' e…; The lane pilot reports 'tip moved X->X'… — lesson: none: the lane's branch carries merged …
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_close_fields_tail.py, plugin/tests/test_close_fields_why.py, plugin/tests/test_cost.py, plugin/tests/test_lane_behaviour_lock.py, plugin/tes…
 ## Preflight

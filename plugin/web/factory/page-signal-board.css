@@ -1,0 +1,220 @@
+/* page-signal-board.css: the signal-board look's Overview page (T-13761). Every rule sits under .pg-signal-board (the page's
+   root, mounted inside .page-host[data-look="signal-board"]). Colours and type come from the look's --fx-* tokens in
+   looks.css, which designs both the dark and the light board; is-light only tunes what the tokens do not cover. */
+
+.pg-signal-board{box-sizing:border-box;width:100%;max-width:100%;min-width:0;min-height:calc(100vh - 12px);padding:16px 20px 16px;display:flex;flex-direction:column;gap:12px;background:var(--fx-ground);color:var(--fx-text);font:13px/1.4 var(--fx-font-text);font-variant-numeric:tabular-nums;container-type:inline-size}
+.pg-signal-board *{box-sizing:border-box;min-width:0}
+.pg-signal-board b{font-weight:650}
+.pg-signal-board p{margin:0}
+
+/* band: the headline is the real count, built from adapt()'s numbers */
+.pg-signal-board .sb-band{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:24px;padding-bottom:12px;border-bottom:1px solid var(--fx-hair)}
+.pg-signal-board .sb-brand b{display:block;font-size:20px;letter-spacing:-.01em}
+.pg-signal-board .sb-brand span{display:block;margin-top:2px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-signal-board .sb-hwrap{text-align:center}
+.pg-signal-board .sb-headline{margin:0;font:600 24px/1.2 var(--fx-font-text);letter-spacing:-.01em;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-signal-board .sb-headline b{font-family:var(--fx-font-display);font-weight:600;color:var(--fx-text)}
+.pg-signal-board .sb-headline b.bad{color:var(--fx-error)}
+.pg-signal-board .sb-headline.is-empty b,.pg-signal-board .sb-headline.is-empty .of{display:none}
+.pg-signal-board .sb-sub{margin-top:4px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px}
+.pg-signal-board .sb-sub b{font-family:var(--fx-font-display);font-weight:600;color:var(--fx-text);font-size:12.5px}
+.pg-signal-board .sb-clock{text-align:right;white-space:nowrap}
+.pg-signal-board .sb-clock b{display:block;font:600 20px/1.1 var(--fx-font-display)}
+.pg-signal-board .sb-clock span{color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px}
+
+/* panels */
+.pg-signal-board .sb-r1{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}
+/* row 2 takes the frame's height below row 1: its four panels meet the frame's bottom, and each fills its own body */
+.pg-signal-board .sb-r2{flex:1 1 auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:stretch}
+.pg-signal-board .sb-panel{position:relative;display:flex;flex-direction:column;padding:12px 14px 14px;background:var(--fx-solid-1);border:1px solid var(--fx-hair);border-radius:var(--fx-radius-panel);box-shadow:var(--fx-shadow-1)}
+.pg-signal-board .sb-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.pg-signal-board .sb-no{flex:none;padding:5px 6px;border:1px solid var(--fx-border);border-radius:var(--fx-radius-chip);font:600 12px/1 var(--fx-font-display);color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-signal-board .sb-title{flex:none;font-size:14px;font-weight:650;white-space:nowrap}
+.pg-signal-board .sb-tag{margin-left:auto;padding-left:8px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px;text-align:right;min-width:0;max-width:60%;overflow-wrap:anywhere}
+.pg-signal-board .sb-note{margin-top:8px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px}
+.pg-signal-board .sb-empty{margin-top:10px;padding:9px 10px;border:1px dashed var(--fx-border);border-radius:var(--fx-radius-control);color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px;line-height:1.45}
+
+/* 01 lanes by stage: bins are columns; lamps stack from the floor of each bin */
+.pg-signal-board .sb-bins{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}
+.pg-signal-board .sb-bin{flex:1 1 0;display:flex;flex-direction:column;min-width:0;padding:8px 8px 6px;border:1px solid var(--fx-hair);border-radius:var(--fx-radius-control);background:var(--fx-solid-2)}
+.pg-signal-board .sb-bin.blocked{background:linear-gradient(to top,rgba(255,111,99,.12),rgba(255,111,99,0) 70%),var(--fx-solid-2)}
+.pg-signal-board .sb-bin.trunk{border-color:var(--fx-success)}
+.pg-signal-board .sb-bin-top{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin-bottom:8px}
+.pg-signal-board .sb-bin-n{font:600 22px/1 var(--fx-font-display);color:var(--fx-text)}
+.pg-signal-board .sb-bin-name{font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-signal-board .sb-lamps{display:flex;flex-flow:column-reverse wrap;align-content:flex-start;gap:3px;height:196px;padding-bottom:2px}
+.pg-signal-board .sb-more{min-height:16px;margin-top:6px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px}
+.pg-signal-board .sb-lamp{display:block;flex:none;width:8px;height:8px;border-radius:2px;background:var(--fx-accent)}
+.pg-signal-board .sb-lamp.bad{background:var(--fx-error)}
+.pg-signal-board .sb-lamp.ok{background:var(--fx-success)}
+.pg-signal-board .sb-lamp.m-opus{background:var(--fx-light)}
+.pg-signal-board .sb-lamp.m-sonnet{background:var(--fx-area-trains)}
+.pg-signal-board .sb-lamp.m-haiku{background:var(--fx-area-tasks)}
+
+/* 02 queue: counts, and the notes for what the hub does not send */
+.pg-signal-board .sb-counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.pg-signal-board .sb-cell{padding:9px 10px;border:1px solid var(--fx-hair);border-radius:var(--fx-radius-control);background:var(--fx-solid-2)}
+.pg-signal-board .sb-cell b{display:block;font:600 22px/1.1 var(--fx-font-display)}
+.pg-signal-board .sb-cell span{color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px}
+
+/* 03 trains and gates: the car drives the three gates into the trunk when done-today rises */
+.pg-signal-board .sb-big{display:flex;align-items:baseline;gap:10px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px}
+.pg-signal-board .sb-big b{font:600 40px/1 var(--fx-font-display);color:var(--fx-text)}
+.pg-signal-board .sb-track{position:relative;height:72px;margin:10px 0 20px}
+.pg-signal-board .sb-rail{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--fx-border)}
+.pg-signal-board .sb-gate{position:absolute;bottom:0;width:40px;height:58px;border:2px solid var(--fx-border);border-bottom:0;border-radius:20px 20px 0 0}
+.pg-signal-board .sb-gate.g1{left:4%}
+.pg-signal-board .sb-gate.g2{left:20%}
+.pg-signal-board .sb-gate.g3{left:36%}
+.pg-signal-board .sb-gate-lab{position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px;white-space:nowrap}
+.pg-signal-board .sb-car{position:absolute;left:8px;bottom:6px;width:28px;height:14px;border-radius:3px;background:var(--fx-accent);opacity:0}
+.pg-signal-board .sb-trunk{position:absolute;right:0;bottom:0;width:92px;height:64px;padding:6px 8px;display:flex;flex-direction:column;justify-content:space-between;border:1px solid var(--fx-success);border-radius:var(--fx-radius-control);background:var(--fx-solid-2)}
+.pg-signal-board .sb-trunk span{color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px;line-height:1.1}
+.pg-signal-board .sb-trunk b{font:600 20px/1 var(--fx-font-display)}
+.pg-signal-board .sb-chips{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:4px}
+.pg-signal-board .sb-chip{display:flex;gap:6px;align-items:baseline;justify-content:space-between;min-width:0;padding:3px 7px;border:1px solid var(--fx-hair);border-radius:var(--fx-radius-chip);background:var(--fx-solid-2);font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:nowrap}
+.pg-signal-board .sb-chip > b,.pg-signal-board .sb-chip > span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pg-signal-board .sb-chip b{font:600 12px/1.2 var(--fx-font-text);color:var(--fx-text)}
+.pg-signal-board .sb-chip.more{font-family:var(--fx-font-text)}
+
+/* 04 machines: one slot per machine */
+.pg-signal-board .sb-slots{display:grid;gap:6px}
+.pg-signal-board .sb-slot{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--fx-hair);border-radius:var(--fx-radius-control);background:var(--fx-solid-2)}
+.pg-signal-board .sb-dot{display:block;width:8px;height:8px;border-radius:50%;background:var(--fx-text-muted)}
+.pg-signal-board .sb-slot.on .sb-dot{background:var(--fx-success)}
+.pg-signal-board .sb-slot-body{min-width:0}
+.pg-signal-board .sb-slot-name{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-signal-board .sb-slot-sub{display:block;margin-top:2px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px;line-height:1.35}
+.pg-signal-board .sb-slot-state{color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:12.5px}
+.pg-signal-board .sb-mix{display:flex;height:6px;margin-top:6px;border-radius:2px;overflow:hidden;background:var(--fx-solid-3)}
+.pg-signal-board .sb-mix i{display:block;min-width:0;height:100%}
+.pg-signal-board .sb-mix .bad{background:var(--fx-error)}
+.pg-signal-board .sb-mix .ok{background:var(--fx-success)}
+.pg-signal-board .sb-mix .fl{background:var(--fx-accent)}
+
+/* 05 cost: real totals and the provider split */
+.pg-signal-board .sb-spend{display:block;font:600 34px/1 var(--fx-font-display);color:var(--fx-text)}
+.pg-signal-board .sb-bars{display:grid;gap:8px;margin-top:8px}
+.pg-signal-board .sb-body{flex:1 1 auto;display:flex;flex-direction:column;min-height:0}
+/* the guard's share bar: allowed against refused, by count */
+.pg-signal-board .sb-share{display:flex;height:10px;margin-top:10px;border-radius:2px;overflow:hidden;background:var(--fx-solid-3)}
+.pg-signal-board .sb-share i{display:block;min-width:0;height:100%}
+.pg-signal-board .sb-share .ok{background:var(--fx-success)}
+.pg-signal-board .sb-share .no{background:var(--fx-error)}
+/* what the hub does not send: each feed by its name, its sentence beneath */
+.pg-signal-board .sb-miss-list{display:flex;flex-direction:column;gap:6px}
+/* today's spend by hour: one bar per hour, the busiest hour full height */
+.pg-signal-board .sb-hours{display:flex;align-items:flex-end;gap:2px;height:40px;margin-top:6px;padding-bottom:1px;border-bottom:1px solid var(--fx-hair)}
+.pg-signal-board .sb-hours i{flex:1 1 0;min-width:2px;height:0;border-radius:1px 1px 0 0;background:var(--fx-area-costs)}
+.pg-signal-board .sb-miss{padding:6px 9px;border:1px dashed var(--fx-border);border-radius:var(--fx-radius-control);font-size:12.5px;line-height:1.4;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-signal-board .sb-miss b{display:block;font:600 12px/1.2 var(--fx-font-display);color:var(--fx-text)}
+.pg-signal-board .sb-bar-row{display:grid;grid-template-columns:minmax(0,96px) minmax(0,1fr) auto;align-items:center;gap:8px;font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-signal-board .sb-bar{height:8px;border-radius:2px;background:var(--fx-solid-3);overflow:hidden}
+.pg-signal-board .sb-bar i{display:block;height:100%;background:var(--fx-area-costs)}
+.pg-signal-board .sb-bar-row span:last-child{color:var(--fx-text);font-variant-numeric:tabular-nums}
+
+/* responsive: the board follows the page's own width (container queries, so the app's sidebar counts), then the phone */
+@container (max-width:1040px){
+  .pg-signal-board .sb-r2{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width:900px){
+  .pg-signal-board .sb-band{grid-template-columns:minmax(0,1fr);gap:10px}
+  .pg-signal-board .sb-hwrap{text-align:left}
+  .pg-signal-board .sb-clock{text-align:left}
+  .pg-signal-board .sb-clock b{display:inline;margin-right:8px}
+  .pg-signal-board .sb-r1{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:720px){
+  .pg-signal-board{padding:12px 12px 18px;gap:10px}
+  .pg-signal-board .sb-headline{font-size:20px}
+  .pg-signal-board .sb-r2{grid-template-columns:minmax(0,1fr)}
+  .pg-signal-board .sb-bins{flex-direction:column;flex-wrap:nowrap;gap:6px}
+  .pg-signal-board .sb-bin{flex:none;flex-direction:row;align-items:flex-start;gap:10px;padding:8px 10px}
+  .pg-signal-board .sb-bin-top{flex-direction:column;align-items:flex-start;gap:2px;width:84px;flex:none;margin:0}
+  .pg-signal-board .sb-bin-n{font-size:20px}
+  .pg-signal-board .sb-lamps{flex:1;flex-flow:row wrap;align-content:flex-start;height:auto;min-height:24px;padding:0}
+  .pg-signal-board .sb-more{margin-top:4px}
+  .pg-signal-board .sb-counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pg-signal-board .sb-track{margin-bottom:26px}
+  .pg-signal-board .sb-trunk{width:100px}
+  .pg-signal-board .sb-spend{font-size:28px}
+  .pg-signal-board .sb-tag{max-width:50%}
+}
+
+/* T-13761: the queue as tiles (the focus task lit), the focus line and step pills; 05 as two tanks and a ring; 06 the guard */
+.pg-signal-board .sb-counts[hidden],.pg-signal-board .sb-empty[hidden]{display:none}
+.pg-signal-board .sb-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:6px}
+.pg-signal-board .sb-qt{display:flex;flex-direction:column;gap:1px;min-width:0;padding:6px 8px;border:1px solid var(--fx-hair);border-radius:var(--fx-radius-control);background:var(--fx-solid-2)}
+.pg-signal-board .sb-qt b{font-family:var(--fx-font-display);font-size:13px;font-weight:600}
+/* a chip's meta is one line ("FIX S · executing"); its title below may run two lines */
+.pg-signal-board .sb-qm{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));white-space:nowrap}
+.pg-signal-board .sb-qk{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg-signal-board .sb-qd{flex:none;width:6px;height:6px;border-radius:50%;background:var(--fx-area-lanes)}
+.pg-signal-board .sb-qd.t-security{background:var(--fx-ember)}
+.pg-signal-board .sb-qd.t-feature{background:var(--fx-area-costs)}
+.pg-signal-board .sb-qs{display:-webkit-box;-webkit-line-clamp:2;padding-bottom:.22em;-webkit-box-orient:vertical;overflow:hidden;font-size:12.5px;line-height:1.35;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));overflow-wrap:anywhere}
+.pg-signal-board .sb-qt.is-focus{border-color:var(--fx-accent);box-shadow:0 0 0 1px var(--fx-accent)}
+.pg-signal-board .sb-focus{display:flex;gap:10px;margin:10px 0 0;padding-top:8px;border-top:1px dashed var(--fx-hair);font-size:12.5px;line-height:1.4;min-width:0}
+.pg-signal-board .sb-focus .k{color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));flex:none}
+.pg-signal-board .sb-focus span:last-child{display:-webkit-box;-webkit-line-clamp:2;padding-bottom:.22em;-webkit-box-orient:vertical;overflow:hidden}
+.pg-signal-board .sb-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.pg-signal-board .sb-pill{font-size:12.5px;padding:2px 10px;border-radius:999px;border:1px solid var(--fx-hair);color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));text-transform:capitalize}
+.pg-signal-board .sb-pill.done{color:var(--fx-text)}
+.pg-signal-board .sb-pill.on{border-color:var(--fx-accent);color:var(--fx-accent)}
+.pg-signal-board .sb-pill-t{font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-signal-board .sb-cost{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}
+.pg-signal-board .sb-tank{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0}
+.pg-signal-board .sb-glass{position:relative;width:38px;height:70px;border:1px solid var(--fx-border);border-radius:6px 6px 9px 9px;overflow:hidden;background:var(--fx-solid-2)}
+.pg-signal-board .sb-glass i{position:absolute;left:0;right:0;bottom:0;height:0;transition:height .9s cubic-bezier(.2,.7,.2,1);
+  background:linear-gradient(180deg,var(--fx-area-costs),color-mix(in srgb,var(--fx-area-costs) 55%,transparent))}
+.pg-signal-board .sb-tank:nth-child(2) .sb-glass i{background:linear-gradient(180deg,var(--fx-area-trains),color-mix(in srgb,var(--fx-area-trains) 55%,transparent))}
+.pg-signal-board .sb-tank b{font-family:var(--fx-font-display);font-size:13px}
+.pg-signal-board .sb-tank span{font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));text-align:center;line-height:1.2}
+.pg-signal-board .sb-ring{position:relative;width:74px;height:74px;border-radius:50%;--p:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:conic-gradient(var(--fx-area-trains) calc(var(--p) * 1%),color-mix(in srgb,var(--fx-border) 45%,transparent) 0)}
+.pg-signal-board .sb-ring::before{content:"";position:absolute;inset:7px;border-radius:50%;background:var(--fx-solid-1)}
+.pg-signal-board .sb-ring b,.pg-signal-board .sb-ring span{position:relative}
+.pg-signal-board .sb-ring b{font-family:var(--fx-font-display);font-size:16px}
+.pg-signal-board .sb-ring span{font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-signal-board .sb-gd{display:flex;flex-direction:column;gap:14px}
+.pg-signal-board .sb-gd-n{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:12.5px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.pg-signal-board .sb-gd-c{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pg-signal-board .sb-gd-n b{font-family:var(--fx-font-display);font-size:24px;line-height:1.1;color:var(--fx-text)}
+.pg-signal-board .sb-gd-n b.bad{color:var(--fx-ember)}
+/* a guard rule: its label on a full-width line (two lines at most), its bar and count beneath it */
+.pg-signal-board .sb-gr{display:flex;flex-direction:column;gap:5px;min-width:0}
+.pg-signal-board .sb-gr-l{display:-webkit-box;-webkit-line-clamp:2;padding-bottom:.22em;-webkit-box-orient:vertical;overflow:hidden;font-size:12.5px;line-height:1.35;color:var(--fx-text);overflow-wrap:anywhere}
+.pg-signal-board .sb-gr-b{display:flex;align-items:center;gap:10px;min-width:0}
+.pg-signal-board .sb-gr-b .sb-bar{flex:1 1 auto;min-width:0}
+.pg-signal-board .sb-gr-n{flex:none;min-width:36px;text-align:right;font:600 13px/1 var(--fx-font-display);color:var(--fx-text)}
+/* the lamps fill the bin's height from the bottom up, the count and name beneath them, as on the concept's board */
+.pg-signal-board .sb-lanes-panel .sb-bins{min-height:250px}
+.pg-signal-board .sb-bin .sb-lamps{order:1;flex:1 1 0;height:auto;min-height:170px;overflow:hidden}
+.pg-signal-board .sb-bin .sb-more{order:2}
+.pg-signal-board .sb-bin .sb-bin-top{order:3;margin-top:6px}
+/* the board's first row: the lamp bins take the panel's height; the queue's tiles four across */
+.pg-signal-board .sb-lanes-panel{display:flex;flex-direction:column}
+.pg-signal-board .sb-lanes-panel > :last-child{flex:1 1 auto;display:flex;flex-direction:column}
+.pg-signal-board .sb-lanes-panel .sb-bins{flex:1 1 auto}
+.pg-signal-board .sb-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+.pg-signal-board .sb-qt{padding:6px 7px}
+/* row 2 panels are narrow: the status tag drops under the panel title, indented to it, and never wraps */
+.pg-signal-board .sb-r2 .sb-head{flex-wrap:wrap;row-gap:4px}
+.pg-signal-board .sb-r2 .sb-tag{flex-basis:100%;margin-left:0;padding-left:38px;max-width:none;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-signal-board .sb-r2 .sb-title{white-space:nowrap}
+/* phone: the bins are rows, so each takes its lamps' height (the desktop grow weights would stretch them) */
+@media (max-width:720px){
+  .pg-signal-board .sb-lanes-panel .sb-bins{flex:none;min-height:0}
+  .pg-signal-board .sb-lanes-panel > :last-child{flex:none}
+  .pg-signal-board .sb-bin{flex-grow:0 !important}
+  .pg-signal-board .sb-bin .sb-lamps{flex:1 1 auto;min-height:24px;height:auto}
+  .pg-signal-board .sb-bin{flex-wrap:wrap}
+  .pg-signal-board .sb-bin .sb-more{order:4;flex:1 0 100%;margin:4px 0 0;min-height:0}
+}
+.pg-signal-board .sb-r2 > *{min-width:0}
+/* the lamps breathe out of step (a stagger by position), so each bin reads as live; off under reduced motion */
+.pg-signal-board .sb-lamp{animation:sb-breathe 3.4s ease-in-out infinite}
+.pg-signal-board .sb-lamp:nth-child(3n+1){animation-delay:-1.1s}
+.pg-signal-board .sb-lamp:nth-child(3n+2){animation-delay:-2.2s}
+@keyframes sb-breathe{0%,100%{opacity:1}50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.pg-signal-board .sb-lamp{animation:none}}

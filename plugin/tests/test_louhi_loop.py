@@ -40,6 +40,11 @@ class ExamLoop(ForemanTestCase):
         with open(os.path.join(self.p.root, "research", "local-loop.jsonl"), encoding="utf-8") as f:
             return [json.loads(x) for x in f if x.strip()]
 
+    def test_what_a_failed_command_printed_is_no_malformed_call(self):
+        said = {"event": "action", "result": "error", "detail": "exit 2: build.sh needs X as its first argument"}
+        self.assertEqual(louhi.failure_classes([dict(said, action="run")]), {})
+        self.assertEqual(louhi.failure_classes([dict(said, action="edit")]), {"malformed": 1})
+
     def test_two_rounds_append_rows_whose_counts_match_the_failure_classes(self):
         evs, calls = {self.held[0]: LOOP, self.held[1]: TIMEOUT}, []
         with mock.patch.object(models, "resolve", lambda m: {"name": m}), \
@@ -57,10 +62,29 @@ class ExamLoop(ForemanTestCase):
         self.assertEqual(len(third), 1, "a round with no unseen holdout left is one skipped row")
         self.assertEqual((third[0]["model"], "unseen" in third[0]["skipped"]), ("fake", True))
 
-    def test_a_held_store_skips_the_round_with_a_row_saying_why(self):
+    def test_an_uplift_benches_under_the_exam_lock_it_holds(self):  # T-8399: the round took the same lock again and was refused
+        from sampo import moonscale, rune, smallcards
+        rune.exam_line(self.p, {"agent": "foreman", "run": self.run, "gen": 1, "model": "sonnet",
+                                "closed": {"train": [], "holdout": []}})
+        calls, answer = [], stub({self.held[0]: LOOP}, [])
+
+        def arm(base, key, *a, **kw):
+            with self.assertRaises(louhi.ExamBusy), louhi._exam_lock(self.p):  # the bench is still alone on the project
+                pass
+            calls.append(key["id"])
+            return answer(base, key, *a, **kw)
+        with mock.patch.object(models, "resolve", lambda m: {"name": m}), mock.patch.object(louhi, "_smith_arm", arm), \
+                mock.patch.object(moonscale, "_locals", return_value=[{"name": "fake"}]), \
+                mock.patch.object(rune, "_measure_gap", return_value="no reference here"), \
+                mock.patch.object(smallcards, "coverage", return_value={"total": 1, "filled": 1, "grid": 1}):
+            row = rune.uplift(self.p, 1)
+        self.assertNotIn("skipped", row)
+        self.assertEqual((calls, row["profiles"]), (self.held, ["fake"]))
+        self.assertTrue(all("skipped" not in r for r in self.rows()), self.rows())
+
+    def test_a_held_exam_lock_skips_the_round_with_a_row_saying_why(self):  # T-3495: the exam lock, not the moons funnel lock
         calls = []
-        os.makedirs(moonscale._dir(self.p), exist_ok=True)
-        fd = os.open(os.path.join(moonscale._dir(self.p), ".funnel.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(os.path.join(self.p.dir, louhi.EXAM_LOCK), os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
             with mock.patch.object(models, "resolve", lambda m: {"name": m}), \
@@ -71,7 +95,7 @@ class ExamLoop(ForemanTestCase):
         self.assertEqual(calls, [], "a skipped round answers nothing")
         rows = self.rows()
         self.assertEqual([(r["round"], r["model"]) for r in rows], [(1, "*")])
-        self.assertIn("funnel", rows[0]["skipped"])
+        self.assertIn("exam", rows[0]["skipped"])
         with mock.patch.object(models, "resolve", lambda m: {"name": m}), \
                 mock.patch.object(louhi, "_smith_arm", stub({}, calls)):
             louhi.exam_loop(self.p, profiles=["fake"], rounds=1, n=1, run=self.run)

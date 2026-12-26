@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/interaction.md "Bento grid with micro-interactions".
+     A grid of unequal tiles, each with one small, finished interaction: a lift, a toggle that slides, a bar that fills,
+     a stack that fans. All of it moves only transform and opacity, on hover, focus or a click. The script only flips aria-pressed.
+     With reduced motion every state still changes, instantly. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bento grid with micro-interactions</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#eeeae0, #111318);
+    --ink: light-dark(#1b1e24, #ecebe5);
+    --muted: light-dark(#565b65, #a1a6af);
+    --panel: light-dark(#fbf8ef, #1a1e26);
+    --line: light-dark(#d6cebd, #2d313b);
+    --accent: light-dark(#a3391c, #ff9468);
+    --calm: light-dark(#2f6f5e, #6fcaa8);
+    --ease: cubic-bezier(.2, .8, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 1.25rem 1rem; }
+  h1 { margin: 0 0 1rem; font-size: clamp(1.4rem, 6vw, 2.2rem); line-height: 1.1; }
+  .bento { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: minmax(7rem, auto); gap: .75rem; }
+  .tile { position: relative; overflow: hidden; padding: 1rem; border: 1px solid var(--line); border-radius: 18px; background: var(--panel);
+          transition: transform .3s var(--ease), border-color .2s ease-out; }
+  .tile h2 { margin: 0 0 .25rem; font-size: 1rem; }
+  .tile p { margin: 0; color: var(--muted); font-size: .9rem; }
+  .wide { grid-column: span 2; }
+  .tall { grid-row: span 2; }
+  .tile:nth-child(2) { border-radius: 6px 26px 6px 26px; }
+  .tile:nth-child(4) { border-radius: 30px; box-shadow: 0 12px 24px -20px rgb(0 0 0 / .7); }
+  .tile:hover { transform: translateY(-3px); border-color: var(--accent); }
+
+  /* a switch whose knob slides on transform */
+  .sw { margin-top: .75rem; width: 3rem; height: 1.6rem; padding: 0; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); cursor: pointer; position: relative; }
+  .sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: calc(1.6rem - 8px); height: calc(1.6rem - 8px); border-radius: 50%; background: var(--muted);
+               transition: transform .25s var(--ease), background-color .2s ease-out; }
+  .sw[aria-pressed="true"]::after { transform: translateX(1.4rem); background: var(--calm); }
+  .sw:focus-visible, .stack:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  /* a bar that fills by scaleX, not width */
+  .meter { margin-top: .9rem; height: .5rem; border-radius: 999px; background: var(--bg); overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 100%; background: var(--accent); transform-origin: 0 50%; transform: scaleX(.35); transition: transform .6s var(--ease); }
+  .tile:hover .meter i, .tile:focus-within .meter i { transform: scaleX(.88); }
+
+  /* a stack of three chips that fan on hover or focus */
+  .stack { position: relative; height: 4rem; margin-top: .6rem; border: 0; padding: 0; background: none; display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+  .stack i { position: absolute; left: 0; top: .25rem; width: 5.5rem; height: 3rem; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); transition: transform .35s var(--ease), background-color .2s ease-out; }
+  .stack i:nth-child(1) { transition: transform .35s var(--ease); }
+  .stack i:nth-child(2) { background: var(--panel); transform: translateX(.9rem) rotate(2deg); transition: transform .35s var(--ease); }
+  .stack i:nth-child(3) { background: var(--accent); border-color: var(--accent); transform: translateX(1.8rem) rotate(4deg); transition: transform .35s var(--ease); }
+  .stack:hover i:nth-child(1), .stack:focus-visible i:nth-child(1) { transform: translateX(-.2rem) rotate(-6deg); }
+  .stack:hover i:nth-child(2), .stack:focus-visible i:nth-child(2) { transform: translateX(3.2rem) rotate(1deg); }
+  .stack:hover i:nth-child(3), .stack:focus-visible i:nth-child(3) { transform: translateX(6.4rem) rotate(8deg); }
+  .big { font-size: clamp(2rem, 9vw, 3rem); font-weight: 700; line-height: 1; letter-spacing: -.03em; }
+  .note { position: absolute; right: .9rem; bottom: .8rem; color: var(--calm); font-weight: 600; font-size: .85rem; opacity: 0; transform: translateY(6px); transition: opacity .25s ease-out, transform .25s var(--ease); }
+  .tile:has(.sw[aria-pressed="true"]) .note { opacity: 1; transform: none; }
+  @media (max-width: 34rem) { .bento { grid-template-columns: repeat(2, 1fr); } .wide { grid-column: span 2; } }
+  @media (prefers-reduced-motion: reduce) {
+    .tile, .sw::after, .meter i, .stack i, .stack i:nth-child(n), .note { transition: none; }
+    .tile:hover { transform: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bento grid with micro-interactions</h1>
+  <div class="bento">
+    <section class="tile wide tall"><h2>Sync</h2><p>Flip the switch. The knob and the note move on transform and opacity only.</p><button class="sw" type="button" aria-pressed="false" aria-label="Sync on"></button><span class="note">Syncing</span></section>
+    <section class="tile"><h2>Uptime</h2><div class="big">99.9</div></section>
+    <section class="tile"><h2>Load</h2><p>Hover the tile.</p><div class="meter" aria-hidden="true"><i></i></div></section>
+    <section class="tile wide"><h2>Drafts</h2><p>Hover or focus to fan.</p><button class="stack" type="button" aria-label="Fan the drafts"><i></i><i></i><i></i></button></section>
+  </div>
+</main>
+<script>
+document.querySelectorAll(".sw").forEach(b => b.addEventListener("click", () => b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"))));
+</script>
+</body>
+</html>

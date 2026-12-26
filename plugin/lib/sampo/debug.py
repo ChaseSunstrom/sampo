@@ -26,7 +26,10 @@ def board(p, text):
     from sampo import instr
     from sampo import map as smap
     base, act = _base(p)
-    changed = set(smap.changed(p.root, base) or [])
+    try:
+        changed = set(smap.changed(p.root, base) or [])
+    except smap.ChangeReadError:
+        changed = set()  # rank the available stack and test links without awarding change points
     m = smap.load(p)
     scores, why = {}, {}
 
@@ -121,7 +124,7 @@ def cmd_whyred(args):
     work = tempfile.mkdtemp(prefix="fm-whyred-")
     runs = [0]
     try:
-        tar = subprocess.run(["git", "-C", p.root, "archive", base], capture_output=True)
+        tar = subprocess.run(c.git_argv(p.root, "archive", "--format=tar", base), capture_output=True)
         subprocess.run(["tar", "-x", "-C", work], input=tar.stdout, check=True)
         git = ["git", "-C", work, "-c", "user.name=fm", "-c", "user.email=fm@localhost"]
         subprocess.run([*git, "init", "-q"], check=True)
@@ -213,7 +216,8 @@ if _root and _out and hasattr(sys, "monitoring"):
 
         def _save():
             if _rows:
-                with open(os.path.join(_out, str(os.getpid()) + ".json"), "w") as fh:
+                with open(os.path.join(_out, str(os.getpid()) + ".json"), "w",
+                          opener=lambda p, fl: os.open(p, fl | getattr(os, "O_NOFOLLOW", 0), 0o666)) as fh:
                     json.dump(_rows, fh)
         atexit.register(_save)
     except Exception:

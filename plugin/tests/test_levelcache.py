@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import unittest
+from unittest import mock
 
 from helpers import SampoTestCase
 
@@ -38,6 +39,20 @@ class Cache(SampoTestCase):
         self.assertNotEqual(lc.key("a", "b"), lc.key("b", "a"))
         # the join is not ambiguous: ("ab", "c") is not ("a", "bc")
         self.assertNotEqual(lc.key("ab", "c"), lc.key("a", "bc"))
+
+    def test_grader_change_invalidates_disk_and_process_results_without_deleting_the_old_grade(self):
+        old = lc.key(SETUP, SCEN)
+        lc.put(self.dir, SETUP, SCEN, 1)
+        broken = object()
+        self.assertIs(lc.run(self.dir, "bad", SCEN, lambda: broken, on_error=lambda e: None), broken)
+        with mock.patch.object(lc, "GRADER_VERSION", "next"):
+            self.assertNotEqual(lc.key(SETUP, SCEN), old)
+            self.assertFalse(lc.has(self.dir, SETUP, SCEN))
+            self.assertIsNone(lc.get(self.dir, SETUP, SCEN))
+            self.assertEqual(lc.run(self.dir, "bad", SCEN, lambda: 2), 2)
+            self.assertEqual(lc.run(self.dir, SETUP, SCEN, lambda: 3), 3)
+            self.assertEqual(lc.run(self.dir, SETUP, SCEN, lambda: self.fail("already graded")), 3)
+        self.assertEqual(lc.get(self.dir, SETUP, SCEN), 1)
 
     def test_a_graded_pair_is_never_rerun(self):
         calls = []
@@ -147,7 +162,8 @@ class Cache(SampoTestCase):
         self.assertIsInstance(errs[0], ValueError)
         self.assertFalse(lc.has(self.dir, SETUP, SCEN))
         # the paid pair is not run again by the next call in this process, though nothing reached the disk
-        self.assertIs(lc.run(self.dir, SETUP, SCEN, lambda: self.fail("rerun"), on_error=errs.append), cyc)
+        again = lc.run(self.dir, SETUP, SCEN, lambda: self.fail("rerun"), on_error=errs.append)
+        self.assertIs(again[0], again, "the same circular result, as a copy of its own")
 
     def test_a_disk_failure_on_store_does_not_rerun_the_paid_pair(self):
         errs = []
@@ -166,6 +182,35 @@ class Cache(SampoTestCase):
         self.assertIsInstance(errs[0], OSError)
         self.assertFalse(lc.has(self.dir, SETUP, SCEN))
 
+    def test_an_unstored_result_is_the_stored_form_on_every_later_call_and_a_mutation_never_reaches_it(self):  # T-7535
+        calls, errs = [], []
+
+        def full_disk(*a, **k):
+            raise OSError("no space left")
+
+        def runner():
+            calls.append(1)
+            return {"score": 5, "parts": (1, 2)}
+
+        orig = lc.c.write_atomic
+        lc.c.write_atomic = full_disk
+        try:
+            first = lc.run(self.dir, SETUP, SCEN, runner, on_error=errs.append)
+            self.assertEqual(first, {"score": 5, "parts": [1, 2]}, "the first call gives the form later ones do")
+            first["score"], first["parts"] = 99, "mutated by the caller"
+            second = lc.run(self.dir, SETUP, SCEN, runner, on_error=errs.append)
+            third = lc.run(self.dir, SETUP, SCEN, runner, on_error=errs.append)
+        finally:
+            lc.c.write_atomic = orig
+        self.assertEqual(second, {"score": 5, "parts": [1, 2]}, "the JSON-decoded form, unmutated")
+        self.assertIsNot(second, third, "each later call gets a fresh copy")
+        self.assertEqual(len(calls), 1, "the paid pair runs once")
+        # the disk takes files again: the next call stores the grade, so a new process does not pay for it
+        self.assertEqual(lc.run(self.dir, SETUP, SCEN, runner, on_error=errs.append), {"score": 5, "parts": [1, 2]})
+        with mock.patch.dict(lc._UNSTORED, clear=True):
+            self.assertEqual(lc.run(self.dir, SETUP, SCEN, runner), {"score": 5, "parts": [1, 2]})
+        self.assertEqual((len(calls), len(errs)), (1, 1))
+
     def test_a_dict_key_json_would_turn_into_a_string_is_refused(self):
         # {1: "a"} and {"1": "a"} serialize alike; the key must tell them apart or one pair serves another's result
         with self.assertRaises(TypeError):
@@ -183,20 +228,66 @@ class Cache(SampoTestCase):
         lc.put(self.dir, SETUP, SCEN, {"answer": "model text"})
         self.assertEqual(os.stat(lc.path(self.dir, SETUP, SCEN)).st_mode & 0o777, 0o600)
 
-    def test_a_lock_timeout_still_returns_the_paid_result(self):
+    def test_directory_lock_does_not_lose_a_paid_result(self):
+        # T-7532: another caller can hold the cache-directory lock past the writer's wait budget.
         errs = []
-        orig = lc.c.lock
-
-        def busy(*a, **k):
-            raise lc.c.LockTimeout("busy")
-
-        lc.c.lock = busy
-        try:
+        with lc.c.lock(self.dir):
             got = lc.run(self.dir, SETUP, SCEN, lambda: {"score": 3}, on_error=errs.append)
-        finally:
-            lc.c.lock = orig
         self.assertEqual(got, {"score": 3})
-        self.assertIsInstance(errs[0], lc.c.LockTimeout)
+        self.assertEqual(errs, [])
+        with mock.patch.dict(lc._UNSTORED, clear=True):  # a subsequent process has no in-memory fallback
+            self.assertEqual(lc.run(self.dir, SETUP, SCEN, lambda: self.fail("paid again")), got)
+
+    def test_torn_entry_can_be_repaired_under_contention_and_becomes_private(self):
+        with lc.c.lock(self.dir):
+            path = lc.path(self.dir, SETUP, SCEN)
+            with open(path, "w") as f:
+                f.write("{")
+            os.chmod(path, 0o644)
+            self.assertTrue(lc.put(self.dir, SETUP, SCEN, {"score": 5}))
+            self.assertFalse(lc.put(self.dir, SETUP, SCEN, {"score": 7}))
+        self.assertEqual(lc.get(self.dir, SETUP, SCEN), {"score": 5})
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_a_late_writer_reads_the_winner_and_never_publishes_a_partial_pair(self):
+        path = lc.path(self.dir, SETUP, SCEN)
+        winner = {"key": lc.key(SETUP, SCEN), "result": {"score": 1}}
+        link = os.link
+
+        def win_first(src, dest):
+            self.assertFalse(os.path.exists(dest))
+            self.assertEqual(os.stat(src).st_mode & 0o777, 0o600)
+            with open(src, encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["result"], {"score": 2})
+            lc.c.write_atomic(dest, json.dumps(winner), mode=0o600)
+            link(src, dest)  # the real exclusive publish must lose
+
+        with mock.patch.object(lc.os, "link", side_effect=win_first):
+            self.assertEqual(lc.run(self.dir, SETUP, SCEN, lambda: {"score": 2}), winner["result"])
+        self.assertEqual(os.listdir(self.dir), [os.path.basename(path)])
+        self.assertEqual(lc.get(self.dir, SETUP, SCEN), winner["result"])
+
+    def test_a_late_repair_never_overwrites_the_first_repaired_grade(self):
+        path = lc.path(self.dir, SETUP, SCEN)
+        lc.c.write_atomic(path, "{")
+        take = lc.c._flock_wait
+
+        def repair_first(f, *args, **kwargs):
+            lc.c.write_atomic(path, json.dumps({"key": lc.key(SETUP, SCEN), "result": 1}), mode=0o600)
+            return take(f, *args, **kwargs)
+
+        with mock.patch.object(lc.c, "_flock_wait", side_effect=repair_first):
+            self.assertFalse(lc.put(self.dir, SETUP, SCEN, 2))
+        self.assertEqual(lc.get(self.dir, SETUP, SCEN), 1)
+
+    def test_failed_publication_leaves_no_entry_or_temporary_file(self):
+        errs = []
+        with mock.patch.object(lc.os, "link", side_effect=PermissionError("read only")):
+            self.assertEqual(lc.run(self.dir, SETUP, SCEN, lambda: 99, on_error=errs.append), 99)
+        self.assertEqual(len(errs), 1)
+        self.assertIsInstance(errs[0], PermissionError)
+        self.assertEqual(os.listdir(self.dir), [])
+        self.assertEqual(lc.run(self.dir, SETUP, SCEN, lambda: self.fail("paid again")), 99)
 
     def test_the_first_run_returns_the_stored_form_like_later_ones(self):
         first = lc.run(self.dir, SETUP, SCEN, lambda: {"t": (1, 2)})

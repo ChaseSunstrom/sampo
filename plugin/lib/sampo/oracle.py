@@ -141,7 +141,7 @@ def disagreements(cases, guard=None):
                                         "verdict": f"{b.category}: {b.detail}"[:200]})
                 except Exception as e:  # noqa: BLE001 — the guard fails closed in the hook; here it is a finding
                     out.append({"cmd": cmd, "cwd": cwd, "ran": None,
-                                "verdict": f"unable: the guard raised {type(e).__name__}"})
+                                "verdict": f"unable: the guard raised {replay.raised(e)}"})
     finally:
         os.environ.update(py)
     return out

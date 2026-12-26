@@ -14,7 +14,6 @@ trigger: trunk-red
 trigger_key: c41c0d29acf8b8e6
 trunk_red_classes: [test_task_verbs_in_lane.BuilderTaskInLane]
 harness_plan: trunk-red
-done_in: T-10583
 ---
 # Trunk red: test_task_verbs_in_lane.BuilderTaskInLane
 ## Raw request
@@ -41,5 +40,4 @@ A fix that only silences the test is refused at review: the class must pass on i
 ## Verification evidence
 ## Log
 - 2026-12-03T12:57:01Z created
-- 2026-12-04T00:45:21Z done in T-10583: test_task_verbs_in_lane BuilderTaskInLane is green on trunk 52d370569b (fixed by T-10583, merged 0b663cf078)
 ## Follow-ups captured

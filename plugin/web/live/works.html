@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<title>Sampo · works</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/works.css" nonce="__NONCE__">
+<script src="/static/works.js" nonce="__NONCE__" defer></script>
+</head>
+<body>
+<header class="bar">
+  <p class="brand"><a href="/">Sampo</a> <span class="tag">works</span></p>
+  <p class="count" id="works-count" role="status" aria-live="polite">Loading</p>
+</header>
+<main>
+  <p class="lead">Every kept work, by type, drawn in both themes. Pick the ones that set the bar and veto the ones that miss it: your verdict moves a work's rank by 100, the latest one counts, and three vetoes against one writer flag its prompt for a rewrite.</p>
+  <nav class="types" id="works-types" aria-label="Types"></nav>
+  <p class="status" id="works-status" role="status" aria-live="polite"></p>
+  <div id="works-list" class="gallery"></div>
+  <p class="empty" id="works-empty" hidden>No kept works yet. The writer loop leaves them in the works store.</p>
+</main>
+</body>
+</html>

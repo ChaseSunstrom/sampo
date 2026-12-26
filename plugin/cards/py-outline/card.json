@@ -5,12 +5,15 @@
   "read": true,
   "deterministic": true,
   "purpose": "Outline a Python file: its imports, classes, methods and functions with signatures, start and end lines, decorators and first doc line, so you read only the lines you need.",
-  "examples": ["outline app.py", "what functions and classes are in this module", "show the methods and signatures of a python file",
+  "examples": ["outline app.py", "outline the plugin module in lib/worker.py", "what functions and classes are in this module", "show the methods and signatures of a python file",
                "where is the function defined and which lines does it span", "list the definitions in a file before reading it"],
   "inputs": {"type": "object", "required": ["path"], "properties": {
     "path": {"type": "string", "format": "path", "pattern": ".*\\.pyi?", "description": "the Python file, relative to the worktree"},
     "symbol": {"type": "string", "pattern": "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*", "maxLength": 200,
                "description": "only this class or function (Class.method for a method) and what it holds"}
   }},
-  "files": ["$path"]
+  "files": ["$path"],
+  "instead": "sampo outline PATH",
+  "hand_patterns": ["\\bgrep\\b[^|;&\\n]*\\^\\s{0,16}(?:async\\s{1,16})?(?:def|class)\\b",
+           "(?:^|[;&|]\\s{0,16})cat\\s{1,16}[^|;&\\n<>]*\\.pyi?\\b"]
 }

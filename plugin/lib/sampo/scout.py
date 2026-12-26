@@ -21,7 +21,7 @@ MAX_OPEN = 5
 GAP_S = 1800
 CACHE_S = 12 * 3600
 SOURCES_STALE_S = 7 * 86400
-_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+_VERSION = re.compile(r"^\d{1,9}\.\d{1,9}\.\d{1,9}$")  # T-3339: int() of a longer part raises past Python's 4300-digit cap
 SLOW_GAP_S = 6 * 3600  # the drain asks for the slow probes at most this often
 WORK_WARNS = {"recordings"}  # T-3989: doctor WARNs that are Sampo's own work (a stale recording), filed like a FAIL
 
@@ -36,6 +36,16 @@ def _ver(v):
     return tuple(int(x) for x in v.split(".")) if isinstance(v, str) and _VERSION.match(v) else None
 
 
+# T-1391: a release heading of Claude Code's changelog; [ \t], not \s: a bare '#' line never joins the next line's version
+_CC_HEADING = re.compile(r"^#{1,3}[ \t]*\[?v?(\d+\.\d+\.\d+)", re.M)
+
+
+def cc_versions(text):
+    """T-3339: the release versions in a Claude Code changelog's headings, in order; one that _ver rejects (too long) is
+    dropped. outside's landscape reads its releases with this too."""
+    return [v for v in _CC_HEADING.findall(text or "") if _ver(v)]
+
+
 def _cache_path():
     return os.path.join(c.state_dir(), "scout.json")
 
@@ -43,14 +53,27 @@ def _cache_path():
 def _cache():
     try:
         with open(_cache_path(), encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
     except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}  # review: a scout.json of '[]' is no cache, not an AttributeError
 
 
-def _save_cache(**kw):
-    data = dict(_cache(), **kw)
-    c.write_atomic(_cache_path(), json.dumps(data, indent=1))
+def _new_changelog(version, cache):
+    return (_ver(version) or ()) > max(_ver(CC_TESTED), _ver(cache.get("cc_changelog_seen")) or ())
+
+
+def _save_cache(*, changelog=None, **kw):
+    """Serialize all scout.json writers, including the check and replacement of the changelog."""
+    with c.lock(os.path.join(c.state_dir(), "locks", "scout-cache"), timeout=2):
+        data = _cache()
+        if "cc_changelog_seen" in kw and not _new_changelog(kw["cc_changelog_seen"], data):
+            return False
+        if changelog is not None:
+            c.write_atomic(os.path.join(c.state_dir(), "cc-changelog.md"), changelog)
+        data.update(kw)
+        c.write_atomic(_cache_path(), json.dumps(data, indent=1))
+        return True
 
 
 # ---------------------------------------------------------------- probes: (p, ctx) -> [Finding]
@@ -67,7 +90,7 @@ def probe_claude_code(p, ctx):
     key = f"ccadapt:{CC_TESTED}->{new[0]}.{new[1]}"  # not cc:*, which older runs keyed per release
     if key in (c.read_meta(p).get("scout_keys") or {}):
         return []  # spent: skip reading the changelogs
-    rows = _cc_bullets()
+    rows = _cc_bullets(ctx.get("text"))
     bullets = "".join(f"\n- {ver}: {c.fit(t, 200)}" for ver, t in rows[:30])
     if len(rows) > 30:  # T-2673: a cut list says what it left out
         bullets += f"\n- {len(rows) - 30} more changelog lines left out"
@@ -343,27 +366,29 @@ def _foreman_text():
     return _OWN
 
 
-def _cc_bullets():
+def _cc_bullets(text=None):
     """T-1391/T-3361: [(version, text)] for each bullet of Claude Code's changelog past CC_TESTED that names something in
-    backticks Sampo's own text never mentions. Read from FOREMAN_SCOUT_CHANGELOG (tests), else the indexed
-    anthropic-claude-code checkout, else state/cc-changelog.md (fetched by _changelog); data, never run."""
+    backticks Sampo's own text never mentions. text: the changelog the caller read this run (T-9606: its override's
+    bullets count). Else read from FOREMAN_SCOUT_CHANGELOG (tests), else the indexed anthropic-claude-code checkout, else
+    state/cc-changelog.md (fetched by _changelog); data, never run."""
     from sampo import lib
-    top = lambda t: max([_ver(m) for m in re.findall(r"(?m)^#{1,3}\s*\[?v?(\d+\.\d+\.\d+)", t)] or [()])
-    texts = []
-    named = os.environ.get("FOREMAN_SCOUT_CHANGELOG")
-    for path in ([named] if named else [os.path.join(lib._sources_dir(), "anthropic-claude-code", "repo", "CHANGELOG.md"),
-                                       os.path.join(c.state_dir(), "cc-changelog.md")]):  # a named file alone
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                texts.append(f.read(2 << 20))
-        except OSError:
-            continue
-    text = max(texts, key=top, default="")  # the freshest wins: a stale clone never shadows the fetched page
+    top = lambda t: max([_ver(m) for m in cc_versions(t)] or [()])
+    if text is None:
+        texts = []
+        named = os.environ.get("FOREMAN_SCOUT_CHANGELOG")
+        for path in ([named] if named else [os.path.join(lib._sources_dir(), "anthropic-claude-code", "repo", "CHANGELOG.md"),
+                                           os.path.join(c.state_dir(), "cc-changelog.md")]):  # a named file alone
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    texts.append(f.read(2 << 20))
+            except OSError:
+                continue
+        text = max(texts, key=top, default="")  # the freshest wins: a stale clone never shadows the fetched page
     if not text:
         return []
     tested, ver, out, own = _ver(CC_TESTED), None, [], None
     for line in text.splitlines():
-        h = re.match(r"^#{1,3}\s*\[?v?(\d+\.\d+\.\d+)", line)
+        h = _CC_HEADING.match(line)
         if h:
             ver = h.group(1)
             continue
@@ -380,15 +405,18 @@ def _cc_bullets():
 def _changelog(latest):
     """T-3361: fetch Claude Code's changelog into state/cc-changelog.md only when latest is newer than the one last
     fetched (cc_changelog_seen); a failed fetch leaves seen alone, so the next slow run retries."""
-    v = _ver(latest)
-    if not v or v <= _ver(CC_TESTED) or v <= (_ver(_cache().get("cc_changelog_seen")) or ()):
+    if not _new_changelog(latest, _cache()):
         return
-    from sampo import research
-    page, _why = research.fetch("https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md")
+    from sampo import outside
+    page, _why = outside._cc_text(official=True)
     # only a page that has latest's own header: a captive portal or a lagging main must not displace the good cache
-    if page and re.search(r"(?m)^#{1,3}\s*\[?v?" + re.escape(latest) + r"\b", page):
-        c.write_atomic(os.path.join(c.state_dir(), "cc-changelog.md"), page)
-        _save_cache(cc_changelog_seen=latest)
+    if page and re.search(r"(?m)^#{1,3}[ \t]*\[?v?" + re.escape(latest) + r"\b", page):
+        keep_changelog(page, latest)
+
+
+def keep_changelog(text, newest):
+    """Recheck under the lock, since another fetch may have finished while this one was in flight."""
+    return bool(text) and _save_cache(changelog=text, cc_changelog_seen=newest)
 
 
 QUICK = [("claude-code", probe_claude_code), ("friction", probe_friction), ("brainstorm", probe_brainstorm),
@@ -419,6 +447,15 @@ def _latest():
     return v if _VERSION.match(v) else None
 
 
+def _remember(cache, dry, **updates):
+    cache.update(updates)
+    if not dry:
+        try:
+            _save_cache(**updates)
+        except c.LockTimeout:
+            pass  # still use the fresh reading when another writer holds the cache
+
+
 def context(slow=False, dry=False):
     """What the probes read: the published and installed Claude Code versions, from the environment (tests), else a
     fresh fetch (slow runs, successes cached unless dry) or the cache (quick runs: no network in a hook)."""
@@ -426,23 +463,17 @@ def context(slow=False, dry=False):
     latest, installed = os.environ.get("FOREMAN_SCOUT_LATEST"), os.environ.get("FOREMAN_SCOUT_INSTALLED")
     if slow and not latest and time.time() - (cache.get("cc_latest_at") or 0) >= CACHE_S:
         got = _latest()
-        if got and dry:
-            cache = dict(cache, cc_latest=got)
-        elif got:
-            _save_cache(cc_latest=got, cc_latest_at=time.time())
-            cache = _cache()
+        if got:
+            _remember(cache, dry, cc_latest=got, cc_latest_at=time.time())
     if slow and not dry and not latest:
         try:
             _changelog(cache.get("cc_latest"))
-        except OSError:  # a full disk or a locked state dir: the finding just says the changelog wasn't fetched
+        except (OSError, c.LockTimeout):  # a full disk or a locked state dir: the finding just says the changelog wasn't fetched
             pass
     if slow and not installed:
         got = _installed()
-        if got and dry:
-            cache = dict(cache, cc_installed=got)
-        elif got:
-            _save_cache(cc_installed=got)
-            cache = _cache()
+        if got:
+            _remember(cache, dry, cc_installed=got)
     return {"latest": latest or cache.get("cc_latest"), "installed": installed or cache.get("cc_installed"), "dry": dry}
 
 
@@ -493,6 +524,12 @@ def due(p):
     return time.time() - float(c.read_meta(p).get("scout_at") or 0) >= GAP_S
 
 
+def home_project():
+    """T-2124 / T-3339: Sampo's own inbox, where every project's home=True findings are filed (one, deduped)."""
+    home = c.foreman_home()
+    return c.find_project(home, create=True) or c.init_project(home)
+
+
 def run(p, slow=False, dry=False):
     """One scout run; a real one is ledgered with what it captured and each probe that failed.
     ponytail: probes run in-process with no deadline of their own; fm night's job timeout bounds a hung slow run."""
@@ -508,9 +545,8 @@ def run(p, slow=False, dry=False):
     away = [f for f in found if f.home and not dry]
     made = capture(p, [f for f in found if f not in away], dry=dry)
     if away:  # T-2124: one inbox for Foreman's own faults, deduped across every project that saw them
-        home = c.foreman_home()
         try:
-            made += capture(c.find_project(home, create=True) or c.init_project(home), away)
+            made += capture(home_project(), away)
         except OSError as e:
             errors.append(f"home inbox: {type(e).__name__}: {c.fit(str(e), 120)}")
     if not dry:

@@ -4,6 +4,7 @@ per part while one is left. A part is built when a done task names both the docu
 briefs and the plan, never a model and never the concerns fold (steermeter.tick records the plan on the concern)."""
 import json
 import os
+from unittest import mock
 
 from test_concerns import stamp
 from test_hooks import HookCase
@@ -177,6 +178,82 @@ class PlanNamedBy(PlanLeft):
         cn.note_plans(p)  # steermeter.tick runs this before its model check
         nxt = cn.plan_next(p)
         self.assertEqual(nxt and nxt["label"], "Phase 0", "the prompt's plan is still the next part after a tick")
+
+    def test_sticky_scan_releases_lock_for_prompt_then_refreshes_under_lock(self):
+        p = self.setup_plan()
+        cn.note_prompt_plans(p, "PLAN.md")
+        c.write_atomic(os.path.join(self.repo, "NEW.md"), PLAN)
+        read, write, next_part = cn._read_plans, cn._write_plans, cn._next_part
+        reads = []
+
+        def load(project):
+            with c.lock(project.dir, timeout=0):
+                return []
+
+        def scan(project, doc, briefs):
+            cn.note_prompt_plans(project, "NEW.md")  # a real prompt arrives during the document scan
+            return next_part(project, doc, briefs)
+
+        def refresh(project):
+            try:
+                with c.lock(project.dir, timeout=0):
+                    reads.append("free")
+            except c.LockTimeout:
+                reads.append("held")
+            return read(project)
+
+        def save(project, rows):
+            with self.assertRaises(c.LockTimeout):
+                with c.lock(project.dir, timeout=0):
+                    pass
+            return write(project, rows)
+
+        with mock.patch.object(cn, "open_concerns", return_value=[]), mock.patch.object(c, "load_briefs", load), \
+                mock.patch.object(cn, "_next_part", scan), mock.patch.object(cn, "_read_plans", refresh), \
+                mock.patch.object(cn, "_write_plans", save):
+            rows = cn.note_plans(p)
+        self.assertEqual(reads, ["free", "held", "held"])  # snapshot, prompt merge, final refresh
+        self.assertEqual([x["doc"] for x in rows], ["PLAN.md", "NEW.md"])
+        self.assertEqual(rows, read(p))
+
+    def test_sticky_scan_preserves_replacements_and_does_not_restore_removed_entries(self):
+        p = self.setup_plan()
+        for doc in ("OLD.md", "BOOK.md"):
+            c.write_atomic(os.path.join(self.repo, doc), PLAN)
+        cn.note_prompt_plans(p, "PLAN.md and OLD.md and BOOK.md")
+        # A stale mention in the current tail must not restore an entry removed while this tick was scanning.
+        c.append_line(os.path.join(p.dir, "steers.jsonl"), json.dumps({"uuid": "old", "text": "continue BOOK.md"}))
+        replaced = {"concern": "msg:new", "doc": "PLAN.md"}
+        scan = cn._next_part
+
+        def competing_tick(project, doc, briefs):
+            if doc == "PLAN.md":
+                cn._write_plans(project, [replaced])  # atomic replacement after this tick took its snapshot
+            return scan(project, doc, briefs)
+
+        with mock.patch.object(cn, "_next_part", competing_tick):
+            self.assertEqual(cn.note_plans(p), [replaced])
+        self.assertEqual(cn._read_plans(p), [replaced])
+
+    def test_sticky_scan_and_concern_fold_share_one_brief_read(self):
+        p = self.setup_plan()
+        cn.note_prompt_plans(p, "PLAN.md")
+        row = {"session": "sess-1", "uuid": "u9", "at": stamp(hours=1), "model": "fake", "kind": "steer",
+               "text": "continue the work", "avoidable": True, "root": "R7", "missed_thought": "finish the plan",
+               "why": "it stopped", "concern": "implementing the plan", "surface": "the plan"}
+        c.append_line(os.path.join(p.dir, "steers.jsonl"), json.dumps(row))
+        with mock.patch.object(c, "load_briefs", wraps=c.load_briefs) as load:
+            self.assertEqual(cn.note_plans(p), [{"concern": "prompt", "doc": "PLAN.md"}])
+        load.assert_called_once_with(p)
+
+    def test_fresh_book_entry_needs_no_sticky_brief_scan(self):
+        p = self.setup_plan()
+        cn.note_prompt_plans(p, "PLAN.md")
+        row = {"uuid": "fresh", "text": "continue PLAN.md"}
+        c.append_line(os.path.join(p.dir, "steers.jsonl"), json.dumps(row))
+        with mock.patch.object(cn, "open_concerns", return_value=[]), mock.patch.object(c, "load_briefs") as load:
+            self.assertEqual(cn.note_plans(p), [{"concern": "msg:fresh", "doc": "PLAN.md"}])
+        load.assert_not_called()
 
     def test_a_plan_a_message_named_stays_listed_once_its_row_scrolls_out_of_the_tail(self):
         p = self.setup_plan()

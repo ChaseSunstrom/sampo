@@ -13,7 +13,6 @@ asked: derived
 ---
 # FIX: _sweep swallows a SIGTERM: if _record_rows raises in the interrupt handler (a busy…
 ## Raw request
-> FIX: _sweep swallows a SIGTERM: if _record_rows raises in the interrupt handler (a busy lock past the backoff), its LockTimeout replaces the SystemExit the sweep should exit with (T-7740 review edge) @plugin/lib/sampo/lanepilot.py
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

@@ -4,7 +4,9 @@
   "kinds": ["cases:config"],
   "deterministic": true,
   "purpose": "Set one dotted key of a JSON file's top-level object to a JSON value (scripts.test, or a new top-level key at the end), keeping the key order; the parent objects must already exist.",
-  "examples": ["set the test script in package.json", "change a value in the JSON config", "add a key to the settings file", "turn a flag on in a JSON config", "set scripts.build in package.json"],
+  "examples": ["set the test script in package.json", "change a value in the JSON config", "add a key to the settings file", "turn a flag on in a JSON config", "set scripts.build in package.json",
+               "write a new value under the dotted key scripts.test, keeping the key order",
+               "add a top-level key at the end of the json object"],
   "inputs": {"type": "object", "required": ["path", "key", "value"], "properties": {
     "path": {"type": "string", "format": "path", "pattern": ".*\\.json", "description": "the JSON file, relative to the worktree"},
     "key": {"type": "string", "pattern": "[^.\\r\\n]+(\\.[^.\\r\\n]+)*", "maxLength": 200, "description": "the dotted key path, e.g. scripts.test"},

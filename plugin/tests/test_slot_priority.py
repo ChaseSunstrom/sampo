@@ -244,7 +244,9 @@ class GateKeepsFirstClaim(SlotCase):
             run._unmark(mark)
 
     def take(self, **kw):
-        with run.cpu_slot(wait=1000, poll=0.01, **kw) as s:
+        # Every use here gets a slot within about two seconds. A stuck marker must fail this test before the class's
+        # time limit kills it, and a busy machine must not: 20 s is room for both.
+        with run.cpu_slot(wait=20, poll=0.01, **kw) as s:
             return s
 
     def test_an_ordinary_run_leaves_a_freed_slot_to_a_gate_past_the_deferral_bound(self):
@@ -254,12 +256,15 @@ class GateKeepsFirstClaim(SlotCase):
         t.start()
         time.sleep(1.0)  # over three times DEFER_MAX
         self.assertEqual(got, [], "a gate still waiting keeps the free slot from an ordinary run past DEFER_MAX")
+        self.assertIsNone(run._DEFER["first"], "waiting for a gate spent the next ordinary marker's deferral")
         self.leave(mark)  # the gate got its slot or ended: its marker goes with it
-        t.join(10)
+        t.join(25)
         self.assertEqual(got, [0], "the gate gone, the ordinary run takes the slot")
 
     def test_a_plain_priority_marker_still_ends_at_the_bound(self):
         self.marker("")
+        self.assertTrue(run._prio_waiting(self.folder))
+        self.assertFalse(run._prio_waiting(self.folder, suffix=run.GATE_SUFFIX))
         start = time.monotonic()
         self.assertEqual(self.take(), 0)
         waited = time.monotonic() - start
@@ -316,6 +321,20 @@ class GateKeepsFirstClaim(SlotCase):
                 s = self.take(**kw)
                 self.assertIn(s, fast, kw)
                 self.assertLess(time.monotonic() - start, 0.25, f"{kw}: a lane run under a deadline is not held by a gate")
+
+    def test_an_ordinary_run_takes_the_reserve_only_past_half_its_wait_beside_a_gate(self):
+        self.marker("-g")
+        with mock.patch.dict(os.environ, {"SAMPO_SLOTS": "8"}):  # the pool's 6 ordinary slots all held, the reserve free
+            fast, ordinary = run.lanes(8)
+            held = [run._take(self.folder, ordinary) for _ in ordinary]
+            self.addCleanup(lambda: [os.close(h[1]) for h in held if h])
+            self.assertTrue(all(held))
+            start = time.monotonic()
+            with run.cpu_slot(wait=3.0, poll=0.01) as s:
+                waited = time.monotonic() - start
+        self.assertIn(s, fast, "the reserve, which a gate never takes")
+        self.assertGreaterEqual(waited, 1.4, "a gate keeps the pool's slots: the reserve comes after half the run's wait")
+        self.assertLess(waited, 2.9, "and then at once, not at the end of the wait")
 
 
 class LandRank(SlotCase):

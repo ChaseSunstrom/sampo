@@ -4,7 +4,9 @@ that task changed (and the tests linked to them) are byte-identical between the 
 commits landed on the trunk since. T-4684's hand close, minutes after its train, re-ran 559 modules for 1630 s because
 two small unrelated commits had changed the whole code tree, which the pass was keyed on; the train's own closes of the
 same batch read 13 s. No train's pass, a red or foreign-environment one, a lane merged by hand, and a later change to
-one of the task's files or tests all still run the tests."""
+one of the task's files or tests all still run the tests.
+T-5536: a hand close whose tree differs from the train's only by the uncommitted CHANGELOG.md its close writes reuses
+the train's pass too (test_T5536_*), so `test_hand_close_covered -k T5536` checks it."""
 import os
 import re
 import unittest
@@ -94,6 +96,31 @@ class HandClose(AffectedBase):
         out = self.finish(a)
         self.assertGreater(self.suite_runs(), before, out)
         self.assertNotIn("covered", self.affected_note(out) or "")
+
+    def test_T5536_a_hand_close_over_uncommitted_changelog_reuses_the_train_pass(self):
+        """T-5536: the close's tree differs from the train's only by the uncommitted CHANGELOG.md its close writes, and
+        that must not make the train's pass a miss (the docs test reads it: T-3120). Other docs the close writes are not
+        covered by this test: their reach is unknown, so they still run the tests (see the decision on T-5536)."""
+        # T-10769: a missing docs runner forces a full rerun. Have the toy runner check
+        # the changed file and leave the bytes it saw outside the checkout.
+        proof = os.path.join(self.tmp, "changelog-read")
+        entry = "# Changelog\n\n- a line for the task\n"
+        self.commit("plugin/tests/run.py",
+                    "import sys\nfrom pathlib import Path\n"
+                    "text = Path('CHANGELOG.md').read_text()\n"
+                    f"if sys.argv[1:] != ['test_docs.Judgment'] or text != {entry!r}:\n"
+                    "    sys.exit(1)\n"
+                    f"Path({proof!r}).write_text(text)\n", "add the changelog check")
+        a, _ = self.landed()
+        with open(os.path.join(self.repo, "CHANGELOG.md"), "w") as f:
+            f.write(entry)
+        self.assertFalse(os.path.exists(proof))
+        before = self.suite_runs()
+        out = self.finish(a)
+        with open(proof) as f:
+            self.assertEqual(f.read(), entry)
+        self.assertEqual(self.suite_runs(), before, "the linked tests ran again:\n" + out)
+        self.assertIn("covered", out)
 
 
 class Cover(AffectedBase):

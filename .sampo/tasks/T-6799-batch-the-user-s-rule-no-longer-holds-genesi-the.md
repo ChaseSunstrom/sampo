@@ -79,7 +79,6 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, CHANGEL
 - 2026-11-30T03:19:39Z focused
 - 2026-11-30T03:19:39Z predicted from its closes: 28 min, 1 attempt(s)
 - 2026-11-30T03:19:53Z focused
-- 2026-11-30T03:27:24Z scope: widened to plugin/lib/fmguard.py, plugin/lib/sampo/core.py, plugin/lib/sampo/hooks.py: test_core.LazyPatterns (a named steer check, T-5784/T-5785) fails at HEAD on module-level re.compile (added by 5b59b357c5, T-5862) in those files; the fix wraps each in the module's lazy()
 - 2026-11-30T03:34:33Z blocked: Steps 1-5 green (fresh evidence). Steps 6-8 not closable here: (a) test_lanes (criteria for T-5783/5784) red on 2 tests, BriefOversizeRefused (same class as open T-8486) and LaneRecovery.test_next_in_full_autonomy_is_the_recovery_with_the_agent_line_and_the_old_notes_are_gone, not proven pre-existing; (b) T-5785 checks test_hooks.StopOnlyWaits (2 tests) red, which its own comments mark red on trunk and which needs a Stop-hook decision (T-3539 unfocused waits said once vs T-6311 builder waits recorded). Uncommitted fixes in the worktree: test_core.LazyPatterns green via lazy() on module-level patterns in core.py, hooks.py, fmguard.py (scope widened, logged); plugin-pin message shortened so the guard keeps 'update' (PluginPins green).
 - 2026-12-03T13:41:55Z lane removed: ~/.claude/foreman.lanes/T-6799 (branch foreman/T-6799 kept: not merged)
 - 2026-12-03T13:41:57Z unblocked

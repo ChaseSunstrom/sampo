@@ -48,11 +48,8 @@
 <rect x="259.5" y="263.9" width="76" height="18.6" rx="3" class="k"/>
 <text x="263.5" y="277.5" font-size="12.6" textLength="68" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">FULL AUTO</text>
 <text x="337.5" y="278" font-size="14" textLength="370.2" lengthAdjust="spacing" xml:space="preserve">: it works the whole queue, then finds its own next work.</text>
-<rect x="713.4" y="263.9" width="136.5" height="18.6" rx="3" class="k"/>
-<text x="717.4" y="277.5" font-size="12.6" textLength="128.5" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo watch --web</text>
-<text x="231.2" y="298" font-size="14" textLength="112.8" lengthAdjust="spacing" xml:space="preserve">opens the Board;</text>
-<rect x="349.6" y="283.9" width="113.8" height="18.6" rx="3" class="k"/>
-<text x="353.6" y="297.5" font-size="12.6" textLength="105.8" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo lane max</text>
-<text x="469.1" y="298" font-size="14" xml:space="preserve">sets how many builders run at once.</text>
+<rect x="713.4" y="263.9" width="113.8" height="18.6" rx="3" class="k"/>
+<text x="717.4" y="277.5" font-size="12.6" textLength="105.8" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">sampo lane max</text>
+<text x="231.2" y="298" font-size="14" xml:space="preserve">sets how many builders run at once.</text>
 <path d="M1 13V1H13M867 317H879V305" fill="none" stroke="#4cc9f0" stroke-width="2"/>
 </svg>

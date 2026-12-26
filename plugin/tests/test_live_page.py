@@ -2,6 +2,7 @@
 recorded snapshots (fixtures/live) played through a stand-in for `sampo live`: every panel filled, sparks that travel
 from caller to model, reduced motion shown by highlights, a dropped stream shown as reconnecting, no console errors,
 at 1920x1080 and 390 wide."""
+import contextlib
 import glob
 import json
 import os
@@ -14,7 +15,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from helpers import PLUGIN, headless_chrome
+from helpers import PLUGIN, busy_factor, headless_chrome
 
 WEB = os.path.join(PLUGIN, "web", "live")
 FIXTURES = sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "live", "snap-*.json")))
@@ -59,6 +60,26 @@ class Files(unittest.TestCase):
             self.assertLessEqual(len(s["queue"]), 12)
             self.assertLessEqual(len(s["events"]), 60)
 
+    def test_browser_startup_or_teardown_failure_still_releases_the_page_server(self):
+        from unittest import mock
+        from sampo import shot
+        for failure in ("start", "close"):
+            srv = mock.Mock()
+            with self.subTest(failure=failure), mock.patch.object(sys.modules[__name__], "ThreadingHTTPServer", return_value=srv), \
+                    mock.patch.object(threading, "Thread") as worker, mock.patch.object(shot, "shared") as shared:
+                if failure == "start":
+                    shared.side_effect = OSError("start")
+                else:
+                    shared.return_value.close.side_effect = OSError("close")
+                with self.assertRaisesRegex(OSError, failure):
+                    with _page_session("fixture", (390, 844), True):
+                        self.assertEqual(failure, "close")
+                self.assertLessEqual(worker.call_args.kwargs["args"][0], 0.05)
+                worker.return_value.start.assert_called_once_with()
+                self.assertTrue(srv.stop.is_set())
+                srv.shutdown.assert_called_once_with()
+                srv.server_close.assert_called_once_with()
+
     def test_every_tag_that_loads_code_or_style_carries_the_nonce(self):
         page = text("index.html")
         tags = re.findall(r"<(?:script|style)\b[^>]*>|<link\b[^>]*\bstylesheet\b[^>]*>", page, re.I)
@@ -76,7 +97,7 @@ class Files(unittest.TestCase):
 
     def test_no_external_urls_anywhere(self):
         for name in ("index.html", "live.css", "live.js", "charts.js", "board.css", "board.js", "board-tokens.json"):
-            body = text(name)
+            body = text(name).replace('<a href="https://chasesunstrom.github.io/sampo/">', "", 1)  # one plain link: it loads nothing
             for pat in (r"(?i)\bhttps?://", r"(?i)url\(\s*['\"]?//", r"(?i)(?:src|href)\s*=\s*['\"]//", r"(?i)@import"):
                 self.assertNotRegex(body, pat, f"{name}: everything works offline")
 
@@ -103,6 +124,20 @@ class Files(unittest.TestCase):
         js = text("live.js")
         self.assertRegex(js, r'sp\("moons",', "sample() keeps a kept-moons series")
         self.assertRegex(js, r'moons: "Moons kept"', "renderCharts draws it through Charts.spark with a label")
+
+    def test_the_console_has_a_say_form_that_sends_through_act_with_a_steer_kind(self):  # T-8398: the web form of sampo say
+        html, js = text("index.html"), text("live.js")
+        self.assertRegex(html, r'<form[^>]*id="say-form"')
+        self.assertRegex(html, r'<select name="kind"')
+        self.assertRegex(html, r'<input name="to"[^>]*required')
+        self.assertIn('action: "say", kind: sayForm.kind.value, to, text', js)
+        self.assertIn('value="steer"', html)
+        self.assertIn('placeholder="all, T-N or session id"', html, "a task is a target too: its live builder gets it")
+        css = text("live.css")
+        phone = css[css.index("max-width:700px"):]
+        self.assertRegex(phone, r"\.say-form :is\(input,select,button\)\{[^}]*font-size:16px[^}]*min-height:44px")
+        self.assertRegex(css, r'max-width:700px\)\{\s*\[data-view="board"\] main>:has\(>#rail\),\[data-view="board"\] main #rail\{display:block\}',
+                         "the board, which a phone opens on, hid the rail and the form in it")
 
     def test_the_phone_reply_view_is_a_rail_section_with_a_named_list_and_a_phone_sized_field(self):  # T-3345
         html, js, css = text("index.html"), text("live.js"), text("live.css")
@@ -159,6 +194,52 @@ class Files(unittest.TestCase):
         for u in urls:
             self.assertRegex(u, FLAT, u)
             self.assertTrue(os.path.isfile(os.path.join(WEB, u)), u)
+
+    def test_the_gpu_panel_says_how_busy_the_gpu_is_and_how_many_calls_run_or_wait(self):
+        """T-10149: renderGpu itself, run under node with elements that keep only their text."""
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node to run the panel's code")
+        src = text("live.js")
+        line = lambda name: re.search(r"^const %s = .*$" % re.escape(name), src, re.M).group(0)
+        body = re.search(r"^function renderGpu\(s\) \{\n.*?^\}$", src, re.M | re.S).group(0)
+        check = ("const els = {}, modern = false, window = {};\n"
+                 "const el = t => ({t: t || '', style: {setProperty() {}}, dataset: {}, append(...k) { this.t += k.map(x => x.t).join(' '); },"
+                 " replaceChildren(...k) { this.t = k.map(x => x.t).join(''); }});\n"
+                 "const $ = id => els[id] || (els[id] = el()), h = (tag, cls, t) => el(t), setText = (e, v) => { e.t = v; };\n"
+                 "const document = {createTextNode: el}, kv = x => x;\n"
+                 + "\n".join(map(line, ("clamp", "arr", "obj", "str", "num", "VRAMC", "gb"))) + "\n" + body +
+                 "\nconst gpu = {name: 'RTX', used_mb: 11264, total_mb: 24576, util_pct: 37.4};\n"
+                 "console.log(JSON.stringify([3, 1, 0, null].map(queue => { renderGpu({gpu: {...gpu, queue}, models: []}); return els['gpu-read'].t; })"
+                 ".concat((renderGpu({gpu: null, models: []}), els['gpu-read'].t))));")
+        out = subprocess.run([node, "-e", check], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        busy = "11.0 GB of 24.0 GB · 37% busy"
+        self.assertEqual(json.loads(out.stdout), [busy + " · 3 calls running or waiting", busy + " · 1 call running or waiting",
+                                                  busy + " · 0 calls running or waiting", busy, "—"])
+
+    def test_jarvis_takes_the_hill_lamp_and_only_jarvis_is_labelled(self):
+        """T-10348: the hill's head lamp and its 'Jarvis' label belong to the Jarvis model. The predicate is run under node;
+        the layout sort and the guarded label are pinned in the source (the drawing needs a browser)."""
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node to run the predicate")
+        src = text("live.js")
+        m = re.search(r"^function jarvisNode\(n\) \{.*\}$", src, re.M)
+        self.assertTrue(m, "live.js defines jarvisNode")
+        check = ("const cases=[{fam:'claude',label:'opus'},{fam:'',label:'remote-7b'},{fam:'jarvis',label:'x'},"
+                 "{fam:'',label:'Jarvis Core'}];" + m.group(0) + "console.log(JSON.stringify(cases.map(jarvisNode)));")
+        out = subprocess.run([node, "-e", check], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [False, False, True, True])
+        sort = src.index("groups.hill.sort((a, b) => Number(jarvisNode(b)) - Number(jarvisNode(a)));")
+        self.assertLess(sort, src.index("groups.hill.forEach((n, i) => { n.tx = G.lamp.x;"), "Jarvis is sorted before the hill is placed")
+        self.assertIn('if (jarvisNode(n)) label(n.x, n.y - 18 * U, "Jarvis"', src, "only the Jarvis node is labelled")
+        self.assertNotIn('label(n.x, n.y - 18 * U, "Jarvis"', src.replace('if (jarvisNode(n)) label(n.x, n.y - 18 * U, "Jarvis"', ""))
 
     def test_fonts_are_bundled_files(self):
         urls = re.findall(r"url\(\s*['\"]?([^'\")]+)", text("live.css"))
@@ -305,8 +386,23 @@ def serve():
     srv.other = json.loads(json.dumps(srv.snaps[-1]))  # another project: its own slug and task at the anvil
     srv.other["project"] = {"slug": "other-1b2c3d", "drive": False, "autonomy": "standard"}
     srv.other["focus"] = {"id": "T-9001", "title": "The other project's task", "step": "1/2", "stage": "building"}
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # Bound the idle wait in shutdown without shortening a stream, browser check or assertion.
+    threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True).start()
     return srv
+
+
+@contextlib.contextmanager
+def _page_session(browser, size, reduced, all_snaps=None):
+    from sampo import shot
+    with contextlib.ExitStack() as close:
+        srv = serve()
+        close.callback(srv.server_close)
+        close.callback(srv.shutdown)
+        close.callback(srv.stop.set)
+        srv.all_snaps = all_snaps or []
+        b = shot.shared(browser, size, reduced=reduced)
+        close.callback(b.close)
+        yield srv, b
 
 
 # Before the page: watch data-link change over time (live -> reconnecting -> live) without trusting the page's word.
@@ -391,6 +487,7 @@ PROBE = """(() => { const $ = id => document.getElementById(id), n = (id, sel) =
       return {shown: r.width > 0, panels: ps, cols: new Set(vis.filter(p => p.w).map(p => p.x)).size, frames: +(d.frames || 0), running: d.running || "",
               order: vis.map(p => p.k), edit: d.edit || "", painted: vis.length > 0 && vis.every(p => p.painted)}; })(),
     shown: Object.fromEntries(["scene", "views", "theme-btn", "focus", "net", "board", "view-board", "view-forge", "view-net", "rail"].map(id => [id, !!$(id) && getComputedStyle($(id)).display !== "none"])),
+    railmore: [...document.querySelectorAll("#rail *")].filter(e => e.getBoundingClientRect().width > 0 && !e.closest(".say-form,.act-status") && !e.querySelector(".say-form")).map(e => e.id || e.className || e.tagName),
     bg: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color,
     stheme: (() => { try { return localStorage.getItem("sampo-live-theme"); } catch (e) { return "x"; } })(),
     themepressed: $("theme-btn") ? $("theme-btn").getAttribute("aria-pressed") : null, title: document.title,
@@ -427,10 +524,9 @@ class Page(unittest.TestCase):
         the page's own; extra: an expression read on every poll into got["extra"].
         A green run returns in about 8 s; the long ceiling is for a loaded machine (the gates run 16 at a time)."""
         from sampo import shot
-        srv, errs = serve(), []
-        srv.all_snaps = all_snaps or []
-        b = shot.shared(self.browser, size, reduced=reduced or not motion)  # T-3715: still frame unless motion=True (the CPU was the animation)
-        try:
+        errs = []
+        # T-3715: still frame unless motion=True (the CPU was the animation)
+        with _page_session(self.browser, size, reduced or not motion, all_snaps) as (srv, b):
             b.on["Runtime.exceptionThrown"] = lambda p: errs.append("exception: " + json.dumps(p.get("exceptionDetails"))[:400])
             b.on["Runtime.consoleAPICalled"] = lambda p: p.get("type") in ("error", "assert", "warning") and errs.append(
                 "console: " + json.dumps(p.get("args"))[:400])
@@ -449,7 +545,7 @@ class Page(unittest.TestCase):
                 b.call("Emulation.setEmulatedMedia", b.sid, features=[{"name": "prefers-color-scheme", "value": scheme}]
                        + ([] if motion else [{"name": "prefers-reduced-motion", "value": "reduce"}]))
             shot.load(b, f"http://127.0.0.1:{srv.server_address[1]}/" + hash)
-            deadline = time.monotonic() + within
+            deadline = time.monotonic() + within * busy_factor()  # T-14228: a loaded host gets the same scale as test_factory_ui_views
             while True:
                 got = b.call("Runtime.evaluate", b.sid, expression=PROBE, returnByValue=True)["result"].get("value") or {}
                 if extra:
@@ -464,11 +560,6 @@ class Page(unittest.TestCase):
                         self.assertNotEqual((got.get("board") or {}).get("running"), "1", "the board's frame loop must not run")
                     return got, errs
                 b.wait("live-test.never", 0.3)  # events (console, log) are read meanwhile
-        finally:
-            b.close()
-            srv.stop.set()
-            srv.shutdown()
-            srv.server_close()
 
     def filled(self, got, size):
         last, where = self.last, f"at {size[0]}x{size[1]}"
@@ -831,7 +922,8 @@ class Page(unittest.TestCase):
         self.text_floor((1440, 900), "modern", lambda g: bool(g.get("net")) and g["net"]["painted"], hash="#view=net")
 
     def plaque_clear(self, size):  # T-3019: below 1400px the rail sits above the stage, and a shorter stage put the plaque on Jeff
-        got, errs = self.watch(size, True, lambda g: g.get("nodes", 0) > 0 and bool(g.get("jeffbox")), theme="forge", within=60)
+        got, errs = self.watch(size, True, lambda g: g.get("nodes", 0) > 0 and bool(g.get("jeffbox")) and bool(g.get("focusbox")),
+                               theme="forge", within=60)  # T-14228: the plaque is judged once its box is on the page too
         where = f"at {size[0]}x{size[1]}"
         self.assertEqual(errs, [], where)
         j, f = got["jeffbox"], got["focusbox"]
@@ -933,7 +1025,25 @@ class Page(unittest.TestCase):
         self.assertEqual((ctx["s"], got["store"]), (3, "net"))
 
     def test_reduced_motion_in_the_network_view_starts_no_pulses_and_lights_the_edges(self):  # T-3034
-        got, errs = self.watch((1440, 900), True, lambda g: self.netsee(g) and g["net"]["lit"] > 0, hash="#view=net")
+        # Count synchronous paints inside the real state handler. Font loads,
+        # timer expiry and viewport changes can paint between events.
+        init = """(() => {
+          const listen = EventSource.prototype.addEventListener;
+          window.stateFrames = [];
+          EventSource.prototype.addEventListener = function(type, fn, ...rest) {
+            if (type !== "state") return listen.call(this, type, fn, ...rest);
+            return listen.call(this, type, function(ev) {
+              const d = document.getElementById("net").dataset;
+              const frames = +(d.frames || 0), lit = +(d.lit || 0);
+              fn.call(this, ev);
+              window.stateFrames.push([+d.frames - frames, +d.lit - lit]);
+            }, ...rest);
+          };
+        })();"""
+        got, errs = self.watch((1440, 900), True, lambda g: self.netsee(g) and g["net"]["lit"] > 0,
+                               hash="#view=net", init=init, extra="window.stateFrames")
+        self.assertTrue(any(lit > 0 for _, lit in got["extra"]), got["extra"])
+        self.assertEqual([n for n, _ in got["extra"]], [1] * len(got["extra"]), got["extra"])
         self.assertEqual(errs, [])
         self.assertEqual(got["net"]["pulses"], 0)
         self.assertGreater(got["net"]["lit"], 0, "a called edge is lit")
@@ -945,15 +1055,11 @@ class Page(unittest.TestCase):
             self.skipTest("SAMPO_NET_SHOTS=dir (or NET_SHOTS=dir) saves t3034-desk.png and t3034-phone.png")
         from sampo import shot
         for size, name in (((1440, 900), "t3034-desk.png"), ((390, 844), "t3034-phone.png")):
-            srv = serve()
-            b = shot.shared(self.browser, size, reduced=False)
-            try:
+            with _page_session(self.browser, size, reduced=False) as (srv, b):
                 shot.load(b, f"http://127.0.0.1:{srv.server_address[1]}/#view=net")
                 b.wait("live-test.never", 6)
                 with open(os.path.join(out, name), "wb") as f:
                     f.write(b.png())
-            finally:
-                b.close(); srv.stop.set(); srv.shutdown(); srv.server_close()
 
     # ---- T-3055: the modern theme is the page's default; the forge look is a setting ----
     FORGE_WORDS = re.compile(r"furnace|anvil|ember|quench|struck|lantern|banked", re.I)
@@ -1136,7 +1242,8 @@ class Page(unittest.TestCase):
             bd = got["board"]
             self.assertEqual((got["theme"], got["view"]), ("modern", "board"), where)
             self.assertTrue(got["shown"]["board"] and got["shown"]["views"] and got["shown"]["view-board"], where)
-            self.assertFalse(got["shown"]["net"] or got["shown"]["view-forge"] or got["shown"]["rail"], f"the board alone {where}")
+            self.assertFalse(got["shown"]["net"] or got["shown"]["view-forge"], f"the board alone {where}")
+            self.assertEqual((got["shown"]["rail"], got["railmore"]), (size[0] <= 700, []), f"T-8398: a phone gets the say form alone {where}")
             self.assertEqual([p["k"] for p in bd["panels"]], ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests",
                                                               "bigs", "asks", "sessions", "ship", "usage", "guard"])  # T-3731 fourteen, T-5029 fifteen
             w = {p["k"]: p["w"] for p in bd["panels"]}
@@ -1263,6 +1370,36 @@ class Page(unittest.TestCase):
         self.assertTrue(ctx["colour"], "each chip carries its project's colour")
         self.assertEqual(ctx["off"], "false", "a pressed chip hides its project")
         self.assertTrue([r for r in got["reqs"] if r.startswith("/api/state?project=all")], got["reqs"])
+
+    def test_stream_slows_when_hidden_and_resumes_once_when_shown(self):
+        init = """window.opened = [];
+            window.EventSource = class extends EventSource {
+              constructor(url) { super(url); window.opened.push(this); }
+            };"""
+        ctx = {}
+
+        def step(b, got):
+            def hide(hidden):
+                js = ("Object.defineProperty(document, 'hidden', {configurable: true, value: " + hidden + "});"
+                      "document.dispatchEvent(new Event('visibilitychange'))")
+                b.call("Runtime.evaluate", b.sid, expression=js)
+            status = got.get("extra")
+            if not ctx and status == [1] and "/api/machine" in got["reqs"]:
+                hide("true")
+                ctx["start"] = time.monotonic()
+            elif "start" in ctx and "hidden" not in ctx and time.monotonic() - ctx["start"] > 5.2:
+                ctx["hidden"] = status, got["reqs"].count("/api/machine")
+                hide("false")
+                hide("false")
+                ctx["shown"] = time.monotonic()
+            elif "shown" in ctx and status == [2, 1] and got["reqs"].count("/api/machine") >= 2:
+                ctx["resumed"] = time.monotonic() - ctx["shown"]
+
+        got, errors = self.watch((1200, 800), True, lambda g: "resumed" in ctx, step=step, within=13,
+                               init=init, extra="window.opened.map(x => x.readyState)", hash="#project=all", theme=None)
+        self.assertEqual(errors, [])
+        self.assertEqual(ctx.get("hidden"), ([2], 1), (ctx, got.get("extra"), got["reqs"][:10]))
+        self.assertLess(ctx.get("resumed", 99), 4)
 
     def test_the_board_holds_still_when_asked_and_when_the_tab_is_hidden(self):  # T-3659
         got, errs = self.watch((1600, 1000), True, lambda g: g.get("board") and g["board"]["painted"] and self.back(g), theme=None)
@@ -1410,9 +1547,7 @@ class Page(unittest.TestCase):
         for theme in ("modern", "forge"):
             for scheme in ("dark", "light"):
                 for w, h in ((1440, 900), (1366, 768), (390, 844)):  # T-3019: 1366, the rail above a shorter stage
-                    srv = serve()
-                    b = shot.shared(self.browser, (w, h), reduced=False)
-                    try:
+                    with _page_session(self.browser, (w, h), reduced=False) as (srv, b):
                         b.call("Emulation.setEmulatedMedia", b.sid, features=[{"name": "prefers-color-scheme", "value": scheme}])
                         b.call("Page.addScriptToEvaluateOnNewDocument", b.sid,
                                source=f"try {{ localStorage.setItem('sampo-live-theme', '{theme}'); }} catch (e) {{}}")
@@ -1420,8 +1555,6 @@ class Page(unittest.TestCase):
                         b.wait("live-test.never", 6)
                         with open(os.path.join(out, f"t3055-{theme}-{w}-{scheme}.png"), "wb") as f:
                             f.write(b.png())
-                    finally:
-                        b.close(); srv.stop.set(); srv.shutdown(); srv.server_close()
 
     def test_the_controls_fit_a_phone(self):
         got, errs = self.watch((390, 844), False, lambda g: g.get("picks", 0) >= 3)

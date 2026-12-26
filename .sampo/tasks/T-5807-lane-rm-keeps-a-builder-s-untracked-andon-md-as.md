@@ -94,9 +94,7 @@ none: no doc names the refusal
 - 2026-11-22T16:05:34Z land: parked: its merge turns the repo-shape classes red (test_fast_equiv.Passthrough)
 - 2026-11-22T18:58:41Z builder stopped: lane ~/.claude/foreman/.claude/worktrees/agent-a73cfa3d3a6874ac1 removed, work kept on worktree-agent-a73cfa3d3a6874ac1 — recovery 1 of 2: red after merge
 - 2026-11-22T18:58:42Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-5807.builder.md
-- 2026-11-26T22:47:52Z set depends_on=['T-6237']
 - 2026-11-27T12:24:48Z planning pass: scope plugin/lib/sampo/lanes.py, plugin/lib/sampo/cli.py, plugin/tests/test_lanes.py
-- 2026-11-28T05:49:03Z steer: lead takes it directly (pipeline defect: merged lanes T-3350, T-5365, T-7148 park as hand closes on an ignored ANDON.md since T-6950's exclude); widen to the ignored case and fold in T-5809's no-follow read
 - 2026-11-28T05:49:03Z set depends_on=[]
 - 2026-11-28T05:49:05Z lane: ~/.claude/foreman.lanes/T-5807 on foreman/T-5807
 - 2026-11-28T06:03:03Z focused

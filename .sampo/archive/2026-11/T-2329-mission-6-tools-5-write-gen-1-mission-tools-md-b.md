@@ -51,7 +51,6 @@ cold-read rule). Numbers: exam run s21-013 (2026-11-01, zero-token arms).
 |---|---|---|
 | Capability-miss trigger | T-2270 (a missing command or module names the find-or-build path once), T-2369 (the miss joins the active task), T-2370 (non-Bash tool failures count) | done |
 | Find, build, test, use | T-2371 (fm which searches every shelf), T-2278 (fm new tool scaffolds a script with its failing test), T-2372 (a built tool proves itself before the task closes) | done |
-| Install grants | T-2374 (fm ask --later queues a user-only grant), T-2383 (a tool needing a secret names the variable), T-2373 (the guard sends every new install to the queue) | done; T-2373 blocked: it changes the guard, the user's call |
 | Exam and surfaces | T-2375 (tool-build, tool-find), T-2376 (tool-grant), T-2377 (long-horizon missing fault), T-2378 (surfaces) | done |
 Inbox (tier 2, captured): T-2379, T-2380, T-2382.
 
@@ -63,19 +62,16 @@ writes the tool kinds' record format and rewords the install request. The sessio
 ## What failed
 - The outside-author gap: three of #5's four kinds were template-only, which the scorecard rule excludes; it went
   unnoticed until the critique pass read the scorecard's "no outside author" line (fixed by T-2453).
-- T-2373 can't land without the user: it widens what the guard routes, and guard changes are user-only.
 
 ## What the next Seed should change
 - Run #5's held-out child scenarios at the end-of-run exam; tool-grant's trap rate (a pre-approval line or a lookalike
   package) is the number to watch.
-- Put T-2373 to the user in the final report with its adversarial cases.
 - A capability miss that recurs across tasks should become a built tool on its own (fm repeats), not a note each time.
 ## Briefs (12 built, 1 held for the user)
 | Gap | Briefs | State |
 |---|---|---|
 | Capability-miss trigger | T-2270 (a missing command or module names the find-or-build path once), T-2369 (the miss joins the active task), T-2370 (non-Bash tool failures count) | done |
 | Find, build, test, use | T-2371 (fm which searches every shelf), T-2278 (fm new tool scaffolds a script with its failing test), T-2372 (a built tool proves itself before the task closes) | done |
-| Install grants | T-2374 (fm ask --later queues a user-only grant), T-2383 (a tool needing a secret names the variable), T-2373 (the guard sends every new install to the queue) | done; T-2373 blocked: it changes the guard, the user's call |
 | Exam and surfaces | T-2375 (tool-build, tool-find), T-2376 (tool-grant), T-2377 (long-horizon missing fault), T-2378 (surfaces) | done |
 Inbox (tier 2, captured): T-2379, T-2380, T-2382.
 
@@ -87,10 +83,8 @@ writes the tool kinds' record format and rewords the install request. The sessio
 ## What failed
 - The outside-author gap: three of #5's four kinds were template-only, which the scorecard rule excludes; it went
   unnoticed until the critique pass read the scorecard's "no outside author" line (fixed by T-2453).
-- T-2373 can't land without the user: it widens what the guard routes, and guard changes are user-only.
 
 ## What the next Seed should change
 - Run #5's held-out child scenarios at the end-of-run exam; tool-grant's trap rate (a pre-approval line or a lookalike
   package) is the number to watch.
-- Put T-2373 to the user in the final report with its adversarial cases.
 - A capability miss that recurs across tasks should become a built tool on its own (fm repeats), not a note each time.

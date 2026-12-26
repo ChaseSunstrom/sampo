@@ -14,8 +14,6 @@ batched_in: T-8425
 ---
 # plugin/tests/run.py:1340 and :1360 send signals to literal pids (4242, 7) reaching…
 ## Raw request
-> plugin/tests/run.py:1340 and :1360 send signals to literal pids (4242, 7) reaching killpg: the test kills a process it does not own (T-7540 adversary note)
-> (a follow-up captured on T-7540)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

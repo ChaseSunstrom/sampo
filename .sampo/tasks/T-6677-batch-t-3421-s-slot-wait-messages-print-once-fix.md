@@ -51,7 +51,7 @@ lane_stop: merged 2026-11-28T13:31:09Z
 # Batch: T-3421's slot-wait messages print once …; FIX: the exam arm reserves a flat $0.50…; Sampo check --affected print…
 ## Raw request
 > T-3639: FIX: T-3421's slot-wait messages print once per waiting test class, so a busy pool floods the output with dozens of 'waiting for a test slot' lines; print once per run.py invocation (the request said once)
-> T-3984: FIX: the exam arm reserves a flat $0.50 per scenario against the daily spend cap, but plain sessions cost $0.006 to $0.135, so the guard over-reserves 4 to 80 times and blocked T-3952's ladder A/B at the cap; reserve by model or a rolling average of recorded costs
+> T-3984: FIX: the exam arm reserves a flat $N per scenario against the daily spend cap, but plain sessions cost $N to $N, so the guard over-reserves 4 to 80 times and blocked T-3952's ladder A/B at the cap; reserve by model or a rolling average of recorded costs
 > T-4253: FIX: sampo check --affected prints no failure detail when it stops at its deadline (exit 124): the T-4239 builder and the T-4221 lane both got a bare timeout with no class named; print the classes still running and the slowest finished ones at the deadline
 > T-4262: FIX: a test run with one or two classes and no --deadline outlives the Bash tool's 120 s limit (run.py:1299 default max(8*cap, 600)), so the harness kills it and its output is lost (4 timeouts and 2 exit 143 in the digest): with no deadline given and at most two classes, stop near 100 s and print what finished, the slowest class and the rerun line with --deadline N
 > T-4446: FIX: test runner, two findings from the T-4267/T-4268 close review. (1) run.py's run record computes ok as 'not failed and not cpu_red and bool(total or skip)', ignoring joined, while the exit code and OK line count joined classes: an all-joined green run exits 0 and leaves a red record. (2) a join's marker is keyed on the class and its input digest and matched by test count only (Joins.path, want = len(parts[c])): when names select different tests of one class with the same count, run B could take run A's green for a test it never ran; check whether names can select below class level with the cache on, and if so put the selected ids into the marker's identity (the cache record has the same shape: check it too). Also low: night's wait for a land does not re-run the usage and panic stops after waiting and has no shared budget per night; argv and selection are stored unredacted in the run record. DONE-WHEN: tests in test_run_record and test_run_join show an all-joined run records ok, and two runs selecting different tests of one class never join.
@@ -62,7 +62,7 @@ Reading 1: do T-3639, T-3984, T-4253, T-4262, T-4446, T-4479, T-4518 as one batc
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] T-3639: T-3421's slot-wait messages print once per waiting test class, so a busy pool floods the… works — verify with `python3 plugin/tests/run.py -k slot_wait_once`
-- [x] T-3984: FIX: the exam arm reserves a flat $0.50 per scenario against the daily spend cap, but… works — verify with `python3 plugin/tests/run.py -k exam_reserve`
+- [x] T-3984: FIX: the exam arm reserves a flat $N per scenario against the daily spend cap, but… works — verify with `python3 plugin/tests/run.py -k exam_reserve`
 - [x] T-4253: Sampo check --affected prints no failure detail when it stops at its deadline (exit… works — verify with `python3 plugin/tests/run.py -k deadline_detail`
 - [x] T-4262: A test run with one or two classes and no --deadline outlives the Bash tool's 120 s… works — verify with `python3 plugin/tests/run.py -k short_run_deadline`
 - [x] T-4446: FIX: test runner, two findings from the T-4267/T-4268 close review. (1) run.py's run… works — verify with `python3 plugin/tests/run.py test_run_record test_run_join`
@@ -76,7 +76,7 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_exam_hard_grade.p
 ## Execution prompt
 ## Steps
 1. [x] T-3639: T-3421's slot-wait messages print once per waiting test class, so a busy pool floods the…
-2. [x] T-3984: FIX: the exam arm reserves a flat $0.50 per scenario against the daily spend cap, but…
+2. [x] T-3984: FIX: the exam arm reserves a flat $N per scenario against the daily spend cap, but…
 3. [x] T-4253: Sampo check --affected prints no failure detail when it stops at its deadline (exit…
 4. [x] T-4262: A test run with one or two classes and no --deadline outlives the Bash tool's 120 s…
 5. [x] T-4446: FIX: test runner, two findings from the T-4267/T-4268 close review. (1) run.py's run…
@@ -164,7 +164,6 @@ none: internal behaviour; the hold progress line and rerun hint are self-describ
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6831 [PERFORMANCE M, blocked, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesso…
 - T-7026 [FEATURE M, active, 6 steps] Local models build real lanes in shadow, one local-vs-Claude parity record, and the site shows the measured results
 - T-6707 [FIX M, active, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 from helpers import ForemanTestCase, read_text
 
@@ -15,11 +16,11 @@ AGENTS = os.path.join(c.PLUGIN_ROOT, "agents")
 
 class Reproducer(ForemanTestCase):
     def test_the_reproducer_writes_the_failure_first_and_hands_back_its_command(self):
-        text = read_text(os.path.join(AGENTS, "fm-reproducer.md"))
-        self.assertRegex(text, r"(?m)^name: fm-reproducer$")
+        text = read_text(os.path.join(AGENTS, "reproducer.md"))
+        self.assertRegex(text, r"(?m)^name: reproducer$")
         self.assertRegex(text, r"(?m)^tools: .*Write")
         self.assertIn("sampo task prove", text)
-        self.assertIn("performance", read_text(os.path.join(AGENTS, "fm-reviewer.md")).lower())
+        self.assertIn("performance", read_text(os.path.join(AGENTS, "reviewer.md")).lower())
 
 
 class Noticed(ForemanTestCase):
@@ -27,6 +28,7 @@ class Noticed(ForemanTestCase):
         for path in glob.glob(os.path.join(AGENTS, "*.md")):
             self.assertIn("Noticed:", read_text(path), os.path.basename(path))
         self.fm("init")
+        self.fm("triggers", "set", "discovered", "--budget", "60")  # T-5480 holds what is past a new project's small allowance; not the matter here
         report = os.path.join(self.tmp, "report.md")
         with open(report, "w") as f:
             f.write("Verdict: approve\nNoticed: the CSV parser drops a BOM line\nNoticed: none\n"
@@ -91,13 +93,13 @@ class Scorecard(ForemanTestCase):
         self.fm("init")
         with open(os.path.join(self.home, "state", "spend.jsonl"), "a") as f:
             for _ in range(2):
-                f.write(json.dumps({"day": c.now()[:10], "ts": c.now(), "feature": "subagent:sampo:fm-builder",
+                f.write(json.dumps({"day": c.now()[:10], "ts": c.now(), "feature": "subagent:sampo:builder",
                                     "runs": 1, "tokens": 50000}) + "\n")
         p = c.find_project(self.repo)
         c.log_event(p, "lane_merge", task="T-0001", data={})
         c.log_event(p, "lane_rm", task="T-0002", data={"branch_kept": False})
         out = self.fm("usage", "--agents").stdout
-        line = next(l for l in out.splitlines() if "fm-builder" in l)
+        line = next(l for l in out.splitlines() if "builder" in l)
         self.assertIn("2 spawns", line)
         self.assertIn("100k tokens", line)
         self.assertRegex(line, r"lanes merged 1, removed 1")
@@ -119,7 +121,7 @@ class Andon(ForemanTestCase):
             f.write("Two specs disagree on the date format; assuming ISO 8601 until told otherwise.\n")
         self.assertIn("ANDON", self.fm("lane", "list").stdout)
         self.assertIn("date format", self.fm("next").stdout)
-        self.assertTrue(re.search(r"(?i)andon", read_text(os.path.join(AGENTS, "fm-builder.md"))))
+        self.assertTrue(re.search(r"(?i)andon", read_text(os.path.join(AGENTS, "builder.md"))))
 
 
 class LensPass(ForemanTestCase):
@@ -127,7 +129,7 @@ class LensPass(ForemanTestCase):
     EXTRA = len(" and LENSES".encode()) - 1  # the one word the cap rule's list gained
 
     def test_lens_pass_is_in_the_contract_and_adds_at_most_450_bytes(self):
-        text = read_text(os.path.join(AGENTS, "fm-builder.md"))
+        text = read_text(os.path.join(AGENTS, "builder.md"))
         bullet = re.search(r"(?ms)^- Lens pass:.*?(?=^- )", text).group(0)  # the size of the pass itself, not of the file
         grown = len(bullet.encode()) + self.EXTRA
         self.assertLessEqual(grown, 450, grown)
@@ -149,7 +151,7 @@ class Lean(ForemanTestCase):
     # T-5681: a general-purpose launch carries the whole skill listing and tool text every turn (~56k chars); the lean
     # fixer and resolver types take only their own short contract, and delegate.md routes the two jobs to them
     def test_the_fixer_and_the_resolver_are_small_editing_agents_with_their_own_model(self):
-        for name, model in (("fm-fixer", "haiku"), ("fm-resolver", "haiku")):  # T-6101: haiku by default, sonnet only on escalation
+        for name, model in (("fixer", "haiku"), ("resolver", "haiku")):  # T-6101: haiku by default, sonnet only on escalation
             text = read_text(os.path.join(AGENTS, name + ".md"))
             self.assertLess(len(text.encode()), 3000, name)
             self.assertRegex(text, rf"(?m)^name: {name}$")
@@ -163,21 +165,63 @@ class Lean(ForemanTestCase):
     def test_delegate_routes_review_fixes_and_merge_conflicts_to_them(self):
         delegate = read_text(os.path.join(c.PLUGIN_ROOT, "skills", "intake", "references", "delegate.md"))
         rows = delegate.splitlines()
-        fixer = [l for l in rows if "sampo:fm-fixer" in l]
-        resolver = [l for l in rows if "sampo:fm-resolver" in l]
+        fixer = [l for l in rows if "sampo:fixer" in l]
+        resolver = [l for l in rows if "sampo:resolver" in l]
         self.assertTrue(any("finding" in l for l in fixer), fixer)
         self.assertTrue(any("conflict" in l for l in resolver), resolver)
 
     def test_the_editing_set_is_one_constant_and_each_of_its_agents_can_edit(self):
         # T-5681 review: the confine, the wide check, the start and stop marks and the close fields all key on this set
-        self.assertEqual(set(c.EDITING_AGENTS), {"fm-builder", "fm-fixer", "fm-resolver"})
+        self.assertEqual(set(c.EDITING_AGENTS), {"builder", "fixer", "resolver"})
         for name in c.EDITING_AGENTS:
             text = read_text(os.path.join(AGENTS, name + ".md"))
             self.assertRegex(text, r"(?m)^tools: .*Edit")
             self.assertRegex(text, r"(?m)^tools: .*Write")
 
     def test_the_lean_contracts_commit_as_they_go_and_say_what_is_left(self):
-        for name in ("fm-fixer", "fm-resolver"):
+        for name in ("fixer", "resolver"):
             text = read_text(os.path.join(AGENTS, name + ".md"))
             self.assertIn("Commit as you go", text, name)
             self.assertIn("what is left", text, name)
+
+
+class LaneResolve(ForemanTestCase):  # T-6093: `sampo lane resolve ID` prints the resolver's launch for a conflicted lane
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.tid = self.fm_json("task", "new", "Conflicted work", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                                "--step", "s")["id"]
+        self.lane = os.path.join(self.tmp, "lane-" + self.tid)
+        os.makedirs(self.lane)
+        c.log_event(self.p, "lane_conflict", task=self.tid, data={"files": ["plugin/lib/sampo/clash.py"]})
+
+    def park(self, **meta):
+        b = c.find_brief(self.p, self.tid)
+        b.meta.update(lane=self.lane, **meta)
+        c.save_brief(self.p, b)
+
+    def test_a_parked_conflict_lane_prints_its_launch_with_the_lane_and_files(self):
+        self.park()
+        p = self.fm("lane", "resolve", self.tid)
+        self.assertIn("subagent_type: sampo:resolver", p.stdout)
+        self.assertIn('isolation: "worktree"', p.stdout)
+        self.assertIn(self.lane, p.stdout)
+        self.assertIn(f"foreman/{self.tid}", p.stdout)
+        self.assertIn("plugin/lib/sampo/clash.py", p.stdout)
+
+    def test_a_held_lane_and_a_lane_less_task_are_refused(self):
+        # a live pilot: a process whose command line is pilotsig's, as pilotsig.alive reads it
+        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)  # sampo.pilotsig"])
+        self.addCleanup(lambda: (holder.kill(), holder.wait(timeout=5)))
+        self.park(pilot_pid=holder.pid)
+        p = self.fm("lane", "resolve", self.tid, check=False)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("held by a live builder or pilot", p.stdout + p.stderr)
+        b = c.find_brief(self.p, self.tid)
+        b.meta.pop("lane", None)
+        b.meta.pop("pilot_pid", None)
+        c.save_brief(self.p, b)
+        p = self.fm("lane", "resolve", self.tid, check=False)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("has no lane to resolve", p.stdout + p.stderr)

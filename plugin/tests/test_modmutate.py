@@ -24,6 +24,25 @@ def put(path, text):
         f.write(text)
 
 
+class FlipOutput(unittest.TestCase):
+    def test_since_output_names_module_sites_and_caps_only_the_display(self):
+        from unittest import mock
+        from sampo import replay
+        args = mock.Mock(module=os.path.abspath("lib/sample.py"), since="HEAD", tests="unused",
+                         func=None, max=20, timeout=10)
+        view = mock.Mock()
+        survivors = [{"line": i, "stmt": "5 → 6"} for i in range(1, 21)]
+        with mock.patch.object(modmutate, "run", return_value=dict(survived=survivors, tried=20, total=20, killed=0)), \
+                self.assertRaises(SystemExit) as stop:
+            replay._cmd_flip_module(args, view, os.getcwd())
+        self.assertEqual(stop.exception.code, 1)
+        _, data, shown = view.out.call_args.args
+        self.assertIn("module sites", shown)
+        self.assertIn("sample.py:1 5 → 6", shown)
+        self.assertEqual(shown.count("  survived: "), 15)
+        self.assertEqual(len(data["survived"]), 20)
+
+
 class Flips(unittest.TestCase):
     def test_flips_every_function_not_only_check_functions(self):
         ms = modmutate.mutants(SRC)
@@ -91,6 +110,73 @@ class Importers(ForemanTestCase):
                           cmd=[sys.executable, "fx/t.py"], func="tetsed")
 
 
+class ChangedLines(unittest.TestCase):
+    """T-5630 review: git diff is silent on an untracked module, so every line of it counts as changed (a new file)."""
+
+    def test_since_includes_changed_module_decisions_without_unrelated_flips(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "sample.py")
+            git = ["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run(git + ["init", "-q"], check=True)
+            src = "OTHER = 10\nLIMIT = 5\nOK = (LIMIT\n      > OTHER)\n\ndef f(x):\n    return x > 2\n"
+            put(path, src)
+            subprocess.run(git + ["add", "sample.py"], check=True)
+            subprocess.run(git + ["commit", "-qm", "base"], check=True)
+            current = src.replace("= 5", "= 6").replace("> OTHER", ">= OTHER")
+            put(path, current)
+            changed = modmutate.changed_lines(path, "HEAD")
+            self.assertEqual(changed, {2, 4})
+            self.assertEqual([m["line"] for m in modmutate.mutants(current, changed=changed)], [2, 3])
+            self.assertEqual(modmutate.mutants(current, func="f", changed=changed), [])
+            self.assertEqual([m["line"] for m in modmutate.mutants(current)], [7, 7])
+            self.assertEqual([m["line"] for m in modmutate.mutants(current, changed={2, 7})], [2, 7, 7])
+
+    def test_since_keeps_hunks_separate_and_ignores_unchanged_module_constants(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "sample.py")
+            git = ["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run(git + ["init", "-q"], check=True)
+            subprocess.run(git + ["config", "diff.interHunkContext", "20"], check=True)
+            src = "FIRST = 1\nOLD = 2\n\ndef f(x):\n    y = 2\n    return x > 4\n\nLAST = 3\n"
+            put(path, src)
+            subprocess.run(git + ["add", "sample.py"], check=True)
+            subprocess.run(git + ["commit", "-qm", "base"], check=True)
+            def lines(current):
+                put(path, current)
+                changed = modmutate.changed_lines(path, "HEAD")
+                return [m["line"] for m in modmutate.mutants(current, changed=changed)]
+            self.assertEqual(lines(src.replace("FIRST = 1", "FIRST = 9").replace("LAST = 3", "LAST = 7")), [1, 8])
+            self.assertEqual(lines(src.replace("OLD = 2\n", "")), [])
+            self.assertEqual(lines(src.replace("    y = 2\n", "")), [5, 5])
+
+    def test_an_untracked_module_has_every_line_changed(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        git = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", d], check=True)
+        put(os.path.join(d, "tracked.py"), "x = 1\n")
+        subprocess.run(git + ["add", "tracked.py"], check=True)
+        subprocess.run(git + ["commit", "-qm", "base"], check=True)
+        put(os.path.join(d, "new.py"), "def f(a):\n    return a == 1\n")
+        self.assertEqual(modmutate.changed_lines(os.path.join(d, "new.py"), "HEAD"), {1, 2})
+        self.assertEqual(modmutate.changed_lines(os.path.join(d, "tracked.py"), "HEAD"), set())
+
+    def test_a_ref_that_is_a_git_option_is_refused_and_writes_nothing(self):
+        # T-6816 review: ref went to git diff unguarded, so --output=PATH would write a file: refuse it first
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        subprocess.run(["git", "init", "-q", d], check=True)
+        put(os.path.join(d, "m.py"), "x = 1\n")
+        target = os.path.join(d, "written.diff")
+        with self.assertRaises(ValueError):
+            modmutate.changed_lines(os.path.join(d, "m.py"), "--output=" + target)
+        self.assertFalse(os.path.exists(target))
+
+
 class Bench(ForemanTestCase):
     def lane(self):
         """A builder's worktree: the plugin tree with a widget module, one test that imports it, and a run.py that passes
@@ -124,6 +210,28 @@ class Bench(ForemanTestCase):
         r = self.bench(self.lane(), "--module", "plugin/lib/sampo/widget.py", "--func", "only")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("--flip", r.stdout + r.stderr)
+
+    def test_since_flips_only_the_functions_the_diff_touches(self):
+        # T-5630: the lane is a git repo; one function is edited after the commit, so --since HEAD flips only its two
+        # flips (the other function's two stay out), and each survivor prints as file:line and its flip
+        lane = self.lane()
+        git = ["git", "-C", lane, "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "base"], check=True)
+        widget = os.path.join(lane, "plugin", "lib", "sampo", "widget.py")
+        with open(widget, encoding="utf-8") as f:
+            text = f.read()
+        with open(widget, "w", encoding="utf-8") as f:
+            f.write(text.replace("return y > 2", "return y > 3"))  # line 6, inside other() only
+        r = self.bench(lane, "--module", "plugin/lib/sampo/widget.py", "--flip", "--since", "HEAD")
+        data = json.loads(r.stdout)
+        self.assertEqual((data["total"], [m["line"] for m in data["survived"]]), (2, [6, 6]), data)
+        plain = subprocess.run([FM, "bench", "guard", "--mutate", "--module", "plugin/lib/sampo/widget.py", "--flip",
+                                "--since", "HEAD"], cwd=lane, capture_output=True, text=True,
+                               env=dict(os.environ, FOREMAN_HOME=self.home), timeout=300)
+        self.assertIn("survived: widget.py:6 ", plain.stdout)
+        self.assertIn("→", plain.stdout)
 
     def test_func_limits_the_flips_to_one_function(self):
         r = self.bench(self.lane(), "--module", "plugin/lib/sampo/widget.py", "--flip", "--func", "other", "--tests", "true")

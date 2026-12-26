@@ -41,4 +41,3 @@ Pruning a snapshot ref a recovery still needs loses the only copy of the work: p
 - 2026-11-26T01:50:33Z created
 - 2026-12-01T03:55:33Z set scope=['plugin/lib/sampo/landlock.py', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/cli.py', 'plugin/tests/test_recover.py']
 ## Follow-ups captured
-- [ ] FEATURE: Unlanded work left in T-5909's merged lane: plugin/lib/sampo/landlock.py and plugin/tests/test_landlock.py, a dead STATE_DIRS cleanup (STATE_DIRS is always empty; drops its makedirs loop, the S_ISDIR branch and the one test assert); kept a… (f-c8e31a5f discovered) — whole text: audits/T-6701.finding-c8e31a5f.md

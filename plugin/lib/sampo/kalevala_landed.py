@@ -93,3 +93,50 @@ def lineage_lines(n, res):
     if not res["rows"]:
         return f"- landed: {res['note']} for gen {n}\n"
     return f"- landed (GIANT {res['giant']}):\n" + "".join(f"  - {x}\n" for x in _lines(res))
+
+
+def close(p, n, res):
+    """Finish a persisted judgement, even after interruption. Never close a manually managed plan."""
+    from sampo import cli, kalevala, kalevala_giant
+    g = kalevala.load(p)["gens"][str(n)]
+    if not res or "verdict" not in g or res.get("giant") != g.get("giant") or "landed_share" not in g:
+        return
+    gid = g["giant"]
+    data = {"gen": n, "giant": gid, "share": g["landed_share"],
+            "landed": sum(r["status"] == "done" for r in res["rows"]), "total": len(res["rows"])}
+    if not kalevala_giant.current(p, n):
+        # A kill can fall between the final brief write and the event. Reconcile once under the same lock.
+        with c.lock(p.dir):
+            b = c.find_brief(p, gid)
+            if (b and b.status == "done" and b.meta.get("driver") == "kalevala" and b.section("Landed")
+                    and str(b.meta.get("kalevala_gen")) == str(n)
+                    and not any(e.get("task") == gid for e in c.ledger_events(p, ["kalevala_landed"]))):
+                c.log_event(p, "kalevala_landed", task=gid, data=data)
+        return
+
+    def drop(kid):
+        if kid.status in c.CLOSED:
+            return cli._NO_TASK_CHANGE
+        if kid.meta.get("driver") != "kalevala" or kid.meta.get("parent") != gid:
+            raise ValueError("milestone ownership changed during select")
+        kalevala_giant.check_contract(kid)
+        kid.meta["status"] = "dropped"
+        kid.append_log(f"gen {n} selected before this tower landed a new graded run")
+
+    kids = kalevala_giant.children(p, g)
+    if {b.id for b in kids.values()} != {r["id"] for r in res["rows"]}:
+        raise ValueError(f"{gid} milestones changed during select")
+    for b in kids.values():
+        if b.status not in c.CLOSED:
+            cli.mutate(p, b.id, drop, "kalevala_milestone", {"status": "dropped", "gen": n, "tower": b.meta["tower"]})
+
+    def finish(b):
+        if b.status in c.CLOSED:
+            return cli._NO_TASK_CHANGE
+        if b.meta.get("driver") != "kalevala" or str(b.meta.get("kalevala_gen")) != str(n):
+            raise ValueError("generation ownership changed during select")
+        detail = f"{data['landed']}/{data['total']} landed ({data['share']:.3f})"
+        b.set_section("Landed", detail + "\n" + "".join(f"- {x}\n" for x in _lines(res)))
+        kalevala_giant.finish(b, f"gen {n} selected: {g['verdict']}, {detail}")
+
+    cli.mutate(p, gid, finish, "kalevala_landed", data)

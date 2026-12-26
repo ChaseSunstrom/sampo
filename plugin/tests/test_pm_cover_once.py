@@ -48,17 +48,16 @@ class CoverOnce(ForemanTestCase):
     def state(self, sha):
         return slanes.pm_records(self.p)[sha]["state"]
 
-    def test_the_merges_pending_after_a_revert_are_covered_by_one_run_at_the_new_head(self):
-        # a, x (red), n, m land together: the probe at the first HEAD is red and names no class to narrow to, so a is
-        # verified alone and x is found red and reverted; n and m stay pending on the new HEAD, which one run covers
+    def test_the_merges_behind_a_red_no_parent_run_can_place_are_verified_once_each_and_not_blamed_for_it(self):
+        # a, x (red), n, m land together: the probe at the first HEAD is red and nothing narrows it to one class, so a is
+        # verified alone and x is found red and stays; n and m sit on the same red, and no command runs one class on a parent: not theirs
         a, bad, n, m = self.land("a"), self.land("x", bad=True), self.land("n"), self.land("m")
         slanes.pm_run(self.p, self.repo)
         self.assertEqual(self.state(a), "green")
-        self.assertEqual(self.state(bad), "reverted")
-        self.assertEqual([self.state(n), self.state(m)], ["green", "green"])
-        self.assertTrue(slanes.pm_records(self.p)[n].get("covered_by"), "n is covered by the run at the new HEAD")
-        self.assertEqual(read_text(self.runs).count("run"), 4,
-                         "the first probe, a, x, then one run for n and m (was five: n and m each alone)")
+        self.assertEqual(self.state(bad), "kept")
+        self.assertEqual([self.state(n), self.state(m)], ["inherited", "inherited"])
+        self.assertEqual(read_text(self.runs).count("run"), 5,
+                         "the first probe, then a, x, n and m once each")
 
     def test_every_suite_run_of_the_verify_yields_its_slots_to_waiting_builders(self):
         # T-4570: the verify's runs are the low class: a waiting builder's class goes before a queued verify class
@@ -87,4 +86,4 @@ class CoverOnce(ForemanTestCase):
         a, bad, n = self.land("a"), self.land("x", bad=True), self.land("n")
         slanes.pm_run(self.p, self.repo)
         self.assertEqual(read_text(self.runs).count("run"), 4, "one probe on the newest, then a, x and n oldest first")
-        self.assertEqual(self.state(n), "green")
+        self.assertEqual(self.state(n), "inherited")

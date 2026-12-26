@@ -51,7 +51,8 @@ class OutlineFirst(Base):
         self.assertEqual(self.pre({"file_path": self.big, "offset": 100, "limit": 50}), {})
         small = self.write("small.py", "x = 1\n")
         self.assertEqual(self.pre({"file_path": small}), {})
-        self.assertEqual(self.pre({"file_path": os.path.join(self.repo, "nope.py")}), {})
+        out = self.pre({"file_path": os.path.join(self.repo, "nope.py")})
+        self.assertNotIn("permissionDecision", out, "read: the third lookup in a row only gets a hint beside it")
         self.pre({"file_path": self.big})
         self.assertEqual(self.pre({"file_path": self.big}, agent_id="sub-1").get("permissionDecision"), "deny",
                          "a subagent has its own context")

@@ -1,6 +1,6 @@
 ---
 name: design-extract
-description: DESIGN.md's token table from a repo's CSS custom properties, its contrast proved, or a light/dark palette from one seed colour (usage /sampo:design-extract [ui root | seed colour]).
+description: DESIGN.md's token table from a repo's CSS custom properties, contrast proved, or a light/dark palette from one seed colour.
 argument-hint: "[ui root | seed colour]"
 disable-model-invocation: true
 ---
@@ -13,7 +13,7 @@ Three `sampo design` verbs, stdlib only, the same from Claude Code and a Smith (
 - `sampo design contrast TOKENS.css [fg/bg[:need[,dark need]] ...]` proves pairs in light and dark; it exits 1 on any failure.
 - `sampo design palette SEED [--format css|dtcg|tailwind]` makes the roles in both themes from one colour; the export goes to stdout and the proof to stderr.
 
-The full procedure, with every flag, file and rule, is in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
+Read `references/procedure.md` before starting. Find `## Procedure` with `grep -n '^## ' references/procedure.md` and resume at your numbered step after a compaction.
 
 1. A brief: writing `DESIGN.md` or a token file is an edit, so work inside a focused task.
 2. Read `$ARGUMENTS`: a colour is a seed (step 4); a path is the UI root; none means the repo.

@@ -28,7 +28,6 @@ run_kept: ~/.claude/foreman.lanes/T-8373
 parked_tip: 6f0db4a2f55557882e3ee4af5b051bbd3d4a894e
 parked_for: T-9779
 builder: 2026-12-03T06:52:42Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Batch: lanes.py never_started treats a builder…; FIX: the no-lead drill's deadline kills…; Pilot findings: a review lin…
 ## Raw request
@@ -99,12 +98,12 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/
 - 2026-12-01T21:44:45Z widen scope: test files and the sink/pilot/audit modules the batch's members name (T-7460, T-7554, T-7615/7617, T-7655 touch them); reason: each member's test and fix live there
 - 2026-12-01T21:56:40Z set scope=['plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/drill.py', 'plugin/lib/sampo/lanepilot.py', 'plugin/tests/test_drill.py', 'plugin/tests/test_audit.py', 'plugin/tests/test_pilotsig.py', 'plugin/tests/test_lanes.py', 'plugin/tests/test_leases.py', 'plugin/tests/test_private_sink_inventory.py', 'plugin/tests/test_claude_gate.py', 'plugin/lib/sampo/core.py', 'plugin/lib/sampo/pilotsig.py', 'plugin/lib/sampo/release.py', 'plugin/lib/sampo/new.py', 'plugin/lib/sampo/auditrun.py', 'CHANGELOG.md']
 - 2026-12-01T21:56:41Z scope widened: CHANGELOG.md (the T-7006/T-7460/T-7618 notes), release.py (T-7615 tag message routed), test_private_sink_inventory.py (T-7615 detector and reviewed sinks)
-- 2026-12-01T22:12:42Z blocked: Batch done, 8/8 step evidence green, but two trunk-level reds block the close: (1) test_private_sink_inventory.test_the_target_the_walk_cannot_place_does_not_grow is 247 vs cap 240 (already 249 at HEAD; tracked as T-9690, cap not raised); (2) test_lanepilot_fix.AfterSession's two andon-note tests fail at the close with 'the close would refuse this lane: an open andon in the lane's ANDON.md' (not in this diff; HEAD run not verified). Changes are uncommitted in the lane worktree.
+- 2026-12-01T22:12:42Z blocked: Batch done, 8/8 step evidence green, but two trunk-level reds block the close: (1) test_private_sink_inventory.test_the_target_the_walk_cannot_place_does_not_grow is 247 vs cap N (already 249 at HEAD; tracked as T-9690, cap not raised); (2) test_lanepilot_fix.AfterSession's two andon-note tests fail at the close with 'the close would refuse this lane: an open andon in the lane's ANDON.md' (not in this diff; HEAD run not verified). Changes are uncommitted in the lane worktree.
 - 2026-12-03T06:43:14Z lane removed: ~/.claude/foreman.lanes/T-8373 (branch foreman/T-8373 kept: not merged)
 - 2026-12-03T06:46:12Z unblocked
 - 2026-12-03T06:52:42Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-8373.builder.md
 ## Follow-ups captured
-- [ ] FEATURE: test_private_sink_inventory: the unplaced-write ratchet is 249 vs cap 240 at HEAD (trunk red before T-8373); place or route ~9 writes or measure a new cap (f-ef582ef2 folded)
+- [ ] FEATURE: test_private_sink_inventory: the unplaced-write ratchet is 249 vs cap N at HEAD (trunk red before T-8373); place or route ~9 writes or measure a new cap (f-ef582ef2 folded)
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-6807 [FEATURE L, blocked, 4 steps] Batch: Unknown verbs keep costing calls: 'samp…; core.py:7220` — `finished_lanes` reads …; A builder's lane lands befor… — lesson: A…

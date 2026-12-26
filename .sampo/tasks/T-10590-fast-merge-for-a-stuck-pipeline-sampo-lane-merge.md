@@ -12,7 +12,6 @@ updated: 2026-12-04T00:41:22Z
 asked: verbatim
 builder: 2026-12-03T22:53:06Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_adf2f6d2-cc3-1
 lane_branch: worktree-wf_adf2f6d2-cc3-1
 base: edfdf46c8314fb0fd09d10b4fb57d0263822e213
@@ -80,6 +79,4 @@ Option 1: a new module plugin/lib/sampo/fastmerge.py with merge_now(p, ids, why)
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7666 [FIX M, blocked, 4 steps] Live land moves trunk on a compile and 6 shape modules: run the whole-tree scan classes and the batch's affected classes, base reds forg…
-- T-6681 [FIX M, blocked, 9 steps] Batch: Train smart blame (T-3602) blamed T-365…; FIX: merge train 4 left T-3931 out on a…; test_left_out prints a Resou… — lesson: Mod t…
 - T-6659 [FIX L, blocked, 9 steps] Batch: An active task's focus dropped without …; Merge train probes run each lane on the…; T-4487 follow-ups: a securit… — lesson: a fix…
-- decision 2026-11-29: [reverses: _fresh_shape forgives a class the base kept no test ids for: never (fail closed)] T-6681: _fresh_shape: a class the base kept no test ids…

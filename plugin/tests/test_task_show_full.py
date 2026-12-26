@@ -24,6 +24,25 @@ class TaskShowFull(ForemanTestCase):
         self.fm("focus", self.tid)
         self.fm("task", "log", "a note on the way")
 
+    def test_grep_prints_the_matching_lines_of_the_same_show_numbered(self):  # T-11688
+        for show in ((), ("--story",), ("--section", "Steps")):
+            lines = self.fm("task", "show", self.tid, *show).stdout.splitlines()
+            want = [f"{n}:{ln}" for n, ln in enumerate(lines, 1) if "print it" in ln or "a note" in ln]
+            self.assertTrue(want, show)
+            self.assertEqual(self.fm("task", "show", self.tid, *show, "--grep", "print it|a note").stdout.splitlines(), want)
+        self.assertEqual(self.fm("task", "show", "--grep", "print it", self.tid).stdout,
+                         self.fm("task", "show", self.tid, "--grep=print it").stdout, "the text is no task id, wherever it stands")
+
+    def test_grep_takes_plain_text_that_is_no_pattern_and_says_when_nothing_matches(self):  # T-11688
+        self.fm("task", "log", "called f(x and stopped")
+        self.assertIn("called f(x", self.fm("task", "show", self.tid, "--grep", "f(x").stdout)
+        r = self.fm("task", "show", self.tid, "--grep", "nowhere at all")
+        self.assertEqual(r.stdout, "")
+        self.assertIn(f"no line of {self.tid} matches", r.stderr)
+        got = json.loads(self.fm("task", "show", self.tid, "--grep", "f(x", "--json").stdout)
+        self.assertEqual((got["id"], len(got["lines"])), (self.tid, 1))
+        self.assertIn("called f(x", got["lines"][0]["text"])
+
     def test_full_exits_zero_and_holds_the_brief_then_the_story(self):
         r = self.fm("task", "show", self.tid, "--full")
         self.assertEqual(r.returncode, 0, r.stderr)

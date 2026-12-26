@@ -91,7 +91,6 @@ returned_tip: d87f428dbbd818244bde7884d406203136e6b30c
 - 2026-12-03T04:03:14Z done
 - 2026-12-03T04:18:12Z fm run: its session returned; the lane pilot reviews it
 ## Follow-ups captured
-- [x] FIX: test_serve.HeldStartWaits fails on trunk: a fresh start whose lane a pilot round holds never starts once the hold is gone (0 != 1, T-9797 AC2); it turns repo-shape red on every land (T-10281 found it on the base commit too) (f-715e574b folded)
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-8300 [FIX M, done, 2 steps] Batch: Small correctness notes from builders: …; test_verifying.Independent red on trunk… — lesson: Test a verify path by calling it direct…

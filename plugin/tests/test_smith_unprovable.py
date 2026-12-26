@@ -167,7 +167,9 @@ class Unprovable(CodeCase):
 
     def test_refused_a_test_module_never_written_is_the_work_not_the_tool(self):
         # review round 3, finding B: `python3 -m unittest test_foo` with no test_foo was waived by a model-chosen probe
-        f, r = self.refused(dict(PLAN, criteria=[SOUND, UNITTEST, TOOL]), 2, "runs here")
+        # T-8612: a plan whose steps do not name the module is refused before the run
+        p = dict(PLAN, criteria=[SOUND, UNITTEST, TOOL], steps=["fix calc.add and write test_foo.py"])
+        f, r = self.refused(p, 2, "runs here")
         self.assertNotEqual(self.task()["status"], "done")
 
     def test_refused_a_project_script_has_no_self_check_and_stays_blocked_and_listed(self):
@@ -343,7 +345,8 @@ class Unprovable(CodeCase):
 
     def test_missing_target_end_to_end_a_script_never_created_is_not_waived(self):
         gone = {"text": "the new check runs", "verify": "python3 gone.py"}
-        f, r = self.go(EDIT, unprovable(2), unprovable(3), DONE, p=dict(PLAN, criteria=[SOUND, gone, TOOL]))
+        f, r = self.go(EDIT, unprovable(2), unprovable(3), DONE, p=dict(
+            PLAN, steps=["fix calc.add and write gone.py"], criteria=[SOUND, gone, TOOL]))
         self.assertIn("unprovable refused", json.dumps(f.seen))
         self.assertEqual([x["criterion"] for x in records(self, "waive")], [3], "only the tool that exists was waived")
         self.assertNotEqual(self.task()["status"], "done", "the missing file is still red")
@@ -475,8 +478,10 @@ class Unprovable(CodeCase):
         run.plan = dict(PLAN, criteria=[SOUND, self.ZZ])
         run.last_fail[2] = (self.ZZ["verify"], self.NOT_FOUND)
         with mock.patch.object(smith, "run_bounded", return_value=(127, self.NOT_FOUND)), \
+                mock.patch.object(run, "_criterion_evidence", return_value=(127, self.NOT_FOUND)) as evidence, \
                 mock.patch("sampo.cli.mutate"):
             got = run.unprovable({"criterion": 2})
+        evidence.assert_called_once_with(2, self.ZZ["verify"])
         self.assertNotIn("unknown command", got, "the brief's own criterion is the user's: the tool's absence is the tool's")
         self.assertIn("criterion 2 is waived", got)
 

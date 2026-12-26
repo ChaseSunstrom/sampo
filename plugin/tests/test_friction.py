@@ -66,7 +66,7 @@ class Friction(ForemanTestCase):
             self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": f"/tmp/scratch{i}.md"},
                                              "error": "File does not exist."})
         self.fm("task", "new", "Fix login", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "a", "--focus")
-        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:fm-reviewer", "session_id": "sess-1"})
+        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:reviewer", "session_id": "sess-1"})
         self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting for the audit.",
                            "session_id": "sess-1"})
         out = self.fm("friction").stdout
@@ -85,22 +85,168 @@ class Friction(ForemanTestCase):
         """T-4999: `task wait` exits 124 (still running) or 1 (it ended unfinished) and `task evidence --run` passes on
         its command's exit (cargo's 101 is a red test): answers the caller asked for, 190 of a day's failed tool calls"""
         answers = [("sampo task wait T-1 --timeout 60", "Exit code 124"), ("cd /x && fm task wait T-2", "Exit code 1"),
-                   ("sampo task evidence T-1 --step 1 --run 'cargo test'", "Exit code 101"),
-                   ("grep -q foo bar.txt", "Exit code 1")]
-        failures = [("sampo task wait T-1", "Exit code 2"), ("sampo task evidence T-1 --step 1 --run 'cargo test'",
-                                                             "Exit code 1"),
-                    ("sampo task waits T-1", "Exit code 124"), ("grep -q foo bar.txt", "Exit code 124"),
-                    ("fm task evidence T-1 --step 1 --typed done", "Exit code 101")]
+                   ("sampo task evidence T-1 --step 1 --run 'cargo test'", "Exit code 101\n✗ exit 101 · cargo test"),
+                   ("sampo task evidence T-1 --step 1 --run 'python3 plugin/tests/run.py x'",
+                    "Exit code 1\n✗ exit 1 · python3 plugin/tests/run.py x"),
+                   ("grep -q foo bar.txt", "Exit code 1"),
+                   ("sampo wait abc123 --timeout 60", "Exit code 124")]  # T-5593: a one-call wait still running
+        failures = [("sampo task wait T-1", "Exit code 2"), ("sampo task waits T-1", "Exit code 124"),
+                    ("grep -q foo bar.txt", "Exit code 124"), ("fm task evidence T-1 --step 1 --typed done", "Exit code 101"),
+                    ("sampo wait T-1 --timeout 60", "Exit code 2")]  # T-5593: a usage error is no answer
         for cmd, err in answers + failures:
             self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd}, "error": err})
         out = self.fm("friction").stdout
-        self.assertIn("1× Bash sampo: Exit code 2", out)
-        self.assertIn("1× Bash sampo: Exit code 1", out)  # an evidence run's exit 1 is still a failure
+        self.assertIn("2× Bash sampo: Exit code 2", out)  # T-5593: `sampo task wait` and `sampo wait`, both usage errors
+        self.assertNotRegex(out, r"Bash sampo: Exit code 1\b")  # an evidence run's red exit 1 is an answer (T-4978)
         self.assertIn("1× Bash sampo: Exit code 124", out)  # `task waits` is no wait
         self.assertIn("1× Bash grep: Exit code 124", out)  # grep's 124 is no 'no match' (exit 1 is)
         self.assertIn("1× Bash fm: Exit code 101", out)  # 101 is an answer only from --run
         self.assertNotIn("Bash sampo: Exit code 101", out)
         self.assertNotIn("Bash fm: Exit code 1 ", out)
+
+    def test_a_runners_exit_1_is_its_answer_with_a_traceback_too_and_its_exit_2_a_failure(self):  # T-4978 review
+        """the request: a red run's exit 1 is the answer, whatever it printed (an import error in the code under test is
+        red too); exit 2, the runner's own usage error or interrupt, stays a failure"""
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "python3 plugin/tests/run.py x"},
+                                         "error": "Exit code 1\nTraceback (most recent call last):\n  File \"run.py\""})
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "pytest -q"},
+                                         "error": "Exit code 2\nERROR: usage: pytest [options]"})
+        out = self.fm("friction").stdout
+        self.assertNotIn("Bash python3", out)
+        self.assertIn("1× Bash pytest: Exit code 2", out)
+
+    def test_only_the_command_whose_exit_is_the_calls_is_read_as_a_runner(self):  # T-4978 review
+        """a word pytest in an argument, a runner before `&&` or `;`, or a runner only passed as a path is no red run;
+        a runner after `&&`, under a wrapper, piped into a filter, by its path or after a comment line still is"""
+        from sampo import friction
+        not_runs = ["pip install pytest", "which pytest", "command -v pytest", "command -V pytest",
+                    'git commit -m "add pytest fixes"',
+                    "python3 plugin/tests/run.py x && git push origin main", "pytest -q; false",
+                    "python3 tool.py plugin/tests/run.py x", "python3 -c 'import pytest' tests/run.py",
+                    "sampo task prove T-1 --step 1 --run 'pytest'", "echo pytest | grep -q x",
+                    "cat <<'EOF'\npytest\nEOF"]
+        runs = [".venv/bin/pytest -q", "/usr/bin/python3 plugin/tests/run.py x", "cd /x && python3 plugin/tests/run.py x",
+                "python3 plugin/tests/run.py x 2>&1 | tail -20", "env -u X FOO=1 nice -n 5 timeout -s KILL 60 pytest",
+                "python3 -X dev -m unittest test_a", "pytest-3 tests  # red first", "true\n# then the run\npytest -x", "pytest -x\n# red first",
+                "poetry run python -m pytest", "cd /tmp && python3 plugin/tests/run.py \"cut inside a quote"]
+        for cmd in not_runs:
+            self.assertEqual(friction._answer_of(friction._cmd(cmd)), "", cmd)
+        for cmd in runs:
+            self.assertEqual(friction._answer_of(friction._cmd(cmd)), "red_run", cmd)
+        self.assertEqual(friction._answer_of("plugin/bin/sampo task evidence T-1 --step 1 --run='pytest' && echo ok"), "")
+        self.assertEqual(friction._answer_of("true && fm task wait T-2"), "sampo_wait")
+
+    def test_a_refused_evidence_run_is_a_failure_and_a_bare_red_one_an_answer(self):  # T-4978 review
+        """`task evidence --run` on an unknown task exits 1 having run nothing: a failure. A red run's exit 1 is an
+        answer, with its result line, with only the bare exit (no output), or with the lane's own-plugin notice"""
+        from sampo import friction
+        cmd = "sampo task evidence T-9 --step 1 --run 'python3 plugin/tests/run.py x'"
+
+        def answer(err):
+            return friction._a_no(dict(friction.error_facts(err, cmd), tool="Bash", error=err.split("\n")[0], target=cmd))
+        self.assertFalse(answer("Exit code 1\nsampo: no task T-9 in foreman (here: active T-1)\n  e.g.: sampo task evidence T-1"))
+        self.assertFalse(answer("Exit code 1\nsampo: running the lane's own plugin at /lane\nsampo: error: unknown T-9"))
+        self.assertTrue(answer("Exit code 1"))
+        self.assertTrue(answer("Exit code 1\nsampo: running the lane's own plugin at /lane\n"
+                               "T-9: evidence recorded (✗ exit 1 · python3 plugin/tests/run.py x)."))
+        self.assertTrue(answer("Exit code 1\nsampo: warning: the step's last run was red too\n✗ exit 1"))
+
+    def test_a_run_by_path_is_an_answer_and_task_prove_or_direct_cargo_are_not(self):  # T-4978 review
+        """a sampo verb invoked by its path (plugin/bin/sampo) and `task evidence --run` are red answers; `task prove --run`
+        and a direct cargo test's 101 are failures, as before: only the evidence run is the answer the request names"""
+        red = "Exit code 1\n✗ exit 1 · python3 plugin/tests/run.py x"
+        answers = [("plugin/bin/sampo task evidence T-1 --step 1 --run 'python3 plugin/tests/run.py x'", red),
+                   ("./bin/fm task evidence T-1 --step 1 --run 'python3 plugin/tests/run.py x'", red)]
+        failures = [("sampo task prove T-1 --step 1 --run 'python3 plugin/tests/run.py x'", red),
+                    ("cargo test -q", "Exit code 101"), ("cd /x && cargo nextest run", "Exit code 101")]
+        for cmd, err in answers + failures:
+            self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd}, "error": err})
+        out = self.fm("friction").stdout
+        self.assertNotIn("Bash fm", out)
+        self.assertIn("1× Bash sampo: Exit code 1", out)
+        self.assertIn("2× Bash cargo: Exit code 101", out)
+
+    def test_a_red_run_is_recognised_past_a_line_break_a_wrapper_or_a_subshell(self):  # T-4978 review
+        """the continuation line, timeout / uv / a subshell in front of the runner are answers; a script that is only
+        passed the runner's path is no runner, so its exit 1 is a failure"""
+        from sampo import friction
+
+        def event(cmd, err="Exit code 1"):
+            return dict(friction.error_facts(err, cmd), tool="Bash", error=err, target=cmd[:120])
+        answers = ["sampo task evidence T-1 --step 1 \\\n --run 'python3 plugin/tests/run.py x'",
+                   "timeout 600 python3 plugin/tests/run.py x", "uv run pytest -q", "(cd plugin && python3 tests/run.py)"]
+        for cmd in answers:
+            self.assertTrue(friction._a_no(event(cmd)), cmd)
+        self.assertFalse(friction._a_no(event("python3 tool.py plugin/tests/run.py x")))
+
+    def test_a_failed_call_keeps_no_argument_of_its_command_past_the_cut(self):  # T-4978 review: a credential
+        """the hook cut the target to 120 characters, but the event kept the command whole (up to 300): a credential in
+        an argument past the cut reached events.jsonl in plain text"""
+        from sampo import core as c
+        cmd = "cd /" + "very/" * 30 + "repo && curl -u alice:s3cretpw https://example.test/"
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd}, "error": "Exit code 22"})
+        with open(os.path.join(c.state_dir(), "events.jsonl")) as f:
+            text = f.read()
+        self.assertNotIn("s3cretpw", text)
+        self.assertIn("curl", text)  # the program still names the failed call
+
+    def test_a_red_test_run_is_an_answer_not_a_failed_call(self):  # T-4978: 121 of them booked as lost retries
+        from sampo import friction
+        runs = ("python3 plugin/tests/run.py test_bus", "cd /x && python3 -m pytest -q tests", "pytest tests/test_a.py",
+                "python3 -m unittest test_a")
+        for cmd in runs:
+            self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd}, "error": "Exit code 1",
+                                             "duration_ms": 5000})  # T-4978 review: an answer's run time costs nothing
+        red_unittest = ("Exit code 1\n======================================================================\n"
+                        "FAIL: test_x (test_a.T.test_x)\n----------------------------------------------------------------------\n"
+                        "Traceback (most recent call last):\n  File \"test_a.py\", line 3, in test_x\nAssertionError: 1 != 2\n\n"
+                        "FAILED (failures=1)")  # a red unittest run prints a traceback per FAIL block: still an answer
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "python3 -m unittest test_a"},
+                                         "error": red_unittest, "duration_ms": 5000})
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "sampo task evidence T-1 --step 1 --run 'python3 plugin/tests/run.py x'"},
+                                         "error": "Exit code 1\n✗ exit 1 · python3 plugin/tests/run.py x", "duration_ms": 5000})  # a red evidence run is an answer
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "python3 plugin/tests/run.py x"},
+                                         "error": "Exit code 2", "duration_ms": 2000})  # a crash of the runner itself still counts
+        out = self.fm("friction").stdout
+        self.assertNotIn("Bash pytest", out)
+        self.assertNotIn("Bash python3: Exit code 1", out)
+        self.assertNotIn("Bash sampo", out)
+        self.assertIn("1× Bash python3: Exit code 2", out)
+        # only the crash costs: its retry and its 2 s run; the 5 s runs of the answers cost nothing
+        self.assertEqual(friction.minutes()["failed tool calls"], round((2 + friction.RETRY_S) / 60, 1), "only the crash costs")
+
+    def test_a_red_pytest_run_with_a_traceback_under_its_own_headers_is_an_answer(self):  # T-4978 review
+        """pytest prints tracebacks under '_____ test_x _____' and 'Captured log call' headers, not FAIL:/ERROR: blocks; its
+        summary line closes the red run, so the traceback is no crash"""
+        red_pytest = ("Exit code 1\n_____________________ test_x _____________________\n"
+                      "Captured log call ---------------------------\nTraceback (most recent call last):\n"
+                      "  File \"test_a.py\", line 3, in test_x\nValueError: boom\n"
+                      "=========================== short test summary info ===========================\n"
+                      "FAILED test_a.py::test_x - ValueError: boom\n1 failed in 0.05s")
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "pytest -q test_a.py"},
+                                         "error": red_pytest, "duration_ms": 5000})
+        out = self.fm("friction").stdout
+        self.assertNotIn("Bash pytest", out)
+
+    def test_a_red_run_is_an_answer_past_a_long_cd_a_quoted_dir_or_an_env_prefix(self):  # T-4978 review
+        """the hook keeps a failed call's command cut to 120 characters: a long cd prefix pushed the runner past the cut,
+        so the command the run ran is kept whole; a quoted DIR with spaces and a VAR=value prefix are stripped too"""
+        cmds = ["cd /" + "very/" * 30 + "repo && python3 plugin/tests/run.py x",
+                'cd "/tmp/My Repo" && python3 plugin/tests/run.py x',
+                "FM_X=1 sampo task evidence T-1 --step 1 --run 'python3 plugin/tests/run.py x'"]
+        for cmd in cmds:
+            self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd},
+                                             "error": "Exit code 1\n✗ exit 1 · python3 plugin/tests/run.py x"})
+        out = self.fm("friction").stdout
+        self.assertNotIn("Bash python3", out)
+        self.assertNotIn("Bash sampo", out)
+        self.assertNotIn("Bash cd", out)
+
+    def test_an_event_from_before_the_facts_were_kept_is_read_from_its_target(self):  # T-4978 review
+        from sampo import friction
+        event = {"tool": "Bash", "target": "python3 plugin/tests/run.py x", "error": "Exit code 1"}
+        self.assertTrue(friction._a_no(event), "no answer key: the target names the runner")
+        self.assertFalse(friction._a_no(dict(event, target="pip install pytest")))
 
     def test_digest_labels_downstream_project_friction(self):
         # T-0435: _ledgers read every project's ledger but dropped which one a line came from: JARVIS's steers and
@@ -146,6 +292,7 @@ class Friction(ForemanTestCase):
         from sampo import doctor
         self.assertEqual(len(doctor.recent_hook_errors()), 3, "timing lines are not hook errors")
         self.assertEqual(len(doctor.recent_hook_timings()), 4)
+        self.assertIn("3 slow calls and 1 watchdog note in the last 24 h", out)  # T-4978: counted on the latency line
 
     def test_slow_gate_ignores_reused_passes(self):
         # T-0424: a reused pass records 0.0 s; counting it dragged the median to 0 ("12s vs usual 0s")
@@ -219,17 +366,40 @@ class Friction(ForemanTestCase):
         self.fm("friction", "--mark")
         self.assertNotIn("self-improvement pass", nxt())
 
+    def test_verb_typo_logs_only_the_nearest_command_without_voting_it_missing(self):
+        from sampo import core as c
+        cases = [("statepass42",), ("task", "evidense", "T-1"), ("statepass42", "--bogus"), ("bogus",)]
+        for argv in cases:
+            self.assertEqual(self.fm(*argv, check=False).returncode, 2)
+        with open(os.path.join(self.home, "state", "events.jsonl"), encoding="utf-8") as f:
+            events = [json.loads(line) for line in f]
+        turns = c.ledger_events(c.find_project(self.repo), ("turn_waste",))
+        for typo in ("statepass42", "evidense", "bogus"):
+            with self.subTest(log="events", typo=typo):
+                self.assertNotIn(typo, json.dumps(events))
+            with self.subTest(log="ledger", typo=typo):
+                self.assertNotIn(typo, json.dumps(turns))
+        self.assertEqual([(e["cmd"], e["word"]) for e in events if e["kind"] == "verb_typo"],
+                         [("", "state"), ("task", "evidence"), ("", "state"), ("", "bus")])
+        self.assertEqual([r["data"]["what"] for r in turns if r["data"]["cause"] == "usage_error"],
+                         ["state", "task", "state", "bus"])
+        self.assertIn("evidence", turns[1]["data"]["gap"])
+        self.assertFalse(any(e["kind"] == "unknown_word" for e in events))
+
     def test_unknown_fm_words_rank_by_the_sessions_that_reached_for_them(self):  # T-2382
         env = lambda s: {"CLAUDE_CODE_SESSION_ID": s}  # noqa: E731
         for s in ("s1", "s1", "s2"):
             self.assertEqual(self.fm("next", "--last", env=env(s), check=False).returncode, 2)
-        self.fm("bogus", env=env("s3"), check=False)
+            self.assertEqual(self.fm("task", "evidense", "T-1", env=env(s), check=False).returncode, 2)
+        self.fm("xyzzywxyz", env=env("s3"), check=False)  # no nearby verb ("bogus" now matches "bus")
         self.fm("T-0007", env=env("s3"), check=False)  # a task id typed as a verb: a typo, not a vote
         out = self.fm("friction").stdout
         self.assertIn("2 sessions: fm next --last", out)
-        self.assertIn("1 session: fm bogus", out)
+        self.assertIn("2 sessions: fm task evidence (nearest command)", out)
+        self.assertNotIn("evidense", out)
+        self.assertIn("1 session: fm xyzzywxyz", out)
         self.assertNotIn("T-0007", out.split("unknown fm verbs")[1])
-        self.assertLess(out.index("fm next --last"), out.index("fm bogus"))
+        self.assertLess(out.index("fm next --last"), out.index("fm xyzzywxyz"))
 
     def test_help_calls_rank_the_verbs_a_session_looked_up(self):  # T-4151: a usage example spares these calls
         env = lambda s: {"CLAUDE_CODE_SESSION_ID": s}  # noqa: E731
@@ -252,6 +422,14 @@ class Friction(ForemanTestCase):
         out = self.fm("friction").stdout
         self.assertIn("3 keep-going prompt(s)", out)
         self.assertIn("after drive_drained", out)
+
+    def test_note_estimates_include_addons_and_fall_back_for_old_events(self):
+        from sampo import core as c
+        with open(os.path.join(c.state_dir(), "events.jsonl"), "a") as f:
+            for extra in ({"tokens": 34, "addon": 20}, {}, {"tokens": "bad"}):
+                f.write(json.dumps({"ts": c.now(), "kind": "inject", "event": "PreToolUse", "key": "note",
+                                    "chars": 120, **extra}) + "\n")
+        self.assertIn("note — 3×, 340 chars, ~94 input tokens including add-ons", self.fm("friction").stdout)
 
     def test_distinct_notes_of_one_kind_are_not_repeats(self):
         # T-0860: eight tripwire notes, each a different task's lesson on a different file, read as one note "8x"
@@ -389,7 +567,7 @@ class Friction(ForemanTestCase):
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with open(log, "w") as f:
             f.write(f"{now} PreToolUse Traceback (most recent call last):\n"
-                    f"  File \"/home/chase/.claude/foreman.lanes/T-9/plugin/lib/fmhooks.py\", line 9, in run\n"
+                    f"  File \"/home/alice/.claude/foreman.lanes/T-9/plugin/lib/fmhooks.py\", line 9, in run\n"
                     f"SyntaxError: '(' was never closed\n")
         self._runs([((("doctor", 10), ("lone", 10)), 0.2)] * 3 + [((("doctor", 40), ("lone", 10)), 2.5)])
         out = self.fm("friction").stdout
@@ -409,18 +587,18 @@ class FrictionRetryRule(ForemanTestCase):  # T-4403: a retry fixes only a failed
         self.fm("init")
 
     def test_a_failed_command_followed_by_a_different_passing_command_is_still_friction(self):
-        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "python3 -m pytest"},
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "npm test"},
                                          "session_id": "s3", "error": "Exit code 1"})
         self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "git status"}, "session_id": "s3"})
         out = self.fm("friction").stdout
-        self.assertIn("Bash python3", out, "git status passing is no retry of pytest")
+        self.assertIn("Bash npm", out, "git status passing is no retry of npm test")  # T-4978: a red pytest run is an answer
         self.assertNotIn("a retry fixed it", out)
 
     def test_a_subagents_passing_read_does_not_hide_the_main_threads_failed_read(self):  # T-4403: pairing is per agent
         self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": "/x/main-missing.md"},
                                          "session_id": "s6", "error": "File does not exist."})
         self.hook("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x/sub-ok.md"},
-                                  "session_id": "s6", "agent_type": "fm-scout"})
+                                  "session_id": "s6", "agent_type": "sampo:scout"})
         out = self.fm("friction").stdout
         self.assertIn("1× Read:", out, "a subagent's pass is no retry of the main thread's failed read")
 
@@ -448,10 +626,10 @@ class FrictionRetryRule(ForemanTestCase):  # T-4403: a retry fixes only a failed
 
     def test_parallel_subagents_of_one_type_do_not_fix_each_other(self):  # T-4403: agent_id tells them apart
         self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": "/x/one-missing.md"},
-                                         "session_id": "s11", "agent_type": "fm-scout", "agent_id": "a1",
+                                         "session_id": "s11", "agent_type": "sampo:scout", "agent_id": "a1",
                                          "error": "File does not exist."})
         self.hook("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x/two-ok.md"},
-                                  "session_id": "s11", "agent_type": "fm-scout", "agent_id": "a2"})
+                                  "session_id": "s11", "agent_type": "sampo:scout", "agent_id": "a2"})
         out = self.fm("friction").stdout
         self.assertIn("1× Read:", out, "the other subagent's read is no retry of this one's failed read")
 
@@ -529,6 +707,130 @@ class HookSyntaxHealed(ForemanTestCase):  # T-4260: a swallowed SyntaxError says
         self.assertIn("syntax errors re-checked: fmgone.py:1 file gone", out)
 
 
+class FrictionReviewFixes(ForemanTestCase):  # T-7010: review findings on T-6716's syntax recheck and repeat notes
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        from sampo import core as c
+        self.p = c.find_project(self.repo)
+
+    def _hooks_log(self, lines):
+        import time
+        from sampo import core as c
+        log = os.path.join(c.state_dir(), "logs", "hooks.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(log, "w", encoding="utf-8") as f:
+            for text in lines:
+                f.write(f"{now} PreToolUse {text}\n")
+
+    def _swallowed_import(self, path):  # the hook's own line for a library that failed to import (hook: log_error)
+        try:
+            compile("def broken(:\n", path, "exec")
+        except SyntaxError as e:
+            exc = e
+        return (f"the working copy of Sampo's library failed to import ({exc!r}); using the committed library "
+                "(fix plugin/lib)")
+
+    def test_a_swallowed_syntax_error_logged_only_as_a_repr_still_gets_its_recheck_line(self):  # finding 1
+        bad = os.path.join(self.tmp, "fmrepr.py")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("def broken(:\n")
+        self._hooks_log([self._swallowed_import(bad)])
+        out = self.fm("friction").stdout
+        self.assertIn("syntax errors re-checked: fmrepr.py:1 still broken", out)
+
+    def test_a_repr_of_a_path_with_an_apostrophe_still_names_the_file(self):  # finding 1 review: repr uses "…" there
+        bad = os.path.join(self.tmp, "fm'apos.py")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("def broken(:\n")
+        self._hooks_log([self._swallowed_import(bad)])
+        out = self.fm("friction").stdout
+        self.assertIn("syntax errors re-checked: fm'apos.py:1 still broken", out)
+
+    def test_repr_path_escapes_are_decoded_before_the_file_is_checked(self):
+        from sampo import friction
+        name = """fm'quoted"file.py"""
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("x = 1\n")
+        self.assertEqual(friction._syntax_rechecks([[self._swallowed_import(path)]]),
+                         [f"syntax errors re-checked: {name}:1 healed"])
+
+    def test_repr_uses_the_location_tuple_even_when_the_message_contains_a_tuple(self):
+        from sampo import friction
+        err = SyntaxError("found ('other.py', 99, 1)", (os.path.join(self.tmp, "real.py"), 5, 1, "?"))
+        self.assertEqual(friction._syntax_rechecks([[repr(err)]]),
+                         ["syntax errors re-checked: real.py:5 file gone"])
+
+    def test_a_repr_only_syntax_error_whose_file_is_gone_says_so(self):  # finding 1, the failure case
+        gone = os.path.join(self.tmp, "fmreprgone.py")
+        self._hooks_log([self._swallowed_import(gone)])
+        out = self.fm("friction").stdout
+        self.assertIn("syntax errors re-checked: fmreprgone.py:1 file gone", out)
+
+    def test_a_repr_without_a_syntax_error_names_no_file(self):  # finding 1, a non-syntax exception is no recheck
+        self._hooks_log(["the working copy of Sampo's library failed to import (ImportError('nope', name='sampo.x'))"])
+        out = self.fm("friction").stdout
+        self.assertNotIn("syntax errors re-checked", out)
+
+    def test_when_hooks_will_not_import_only_the_repeat_diagnosis_is_omitted(self):  # finding 2
+        import sys
+        from unittest import mock
+        import sampo as pkg
+        from sampo import core as c
+        from sampo import friction
+        import time
+        events = os.path.join(c.state_dir(), "events.jsonl")
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(events, "w", encoding="utf-8") as f:
+            for ev in ("SessionStart", "UserPromptSubmit", "PreToolUse"):
+                for _ in range(3):  # the same note three times: a repeat
+                    f.write(json.dumps({"ts": now, "kind": "inject", "event": ev, "key": "ctx", "h": "same",
+                                        "chars": 100}) + "\n")
+        self._hooks_log(["slow hook (ms): imports 900 total 900"])
+        saved = pkg.__dict__.pop("hooks", None)  # `from sampo import hooks` reads the package attribute first
+        try:
+            with mock.patch.dict(sys.modules, {"sampo.hooks": None}):  # the import now fails
+                out = friction.digest(self.p)
+        finally:
+            if saved is not None:
+                pkg.hooks = saved
+        sections = out["sections"]
+        budget = next(v for k, v in sections.items() if k.startswith("injected notes"))
+        self.assertEqual(len(budget), 3, "each event still counts towards the context budget")
+        self.assertIn("1 slow call", sections["hook latency"][0])
+        self.assertFalse(any(k.startswith("notes repeated 3+ times") for k in sections))
+        restored = friction.digest(self.p)["sections"]
+        repeated = next(v for k, v in restored.items() if k.startswith("notes repeated 3+ times"))
+        self.assertEqual(repeated, ["ctx (3× from PreToolUse)"])
+
+    def test_a_latin1_source_with_a_coding_cookie_that_loads_is_healed_not_still_broken(self):  # finding 3
+        path = os.path.join(self.tmp, "fmlatin.py")
+        with open(path, "wb") as f:
+            f.write("# -*- coding: latin-1 -*-\nx = 'caf\xe9'\n".encode("latin-1"))
+        self._hooks_log([self._swallowed_import(path)])
+        out = self.fm("friction").stdout
+        self.assertIn("syntax errors re-checked: fmlatin.py:1 healed", out)
+        self.assertNotIn("still broken", out)
+
+    def test_a_utf8_source_with_a_bom_that_loads_is_healed_not_still_broken(self):  # finding 3
+        path = os.path.join(self.tmp, "fmbom.py")
+        with open(path, "wb") as f:
+            f.write(b"\xef\xbb\xbfx = 1\n")
+        self._hooks_log([self._swallowed_import(path)])
+        out = self.fm("friction").stdout
+        self.assertIn("syntax errors re-checked: fmbom.py:1 healed", out)
+
+    def test_a_latin1_byte_with_no_coding_cookie_is_still_broken(self):  # finding 3, the failure case
+        path = os.path.join(self.tmp, "fmnocookie.py")
+        with open(path, "wb") as f:
+            f.write("x = 'caf\xe9'\n".encode("latin-1"))  # Python reads this as UTF-8: it does not load
+        self._hooks_log([self._swallowed_import(path)])
+        out = self.fm("friction").stdout
+        self.assertIn("syntax errors re-checked: fmnocookie.py:1 still broken", out)
+
+
 class ByDesignRepeatDeclared(ForemanTestCase):  # T-4261: the hook event declares a repeat by design, friction reads it
     def setUp(self):
         super().setUp()
@@ -545,6 +847,75 @@ class ByDesignRepeatDeclared(ForemanTestCase):  # T-4261: the hook event declare
         self.assertIn("from PreToolUse)", out, "five repeats no event declares by design are still listed")
         self.assertNotIn("from SubagentStartContext", out, "SubagentStartContext declares its repeat by design")
         self.assertIn("SubagentStartContext: ", out, "its notes are still counted in the budget")
+
+
+class LockHold(ForemanTestCase):  # T-9569: a scan or a pass holds the project lock for its save only, never for a load or the digest
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        from sampo import core as c
+        self.p = c.find_project(self.repo)
+
+    def log(self, *lines):  # a stub land log: the land appends a line, the way it does in the state folder
+        with open(os.path.join(self.p.dir, "land.log"), "a", encoding="utf-8") as f:
+            f.write("".join(line + "\n" for line in lines))
+
+    def spy(self, owner, name, seen):  # records whether this thread holds the project lock when the call starts
+        import threading
+        from unittest import mock
+        from sampo import core as c
+        real = getattr(owner, name)
+
+        def call(*a, **kw):
+            seen.append((name, (threading.get_ident(), os.path.realpath(self.p.dir)) in c._TAKEN))
+            return real(*a, **kw)
+        return mock.patch.object(owner, name, side_effect=call)
+
+    def test_a_scan_that_joins_an_open_class_reads_its_briefs_outside_the_project_lock(self):
+        from unittest import mock
+        from sampo import core as c, friction
+        with mock.patch.object(friction, "_local_label", return_value=None):
+            self.log("10:00:01 refused: parked: conflicts with lanes.py (T-5707)")
+            friction.scan(self.p)
+            self.log("11:00:02 refused: parked: conflicts with lanepilot.py (T-6061)")
+            friction.scan(self.p)  # files the open class task: its capture takes the lock the way it always did
+            self.log("12:00:03 refused: parked by an earlier land (T-6090)")
+            seen = []
+            with self.spy(c, "load_briefs", seen):
+                out = friction.scan(self.p)
+        self.assertEqual(out["joined"], 1, "the third instance joins the open task")
+        self.assertIn("load_briefs", [name for name, _ in seen])
+        self.assertEqual([name for name, held in seen if held], [], "no brief is loaded while the project lock is held")
+
+    def test_a_pass_mark_computes_its_digest_outside_the_project_lock(self):
+        from sampo import friction
+        seen = []
+        with self.spy(friction, "digest", seen):
+            friction._mark(self.p)
+        self.assertEqual(seen, [("digest", False)], "the digest is computed before the lock is taken for the meta write")
+
+    def test_an_older_pass_mark_does_not_overwrite_a_newer_one(self):  # T-9569 review: a slow pass must not rewind the mark
+        from sampo import core as c
+        from sampo import friction
+        meta = c.read_meta(self.p)
+        meta["rsi_at"], meta["rsi_counts"] = "2099-01-01T00:00:00Z", {"x": 1}
+        c.write_meta(self.p, meta)
+        friction._mark(self.p)
+        got = c.read_meta(self.p)
+        self.assertEqual(got["rsi_at"], "2099-01-01T00:00:00Z", "a newer pass's mark stays")
+        self.assertEqual(got["rsi_counts"], {"x": 1})
+
+
+    def test_many_classes_and_logs_share_one_read_for_matching_existing_owners(self):
+        from sampo import core as c, friction
+        from unittest import mock
+        seen = []
+        self.log("refused: parked", "refused: failed")
+        with open(os.path.join(self.p.dir, "ship.log"), "w") as f:
+            f.write("refused: third\n")
+        with self.spy(c, "load_briefs", seen), mock.patch.object(friction, "_row", side_effect=["one", "two", "three"]):
+            self.assertEqual(friction.scan(self.p)["lines"], 3)
+        self.assertEqual(seen, [("load_briefs", False)])
 
 
 class FailureClasses(ForemanTestCase):  # T-6109: the land, ship and local logs' failure lines, filed as classes headless
@@ -590,6 +961,26 @@ class FailureClasses(ForemanTestCase):  # T-6109: the land, ship and local logs'
             self.assertIn("T-6090", self.body(tasks[0]))
             label.assert_not_called()  # every line matched a row: the local model is never asked
 
+    def test_valid_object_sync_lines_are_one_class_filed_at_the_second_instance(self):
+        from unittest import mock
+        from sampo import friction
+        self.assertIsNone(friction._row("input validation failed: not a valid object for JSON"))
+        self.assertEqual(friction._row("sync: not a valid object refs/heads/main"), "sync object missing")
+        first = "10:00:00 fatal: Not a valid object name abcdef01"
+        second = "10:01:00 sync failed: fatal: not a valid object name abcdef02"
+        with mock.patch.object(friction, "_local_label", return_value=None) as label:
+            self.log("land.log", first)
+            self.assertEqual(friction.scan(self.p)["lines"], 1)
+            self.assertEqual(self.open_classes(), [])
+            self.log("land.log", second)
+            self.assertEqual(friction.scan(self.p)["filed"], 1)
+            task, = self.open_classes()
+            self.assertEqual(task.meta["failure_class"], "sync object missing")
+            self.assertIn("abcdef01", self.body(task))
+            self.assertIn("abcdef02", self.body(task))
+            self.assertEqual(friction.scan(self.p)["lines"], 0)
+            label.assert_not_called()
+
     def test_a_line_that_matches_no_class_files_nothing_while_the_local_model_is_down(self):
         from unittest import mock
         from sampo import friction
@@ -622,7 +1013,8 @@ class FailureClasses(ForemanTestCase):  # T-6109: the land, ship and local logs'
         self.assertTrue(friction.due(self.p), "one closed task is due for a pass of one")
         self.log("land.log", "07:00:01 refused: parked: conflicts with lanes.py (T-5707)",
                  "07:30:01 refused: parked: conflicts with lanepilot.py (T-6061)")
-        self.fm("friction", "--failures")  # the nightly job's verb: the classes are filed, and the pass is recorded
+        said = self.fm("friction", "--failures").stdout  # the nightly job's verb: the classes are filed, and the pass is recorded
+        self.assertRegex(said.splitlines()[-1], r"^did: [1-9]\d* failures filed or joined$", "the night dates its last result by it")
         self.assertEqual(len(self.open_classes()), 1)
         self.assertFalse(friction.due(self.p), "the headless pass clears the due line")
 
@@ -690,6 +1082,106 @@ class FailureClasses(ForemanTestCase):  # T-6109: the land, ship and local logs'
         self.assertEqual(friction._row("00:15:57 subprocess.TimeoutExpired: Command timed out after 67.0 seconds"),
                          "ship timed out")
         self.assertEqual(friction._row("09:00:00 refused: parked: conflicts with lanes.py (T-5707)"), "parked")
+
+
+
+class FrictionT13951(ForemanTestCase):  # T-13951: git answers, FIFO verdicts, a lane path past the cut, a repeat diagnosis line
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_git_exit_1_from_diff_quiet_merge_base_and_check_ignore_is_an_answer(self):
+        from sampo import friction
+        fail = lambda cmd, code="Exit code 1": {"tool": "Bash", "target": cmd, "error": code}  # noqa: E731
+        for cmd in ("git diff --quiet HEAD", "git -C /x merge-base --is-ancestor a b", "git check-ignore -q build/x"):
+            self.assertTrue(friction._a_no(fail(cmd)), cmd)
+        self.assertFalse(friction._a_no(fail("git status")), "git status exit 1 is still a failure")
+        for cmd in ("git cat-file -e HEAD:gone.py", "git rev-parse --verify -q refs/heads/gone", "git show-ref --quiet gone",
+                    "git ls-files --error-unmatch gone.py"):  # T-3724
+            self.assertTrue(friction._a_no(fail(cmd)), cmd)
+        self.assertFalse(friction._a_no(fail("git rev-parse HEAD")))
+        lines = "git fetch -q\nfor-each x\ngit -C lane merge-base --is-ancestor a b"  # the last command's exit is the call's
+        facts = friction.error_facts("Exit code 1", lines)
+        self.assertTrue(friction._a_no(dict(fail(lines), **facts)), facts)
+        red = "git merge-base --is-ancestor a b\nmake"
+        self.assertFalse(friction._a_no(dict(fail("make"), **friction.error_facts("Exit code 1", "make"))))
+        self.assertEqual(friction.error_facts("Exit code 1", red)["answer"], "", "make's exit is no answer")
+        self.assertFalse(friction._a_no(fail("git diff --quiet", "Exit code 128")), "128 is a git error, not a no")
+
+    def test_a_fifo_is_not_a_regular_file_and_a_missing_file_is_gone(self):
+        import time
+        from sampo import core as c
+        fifo, gone = os.path.join(self.tmp, "fmfifo.py"), os.path.join(self.tmp, "fmgone2.py")
+        os.mkfifo(fifo)  # the read would block: the verdict must not open it
+        log = os.path.join(c.state_dir(), "logs", "hooks.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(log, "w", encoding="utf-8") as f:
+            for path in (fifo, gone):
+                f.write(f"{now} PreToolUse Traceback (most recent call last):\n  File \"{path}\", line 1\n"
+                        "SyntaxError: invalid syntax\n")
+        out = self.fm("friction").stdout
+        self.assertIn("syntax errors re-checked: fmfifo.py:1 not a regular file", out)
+        self.assertIn("syntax errors re-checked: fmgone2.py:1 file gone", out)
+
+    def test_a_row_with_no_session_or_an_odd_one_is_kept_and_never_crashes(self):  # T-13558
+        from sampo import friction
+        self.assertTrue(friction._other_scratch({"scratch": "s1", "session_id": "s2"}))
+        self.assertFalse(friction._other_scratch({"scratch": "s1", "session_id": "s1"}))
+        self.assertFalse(friction._other_scratch({"scratch": "s1"}), "no session: nobody says it was another's")
+        rows = [{"kind": "tool_fail", "tool": "Read", "session_id": ["x"], "agent_type": {}, "error": "e"},
+                {"kind": "tool", "tool": "Read", "session_id": ["x"], "agent_type": {}}]
+        self.assertEqual(friction._fixed_by_retry(rows), {0})
+
+    def test_a_lane_path_past_the_120_character_cut_is_mid_edit(self):
+        deep = "/home/u/" + "projects-with-long-names/" * 5 + "myapp.lanes/T-9/src/app.py"
+        self.assertGreater(len(deep), 120)
+        self.hook("PostToolUseFailure", {"tool_name": "Edit", "tool_input": {"file_path": deep},
+                                         "session_id": "s21", "error": "File does not exist."})
+        out = self.fm("friction").stdout
+        self.assertNotIn("1× Edit:", out, "the lane is marked from the full path, which the 120-character cut loses")
+        self.assertIn("1 a lane worktree mid-edit", out)
+
+    def test_when_hooks_will_not_import_the_repeat_diagnosis_says_why_in_one_line(self):
+        import sys
+        from unittest import mock
+        import sampo as pkg
+        from sampo import core as c
+        from sampo import friction
+        p = c.find_project(self.repo)
+        saved = pkg.__dict__.pop("hooks", None)  # `from sampo import hooks` reads the package attribute first
+        try:
+            with mock.patch.dict(sys.modules, {"sampo.hooks": None}):
+                sections = friction.digest(p)["sections"]
+        finally:
+            if saved is not None:
+                pkg.hooks = saved
+        self.assertEqual(len(sections["repeat diagnosis omitted"]), 1)
+        self.assertRegex(sections["repeat diagnosis omitted"][0], r"^ModuleNotFoundError: import of sampo\.hooks halted")
+
+
+class LsNoSuchIsAnAnswer(unittest.TestCase):  # T-7929, T-8591: ls exits 2 for a missing path (the answer); 2 for a denied one is not
+    def test_ls_exit_2_is_an_answer_only_when_the_path_is_missing(self):
+        from sampo import friction
+        ev = {"tool": "Bash", "program": "ls", "error": "Exit code 2\nls: cannot access 'x': No such file or directory"}
+        self.assertTrue(friction._a_no(dict(ev, no_such=True)))
+        self.assertFalse(friction._a_no(ev), "a 2 without the missing-path mark is a failure (permission denied too)")
+        self.assertFalse(friction._a_no(dict(ev, error="Exit code 1", no_such=True)), "only ls's 2 is its no")
+
+    def test_the_missing_path_is_read_from_the_disk_not_the_message(self):  # any locale: the lstat decides
+        import tempfile
+        from sampo import hooks
+        with tempfile.TemporaryDirectory() as root:
+            open(os.path.join(root, "here.txt"), "w").close()
+
+            def mark(cmd):
+                return hooks._ls_path_missing({"tool_name": "Bash", "cwd": root, "tool_input": {"command": cmd}})
+            self.assertTrue(mark("ls gone.txt"))
+            for cmd in ("ls ~nosuchuser9/x", "ls ~+/here.txt"):  # T-12275: the shell's own homes are not on this path
+                self.assertFalse(mark(cmd), cmd)
+            self.assertFalse(mark("ls here.txt"))
+            self.assertTrue(mark("ls -l gone.txt"), "an option is skipped, the path after it is judged")
+            self.assertFalse(mark("ls here.txt; ls gone.txt"), "only the first simple command is read")
 
 
 if __name__ == "__main__":

@@ -26,7 +26,13 @@ def _dir(p):
 
 def after_edit(p, path):
     """The PostToolUse hook's call after an edit: start a run, or mark the running one dirty so it runs again."""
-    if not c.read_meta(p).get("ambient") or not path.startswith(p.root.rstrip("/") + "/"):
+    if not path.startswith(p.root.rstrip("/") + "/"):
+        return
+    try:  # T-4259: invalidate even an edit followed by a revert while the gates suppress ambient launches.
+        os.unlink(os.path.join(p.dir, "ambient", "checking.json"))
+    except OSError:
+        pass
+    if not c.read_meta(p).get("ambient"):
         return
     try:  # T-3277: the file waits for the next run, which rules it keep/neutral/harmful; never breaks the hook
         editverdict.queue(p, path)
@@ -39,7 +45,9 @@ def after_edit(p, path):
         return
     if os.environ.get("FOREMAN_AMBIENT_SYNC"):  # tests: inline, so the result is there when the hook returns
         return run(p)
-    if os.environ.get("FOREMAN_NO_BACKGROUND"):
+    if os.environ.get("FOREMAN_NO_BACKGROUND") or p.lane:  # T-4287: `sampo check ambient run` refuses in a lane (its
+        # results are one folder per project), so each lane edit started a process only to be refused: 1,805 in 14 days,
+        # each booked as a turn the lead lost. A lane has its own affected check
         return
     if running(p):
         open(os.path.join(_dir(p), "dirty"), "w").close()
@@ -60,28 +68,164 @@ def running(p):
         return False
 
 
+def _scope(p, edited):
+    """T-4287. Queue entries are already relative to this checkout. Only narrow after green here."""
+    return edited if edited and _prev(p, same_root=True) == 0 else None
+
+
+def _claim(p, pid, token):
+    """T-4881: the one way into a run. A flock on run.lock is held for the whole run, so a contender that finds it held
+    stands down; the kernel drops the lock when its owner dies, so an interrupted run never blocks the next one. Under
+    the lock a stale run.pid (its owner gone) is removed and re-created with O_EXCL, and a live one is left alone.
+    Returns the lock's fd, or None to stand down."""
+    import fcntl
+    lock = c.open_lock_file(os.path.join(_dir(p), "run.lock"))
+    claimed = False
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if running(p):
+            return None
+        try:
+            os.unlink(pid)
+        except FileNotFoundError:
+            pass
+        fd = os.open(pid, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        owned = None
+        try:
+            try:
+                owned = os.fstat(fd)
+                marker = token.encode()
+                if os.write(fd, marker) != len(marker):
+                    raise OSError("incomplete ambient claim")
+            finally:
+                os.close(fd)
+        except OSError:
+            # A PID-only prefix looks like a live legacy run. Discard a failed
+            # claim only while it is still our inode and we hold the lock.
+            if owned is not None and os.path.samestat(os.lstat(pid), owned):
+                os.unlink(pid)
+            raise
+        claimed = True
+        return lock
+    except OSError:
+        return None
+    finally:
+        if not claimed:
+            os.close(lock)
+
+
+
+def _unclaim(pid, token, lock):
+    """T-4881: a run removes run.pid only while it still holds its own token, so a successor's file is never removed.
+    The lock goes last: closing its fd is what lets the next run in."""
+    try:
+        with open(pid) as f:
+            if f.read().strip() == token:
+                os.unlink(pid)
+    except (OSError, ValueError):
+        pass
+    finally:
+        os.close(lock)
+
+
+def _sharing(p, name):
+    try:
+        with c.open_regular(os.path.join(_dir(p), name)) as f:
+            raw = f.read(2049)
+        value = json.loads(raw) if len(raw) <= 2048 else None
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _inputs(p, cmd, env, tree):
+    # Hash only. The raw argument vector and environment can contain private values.
+    import sys
+    return _key(json.dumps([p.root, cmd, tree, env, c.env_id(), sys.executable, sys.version], sort_keys=True))
+
+
+def begin_check(p, cmd, env, *, tree=None, tests=None):
+    """T-4259: announce actual work only after the gate's wait for ambient. Never wait on gates_running itself."""
+    try:
+        if env.get("FOREMAN_SKIP_TESTS") or not (c.read_meta(p).get("ambient") or running(p)):
+            return None
+        # A full check may have waited on another run or on load since its cache lookup.
+        # Advertise only a tree still current at command start. Joining is optional.
+        current = c.worktree_tree(p.root)
+        if tree is not None and tree != current:
+            return None
+        tree = current
+        pid = os.getpid()
+        ticks = c.proc_ticks(pid)
+        if not tree or not ticks:
+            return None
+        offer = {"id": os.urandom(16).hex(), "pid": pid, "ticks": ticks, "inputs": _inputs(p, cmd, env, tree),
+                 "tests": _key(json.dumps(tests)) if tests is not None else None}
+        c.write_atomic(os.path.join(_dir(p), "checking.json"), json.dumps(offer), durable=False, mode=0o600)
+        return offer["id"]
+    except (OSError, TypeError, ValueError):
+        return None  # sharing is optional
+
+
+def end_check(p, token, cmd, code, output):
+    """A separate completion cannot recreate the offer invalidated by an edit or a newer command."""
+    if token is None:
+        return
+    try:
+        if _sharing(p, "checking.json").get("id") != token:
+            return
+        green = (type(code) is int and code == 0 and bool(output) and c.passed_summary(output)
+                 and bool(re.search(r"(?m)^Ran [1-9]\d* tests? (?:in|across) |\b[1-9]\d* passed\b", output))
+                 and not c.partial_tests(output)
+                 and not c.incomplete_check(cmd, code, output) and "INCOMPLETE" not in output)
+        c.write_atomic(os.path.join(_dir(p), "checked.json"), json.dumps({"id": token, "passed": green}),
+                       durable=False, mode=0o600)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _joined(p, cmd, tests, env, before):
+    """Only take a success observed after finding the same check live. Never publish it as a close verdict."""
+    offer = _sharing(p, "checking.json")
+    if not before or not offer.get("id") or any(type(offer.get(k)) is not int or offer[k] <= 0 for k in ("pid", "ticks")):
+        return False
+    try:
+        key = _inputs(p, cmd, env, before)
+        if offer.get("inputs") != key or offer["tests"] not in (None, _key(json.dumps(tests))):
+            return False
+
+        def busy():
+            return (_sharing(p, "checking.json") == offer and c.proc_ticks(offer["pid"]) == offer["ticks"]
+                    and _sharing(p, "checked.json").get("id") != offer["id"])
+
+        # False on the first poll means no live, unfinished match was observed. Ignore any older receipt.
+        if not c.wait_while(busy, "the check on this tree", "sampo check ambient", limit=300):
+            return False
+        result = _sharing(p, "checked.json")
+        return (result.get("id") == offer["id"] and result.get("passed") is True
+                and _inputs(p, cmd, env, c.worktree_tree(p.root)) == key
+                and not os.path.exists(os.path.join(_dir(p), "dirty")) and _sharing(p, "checking.json") == offer)
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
 def run(p):
     """Run the affected tests until no edit landed meanwhile (at most RERUNS more times); record flips and evidence."""
     from sampo import cli
     d = _dir(p)
     pid = os.path.join(d, "run.pid")
+    token = f"{os.getpid()} {c.proc_ticks(os.getpid())}"
+    lock = _claim(p, pid, token)
+    if lock is None:  # another run holds the claim, live or taking over: it rules these edits
+        return
     try:
-        fd = os.open(pid, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        if running(p):
-            return
-        os.unlink(pid)  # a run that died left it
-        fd = os.open(pid, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    try:
-        os.write(fd, f"{os.getpid()} {c.proc_ticks(os.getpid())}".encode())
-        os.close(fd)
         for _ in range(1 + RERUNS):
             try:
                 os.unlink(os.path.join(d, "dirty"))
             except OSError:
                 pass
             edited = editverdict.take(p)  # T-3277: the files edited since the last run: this run rules them
-            cmd, tests, _ = cli.affected(p)
+            cmd, tests, _ = cli.affected(p, only=_scope(p, edited))  # T-4287: the edit's own linked tests, not the set
             if not cmd:  # an edit that undid the change selects nothing; a failing last run still needs its answer
                 cmd, tests = _last_failing(p)
                 if not cmd and edited:  # nothing linked to what was edited: neutral, no run
@@ -104,15 +248,18 @@ def run(p):
                 else:
                     _forget_skip(p)  # a run starts the set again: its next skip is noted again
                     before = c.worktree_tree(p.root)  # T-3270: the verdict is for the tree the run began on
-                    # T-5589: an early warning no one waits on: low, so a land's gate and a lane's criteria take freed slots first
-                    code, output = c.run_command(p.root, cmd, limit, niced=True, env=env, low=True)
-                    cut = _no_verdict(code, output, limit)
-                    if cut:  # T-4823: no verdict is no red and no pass: last.json and the pass record stay as they were
-                        _say(p, f"Ambient tests: {cut}: {c.fit(c.cmd_for_log(cmd, 1 << 20), 150)}", keep_red=True)  # never over an unread red
-                        c.log_event(p, "ambient_cut", data={"tests": len(tests), "exit": code, "limit": limit})
+                    if _joined(p, cmd, tests, env, before):
+                        c.log_event(p, "ambient_joined", data={"tests": len(tests)})
                     else:
-                        _record(p, cmd, tests, code, output, edited)
-                        _write_pass(p, cmd, before, code)
+                        # T-5589: an early warning no one waits on: low, so a land's gate and a lane's criteria take freed slots first
+                        code, output = c.run_command(p.root, cmd, limit, niced=True, env=env, low=True)
+                        cut = _no_verdict(code, output, limit)
+                        if cut:  # T-4823: no verdict is no red and no pass: last.json and the pass record stay as they were
+                            _say(p, f"Ambient tests: {cut}: {c.fit(c.cmd_for_log(cmd, 1 << 20), 150)}", keep_red=True)  # never over an unread red
+                            c.log_event(p, "ambient_cut", data={"tests": len(tests), "exit": code, "limit": limit})
+                        else:
+                            _record(p, cmd, tests, code, output, edited)
+                            _write_pass(p, cmd, before, code)
             editverdict.release(p)  # T-3277: a batch no ledger line was written for (skipped, cut, refused) waits again
             if not os.path.exists(os.path.join(d, "dirty")):
                 break
@@ -123,10 +270,8 @@ def run(p):
             editverdict.release(p)  # T-3277: a run that raised before ruling its batch leaves the edits queued
         except OSError:
             pass
-        try:
-            os.unlink(pid)
-        except OSError:
-            pass
+        finally:
+            _unclaim(pid, token, lock)
 
 
 def _limit(p, cmd, tests, env):
@@ -145,28 +290,38 @@ def _limit(p, cmd, tests, env):
 def _no_verdict(code, out, limit):
     """T-4823: what a run that never reached a verdict says, or None when it has one. A red line in the output is a red
     whatever ended the run (a runner that printed FAIL and then hung still failed). Otherwise a run its limit ended
-    exits 124 (run.py's own deadline, or the timeout run_command kills it at); an outside end exits 128 + the signal
-    (130 or 143) and run.py says 'INCOMPLETE (ended from outside)' last; a test's own message saying so is no end (T-4399)."""
+    exits 124 (run.py's own deadline, or the timeout run_command kills it at). Exit 125 means run.py's first failure
+    could not be confirmed. Interrupt, kill and termination count as external stops with or without a footer
+    (130, 137, 143 or -2, -9, -15). Other signal exits require run.py's INCOMPLETE line. A test printing
+    the same message alone does not establish an external stop (T-4399)."""
     from sampo import release
     out = out or ""
     if release._TEST_RED.search(out) or FAILED.search(out):
         return None
     if code == 124:
         return f"timed out after {limit} s (no verdict)"
+    if code == 125:
+        return "unconfirmed failure (no verdict)"
     if ended_from_outside(code, out):
         return "ended from outside (no verdict)"
     return None
 
 
+SIGNAL_EXITS = (130, 137, 143)  # SIGINT, SIGKILL, SIGTERM as a shell reports them (128 + n)
+SIGNAL_KILLS = (-2, -9, -15)  # the same signals as Popen reports them when the process itself was killed (T-11663)
+
+
 def ended_from_outside(code, out):
-    """T-6032: True when a run's outside end (exit 130/143, or another signal's 128+n with run.py's INCOMPLETE line) left
-    it no verdict: a red line in the output is still a red, whatever ended the run. One reading for the ambient runs and
-    the post-merge verify (lanes._pm_ended_check)."""
+    """T-6032: True when a run's outside end left it no verdict: a signal ended it (exit 130/137/143, or -2/-9/-15 as
+    Popen reports a process killed by the signal itself), or another signal's 128+n / negative code with run.py's
+    INCOMPLETE line. A red line in the output is still a red, whatever ended the run. One reading for the ambient runs
+    and the post-merge verify (lanes._pm_ended_check). T-11663: a SIGTERM or SIGKILL reached the run as -15/-9 or 137,
+    and the post-merge verify read it red and reverted the merge (T-5050)."""
     from sampo import release
     out = out or ""
     if release._TEST_RED.search(out) or FAILED.search(out):
         return False
-    return code in (130, 143) or (code > 128 and bool(ENDED_LINE.search(out)))
+    return code in SIGNAL_EXITS or code in SIGNAL_KILLS or ((code > 128 or code < 0) and bool(ENDED_LINE.search(out)))
 
 
 def _say(p, text, keep_red=False):
@@ -222,11 +377,14 @@ def _last_failing(p):
     return (cmd, last.get("tests") or []) if last.get("exit") and cmd and not redacted else (None, [])
 
 
-def _prev(p):
+def _prev(p, same_root=False):
     """The exit of the run before this one (None: none yet)."""
     try:
         with open(os.path.join(_dir(p), "last.json")) as f:
-            return json.load(f).get("exit")
+            last = json.load(f)
+        if same_root and last.get("root") != p.root:
+            return None
+        return last.get("exit")
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -254,7 +412,7 @@ def _record(p, cmd, tests, code, output, edited=()):
         if edited else []  # T-3277: ruled against the exit before this run, which last.json is about to replace
     red = c.cmd_for_log(cmd, 1 << 20)  # T-6300 review: the affected command's text on disk and in the messages is the redacted one
     c.write_atomic(last, json.dumps({"cmd": red, "redacted": c.redact_command(cmd) != cmd, "tests": tests, "exit": code,
-                                     "ts": c.now()}))
+                                     "root": p.root, "ts": c.now()}))
     cur = act.current_step() if act else None
     if code and (prev is None or not prev):
         # T-1275: the failing tests' own names, then the command; never the runner's timing or class counts

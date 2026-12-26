@@ -28,6 +28,7 @@ class Base(ForemanTestCase):
 class Prove(Base):
     def test_the_fix_removed_is_red_and_the_fix_is_green(self):
         self.write("calc.py", "def add(a, b):\n    return a - b\n")
+        self.write("test_calc.py", "import calc\nassert calc.add(1, 2) == 3\n")  # T-7342: the verify's file exists at plan time
         self.commit("bug")
         self.fm("task", "new", "Fix add", "--type", "FIX", "--tier", "S", "--ac", "adds :: python3 test_calc.py",
                 "--step", "fix", "--focus")
@@ -87,13 +88,14 @@ class ProofFirst(Base):
 
 class WhyNotCaught(Base):
     def test_a_fix_says_why_it_was_not_caught_and_the_answer_becomes_a_followup(self):
-        self.fm("task", "new", "Fix it", "--type", "FIX", "--tier", "M", "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Fix it", "--type", "FIX", "--tier", "M", "--ac", "ok :: true", "--step", "work in calc.py")
         for sec in ("Interpretation", "Approach (options → choice → why)"):
             self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
         self.fm("focus", "T-0001")
         self.fm("task", "set", "T-0001", "--section", "Regression test", "--text", "none: a typo")
         close = ["task", "finish", "T-0001", "--audit", "self", "--run", "true", "--lens", "intent: ok",
-                 "--lens", "edge: ok", "--docs", "none: internal", "--lesson", "none: trivial"]
+                 "--lens", "edge: ok", "--docs", "none: internal", "--lesson", "none: trivial",
+                 "--cause", "an empty CSV was read as one row", "--sites-checked", "none: one exporter", "--callers-tested", "none: no caller"]
         r = self.fm(*close, check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("why-not-caught", r.stdout + r.stderr)
@@ -106,6 +108,8 @@ class WhyNotCaught(Base):
         # 'Catch it earlier' task; T-1007 → T-1008 and T-1013 → T-1014 were captured only to be dropped
         self.fm("task", "new", "Fix it", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
         self.fm("task", "set", "T-0001", "--section", "Regression test", "--text", "none: a typo")
+        os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)  # T-10828: the edit is real (T-9675 drops a touch the change never made)
+        self.write("tests/test_x.py", "def test_x():\n    assert True\n")
         c.log_event(self.p, "touched", task="T-0001", data={"file": os.path.join(self.p.root, "tests/test_x.py")})
         r = self.fm("task", "finish", "T-0001", "--audit", "self", "--run", "true", "--docs", "none: internal",
                     "--lesson", "none: trivial", "--why-not-caught", "no test feeds an empty CSV")
@@ -144,7 +148,7 @@ class Ladder(Base):
                 "--focus")
         for _ in range(2):
             self.fm("task", "evidence", "T-0001", "--step", "1", "--run", "false", check=False)
-        self.assertIn("fm-debugger", self.fm("next").stdout)
+        self.assertIn("debugger", self.fm("next").stdout)
         self.fm("task", "evidence", "T-0001", "--step", "1", "--run", "false", check=False)
         self.fm("task", "hypo", "T-0001", "add", "the cache is stale", "--probe", "ls")
         self.fm("task", "hypo", "T-0001", "add", "the clock skews", "--probe", "date")
@@ -224,7 +228,7 @@ class Refuted(Base):
 
     def test_the_debugger_reads_the_ruled_out_file_first(self):
         here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "..", "agents", "fm-debugger.md"), encoding="utf-8") as f:
+        with open(os.path.join(here, "..", "agents", "debugger.md"), encoding="utf-8") as f:
             self.assertIn("ruled-out.md", f.read())
 
 

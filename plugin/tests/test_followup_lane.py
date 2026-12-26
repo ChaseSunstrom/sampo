@@ -43,6 +43,14 @@ class Drain(ForemanTestCase):
         return [x["mark"] for x in triggers.follow_items(c.find_brief(self.p, tid))]
 
 
+class SmallFollow(Drain):
+    def test_a_production_file_in_a_tests_folder_is_scored_as_code(self):  # T-14800: only a test-named file is a test there
+        tid = self.fm_json("task", "new", "a follow-up", "--type", "FIX", "--tier", "M")["id"]
+        small = lambda path: triggers._small_follow(self.p, {"rel": "", "body": f"FIX: {path} leaks a socket"}, tid)
+        self.assertTrue(small("tests/test_server.py"))
+        self.assertFalse(small("tests/server.py"), "an M change to code is no small follow-up")
+
+
 class Batching(Drain):
     def test_two_small_follow_ups_make_one_host_and_the_third_is_filed_alone(self):
         tid = self.host([DOC_ITEM, CODE_ITEM, TEST_ITEM])
@@ -71,6 +79,14 @@ class Batching(Drain):
         self.assertEqual(got["batch"], h.id)
         self.assertIn(f"sampo lane brief {h.id} --model haiku", got["line"])
         self.assertEqual(len(got["filed"]), 3)
+
+    def test_a_follow_up_on_a_build_file_is_scored_as_code_and_one_on_docs_or_tests_as_prose(self):  # T-10368
+        tid = self.fm_json("task", "new", "the host", "--type", "FIX", "--tier", "M")["id"]
+        small = lambda text: triggers._small_follow(self.p, {"rel": "", "body": text}, tid)  # noqa: E731
+        self.assertTrue(small("docs/guide.md misses a line"))
+        self.assertTrue(small("tests/test_x.py asserts nothing"))
+        self.assertFalse(small("docs/requirements.txt pins an old build tool"), "a build file runs commands: it is code")
+        self.assertFalse(small("tests/runner.py starts the wrong suite"), "a production file in a tests folder is code")
 
     def test_every_line_is_marked_captured_and_a_second_drain_makes_nothing_new(self):
         tid = self.host([DOC_ITEM, CODE_ITEM, TEST_ITEM])

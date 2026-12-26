@@ -48,6 +48,52 @@ class RecoveryLadder(ForemanTestCase):
         b.append_log("blocked: the lane's builder stopped with an open finding")
         c.save_brief(p, b)
 
+    def test_T14425_busy_worker_exit_keeps_sibling_running_and_resumes_the_same_lane(self):
+        from unittest import mock
+        from sampo import cli
+        from test_serve import ReexecCase
+
+        rig = ReexecCase()  # the pool with disposable shell workers and a stand-in merge
+        self.addCleanup(rig.doCleanups)
+        rig.setUp()
+        rig.task("Interrupted", "work-T-0001.txt")
+        rig.task("Sibling", "work-T-0002.txt")
+        with open(os.path.join(rig.bin, "claude"), encoding="utf-8") as f:
+            finish = f.read()
+        rig.stub("claude", f"""
+t=$FOREMAN_DRIVE_TASK
+if [[ $t == T-0001 && ! -f work-$t.txt ]]; then
+    echo partial > work-$t.txt
+    echo "early $PWD" >> "{rig.log}"
+    for i in {{1..400}}; do [[ -e "{rig.tmp}/sibling" ]] && exit 1; sleep 0.05; done
+    exit 2
+elif [[ $t == T-0002 ]]; then
+    touch "{rig.tmp}/sibling"
+    for i in {{1..400}}; do [[ -e "{rig.tmp}/resumed" ]] && break; sleep 0.05; done
+else
+    touch "{rig.tmp}/resumed"
+fi
+""" + finish)
+        mutate, busy = cli.mutate, []
+
+        def contend(p, tid, fn, event, *args, **kwargs):
+            # The first bookkeeping write after the exit hits a busy project lock.
+            if tid == "T-0001" and exited.called and not busy:
+                busy.append(kwargs.get("wait"))
+                raise c.LockTimeout("a land holds the lock")
+            return mutate(p, tid, fn, event, *args, **kwargs)
+
+        with mock.patch.object(sserve, "_hold_unfinished", wraps=sserve._hold_unfinished) as exited, \
+                mock.patch.object(cli, "mutate", side_effect=contend), mock.patch.object(sserve, "RUN_LOCK_TRIES", 1):
+            count, output = rig.pool(rig.merging())
+        self.assertEqual(busy, [0], output)
+        self.assertEqual(count, 2, output)
+        events = rig.events()
+        first = next(x[6:] for x in events if x.startswith("early "))
+        self.assertEqual(events.count(f"start T-0001 {first}"), 1, events)
+        self.assertEqual(events.count("end T-0002"), 1, events)
+        self.assertLess(events.index(f"start T-0001 {first}"), events.index("end T-0002"))
+
     def test_T7420_a_blocked_lane_with_work_files_one_task_and_parks_on_its_tip(self):
         tid, path = self.lane("stuck")
         self.set_brief(tid, path)
@@ -76,6 +122,21 @@ class RecoveryLadder(ForemanTestCase):
                                       trigger="lane-stuck", open_only=True)
         self.assertTrue(new, "a closed FIX does not park a new stop on itself")
         self.assertNotEqual(again.id, first.id)
+
+    def test_a_key_ending_in_comma_space_matches_its_line_with_text_after_it(self):
+        # the comma is the boundary (eco.py: issues/1 isn't issues/12): a CI or GitHub key dedupes the line its text follows
+        from sampo import eco
+        p = c.find_project(self.repo, create=True)
+        first, new = eco.capture_once(p, "FIX: a\nCONTEXT: https://g.dev/i/1, opened by x\n", "FIX", "discovered",
+                                      key="CONTEXT: https://g.dev/i/1, ", trigger="gh-key")
+        self.assertTrue(new)
+        again, new = eco.capture_once(p, "FIX: b\nCONTEXT: https://g.dev/i/1, the failed run's log\n", "FIX", "discovered",
+                                      key="CONTEXT: https://g.dev/i/1, ", trigger="gh-key")
+        self.assertFalse(new)
+        self.assertEqual(again.id, first.id)
+        other, new = eco.capture_once(p, "FIX: c\nCONTEXT: https://g.dev/i/12, opened by y\n", "FIX", "discovered",
+                                      key="CONTEXT: https://g.dev/i/12, ", trigger="gh-key")
+        self.assertTrue(new, "issue 12 is not issue 1")
 
     def test_T7420_the_filed_task_carries_the_lanes_reasons_and_its_tip(self):
         tid, path = self.lane("reasons")

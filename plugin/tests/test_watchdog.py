@@ -6,7 +6,9 @@ alarm is in every tick's note until the count moves. The pure readers are tested
 real project with the lane readers stubbed, and the replay of the 40-lane stall is run through tick()."""
 import json
 import os
+import shutil
 import time
+import unittest
 from types import SimpleNamespace
 from unittest import mock
 
@@ -126,6 +128,12 @@ class Outcome(ForemanTestCase):
         o = watchdog.outcome_of([], T0, closed={"T-1"}, returns={"T-1": T0 - H, "T-2": T0 - H})
         self.assertEqual(o["n"], 1)
 
+    def test_a_closed_lane_returned_over_7_days_ago_still_yields_its_landed_hours(self):  # T-7121: timed from the brief
+        evs = [ev("lane_landed", "T-c", T0 - H)]
+        o = watchdog.outcome_of(evs, T0, closed={"T-c"}, returns={"T-c": T0 - 8 * 24 * H})
+        self.assertEqual(o["landed"], 1)
+        self.assertEqual(o["landed_median_h"], 191.0)
+
     def test_a_landed_lane_keeps_its_first_return_over_a_later_brief_return(self):
         # returned 10 days ago, re-returned an hour ago, landed half an hour ago: timed from the first return, 239.5 h
         evs = [returned("T-1", T0 - 10 * 24 * H), ev("lane_landed", "T-1", T0 - H / 2)]
@@ -199,6 +207,14 @@ class PilotRepeat(ForemanTestCase):
         evs = [self.exc(f"T-{i}", "x", outcome="accepted") for i in range(3)]
         self.assertEqual(watchdog.pilot_repeats(evs), (0, None, ""))
 
+    def test_a_later_accepted_pilot_clears_the_tasks_earlier_exceptions(self):  # T-7121
+        evs = [self.exc("T-1", "x")] * 3 + [self.exc("T-1", "x", outcome="accepted")]
+        self.assertEqual(watchdog.pilot_repeats(evs), (0, None, ""))
+
+    def test_a_pass_for_another_task_clears_nothing(self):  # T-7121
+        evs = [self.exc("T-1", "x"), self.exc("T-2", "x"), self.exc("T-3", "x"), self.exc("T-9", "x", outcome="accepted")]
+        self.assertEqual(watchdog.pilot_repeats(evs), (3, "T-3", "x"))
+
 
 class Bars(ForemanTestCase):
     """The measures past their bars: crossings() over a census dict."""
@@ -227,6 +243,12 @@ class Bars(ForemanTestCase):
 
     def test_a_repeated_pilot_exception_crosses(self):
         self.assertEqual([g[0] for g in watchdog.crossings(self.census_of(pilot=3))], ["pilot"])
+
+    def test_the_land_and_ship_reasons_say_their_bar_is_a_default(self):  # T-7121
+        land = watchdog.crossings(self.census_of(land=2, land_wait_h=30))[0][2]
+        ship = watchdog.crossings(self.census_of(ship=3, ship_wait_h=30))[0][2]
+        self.assertIn("watchdog default, not set by you", land)
+        self.assertIn("watchdog default, not set by you", ship)
 
 
 class Gauges(Stubs):
@@ -321,6 +343,21 @@ class Census(Stubs):
         self.fm("init")
         self.p = c.find_project(self.repo)
 
+    def test_census_reads_real_lane_fixtures_without_stubs(self):  # T-6882: _slots, builders_cap, awaiting_merge are real
+        c.log_event(self.p, "builder_mark", task="T-1", data={"returned": True})
+        self.patch("sampo.recover.held", return_value={})
+        self.patch("sampo.selfcheck.unshipped_read", return_value=None)
+        from sampo import lanes
+        slots, cap, merge = mock.Mock(wraps=lanes._slots), mock.Mock(wraps=lanes.builders_cap), mock.Mock(wraps=lanes.awaiting_merge)
+        self.patch("sampo.lanes._slots", side_effect=slots)
+        self.patch("sampo.lanes.builders_cap", side_effect=cap)
+        self.patch("sampo.lanes.awaiting_merge", side_effect=merge)
+        cen = watchdog.census(self.p, T0)
+        self.assertEqual(slots.call_count, 1)
+        self.assertEqual(cap.call_count, 1)
+        self.assertEqual(merge.call_count, 1)
+        self.assertEqual(cen["idle"], lanes.builders_cap(self.p) - len(lanes._slots(self.p, c.load_briefs(self.p))[0]))
+
     def test_idle_is_the_cap_less_the_working_slots(self):
         self.patch("sampo.lanes.builders_cap", return_value=6)
         self.patch("sampo.lanes._slots", return_value=([object()], [], []))
@@ -346,6 +383,39 @@ class Census(Stubs):
         self.patch("sampo.selfcheck.unshipped_read", return_value=None)
         briefs = [planned("T-1"), planned("T-2", status="done"), planned("T-3")]
         self.assertEqual(watchdog.census(self.p, T0, briefs=briefs)["queued"], 2)
+
+
+class TickLock(Stubs):  # T-6882, T-8331: one tick's read-modify-write of watchdog.json is under watchdog.lock; busy skips it
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_the_tick_writes_watchdog_json_while_it_holds_watchdog_lock(self):
+        held = []
+        real = c.write_atomic
+
+        def spy(path, text, *a, **k):
+            if path.endswith("watchdog.json"):
+                held.append(c.lock_held(os.path.join(self.p.dir, "watchdog.lock")))
+            return real(path, text, *a, **k)
+        self.patch("sampo.core.write_atomic", side_effect=spy)
+        self.assertIsNotNone(watchdog.tick(self.p, T0))
+        self.assertEqual(held, [True])
+
+    def test_a_tick_that_finds_watchdog_lock_busy_skips_and_writes_nothing(self):
+        path = os.path.join(self.p.dir, "watchdog.json")
+        self.patch("sampo.watchdog.LOCK_WAIT_S", new=0.2)
+        lk = c.lock_hold(os.path.join(self.p.dir, "watchdog.lock"), blocking=False)
+        self.addCleanup(lk.close)
+        st = watchdog.tick(self.p, T0)
+        self.assertIn("skipped", " ".join(st["note"]))
+        self.assertFalse(os.path.exists(path))
+
+    def test_the_lock_is_released_after_a_tick_so_the_next_tick_writes(self):
+        self.assertIsNotNone(watchdog.tick(self.p, T0))
+        self.assertFalse(c.lock_held(os.path.join(self.p.dir, "watchdog.lock")))
+        self.assertIsNone(watchdog.tick(self.p, T0 + 1), "inside GAP_S the tick still reads the last one")
 
 
 class Ticks(Stubs):
@@ -383,6 +453,30 @@ class Ticks(Stubs):
         self.assertIn("5 item(s) at idle", " ".join(st["note"]))
         self.assertEqual(st["census"]["idle"], 5)
 
+    def test_a_check_that_never_passes_is_named_once_it_ran_often_enough(self):  # T-14452 (K29)
+        def runs(cmd, task, *results):
+            return [ev("evidence", task, T0 - (len(results) - i) * 60, cmd=cmd, **({"result": r} if r else {}))
+                    for i, r in enumerate(results)]
+        red = "✗ exit 1 · FAILED"
+        self.stub(briefs=[planned("T-A"), planned("T-B"), planned("T-C", "done")])
+        self.reads(runs("test -f gone", "T-A", *[red] * 5) + runs("pytest a", "T-A", *[red] * 4)
+                   + runs("pytest b", "T-B", red, red, red, red, "exit 0 · ok", red) + runs("pytest c", "T-C", *[red] * 9)
+                   + runs("pytest d", "T-B", red, red, red, red, None))
+        note = " ".join(watchdog.tick(self.p, T0)["note"])
+        self.assertIn("never passed in 7 days: `test -f gone` (5 runs on T-A, last exit 1", note)
+        for quiet in ("pytest a", "pytest b", "pytest c", "pytest d"):  # too few, passed once, its task is closed, no result
+            self.assertNotIn(quiet, note)
+
+    def test_a_refusal_code_three_lanes_met_in_an_hour_is_named_and_files_nothing_by_default(self):  # T-7426
+        self.stub()
+        self.reads([ev("lane_start_refused", f"T-{n}", T0 - 60 * n) for n in range(1, 5)]
+                   + [ev("plan_refused", "T-9", T0 - 60, refused="no scope")])
+        with mock.patch("sampo.eco.capture_once") as capture:
+            note = " ".join(watchdog.tick(self.p, T0)["note"])
+        self.assertIn("refusals past their bar: RUN-START-REFUSED on 4 lanes in an hour (T-1, T-2, T-3)", note)
+        self.assertNotIn("RUN-PLAN-REFUSED", note)
+        capture.assert_not_called()
+
     def test_a_stall_returned_8_days_ago_is_seen_from_its_brief(self):
         briefs = [SimpleNamespace(id=f"T-{i}", status="active", priority="normal",
                                   meta={"builder_returned": c.iso(T0 - 8 * 24 * H)}) for i in range(3)]
@@ -393,6 +487,16 @@ class Ticks(Stubs):
         self.assertEqual(st["outcome"]["n"], 3)
         self.assertEqual(st["outcome"]["returned_open"], 3)
         self.assertIn("regressed", " ".join(st["note"]))
+
+    def test_the_tick_times_a_lane_that_landed_and_closed_from_its_briefs_return(self):  # T-7121: returned past the ledger's read
+        briefs = [SimpleNamespace(id="T-C", status="done", priority="normal", meta={"builder_returned": c.iso(T0 - 8 * 24 * H)}),
+                  SimpleNamespace(id="T-D", status="dropped", priority="normal", meta={"builder_returned": c.iso(T0 - H)})]
+        self.reads([ev("lane_landed", "T-C", T0 - H)])
+        self.stub(working=1, cap=6, briefs=briefs)
+        with mock.patch("sampo.cli.mutate"):
+            got = watchdog.tick(self.p, T0)["outcome"]
+        self.assertEqual((got["landed"], got["landed_median_h"]), (1, 191.0))
+        self.assertEqual(got["n"], 1, "a closed task that never landed is not timed")
 
     def pilot_repeat(self, *tasks):
         # three identical pilot exceptions: a crossed measure (idle has no bar of its own since T-6859's review)
@@ -501,7 +605,7 @@ class Ticks(Stubs):
 
     def test_a_corrupt_state_file_heals_instead_of_raising_every_tick(self):
         self.seed({"at": "soon", "advice": {"land": {"count": "x", "at": 1}, "bogus": {"count": 1, "at": 1},
-                                             "idle": {"count": 2, "at": 5}}, "alarm": "nope", "note": []})
+                                             "idle": {"count": 2, "at": T0 - 60}}, "alarm": "nope", "note": []})
         self.reads([])
         self.stub(working=1, cap=6)
         st = watchdog.tick(self.p, T0)
@@ -619,13 +723,15 @@ class Advice(Stubs):
         watchdog.check_advice(st, {"land": 1}, {"land": False}, T0 + 9 * watchdog.WAIT_S)
         self.assertNotIn("land", st["alarm"])
 
-    def test_advice_that_did_not_run_is_kept_and_given_once(self):
-        # LOW 9: no action ran after the advice; it stays in state and is not given again
+    def test_advice_that_did_not_run_is_kept_until_it_expires_then_given_again(self):  # T-6882: a stuck stage is announced again
         st = {"advice": {"land": {"count": 3, "at": T0}}, "alarm": {}}
         watchdog.check_advice(st, {"land": 3}, {"land": False}, T0 + watchdog.WAIT_S + 1)
         self.assertIn("land", st["advice"])
         self.assertNotIn("land", st["alarm"])
-        self.assertIsNone(watchdog.advise(st, "land", 3, T0 + 10 * watchdog.WAIT_S))
+        self.assertIsNone(watchdog.advise(st, "land", 3, T0 + watchdog.WAIT_S + 2))
+        watchdog.check_advice(st, {"land": 3}, {"land": False}, T0 + watchdog.NOT_RUN_EXPIRE_S + 1)
+        self.assertNotIn("land", st["advice"])
+        self.assertEqual(watchdog.advise(st, "land", 3, T0 + watchdog.NOT_RUN_EXPIRE_S + 2), watchdog.FIXES["land"])
 
     def test_an_action_is_judged_against_its_own_stage_since(self):
         # LOW 8: a lane_builder after idle's advice does not count for parked, whose advice came later
@@ -639,6 +745,88 @@ class Advice(Stubs):
 REAL_LAUNCH = watchdog.launch  # T-8460: kept before Overnight stubs it, for the env and log test
 
 
+class MissedAlarmReplay(Stubs):
+    """T-7429: 27 November 2026, when a finished lane took 40 h to reach trunk and the lead found each of six causes by
+    reading logs hours or days later. Its rows, trimmed (the pilot's words are the ledger's own), go through the tick. Just
+    inside a cause's window nothing is said; past it, the cause's task is at the top of the queue or a lane is named."""
+
+    CLOSED = "not awaiting a merge (still running, parked, or its last merge failed)"
+    DENIED = ("fm audit run: no verdict for intent (refused: its Read or Grep was denied again, so it has no verdict, "
+              "finding or audit)")
+    DEAD_END = "changes needed: intent, adversary, edge after 1 fix round (1 fix round spent); marked changes_asked, not accepted"
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        for target, value in (("sampo.lanes._slots", ([object()], [], [])), ("sampo.lanes.builders_cap", 1),
+                              ("sampo.recover.held", {}), ("sampo.selfcheck.unshipped_read", None),
+                              ("sampo.lanes.parked", False), ("sampo.lanes.stop_causes", {}),
+                              ("sampo.lanes.unbuilt_causes", {}), ("sampo.eco.open_trunk_red", None),
+                              ("sampo.watchdog.away_now", False)):
+            self.patch(target, return_value=value)
+
+    def tick(self, events=(), briefs=(), merge=()):
+        """A first tick at T0: (the tasks set to the top, by stage; the notes)."""
+        with mock.patch("sampo.watchdog._read", side_effect=fake_read(list(events))), \
+                mock.patch("sampo.core.load_briefs", side_effect=lambda *a, **k: list(briefs)), \
+                mock.patch("sampo.lanes.awaiting_merge", side_effect=lambda *a, **k: list(merge)), \
+                mock.patch("sampo.cli.mutate") as mut:
+            if os.path.exists(watchdog._path(self.p)):
+                os.remove(watchdog._path(self.p))
+            st = watchdog.tick(self.p, T0)
+        self.assertEqual({x.args[1] for x in mut.call_args_list}, set(st["hoisted"].values()), "each is set urgent")
+        return st["hoisted"], "; ".join(st["note"])
+
+    @staticmethod
+    def lane(tid, back_h, **meta):
+        return SimpleNamespace(id=tid, status=meta.pop("status", "active"), priority="normal",
+                               meta={"lane": f"/lanes/{tid}", "builder_returned": c.iso(T0 - back_h * H), **meta})
+
+    def test_a_pilot_that_refuses_lane_after_lane_for_one_reason_is_an_alarm_at_the_third(self):
+        # A: it refused every lane whose task was closed in it. D: lanes whose tries were spent. E: lens reads denied
+        for why in (self.CLOSED, self.DEAD_END, self.DENIED):
+            with self.subTest(why=why):
+                ids = ["T-7386", "T-7391", "T-7402"]
+                rows = [ev("pilot_done", t, T0 - (3 - i) * 60, outcome="exception", why=why, tip=str(i) * 40)
+                        for i, t in enumerate(ids)]
+                briefs = [planned(t, "active") for t in ids]
+                self.assertEqual(self.tick(rows[:2], briefs), ({}, ""))
+                hoisted, note = self.tick(rows, briefs)
+                self.assertEqual(hoisted, {"pilot": "T-7402"})
+                self.assertIn("the same pilot exception repeated 3 times", note)
+
+    def test_a_returned_lane_that_nothing_takes_back_is_named_and_hoisted(self):
+        # B: ~20 lanes with changes asked, blocked or at their cap, were never taken back
+        def lanes(hours):
+            return [self.lane("T-7001", hours, lane_built="1"), self.lane("T-7002", hours), self.lane("T-7003", hours, status="blocked")]
+        self.assertEqual(self.tick(briefs=lanes(3.5)[:2]), ({}, ""), "two lanes back for 3.5 h are no stall yet")
+        self.patch("sampo.lanes.stop_causes", return_value={"T-7002": ("changes_asked", "")})
+        hoisted, note = self.tick(briefs=lanes(6))
+        self.assertEqual(hoisted, {"parked": "T-7001"})
+        self.assertIn("changes_asked 1 (T-7002)", note)
+        self.assertIn("blocked 1 (T-7003)", note)
+
+    def test_a_lane_left_for_a_hand_close_is_an_alarm_after_a_day_and_named_while_the_user_is_away(self):
+        # C: 52 lanes the land left for a hand close
+        with open(os.path.join(self.p.dir, "land.log"), "w", encoding="utf-8") as f:
+            f.write("left for a hand close T-2878: its edge, intent, maintainer audit asks for changes\n")
+        self.assertEqual(self.tick(briefs=[self.lane("T-2878", 23)], merge=["T-2878"]), ({}, ""))
+        self.assertEqual(self.tick(briefs=[self.lane("T-2878", 25)], merge=["T-2878"])[0], {"land": "T-2878"})
+        self.patch("sampo.watchdog.away_now", return_value=True)
+        self.patch("sampo.watchdog._start", return_value="")
+        self.patch("sampo.train.landing", return_value=None)
+        note = self.tick(briefs=[self.lane("T-2878", 1)], merge=["T-2878"])[1]
+        self.assertIn("1 lane(s) the land left for a hand close are still open (T-2878)", note)
+
+    def test_a_built_lane_the_pilot_holds_is_hoisted_after_four_hours(self):
+        # F: a return without its NUMBERS was held, and nobody was told
+        self.assertEqual(self.tick(briefs=[self.lane("T-7100", 3.9, lane_built="1")]), ({}, ""))
+        hoisted, note = self.tick(briefs=[self.lane("T-7100", 4.1, lane_built="1")])
+        self.assertEqual(hoisted, {"parked": "T-7100"})
+        self.assertIn("1 item(s) at parked", note)
+
+
 class Overnight(Stubs):
     """T-8186, T-8230 and T-8460: the overnight checks run in the tick only while the user is away; each broken one is a note
     line, and a land or the runner is started (launch is stubbed: no test starts a process)."""
@@ -649,6 +837,184 @@ class Overnight(Stubs):
         self.fm("init")
         self.p = c.find_project(self.repo)
         self.launch = self.patch("sampo.watchdog.launch", return_value=True)
+        self.enterContext(mock.patch.dict(os.environ, FOREMAN_NO_BACKGROUND="", SAMPO_NO_BACKGROUND=""))
+
+    def test_census_keeps_review_waits_visible_but_overnight_does_not_launch_a_useless_land(self):
+        from types import SimpleNamespace
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.lanes.awaiting_merge", return_value=["T-1"])
+        self.patch("sampo.lanes._slots", return_value=([], [], []))
+        self.patch("sampo.recover.held", return_value={})
+        self.patch("sampo.selfcheck.unshipped_read", return_value=None)
+        b = SimpleNamespace(id="T-1", status="verifying", meta={})
+        launched = {}
+        cen = watchdog.census(self.p, T0, [b], (0, "", ""))
+        self.assertEqual(cen["ids"]["land"], ["T-1"])
+        self.assertEqual(cen["land"], 1)
+        with mock.patch.object(c, "find_brief", return_value=b), \
+                mock.patch("sampo.lanes._all_review_waits", return_value=True) as held:
+            notes = watchdog.overnight(self.p, cen, T0, launched)
+            held.assert_called_once_with(self.p, [b], ["T-1"])
+        self.launch.assert_not_called()
+        self.assertEqual(launched, {})
+        self.assertIn("review", " ".join(notes))
+        with mock.patch("sampo.lanes._all_review_waits", return_value=False):
+            watchdog.overnight(self.p, cen, T0, launched)
+        self.launch.assert_called_once()
+
+    def test_three_hours_without_a_prompt_still_preserves_a_recent_project_session(self):
+        from sampo import lanes, serve
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.runner_alive", return_value=False)
+        self.patch("sampo.watchdog._on_trunk", return_value=True)
+        self.patch("sampo.away.since", return_value=(c.iso(T0 - 3 * H), 3 * H))
+        self.patch("sampo.lanes.queue_pressure", return_value="")
+        launched = {}
+        cen = self.census(land=2, queued=3)
+        folder = os.path.join(self.tmp, "observer", "sessions")
+        os.makedirs(folder)
+        marker = os.path.join(folder, "lead.seen")
+        with mock.patch.object(c, "state_dir", return_value=os.path.dirname(folder)):
+            c.write_atomic(marker, "42 " + self.p.slug)
+            self.assertFalse(lanes.automatic_start_hold(self.p))  # recovery keeps its own admission rule
+            notes = watchdog._overnight_notes(self.p, cen, T0, launched)
+            self.assertEqual(sum("recent session activity" in n for n in notes), 2, notes)
+            self.assertEqual(launched, {})
+            self.launch.assert_not_called()
+            # A fresh marker in another project does not extend this project's hold.
+            c.write_atomic(os.path.join(folder, "another.seen"), "43 elsewhere")
+            old = time.time() - 60 * (serve.SESSION_LIVE_MIN + 1)
+            os.utime(marker, (old, old))
+            watchdog._overnight_notes(self.p, cen, T0, launched)
+            self.assertEqual(launched, {"land": T0, "runner": T0})
+            self.assertEqual(self.launch.call_count, 2)
+
+    def test_session_becomes_active_during_either_land_review_scan(self):
+        from sampo import lanes
+        self.patch("sampo.core.find_brief", return_value=None)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.lanes.queue_pressure", return_value="")
+        self.patch("sampo.lanes.awaiting_merge", return_value=["T-0001"])
+        self.patch("sampo.core.detached_argv", side_effect=lambda args: args)
+        self.patch("sampo.core.host_strain", return_value="")
+        session = self.patch("sampo.core.other_live_session", return_value=None)
+
+        def review(*args):
+            session.return_value = ("active", 0)
+            return False
+
+        self.patch("sampo.lanes._all_review_waits", side_effect=review)
+        launched = {}
+        note = watchdog._start(self.p, "land", watchdog.LAND_ARGV, "queued", launched, T0, True, land_ids=["T-0001"])
+        self.assertIn("recent session activity", note)
+        self.assertEqual(launched, {})
+        self.launch.assert_not_called()
+        session.return_value = None
+        with mock.patch("subprocess.Popen") as spawn:
+            self.assertFalse(lanes._land_start(self.p, [], T0))
+            spawn.assert_not_called()
+        self.assertIsNotNone(session.return_value)
+        self.assertFalse(os.path.exists(os.path.join(self.p.dir, "land_start.json")))
+
+    def test_automatic_single_task_preserves_its_mature_wait_and_quota_until_quiet(self):
+        from sampo import lanes
+        task = SimpleNamespace(id="T-0001", status="planned")
+        self.patch("sampo.lanes._idle_state", return_value=(T0 - H, [], {}))
+        self.patch("sampo.core.detached_argv", side_effect=lambda args: args)
+        self.patch("sampo.lanes._slots", return_value=([], [], []))
+        self.patch("sampo.lanes.builders_cap", return_value=1)
+        self.patch("sampo.lanes._idle_ready", return_value=True)
+        self.patch("sampo.lanes.queue_pressure", return_value="")
+        self.patch("sampo.core.host_strain", return_value="")
+        self.patch("sampo.core.lock_held", return_value=False)
+        self.patch("sampo.core.effective_autonomy", return_value="standard")
+        session = self.patch("sampo.core.other_live_session", return_value=("lead", 0))
+        save = self.patch("sampo.lanes._idle_save")
+        with mock.patch("subprocess.Popen") as spawn:
+            self.assertIsNone(lanes._idle_dispatch(self.p, [task], T0))
+            spawn.assert_not_called()
+            save.assert_not_called()
+            session.return_value = None
+            self.assertEqual(lanes._idle_dispatch(self.p, [task], T0), task.id)
+            save.assert_called_once_with(self.p, None, [[task.id, T0]], {})
+            spawn.assert_called_once()
+
+    def test_overnight_rechecks_pressure_after_reading_the_reviews(self):
+        from sampo import lanes
+        launched = {}
+        self.patch("sampo.lanes._all_review_waits", return_value=False)
+        self.patch("sampo.core.find_brief", return_value=None)
+        with mock.patch.object(lanes, "queue_pressure", side_effect=["", "memory short", "", ""]):
+            def attempt():
+                return watchdog._start(self.p, "land", watchdog.LAND_ARGV, "queued", launched, T0, True,
+                                       land_ids=["T-1"])
+
+            self.assertIn("memory short", attempt())
+            self.assertEqual(launched, {})
+            self.launch.assert_not_called()
+            attempt()
+            self.assertEqual(launched, {"land": T0})
+            self.launch.assert_called_once()
+
+    def test_pressure_holds_idle_and_overnight_until_recovery(self):
+        from sampo import lanes
+        self.disk(40)  # home is fine even when scratch is full
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.runner_alive", return_value=False)
+        self.patch("sampo.watchdog._on_trunk", return_value=True)
+        launched = {}
+        def tick():
+            return watchdog.overnight(self.p, self.census(land=2, queued=3), T0, launched)
+        with mock.patch.object(c, "_memory_short", return_value=None) as mem, \
+                mock.patch.object(lanes, "verify_disk_stop", return_value="") as disk:
+            for mem.return_value, disk.return_value in (("memory full", ""), (None, "scratch full")):
+                reason = mem.return_value or disk.return_value
+                with self.subTest(reason=reason), mock.patch.object(c, "load_briefs") as read, \
+                        mock.patch.object(lanes, "awaiting_merge") as waiting:
+                    self.assertIsNone(lanes.idle_tick(self.p, T0))
+                    self.assertFalse(lanes._land_start(self.p, [], T0))
+                    read.assert_not_called()
+                    waiting.assert_not_called()
+                    self.assertEqual(sum(reason in note for note in tick()), 2)
+                    self.launch.assert_not_called()
+                    self.assertEqual(launched, {})
+            disk.assert_called_with(self.p.root)
+            disk.return_value = ""
+            tick()
+        self.assertEqual(launched, {"land": T0, "runner": T0})
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_idle_land_checks_stamp_before_examining_returns(self):
+        from sampo import lanes
+        c.write_atomic(os.path.join(self.p.dir, "land_start.json"), json.dumps({"at": T0}))
+        with mock.patch.object(lanes, "awaiting_merge", return_value=[]) as waiting:
+            self.assertFalse(lanes._land_start(self.p, [], T0 + 1))
+            waiting.assert_not_called()
+
+    def test_overnight_holds_both_launches_without_spending_their_cooldowns(self):
+        from sampo import lanes
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.runner_alive", return_value=False)
+        self.patch("sampo.watchdog._on_trunk", return_value=True)
+        launched = {}
+        def tick():
+            return watchdog.overnight(self.p, self.census(land=2, queued=3), T0, launched)
+        for switch in ("FOREMAN_NO_BACKGROUND", "SAMPO_NO_BACKGROUND"):
+            with self.subTest(switch=switch), mock.patch.dict(os.environ, {switch: "1"}):
+                self.assertEqual(sum("held" in note for note in tick()), 2)
+        with mock.patch.object(c, "launch_paused", return_value=True):
+            self.assertEqual(sum("held" in note for note in tick()), 2)
+        with mock.patch.object(lanes, "_pm_strict_landing", return_value=True), \
+                mock.patch.object(lanes, "_pm_runner_live", return_value=True):
+            self.assertEqual(sum("held" in note for note in tick()), 2)
+        self.launch.assert_not_called()
+        self.assertEqual(launched, {})
+        tick()
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertEqual(launched, {"land": T0, "runner": T0})
 
     def census(self, **kw):
         cen = {"parked": 0, "held": 0, "land": 0, "land_wait_h": 0, "ship": 0, "ship_wait_h": 0, "idle": 0,
@@ -666,6 +1032,17 @@ class Overnight(Stubs):
         self.assertIn("under the 9 GB floor", " ".join(watchdog.overnight(self.p, self.census())))
         self.disk(40)
         self.assertEqual(watchdog.overnight(self.p, self.census()), [])
+
+    def test_an_open_trunk_red_is_one_line_naming_its_fix_and_classes(self):  # T-8621
+        self.patch("sampo.train.landing", return_value=True)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.disk(40)
+        self.assertEqual(watchdog.overnight(self.p, self.census()), [], "no open trunk red: no line")
+        self.patch("sampo.eco.open_trunk_red", return_value=SimpleNamespace(id="T-77", meta={"trunk_red": ["unit", "smoke"]}))
+        notes = watchdog.overnight(self.p, self.census())
+        self.assertEqual(len(notes), 1)
+        self.assertIn("T-77", notes[0])
+        self.assertIn("the open FIX for smoke, unit", notes[0], "the classes, sorted")
 
     def test_finished_lanes_with_no_land_running_name_the_land(self):
         self.disk(40)
@@ -737,6 +1114,16 @@ class Overnight(Stubs):
         self.hand_log("10:00:01 sampo lane land: left for a hand close T-5: old", "x" * (watchdog.HAND_TAIL_BYTES + 10),
                       "10:00:02 sampo lane land: left for a hand close T-9: new")
         self.assertEqual(watchdog.hand_closes(self.p), ["T-9"])
+
+    def test_a_hand_close_said_once_is_still_named_from_the_land_backlog(self):  # T-10411: the log says it once, the backlog holds it
+        self.patch("sampo.core.load_briefs", return_value=[planned("T-5", "active"), planned("T-9", "active")])
+        self.hand_log("10:00:01 sampo lane land: left for a hand close T-5: old",
+                      "10:00:02 Land: 2 lane(s) landed in 1 train(s): 0 closed, 2 left for a hand close, 0 parked.")
+        with open(os.path.join(self.p.dir, "land-backlog.json"), "w", encoding="utf-8") as f:
+            json.dump({"at": 1767225600, "held": {}, "hand": {"T-9": "audits predate the lane tip"}}, f)
+        self.assertEqual(watchdog.hand_closes(self.p), ["T-5", "T-9"])
+        os.remove(os.path.join(self.p.dir, "land-backlog.json"))
+        self.assertEqual(watchdog.hand_closes(self.p), ["T-5"])
 
     def test_the_overnight_doc_names_the_hand_close_check_and_not_as_a_gap(self):
         doc = " ".join(watchdog.overnight.__doc__.split())
@@ -832,6 +1219,20 @@ class Overnight(Stubs):
         watchdog.overnight(self.p, self.census(land=1), T0, {"land": T0 + 60})
         self.launch.assert_not_called()
 
+    def test_runner_alive_excludes_previews_and_service_controls(self):
+        path = os.path.join(self.tmp, "cmdline")
+        self.patch("sampo.watchdog.glob.glob", return_value=[path])
+        for args, live in ((["--task=T-12", "--shadow", "--shadow-ticks", "0"], False),
+                           (["--service", "status"], False), (["--service=on"], False),
+                           (["--serv", "on"], False), (["--se", "off"], False), (["--servic=status"], False),
+                           (["--shad"], False), (["--shadow-ticks", "0"], False), (["--shadow-every=2"], False),
+                           (["--save", "--models", "S=fake"], True), (["--sandbox"], True),
+                           (["--task=T-12"], True), (["--parallel", "2", "-p", "my-shadow"], True)):
+            with self.subTest(args=args):
+                with open(path, "wb") as f:
+                    f.write(b"/usr/bin/python3\0-I\0/x/sampo\0run\0" + b"\0".join(map(os.fsencode, args)) + b"\0")
+                self.assertIs(watchdog.runner_alive(), live)
+
     def test_runner_alive_reads_proc_for_sampo_run_or_fm_run(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
@@ -851,6 +1252,59 @@ class Overnight(Stubs):
             self.assertFalse(watchdog.runner_alive())
             self.assertTrue(watchdog._is_run(["python3", "-I", "/x/fm", "run"]))  # an interpreter's option before the script
             self.assertFalse(watchdog._is_run(["grep", "fm", "run"]))
+
+    def test_recovery_owns_this_ticks_land_but_the_wait_stays_in_the_census(self):
+        self.reads([])
+        self.stub(working=1, cap=6, merge=[object()], briefs=[])
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.away_now", return_value=True)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        st = watchdog.tick(self.p, T0, started={"land"})
+        self.assertEqual(st["census"]["land"], 1)
+        self.assertEqual(st["launched"], {})
+        self.launch.assert_not_called()
+
+    def test_idle_observes_a_successful_launch_even_if_the_watchdog_write_fails(self):
+        self.reads([])
+        self.stub(working=1, cap=6, merge=[object()], briefs=[])
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.away_now", return_value=True)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        started = set()
+        with mock.patch.object(c, "write_atomic", side_effect=OSError("full")):
+            with self.assertRaisesRegex(OSError, "full"):
+                watchdog.tick(self.p, T0, started=started)
+        self.launch.assert_called_once()
+        self.assertEqual(started, {"land"})
+
+    def test_an_owned_run_lock_skips_overlapping_runner_checks_and_idle_budget(self):
+        from sampo import lanes
+        self.disk(40)
+        with mock.patch.object(c, "lock_held", return_value=True), \
+                mock.patch.object(watchdog, "_on_trunk", return_value=True) as history, \
+                mock.patch.object(watchdog, "runner_alive", return_value=False) as proc, \
+                mock.patch.object(lanes, "queue_pressure", return_value=""), \
+                mock.patch.object(lanes, "_land_start") as land, \
+                mock.patch.object(lanes, "_idle_save") as save, \
+                mock.patch.object(lanes, "_slots", return_value=([], [], [])) as slots:
+            watchdog.overnight(self.p, self.census(queued=2), T0)
+            history.assert_not_called()
+            proc.assert_not_called()
+            self.launch.assert_not_called()
+            self.assertIsNone(lanes.idle_tick(self.p, T0))
+            land.assert_called_once()
+            slots.assert_not_called()
+            save.assert_not_called()
+
+    def test_two_successful_detached_starts_skip_the_idle_scan_even_before_locks(self):
+        from sampo import lanes
+        with mock.patch.object(lanes, "queue_pressure", return_value=""), \
+                mock.patch.object(c, "load_briefs") as scan, mock.patch.object(lanes, "_land_start") as land:
+            self.assertIsNone(lanes.idle_tick(self.p, T0, started={"runner", "land"}))
+            scan.assert_not_called()
+            land.assert_not_called()
 
     def test_the_tick_adds_the_overnight_lines_only_while_the_user_is_away(self):
         self.reads([])
@@ -918,3 +1372,125 @@ class Ownerless(ForemanTestCase):
         self.assertEqual(o["landed_median_h"], 3.0)
         self.assertEqual(o["landed_p90_h"], 4.0)
         self.assertEqual(o["open_ids"], ["T-3"])
+
+
+class WatchdogBreach(unittest.TestCase):  # T-7046: a regressed outcome just after a promote rolls the pin back, once
+    def setUp(self):
+        import tempfile
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="sampo-watchdog-breach-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.state = os.path.join(self.tmp, "state")
+        os.makedirs(os.path.join(self.state, "control"))
+        self.p = SimpleNamespace(root=self.tmp, dir=self.tmp)  # the project folder holds watchdog.json
+        self.env = mock.patch.dict(os.environ, {"FOREMAN_STATE": self.state})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.before = {"at": T0 - 1800, "outcome": {"landed": 3, "returned_open": 0, "landed_median_h": 1.0,
+                                                    "landed_p90_h": 1.5, "open_median_age_h": None, "open_p90_age_h": None}}
+        self.regressed = {"landed": 0, "returned_open": watchdog.MIN_N, "landed_median_h": None, "landed_p90_h": None,
+                          "open_median_age_h": None, "open_p90_age_h": None}
+
+    def ledger(self, action, at):
+        row = {"ts": c.iso(at), "action": action, "sha": "a" * 40, "previous": "b" * 40}
+        with open(os.path.join(self.state, "control", "ledger.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+
+    def test_a_regressed_outcome_just_after_a_promote_rolls_back_once(self):
+        now = T0
+        self.ledger("promote", now - 60)
+        self.ledger_pin_previous()
+        with mock.patch("sampo.control.breach_rollback", return_value="b" * 40) as rb:
+            back = watchdog._breach(self.p, self.regressed, now, self.before)
+        self.assertEqual(back, "b" * 40)
+        rb.assert_called_once()
+        self.assertEqual(rb.call_args[0][0], self.tmp)
+
+    def test_stale_promotion_cannot_roll_back_an_interrupted_move(self):
+        self.ledger("promote", T0 - 60)
+        with open(os.path.join(self.state, "control", "pin"), "w", encoding="utf-8") as f:
+            json.dump({"sha": "c" * 40, "previous": "a" * 40}, f)
+        with mock.patch("sampo.control.breach_rollback") as rb:
+            self.assertIsNone(watchdog._breach(self.p, self.regressed, T0, self.before))
+        rb.assert_not_called()
+
+    def test_no_breach_when_the_last_move_was_a_rollback_or_the_promote_is_old(self):
+        self.ledger("promote", T0 - 3 * watchdog.WAIT_S)
+        self.ledger_pin_previous()
+        with mock.patch("sampo.control.breach_rollback") as rb:
+            self.assertIsNone(watchdog._breach(self.p, self.regressed, T0, self.before))
+            self.ledger("rollback", T0 - 60)
+            self.assertIsNone(watchdog._breach(self.p, self.regressed, T0, self.before))
+            rb.assert_not_called()
+
+    def test_a_stall_that_predates_the_promote_is_not_its_breach(self):
+        self.ledger("promote", T0 - 60)
+        stalled_before = dict(self.before, outcome=self.regressed)
+        self.ledger_pin_previous()
+        with mock.patch("sampo.control.breach_rollback") as rb:
+            self.assertIsNone(watchdog._breach(self.p, self.regressed, T0, stalled_before))
+            rb.assert_not_called()
+
+    def test_a_worker_never_moves_the_pin_from_the_tick(self):
+        self.ledger("promote", T0 - 60)
+        self.ledger_pin_previous()
+        with mock.patch.dict(os.environ, {"FOREMAN_WORKER_OF": "lead"}), mock.patch("sampo.control.breach_rollback") as rb:
+            self.assertIsNone(watchdog._breach(self.p, self.regressed, T0, self.before))
+            rb.assert_not_called()
+
+    def ledger_pin_previous(self):
+        with open(os.path.join(self.state, "control", "pin"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"sha": "a" * 40, "previous": "b" * 40}) + "\n")
+
+    def test_a_healthy_outcome_never_rolls_back(self):
+        self.ledger("promote", T0 - 60)
+        self.ledger_pin_previous()
+        healthy = dict(self.regressed, landed=3, returned_open=0)
+        with mock.patch("sampo.control.breach_rollback") as rb:
+            self.assertIsNone(watchdog._breach(self.p, healthy, T0, self.before))
+            rb.assert_not_called()
+
+    def test_a_build_that_regresses_at_its_second_tick_is_rolled_back_too(self):  # T-7427: the first tick had taken the only healthy reading
+        healthy, gap = dict(self.before["outcome"]), watchdog.GAP_S
+        self.ledger("promote", T0 - gap - 60)
+        self.ledger_pin_previous()
+
+        def after(readings, at=T0):
+            st = {}
+            for t, out in readings:  # as tick() writes it, through the state file, so a restart between two ticks changes nothing
+                with open(watchdog._path(self.p), "w", encoding="utf-8") as f:
+                    json.dump({"at": t, "outcome": out, "healthy": watchdog.healthy_persist(st, out, t, watchdog._promoted(t))}, f)
+                st = watchdog._load(self.p)
+            with mock.patch("sampo.control.breach_rollback", return_value="b" * 40) as rb:
+                watchdog._breach(self.p, self.regressed, at, st)
+            return rb.call_count
+        before, first = T0 - 2 * gap, T0 - gap
+        self.assertEqual(after([(before, healthy), (first, healthy)]), 1)
+        self.assertEqual(after([(before - gap, healthy), (before, self.regressed), (first, healthy)]), 0, "a stall from before the promote")
+        self.assertEqual(after([(first, healthy)]), 0, "no reading from before the promote")
+        self.assertEqual(after([(before, healthy), (first, healthy)], at=T0 + 9 * watchdog.WAIT_S), 0, "an old promote is not its cause")
+
+    def test_the_state_file_of_an_older_build_gives_its_last_reading(self):  # T-7427: at the promote that brings the kept reading itself
+        gap = watchdog.GAP_S
+        self.ledger("promote", T0 - gap - 60)
+        self.ledger_pin_previous()
+        for before, want in ((dict(self.before["outcome"]), 1), (self.regressed, 0)):
+            with self.subTest(want=want):
+                with open(watchdog._path(self.p), "w", encoding="utf-8") as f:
+                    json.dump({"at": T0 - 2 * gap, "outcome": before}, f)
+                st, out, now = watchdog._load(self.p), dict(self.before["outcome"]), T0 - gap
+                kept = watchdog.healthy_persist(st, out, now, watchdog._promoted(now))
+                with mock.patch("sampo.control.breach_rollback", return_value="b" * 40) as rb:
+                    watchdog._breach(self.p, self.regressed, T0, {"at": now, "outcome": out, "healthy": kept})
+                self.assertEqual(rb.call_count, want)
+
+    def test_the_breach_reads_the_last_reading_the_state_file_keeps(self):  # the seam tick() uses, not a hand-built dict
+        healthy = dict(self.before["outcome"])
+        with open(watchdog._path(self.p), "w", encoding="utf-8") as f:
+            json.dump({"at": self.before["at"], "outcome": healthy}, f)
+        self.ledger("promote", T0 - 60)
+        self.ledger_pin_previous()
+        st = watchdog._load(self.p)
+        self.assertEqual(st["outcome"], healthy, "_load keeps the last reading: without it no breach can be read")
+        with mock.patch("sampo.control.breach_rollback", return_value="b" * 40) as rb:
+            self.assertEqual(watchdog._breach(self.p, self.regressed, T0, st), "b" * 40)
+        rb.assert_called_once()

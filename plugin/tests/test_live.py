@@ -4,6 +4,7 @@ empty; the snapshot names jobs, loaded models with VRAM, the GPU and the last mi
 import http.client
 import json
 import os
+from pathlib import Path
 import threading
 import time
 import unittest.mock as mock
@@ -33,6 +34,18 @@ class Snapshot(ForemanTestCase):
         self.assertEqual(s["focus"]["step"], "0/1")
         self.assertEqual(s["focus"]["title"], "Show the live page")
         self.assertEqual([q["title"] for q in s["queue"]], ["Show the live page"])
+
+    def test_a_sensitive_default_project_leaks_no_focus_stats_lanes_or_board_into_all(self):  # T-3834
+        self.fm("sensitive", "on")
+        live._CACHE.clear()
+        s = live.snapshot_all(self.p)
+        self.assertNotIn("Show the live page", json.dumps(s))
+        self.assertEqual((s["focus"], s["queue"], s["lanes"], s["closed_today"]), (None, [], [], []))
+        self.assertEqual((s["stats"], s["jobs"], s["flows"], s["events"]), ({}, [], [], []))
+        self.assertEqual((s["board"].get("lanes"), s["board"].get("trains"), s["board"].get("loops")), ([], [], []))
+        row = [r for r in s["projects"] if r["slug"] == self.p.slug]
+        self.assertEqual(row, [{"slug": self.p.slug, "name": os.path.basename(self.p.root.rstrip("/")), "sensitive": True}])
+        self.assertTrue({"models", "gpu", "at"} <= set(s))  # the machine-wide fields stay
 
     def test_stats_carry_the_moons_pace_for_the_page(self):  # T-3122: kept per hour and the projected date for 10,000
         pace = live.stats(self.p)["moons"]["pace"]
@@ -71,6 +84,29 @@ class Snapshot(ForemanTestCase):
             live._CACHE.pop(("snap", self.p.dir))
             self.assertEqual(live.snapshot(self.p)["stats"]["moons"]["candidates"], 7)
 
+    def test_cold_snapshot_budget_every_slow_stat_fills_on_a_later_snapshot(self):  # T-5679
+        """The Board's first snapshot after a restart (every cache empty) answers inside 2 s though each slow reader (the
+        card and moon totals, the gap series, the native-spend series) takes seconds: the stats arrive on a later one."""
+        gate = threading.Event()
+
+        def slow(*a, **k):
+            gate.wait(10)
+            return {"total": 3, "stages": {}, "ui": {}}
+        live._CACHE.clear()
+        with mock.patch("sampo.moonscale.status", side_effect=slow), mock.patch("sampo.smallcards.coverage", side_effect=slow), \
+                mock.patch("sampo.louhi.gap_series", side_effect=slow), mock.patch("sampo.cost.native_series", side_effect=slow):
+            t0 = time.monotonic()
+            first = live.snapshot(self.p, fresh=True)
+            took = time.monotonic() - t0
+            gate.set()
+            for t in [t for k, t in list(live._STALE.items()) if k[1:] == (self.p.dir,)]:
+                t.join(10)
+        self.assertLess(took, 2, f"a cold snapshot took {took:.1f} s: it waited on a slow stat")
+        self.assertNotIn("moons", first["stats"], "the slow totals are not there yet")
+        self.assertIn("closed_today", first["stats"], "the cheap ones are")
+        self.assertEqual(first["stats"]["gap"], {})
+        self.assertEqual(live.stats(self.p, wait=False)["gap"]["total"], 3)
+
     def test_a_builder_lane_carries_its_steps_done_of_total_and_stage(self):  # T-3083
         b = c.load_briefs(self.p)[0]
         with mock.patch.object(live, "_briefs", return_value=[b]):
@@ -90,7 +126,7 @@ class Snapshot(ForemanTestCase):
             del b.meta["builder_returned"]
             with mock.patch("sampo.lanes._stop", return_value=("merged", 0.0, "")):
                 self.assertTrue(live.lanes(self.p)[0]["waiting"])
-        js = open(os.path.join(os.path.dirname(live.__file__), "..", "..", "web", "live", "live.js")).read()
+        js = Path(c.PLUGIN_ROOT, "web", "live", "live.js").read_text(encoding="utf-8")
         self.assertIn("waiting to merge", js)
 
     def test_a_failing_collector_leaves_its_field_empty_the_rest_stand(self):
@@ -106,13 +142,13 @@ class Snapshot(ForemanTestCase):
         ps = {"models": [{"name": "qwen3:14b", "size_vram": 9728 * 1048576, "size": 10000 * 1048576}]}
         smi = "NVIDIA RTX 4090, 11000, 24564, 37\n"
         with mock.patch.object(live, "_procs", return_value=procs), mock.patch.object(live, "_get_json", side_effect=[ps, None]), \
-                mock.patch.object(live, "_smi", return_value=smi):
+                mock.patch.object(live, "_smi", return_value=smi), mock.patch("sampo.models.gpu_depth", return_value=None):
             c.log_event(self.p, "cards_grow", data={"calls": 3, "models": {"qwen3:14b": 3}})
             s = live.snapshot(self.p)
         self.assertEqual([(j["name"], j["kind"], j["pid"]) for j in s["jobs"]], [("moons funnel --stage kill", "funnel", 4242)])
         m = {x["name"]: x for x in s["models"]}["qwen3:14b"]
         self.assertEqual((m["family"], m["where"], m["loaded"], m["vram_mb"]), ("ollama", "gpu", True, 9728))
-        self.assertEqual(s["gpu"], {"name": "NVIDIA RTX 4090", "used_mb": 11000, "total_mb": 24564, "util_pct": 37})
+        self.assertEqual(s["gpu"], {"name": "NVIDIA RTX 4090", "used_mb": 11000, "total_mb": 24564, "util_pct": 37, "queue": None})
         self.assertEqual([(f["from"], f["to"], f["kind"]) for f in s["flows"]], [("card grow", "qwen3:14b", "write")])
         self.assertIn("cards_grow", [e["kind"] for e in s["events"]])
 
@@ -182,7 +218,8 @@ class Snapshot(ForemanTestCase):
 
     def test_complete_and_embed_log_their_calls_even_when_the_call_fails(self):  # T-3014 review
         from sampo import models
-        prof = {"name": "gpu-x", "kind": "openai", "base_url": "http://127.0.0.1:11434/v1", "model": "m:1", "key_env": None}
+        prof = {"name": "gpu-x", "kind": "openai", "base_url": "http://127.0.0.1:11434/v1", "model": "m:1", "key_env": None,
+                "slots": 1}  # a width: the slot probe (T-4251) would log its own failed stream first
         with mock.patch.object(models, "_post", side_effect=models.ModelError("down")):
             for call in (lambda: models.complete(prof, [{"role": "user", "content": "hi"}]),
                          lambda: models.embed(prof, ["a"])):
@@ -334,9 +371,17 @@ class NativeRatio(ForemanTestCase):
         self.assertEqual(s["native"], {})
 
     def test_the_board_reads_the_trend_from_stats_native(self):
-        js = open(os.path.join(c.PLUGIN_ROOT, "web", "live", "board.js")).read()
+        js = Path(c.PLUGIN_ROOT, "web", "live", "board.js").read_text(encoding="utf-8")
         self.assertIn("obj(s.stats).native", js)
         self.assertIn("target_ratio", js, "the 10x line is drawn from the same numbers")
+
+
+class GpuQueue(ForemanTestCase):  # T-10149: the GPU panel's queue is the ledger's calls plus waiters, None when unknown
+    def test_queue_depth_is_read_from_the_ledger_and_none_when_unknown(self):
+        smi = "NVIDIA RTX 4090, 11000, 24564, 37\n"
+        for depth in (3, None):
+            with mock.patch.object(live, "_smi", return_value=smi), mock.patch("sampo.models.gpu_depth", return_value=depth):
+                self.assertEqual(live.gpu(mock.Mock())["queue"], depth)
 
 
 class JobProgress(ForemanTestCase):  # T-3044: the loops the page shows write done of total as they go
@@ -395,6 +440,42 @@ class JobProgress(ForemanTestCase):  # T-3044: the loops the page shows write do
         self.assertEqual([(x["done"], x["note"]) for x in after], [(k, "exam fake") for k in range(3)])
         self.assertEqual(len({x["t0"] for x in seen + after}), 1, "one rate over the exam")
         self.assertIsNone(self._prog())
+
+    def test_a_stop_of_a_plain_exam_run_kills_its_children(self):  # T-4870: the else branch kills on stop too
+        from sampo import bench, louhi
+        self.addCleanup(bench.STOP.clear)
+        os.makedirs(louhi._answers(self.p, "r1", "fake"))
+
+        def fake(base, key):
+            raise KeyboardInterrupt  # a stop (SIGTERM as KeyboardInterrupt) while the child runs
+        picked = [{"id": f"s{i}", "kind": "bug", "split": "holdout"} for i in range(2)]
+        with mock.patch.dict(louhi.AGENTS, {"fake": fake}), \
+                mock.patch.object(louhi, "load", return_value={"scenarios": picked}), \
+                mock.patch.object(louhi, "_key", return_value={}), mock.patch.object(louhi, "grade", return_value={}), \
+                mock.patch.object(bench, "kill_live") as kill, \
+                mock.patch.object(louhi, "_pool", lambda fn, items: [fn(x) for x in items]):
+            with self.assertRaises(KeyboardInterrupt):
+                louhi._run_agent(self.p, "r1", "fake", "all", None, None, None, 20, None, 1, None, None)
+        kill.assert_called_once_with()
+
+    def test_a_plain_run_after_a_stop_starts_with_the_stop_cleared(self):  # T-6649 edge: a stopped run left STOP set
+        from sampo import bench, louhi
+        self.addCleanup(bench.STOP.clear)
+        bench.STOP.set()  # what a stopped session run leaves: its fm code children would refuse to start
+        os.makedirs(louhi._answers(self.p, "r2", "fake"))
+        src, seen = os.path.join(self.tmp, "src2"), []
+        os.makedirs(src)
+
+        def fake(base, key):
+            seen.append(bench.STOP.is_set())
+            return {"answer": "x"}, src
+        picked = [{"id": "s1", "kind": "bug", "split": "holdout"}]
+        with mock.patch.dict(louhi.AGENTS, {"fake": fake}), \
+                mock.patch.object(louhi, "load", return_value={"scenarios": picked}), \
+                mock.patch.object(louhi, "_key", return_value={}), mock.patch.object(louhi, "grade", return_value={}), \
+                mock.patch.object(louhi, "_pool", lambda fn, items: [fn(x) for x in items]):
+            louhi._run_agent(self.p, "r2", "fake", "all", None, None, None, 20, None, 1, None, None)
+        self.assertEqual(seen, [False], "the plain run's scenarios start with the stop cleared, as a session run's do")
 
     def _genesis(self):
         from sampo import louhi
@@ -625,17 +706,37 @@ class Serve(ForemanTestCase):
         self.assertEqual(st, 403)
         self.assertIn("sampo watch --web --url", body)
 
-    def test_the_stream_sends_state_events(self):
+    def _first_state_event(self):
         self.login()
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(conn.close)
         conn.request("GET", "/api/stream", headers={"Host": f"127.0.0.1:{self.port}", "Cookie": self.cookie})
         r = conn.getresponse()
+        self.addCleanup(r.close)
         self.assertEqual((r.status, r.getheader("Content-Type")), (200, "text/event-stream"))
         self.assertEqual(r.readline().decode().strip(), "event: state")
         data = r.readline().decode()
         self.assertTrue(data.startswith("data: "))
-        self.assertEqual(set(json.loads(data[6:])), FIELDS)
-        conn.close()
+        return json.loads(data[6:])
+
+    # T-5549: concurrent writes during the first snapshot legitimately add a stale flag.
+    @mock.patch.object(live, "_stamp", new=lambda p: "unchanged")
+    def test_the_stream_sends_state_events(self):
+        self.assertEqual(set(self._first_state_event()), FIELDS)
+
+    def test_the_stream_marks_the_first_event_stale_when_an_input_moves_during_collection(self):
+        snapshot = live.snapshot
+
+        def changed(*args, **kwargs):
+            state = snapshot(*args, **kwargs)
+            Path(self.p.dir, "concurrent-update").touch()
+            return state
+
+        with mock.patch.object(live, "snapshot", changed):
+            state = self._first_state_event()
+        self.assertEqual(set(state), FIELDS | {"stale"})
+        self.assertIs(state["stale"], True)
+        self.assertEqual(state["project"]["slug"], self.p.slug)
 
     def test_the_servers_own_uid_gets_in_with_no_link_another_uid_does_not(self):  # T-3023
         self.peer_mock.return_value = os.getuid()
@@ -788,6 +889,7 @@ class Serve(ForemanTestCase):
             except (OSError, ValueError):
                 pass
             time.sleep(0.02)
+        self.fail("no complete kept frame was published before the restart")
 
     def _restart(self):  # T-5549: a second server on the same project (a restart), serving on its own port; its
         # session secret is its own, so this logs in there and the cookie after it is the new server's
@@ -866,6 +968,22 @@ class Serve(ForemanTestCase):
         self.assertEqual((first.get("stale"), first["at"]), (True, built["at"]))
         self.assertEqual(first["project"]["slug"], self.p.slug)
 
+    def test_first_frame_can_be_stale_even_when_built_from_scratch(self):
+        path = os.path.join(self.p.dir, "live-frame.json")
+
+        def build():
+            Path(self.p.dir, "concurrent-update").touch()
+            return {"at": c.now()}
+
+        frames = live.Frames(build, lambda: live._stamp(self.p), path)
+        self.assertIsNone(frames.frame)
+        frames._tick()
+        frame, stale = frames.take(0)
+        self.assertFalse(frame.kept)
+        self.assertTrue(stale, "an input moved while the server built the first frame")
+
+    # Isolate kept-file rejection from a concurrent change to a collector input.
+    @mock.patch.object(live, "_stamp", new=lambda p: "unchanged")
     def test_first_frame_a_corrupt_or_linked_kept_frame_is_not_served(self):  # T-5549
         self.login()
         c1, r1, _ = self._open()
@@ -903,10 +1021,17 @@ class Serve(ForemanTestCase):
                 mock.patch.object(live, "STREAM_S", 0.1):
             c1, r1, _ = self._open()
             c2, r2, _ = self._open()
+            # The headers arrive before subscribe(). Observe both streams before counting their builder.
+            for r in (r1, r2):
+                self._frame(r)
             names = [t.name for t in threading.enumerate() if t.name == "live-frames"]
             self.assertEqual(len(names), 1, "one builder thread for every stream, not one per stream")
+            view, = self.server.frames.values()
+            with view.cond:
+                self.assertEqual(view.subs, 2)
+                self.assertTrue(view.thread.is_alive())
             for r in (r1, r2):
-                for _ in range(3):
+                for _ in range(2):
                     self._frame(r)
             self.assertEqual(n["builds"], 1, "two streams, three ticks each: one build, the stamp never changed")
             stamp["v"] = "b"  # a changed stamp: one more build, shared by both streams
@@ -1020,7 +1145,7 @@ class Serve(ForemanTestCase):
             fr._keep(b'{"at": "x"}')
         self.assertEqual(modes, [0o600], "the temp file is 0600 before it is renamed over the kept file")
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
-        self.assertEqual(open(path, "rb").read(), b'{"at": "x"}')
+        self.assertEqual(Path(path).read_bytes(), b'{"at": "x"}')
 
     def test_all_carries_every_open_projects_asks_ships_and_gate_tagged_and_none_of_a_sensitive_one(self):  # T-3731
         op, sp = self._two_more()
@@ -1117,11 +1242,25 @@ class Url(ForemanTestCase):
     def test_url_reprints_what_the_server_wrote(self):
         self.fm("task", "new", "x", "--type", "FEATURE", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus")
         p = c.find_project(self.repo)
-        self.assertNotEqual(self.fm("watch", "--web", "--url", check=False).returncode, 0)  # none running
-        live.write_url(p, "http://127.0.0.1:1/?t=abc")
-        out = self.fm("watch", "--web", "--url")
-        self.assertEqual(out.stdout.strip(), "http://127.0.0.1:1/?t=abc")
+        from types import SimpleNamespace
+        from sampo import cli
+        args = SimpleNamespace(url=True)
+        with mock.patch.object(cli, "resolve", return_value=p):
+            with self.assertRaises(cli.UsageError):
+                live.cmd_live(args)
+            live.write_url(p, "http://127.0.0.1:1/?t=abc")
+            with mock.patch("builtins.print") as display:
+                self.assertEqual(live.cmd_live(args), 0)
+            display.assert_called_once_with("http://127.0.0.1:1/?t=abc")
         self.assertEqual(os.stat(os.path.join(p.dir, "live.url")).st_mode & 0o777, 0o600)
+
+        # T-12236 moved the public command to the Factory. Never emit the stale page file.
+        missing = self.fm("watch", "--web", "--url", check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertEqual(missing.stdout, "")
+        hub = "http://127.0.0.1:9191"
+        out = self.fm("watch", "--web", "--url", env={"SAMPO_FACTORY_HUB_URL": hub})
+        self.assertEqual(out.stdout, hub + "\n")
 
 
 class Act(ForemanTestCase):  # T-3026: POST /api/act, with the same-uid peer the browser is: only the refusals stand between it and a verb
@@ -1165,6 +1304,21 @@ class Act(ForemanTestCase):  # T-3026: POST /api/act, with the same-uid peer the
 
     def rows(self):
         return c.ledger_events(self.p, ["live_act"])
+
+    def test_an_empty_transfer_encoding_header_is_refused_with_411(self):  # T-14342: get() saw only the first header
+        before = len(self.rows())
+        for te in (["", "chunked"], [""]):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.putrequest("POST", "/api/act", skip_host=True)
+            for k, v in {"Host": f"127.0.0.1:{self.port}", "Content-Type": "application/json", "Origin": self.origin,
+                         "X-Sampo-Nonce": self.nonce, "Content-Length": "2"}.items():
+                conn.putheader(k, v)
+            for v in te:
+                conn.putheader("Transfer-Encoding", v)
+            conn.endheaders(b"{}")
+            self.assertEqual(conn.getresponse().status, 411, te)
+            conn.close()
+        self.assertEqual(len(self.rows()), before)
 
     def test_each_action_runs_its_verb_and_is_logged(self):
         slug = self.p.slug
@@ -1230,6 +1384,27 @@ class Act(ForemanTestCase):  # T-3026: POST /api/act, with the same-uid peer the
                {"action": "lane_reply", "project": "no-such-project", "task": "T-0001", "text": "x"},
                {"action": "lane_reply", "project": self.p.slug, "task": "T-0001", "text": "x" * (live.NOTE_MAX + 1)}]
         with mock.patch.object(c, "andons", return_value=[("T-0001", "Which model?")]), mock.patch("sampo.bus.send") as send:
+            for body in bad:
+                self.assertEqual(self.act(body)[0], 400, body)
+        send.assert_not_called()
+
+    def test_a_say_from_the_console_is_written_by_the_same_writer_as_the_cli(self):  # T-8398
+        sent = []
+        with mock.patch("sampo.bus._send_message", side_effect=lambda m: sent.append(m) or m):
+            st, out = self.act({"action": "say", "project": self.p.slug, "kind": "steer", "to": "all", "text": " hold the merge "})
+        self.assertEqual((st, json.loads(out)["ok"]), (200, True), out)
+        self.assertEqual([(m["source"], m["type"], m["to"], m["from"], m["text"], m["project"]) for m in sent],
+                         [("say", "steer", "all", "user", "hold the merge", self.p.slug)], "the bus sees a `sampo say` message")
+        d = self.rows()[0]["data"]
+        self.assertEqual((d["action"], d["len"], d["kind"]), ("say", 14, "steer"))
+        self.assertNotIn("merge", json.dumps(self.rows()))
+
+    def test_a_console_say_with_a_bad_kind_or_no_live_target_is_refused_and_writes_nothing(self):  # T-8398
+        bad = [{"action": "say", "project": self.p.slug, "kind": "shout", "to": "all", "text": "x"},
+               {"action": "say", "project": self.p.slug, "kind": "steer", "to": "", "text": "x"},
+               {"action": "say", "project": self.p.slug, "kind": "steer", "to": "zz-not-live", "text": "x"},
+               {"action": "say", "project": self.p.slug, "kind": "steer", "to": "all", "text": "   "}]
+        with mock.patch("sampo.bus._send_message") as send:
             for body in bad:
                 self.assertEqual(self.act(body)[0], 400, body)
         send.assert_not_called()
@@ -1367,9 +1542,9 @@ class Act(ForemanTestCase):  # T-3026: POST /api/act, with the same-uid peer the
         child.wait.side_effect = [live.subprocess.TimeoutExpired("x", 1), 0]
         # T-6095: killsafe.killpg signals only a pid a real Popen of this process started, and a Mock(pid=N) never is, so
         # the stub declares its child started (T-6183) and the guard stays in the path; os.killpg is the layer patched
-        from sampo import killsafe
-        with mock.patch.dict(killsafe._STARTED, {4242: None}), \
-                mock.patch.object(live.subprocess, "Popen", return_value=child) as popen, mock.patch.object(live.os, "killpg") as kill:
+        from helpers import simulated_child_group
+        with simulated_child_group(child.pid) as kill, \
+                mock.patch.object(live.subprocess, "Popen", return_value=child) as popen:
             self.assertEqual(live._run(["resume", "-p", "x"], self.p), 124)
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
         kill.assert_called_once_with(4242, live.signal.SIGKILL)
@@ -1426,6 +1601,26 @@ class IdleCost(ForemanTestCase):  # T-6013: an idle sampo watch --web costs next
                 n["n"] += 1                    # runs in its own background thread, on its own clock (T-4071)
             return real(*a, **k)
         return n, mock.patch.object(c, "load_briefs", counted)
+
+    def test_unchanged_inputs_share_one_listing_and_atomic_save_invalidates_both_views(self):
+        tasks = os.path.join(self.p.dir, "tasks")
+        n, patch = self._parses()
+        with patch, mock.patch.object(live, "_listing", wraps=live._listing) as listings, \
+                mock.patch.dict(live.COLLECTORS, {"stats": lambda p: {}}):
+            first, machine = live.snapshot(self.p), live.machine()
+            self.assertEqual(first["focus"]["title"], "Idle it")
+            self.assertIs(first, live.snapshot(self.p))
+            self.assertIs(machine, live.machine())
+            self.assertEqual(n["n"], 1)
+            # One directory walk for the snapshot and one for the separate machine view.
+            self.assertEqual(listings.call_args_list.count(mock.call(tasks)), 2)
+            path = next(os.path.join(tasks, f) for f in os.listdir(tasks) if f.endswith(".md"))
+            with open(path, encoding="utf-8") as f:
+                body = f.read()
+            c.write_atomic(path, body.replace("Idle it", "Changed"))
+            self.assertEqual(live.snapshot(self.p)["focus"]["title"], "Changed")
+            self.assertIsNot(live.machine(), machine)
+            self.assertEqual(n["n"], 2)
 
     def test_the_briefs_are_parsed_again_only_when_a_brief_file_moved(self):
         n, patch = self._parses()
@@ -1562,3 +1757,329 @@ class IdleCost(ForemanTestCase):  # T-6013: an idle sampo watch --web costs next
             fr.close()
         self.assertEqual(n["builds"], 1, "nothing changed: one build, then the held frame again")
         self.assertLess(cpu / wall, 0.05, f"{cpu:.3f} s of cpu over {wall:.1f} s idle")
+# T-3111 review: works.js run under node with a fake DOM and fetch. argv[2] is the script; it prints one JSON line:
+# the POSTs it sent (label, id, nonce) and the ids drawn after the last one.
+WORKS_HARNESS = r'''
+const fs = require("fs");
+const elems = {};
+class E {
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.listeners = {};
+    this.className = ""; this.textContent = ""; this.disabled = false; this.classList = {toggle() {}}; }
+  append(...xs) { this.children.push(...xs); }
+  replaceChildren(...xs) { this.children = xs; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
+  click() { (this.listeners.click || []).forEach(f => f()); }
+  focus() {}
+  all() { const out = []; const walk = n => { for (const c of n.children) if (c && c.tag) { out.push(c); walk(c); } }; walk(this); return out; }
+  querySelectorAll(sel) {
+    const m = sel.match(/^(\w+)\.(\w+)$/), b = sel.match(/^button\[data-label="(\w+)"\]$/);
+    return this.all().filter(e => m ? e.tag === m[1] && (" " + e.className + " ").includes(" " + m[2] + " ")
+      : b ? e.tag === "button" && e.dataset.label === b[1] : false);
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+const meta = new E("meta"); meta.content = "nonce-1";
+for (const id of ["works-list", "works-types", "works-status", "works-count", "works-empty"]) elems[id] = new E("div");
+globalThis.document = {
+  body: new E("body"), createElement: t => new E(t),
+  getElementById: id => elems[id] || null,
+  querySelector: sel => (sel === 'meta[name="sampo-act"]' ? meta : null),
+};
+const DATA = {total: 2, types: [{type: "icon", count: 2}], flags: [], works: [
+  {id: "a1", type: "icon", rank: 110, verdict: "pick"}, {id: "a2", type: "icon", rank: 20, verdict: null}]};
+const posts = [];
+globalThis.fetch = (url, opts) => {
+  if (opts && opts.method === "POST") {
+    const body = JSON.parse(opts.body);
+    posts.push({id: body.id, label: body.label, nonce: opts.headers["X-Sampo-Nonce"]});
+    return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve({ok: true})});
+  }
+  return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve(DATA)});
+};
+const tick = () => new Promise(r => setTimeout(r, 30));
+(async () => {
+  (0, eval)(fs.readFileSync(process.argv[2], "utf8"));
+  await tick();
+  const list = elems["works-list"];
+  const btn = (id, label) => list.querySelectorAll("article.work").find(a => a.dataset.id === id)
+    .querySelectorAll('button[data-label="' + label + '"]')[0];
+  btn("a1", "pick").click(); await tick();
+  btn("a2", "veto").click(); await tick();
+  btn("a1", "veto").click(); await tick();
+  console.log(JSON.stringify({posts, ids: list.querySelectorAll("article.work").map(a => a.dataset.id),
+    status: elems["works-status"].textContent}));
+})().catch(e => console.log(JSON.stringify({error: String((e && e.stack) || e)})));
+'''
+
+
+# works.js reading a list a page at a time while a pick reorders it between two reads: the second page repeats a1.
+WORKS_PAGES_HARNESS = WORKS_HARNESS.split("const DATA")[0] + r'''
+const all = [{id: "a1", type: "icon", rank: 110, verdict: "pick"}, {id: "a2", type: "icon", rank: 20, verdict: null}];
+let n = 0;
+globalThis.fetch = url => {
+  n += 1;
+  const off = Number(url.split("offset=")[1]);
+  const works = n === 2 ? [all[0]] : all.slice(off, off + 1);  // the 2nd read lands after a reorder: it repeats a1
+  return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve({total: 2, types: [{type: "icon", count: 2}],
+    flags: [], works})});
+};
+const tick = () => new Promise(r => setTimeout(r, 30));
+(async () => {
+  (0, eval)(fs.readFileSync(process.argv[2], "utf8"));
+  await tick();
+  console.log(JSON.stringify({ids: elems["works-list"].querySelectorAll("article.work").map(a => a.dataset.id), reads: n}));
+})().catch(e => console.log(JSON.stringify({error: String((e && e.stack) || e)})));
+'''
+
+
+class WorksLive(ForemanTestCase):
+    """T-3111: the live page's works gallery: GET /works (the page), /api/works (the list), /works/<id>.<theme>.svg (a
+    render, in a sandbox) and the act that records a pick or veto per work with the time."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("task", "new", "Judge it", "--type", "FEATURE", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus")
+        live._CACHE.clear()
+        self.p = c.find_project(self.repo)
+        self.store = os.path.join(self.tmp, "worksstore")
+        os.makedirs(self.store)
+        ns = 'xmlns="http://www.w3.org/2000/svg"'
+        with open(os.path.join(self.store, "works.jsonl"), "w", encoding="utf-8") as f:
+            for wid, rank, kind in (("a1", 10, "icon"), ("a2", 20, "icon"), ("b1", 5, "spot")):
+                svg = f'<svg {ns} viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="6"/></svg>'
+                f.write(json.dumps({"id": wid, "type": kind, "writer": "w1", "rank": rank, "svg": svg}) + "\n")
+        env = mock.patch.dict(os.environ, {"SAMPO_WORKS": self.store})
+        env.start()
+        self.addCleanup(env.stop)
+        peer = mock.patch.object(live, "peer_uid", return_value=os.getuid())
+        peer.start()
+        self.addCleanup(peer.stop)
+        self.server, self.token = live.make(self.p)
+        self.port = self.server.server_address[1]
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=live.serve, args=(self.server, self.stop), daemon=True)
+        self.thread.start()
+        self.addCleanup(self.thread.join, 5)
+        self.addCleanup(self.stop.set)
+        self.origin = f"http://127.0.0.1:{self.port}"
+
+    def call(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request(method, path, body=body, headers={"Host": f"127.0.0.1:{self.port}", **(headers or {})})
+        r = conn.getresponse()
+        out = r.status, r.read().decode(), dict(r.getheaders())
+        conn.close()
+        return out
+
+    def nonce(self):
+        return self.call("GET", "/works")[1].split('<meta name="sampo-act" content="')[1].split('"')[0]
+
+    def act(self, body):
+        h = {"Content-Type": "application/json", "Origin": self.origin, "X-Sampo-Nonce": self.nonce()}
+        return self.call("POST", "/api/act", json.dumps(body), h)[:2]
+
+    def test_the_page_is_served_with_the_act_token_a_nonce_csp_and_its_own_script(self):
+        st, body, h = self.call("GET", "/works")
+        self.assertEqual(st, 200)
+        self.assertIn("text/html", h["Content-Type"])
+        self.assertIn('<meta name="sampo-act"', body)
+        self.assertIn('src="/static/works.js"', body)
+        self.assertIn('id="works-list"', body)
+        self.assertIn("script-src 'self' 'nonce-", h["Content-Security-Policy"])
+        self.assertNotIn("unsafe", h["Content-Security-Policy"])
+        self.assertIn('href="/works"', self.call("GET", "/")[1], "the live page links it")
+
+    def test_the_script_has_a_keyboard_reachable_large_view_and_keeps_focus_after_a_verdict(self):
+        js = self.call("GET", "/static/works.js")[1]
+        self.assertIn('"v zoom"', js, "a real button opens the large view")
+        self.assertIn("focusWork", js, "load() re-focuses the work's verdict button")
+        self.assertIn("rank now", js, "the new rank is announced")
+
+    def test_the_list_names_each_work_its_type_rank_and_verdict_by_type_then_rank(self):
+        st, body, h = self.call("GET", "/api/works")
+        self.assertEqual(st, 200)
+        self.assertIn("application/json", h["Content-Type"])
+        got = json.loads(body)
+        self.assertEqual([w["id"] for w in got["works"]], ["a2", "a1", "b1"])
+        self.assertEqual(got["total"], 3)
+        self.assertEqual([(t["type"], t["count"]) for t in got["types"]], [("icon", 2), ("spot", 1)])
+        self.assertNotIn("svg", got["works"][0], "the list is small: each render is its own file")
+        self.assertEqual(got["works"][0]["verdict"], None)
+
+    def test_the_list_comes_a_page_at_a_time_and_the_script_reads_them_all(self):  # T-3111 review: past the page cap
+        got = json.loads(self.call("GET", "/api/works?offset=2")[1])
+        self.assertEqual([w["id"] for w in got["works"]], ["b1"])
+        self.assertEqual(got["total"], 3)
+        self.assertEqual(json.loads(self.call("GET", "/api/works?offset=-4x")[1])["works"][0]["id"], "a2")
+        js = self.call("GET", "/static/works.js")[1]
+        self.assertIn("offset=", js, "the script asks for the next page until it has every work")
+
+    def test_a_superscript_digit_offset_is_no_offset_and_no_traceback(self):  # T-3111 review: '²'.isdigit() is True, int() raises
+        st, body, _ = self.call("GET", "/api/works?offset=%C2%B2")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["works"][0]["id"], "a2")
+        self.assertEqual(self.call("GET", "/api/works?offset=" + "9" * 40)[0], 200, "a long digit run is no offset either")
+
+    def test_the_page_script_posts_a_clear_when_a_verdict_is_pressed_again(self):  # T-3111 review: follow A and C
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        harness = os.path.join(self.store, "works-harness.js")
+        with open(harness, "w", encoding="utf-8") as f:
+            f.write(WORKS_HARNESS)
+        js = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "live", "works.js")
+        out = subprocess.run(["node", harness, js], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertNotIn("error", got, got)
+        self.assertEqual([(p["id"], p["label"], p["nonce"]) for p in got["posts"]],
+                         [("a1", "clear", "nonce-1"), ("a2", "veto", "nonce-1"), ("a1", "veto", "nonce-1")],
+                         "a pressed verdict is taken back (clear); the other one is a change")
+        self.assertEqual(got["ids"], ["a1", "a2"], "the page redraws the works after each verdict")
+
+    def test_pages_read_across_a_reorder_show_each_work_once_and_none_missing(self):
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        harness = os.path.join(self.store, "works-pages-harness.js")
+        with open(harness, "w", encoding="utf-8") as f:
+            f.write(WORKS_PAGES_HARNESS)
+        js = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "live", "works.js")
+        out = subprocess.run(["node", harness, js], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertNotIn("error", got, got)
+        self.assertEqual(got["ids"], ["a1", "a2"], "a work repeated by a reorder is read again from the top, never shown twice or dropped")
+        self.assertLessEqual(got["reads"], 8, "the re-read is bounded")
+
+    def test_a_render_is_served_per_theme_in_a_sandbox_and_nothing_else_is(self):
+        st, body, h = self.call("GET", "/works/a1.dark.svg")
+        self.assertEqual(st, 200)
+        self.assertEqual(h["Content-Type"].split(";")[0], "image/svg+xml")
+        self.assertIn('color="#e6e8eb"', body)
+        self.assertIn("default-src 'none'", h["Content-Security-Policy"])
+        self.assertIn("sandbox", h["Content-Security-Policy"])
+        self.assertIn('color="#1b1f24"', self.call("GET", "/works/a1.light.svg")[1])
+        for bad in ("/works/zz.light.svg", "/works/a1.sepia.svg", "/works/..%2Fa1.light.svg", "/works/a1.light.png",
+                    "/works/a1.light.svg/x", "/works/", "/works/works.jsonl"):
+            self.assertEqual(self.call("GET", bad)[0], 404, bad)
+
+    def test_a_peer_that_is_not_the_user_gets_no_list_and_no_render(self):
+        with mock.patch.object(live, "peer_uid", return_value=os.getuid() + 1):
+            for path in ("/works", "/api/works", "/works/a1.light.svg"):
+                self.assertEqual(self.call("GET", path)[0], 403, path)
+
+    def test_the_act_runs_the_works_pick_verb_and_logs_the_id_and_label(self):
+        with mock.patch.object(live, "_run", return_value=0) as run:
+            st, out = self.act({"action": "works_pick", "id": "a1", "label": "pick"})
+        self.assertEqual((st, json.loads(out)["exit"]), (200, 0))
+        run.assert_called_once_with(["works", "pick", "a1", "pick"], self.p)
+        d = c.ledger_events(self.p, ["live_act"])[0]["data"]
+        self.assertEqual((d["action"], d["id"], d["label"], d["exit"]), ("works_pick", "a1", "pick", 0))
+
+    def test_a_bad_id_or_label_is_a_400_and_runs_nothing(self):
+        with mock.patch.object(live, "_run") as run:
+            for body in ({"action": "works_pick"}, {"action": "works_pick", "id": "a1"},
+                         {"action": "works_pick", "label": "pick"}, {"action": "works_pick", "id": "a1", "label": "love"},
+                         {"action": "works_pick", "id": "--evil", "label": "pick"},
+                         {"action": "works_pick", "id": "../a1", "label": "pick"},
+                         {"action": "works_pick", "id": 5, "label": "pick"},
+                         {"action": "works_pick", "id": "a1", "label": ["pick"]},
+                         {"action": "works_pick", "id": "a" * 80, "label": "pick"}):
+                self.assertEqual(self.act(body)[0], 400, body)
+        run.assert_not_called()
+
+    def test_a_pick_through_the_page_is_a_row_with_the_time_and_the_ranks_move(self):
+        before = time.time()
+        st, out = self.act({"action": "works_pick", "id": "a1", "label": "pick"})
+        self.assertEqual((st, json.loads(out)["exit"]), (200, 0), out)
+        self.assertEqual(self.act({"action": "works_pick", "id": "a2", "label": "veto"})[0], 200)
+        with open(os.path.join(self.store, "picks.jsonl"), encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f]
+        self.assertEqual([(r["id"], r["label"]) for r in rows], [("a1", "pick"), ("a2", "veto")])
+        self.assertTrue(all(before - 1 <= r["ts"] <= time.time() + 1 for r in rows), "each row carries the time")
+        got = json.loads(self.call("GET", "/api/works")[1])
+        self.assertEqual([(w["id"], w["verdict"]) for w in got["works"]], [("a1", "pick"), ("a2", "veto"), ("b1", None)])
+        self.assertEqual({w["id"]: w["rank"] for w in got["works"]}, {"a1": 110, "a2": -80, "b1": 5})
+
+
+class BoardMemo(ForemanTestCase):  # T-6040, T-6069: the Board's facts are keyed on their inputs, not rebuilt per build
+    def setUp(self):
+        super().setUp()
+        self.fm("task", "new", "Board memo", "--type", "FEATURE", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus")
+        self.p = c.find_project(self.repo)
+        live._CACHE.clear()
+        live._BRIEFS.clear()
+        live._BOARD.clear()
+
+    def _counted_parts(self):
+        from sampo import board as bd
+        n = dict.fromkeys(bd.PARTS, 0)
+        wrapped = {}
+        for name, real in bd.PARTS.items():
+            def one(p, name=name, real=real):
+                n[name] += 1
+                return real(p)
+            wrapped[name] = one
+        return n, mock.patch.dict(bd.PARTS, wrapped)
+
+    def test_board_collector_memo(self):  # T-6069: the page's build reads the Board once per unchanged stamp, not per build
+        n, patch = self._counted_parts()
+        stats_off = mock.patch.dict(live.COLLECTORS, {"stats": lambda p: {}})
+        with patch, stats_off:
+            live._build_one(self.p)
+            live._build_one(self.p)
+            live._build_one(self.p)
+            self.assertEqual(max(n.values()), 1, f"three builds, one Board collect: {n}")
+
+    def _touch(self, *parts):
+        path = os.path.join(self.p.dir, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("x\n")
+
+    def test_board_collect_stamp_keyed(self):  # T-6040: an unchanged stamp keeps the Board's parts; a moved input rebuilds them
+        from sampo import board as bd
+        n, patch = self._counted_parts()
+        with patch:
+            live.board(self.p)
+            first = dict(n)
+            self.assertTrue(all(v == 1 for v in first.values()), f"the first build collects each part once: {first}")
+            live.board(self.p)
+            live.board(self.p)
+            self.assertEqual(n, first, "no input moved: the next two builds reuse the parts")
+            self._touch("tasks", "T-0099-new.md")  # a brief appears: the tasks listing moves, so the stamp moves
+            live.board(self.p)
+            recollected = sorted(k for k in first if n[k] == 2)
+            self.assertEqual(recollected, sorted(k for k in first if k not in bd.SLOW),
+                             f"a moved input recollects the parts with no TTL of their own (SLOW keeps its own): {n}")
+
+    def test_board_memo_expires_after_frame_max(self):  # T-5549: even an unchanged stamp is rebuilt every FRAME_MAX_S
+        n, patch = self._counted_parts()
+        clock = {"t": 1000.0}
+        with patch, mock.patch.object(live.time, "monotonic", lambda: clock["t"]):
+            live.board(self.p)
+            clock["t"] += live.FRAME_MAX_S - 1
+            live.board(self.p)
+            self.assertEqual(max(n.values()), 1, "under FRAME_MAX_S: still the one collect")
+            clock["t"] += 2
+            live.board(self.p)
+            self.assertEqual(max(n.values()), 2, "past FRAME_MAX_S: collected again")
+
+
+class UnreadableProjectHidden(ForemanTestCase):  # T-12452: a project whose meta.json cannot be read is hidden, not open
+    def test_T12452_a_spend_row_naming_an_unreadable_project_is_left_out(self):
+        rogue = os.path.join(c.projects_dir(), "rogue-ab12")
+        os.makedirs(rogue, exist_ok=True)
+        with open(os.path.join(rogue, "meta.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        ts = time.strftime(live.SPEND_AT, time.gmtime())
+        rows = [({"ts": ts, "usd": 1.0, "project": "rogue-ab12"}, b"k1"), ({"ts": ts, "usd": 2.0, "project": "other-cd34"}, b"k2")]
+        hidden = c.unreadable_slugs(c.all_projects())
+        self.assertEqual(hidden, {"rogue-ab12"})
+        with mock.patch.object(live, "_spend_window", return_value=rows):
+            self.assertEqual([r["project"] for r in live._spend_rows(hidden)], ["other-cd34"], "the unreadable project's row is hidden")
+            self.assertEqual(len(live._spend_rows(set())), 2, "with nothing hidden, both rows stay")

@@ -107,7 +107,7 @@ class ShipFixture(ForemanTestCase):
         with open(path) as f:
             return f.read()
 
-    def holder(self, picks=None, started=None, ticks=True, alive=True):
+    def holder(self, picks=None, started=None, ticks=True, alive=True, test=""):
         """A fake running ship: the claim a ship writes, held by a process that is alive (a sleeper) or gone."""
         proc = subprocess.Popen(["sleep", "600"] if alive else ["true"])
         self.procs.append(proc)
@@ -115,7 +115,7 @@ class ShipFixture(ForemanTestCase):
             proc.wait()
         claim = {"pid": proc.pid, "ticks": (train._ticks(proc.pid) or 12345) if ticks else 0,
                  "started": started or time.time(), "at": c.now(), "head": "0" * 40,
-                 "picks": picks if picks is not None else ["f" * 40], "task": "T-0000"}
+                 "picks": picks if picks is not None else ["f" * 40], "task": "T-0000", "test": test}
         c.update_meta(self.p, ship_claim=claim)
         return proc
 
@@ -155,7 +155,7 @@ class ShipWaits(ShipFixture):
     def test_a_ship_whose_commits_the_running_ship_already_carries_ends_at_once_without_tests(self):
         self.grant()
         mine = sh(self.repo, "rev-list", "--reverse", "HEAD~2..HEAD").split()
-        holder = self.holder(picks=[*mine, "e" * 40])
+        holder = self.holder(picks=[*mine, "e" * 40], test=self.suite_cmd())  # T-14147: carried under the same test command
         before = self.main_log()
         r = self.fm("ship", "--remote", "origin", "--test", self.suite_cmd(), check=False, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -172,6 +172,28 @@ class ShipWaits(ShipFixture):
         self.assertNotIn("waiting for", r.stdout + r.stderr)
         self.assertEqual(self.run_count(), 1, "it tested at once")
         self.assertEqual(self.main_log()[:2], ["add b", "add a"])
+
+    def test_a_red_recorded_class_still_red_on_its_rerun_refuses_the_ship_before_the_suite(self):  # T-7813
+        # a baseline task recorded one class red; a real ship reruns it alone first and it is still red: refused at once,
+        # the suite never runs and nothing is pushed
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"), exist_ok=True)
+        with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w", encoding="utf-8") as f:
+            f.write("import sys\nprint('FAIL', *sys.argv[1:])\nsys.exit(1)\n")  # the runner: every class named is red
+        sh(self.repo, "add", "plugin/tests/run.py")
+        sh(self.repo, "commit", "-qm", "add the runner")
+        base = self.task("the trunk baseline")
+        b = c.find_brief(self.p, base)
+        b.meta["baseline"] = True
+        c.save_brief(self.p, b)
+        c.log_event(self.p, "baseline_red", task=base, data={"failing": ["test_red.Cls"]})
+        self.grant()
+        before = self.main_log()
+        proc, out = self.start("--test", self.suite_cmd())
+        self.assertNotEqual(proc.wait(timeout=120 * busy_factor()), 0, self.text(out))
+        self.assertIn("red first", self.text(out), self.text(out))  # the rerun is what refused, not some other check
+        self.assertIn("test_red.Cls", self.text(out), "the refusal names the class that is still red")
+        self.assertEqual(self.run_count(), 0, "the suite never runs")
+        self.assertEqual(self.main_log(), before, "nothing is pushed")
 
     def test_a_holder_that_is_gone_never_blocks(self):
         self.holder(alive=False)
@@ -430,7 +452,7 @@ class Bounds(ForemanTestCase):
         from unittest import mock
         from sampo import lanes, release
         small = {"prepare": 0.2, "wait": 0.6, "hold": 0.2, "gates": 0.2, "suite": 0.2, "rerun": 0.2, "finish": 0.2}
-        with mock.patch.object(release, "ship_caps", lambda limit=None: dict(small)), \
+        with mock.patch.object(release, "ship_caps", lambda limit=None, *, ceiling=False: dict(small)), \
                 mock.patch.object(lanes, "SHIP_YIELD_POLL", 0.05), \
                 mock.patch.object(train, "_ship_alive", lambda p: {"pid": os.getpid()}):
             t0 = time.monotonic()
@@ -450,13 +472,29 @@ class Bounds(ForemanTestCase):
         with mock.patch.object(release, "ship_caps", lambda limit=None: {"rerun": 10}):
             self.assertEqual(release._rerun_timeout(), 1.0, "a floor, never zero or negative")
 
+    def test_the_recorded_red_run_scales_with_load_inside_the_suite_phase(self):
+        # T-6831 review: a loaded host gets a longer bound for the recorded red classes (not a fixed 900 s refusal), capped
+        # inside the suite phase that runs them
+        from unittest import mock
+        from sampo import release
+        suite = release.ship_caps()["suite"]
+        with mock.patch.object(c, "load_scaled", lambda s: s * 2):
+            self.assertGreater(release._red_first_timeout(), release.RED_FIRST_S, "a loaded host gets a longer run")
+        with mock.patch.object(c, "load_scaled", lambda s: s):
+            self.assertEqual(release._red_first_timeout(), release.RED_FIRST_S)
+        with mock.patch.object(c, "load_scaled", lambda s: s * 40):  # T-6831 review: load 40 ran up to about 2 h
+            got = release._red_first_timeout()
+            self.assertLessEqual(got, 2700, "minutes, not the suite's hours, whatever the load")
+            self.assertLess(got, suite - release.LOAD_WAIT_S, "the run ends itself before the land ends the ship")
+        with mock.patch.object(release, "ship_caps", lambda limit=None: {"suite": 10}):
+            self.assertEqual(release._red_first_timeout(), 1.0, "a floor, never zero or negative")
+
 
 # T-5985: every `os.kill(pid, 0)` in plugin/lib/sampo is a pid-only answer. A wait on a ship, a verify or a check must
 # not use one (a reused pid then reads as the ship still running): those compare start ticks (core.same_process). The
 # rest are listed here, each with why a pid alone is enough (key: file, enclosing top-level function).
 PID_ONLY = {
     ("core.py", "_alive"): "the one pid-only answer: same_process falls back to it for a marker that recorded no start time",
-    ("board.py", "_train_runs"): "a display of runs, never a wait",
     ("bus.py", "record_pid"): "a record of who listens, not a wait on one",
     ("bus.py", "watch"): "the watcher's own parent: it ends with it",
     ("cli.py", "_alive"): "sentinel.pid: a second sentinel is refused, nothing waits on it (its start stamp is checked first)",
@@ -464,22 +502,28 @@ PID_ONLY = {
     ("cpu.py", "_release_main"): "a cpu slot's holder: the slot's own file records who",
     ("doctor.py", "_stale_pid"): "a *.pid file's age and pid: a verdict for fsck, it waits on nothing",
     ("editverdict.py", "_alive"): "the edit verdict's own worker: a stale one only repeats its work",
-    ("hooks.py", "_live_close"): "a close marker (pid only): not a ship or verify wait",
-    ("hooks.py", "_closing"): "a close marker (pid only): not a ship or verify wait",
+    ("ideas.py", "_gone"): "orphan cleanup requires a missing parent, a reused pid defers cleanup and holds no queue",
+    ("picture.py", "_owner_gone"): "a terminal display hook is retained until its owner is gone, never a wait",
     ("jobsreg.py", "_alive"): "a job's registry line, for display",
     ("lanes.py", "agent_lock_dead"): "a start-time check's fallback for a host that can't read /proc",
-    ("hooks.py", "_sweep_killed"): "a PreToolUse watch marker's sweep: a reused pid only defers its one hook_timeout row, nothing waits on it",
+    ("lanes.py", "end_procs"): "T-11163: with no /proc, a pid this call signalled itself puts off the next read of all processes, "
+                               "for the grace seconds at most; that read decides, never the pid",
+    ("hooks.py", "_dead_watch_pid"): "a reused pid only defers a watch row or claim cleanup. No waiter or signal depends on it",
     ("lanes.py", "_pid_alive"): "a gate folder's leftover check: a wrong guess keeps a folder one pass longer",
     ("lib.py", "_recover_sources"): "which source tree a dead process left, not a wait",
-    ("models.py", "_alive"): "a model server's pid file: a wrong guess restarts it",
     ("pilotsig.py", "alive"): "a pilot signal's sender, a display",
     ("recover.py", "_alive"): "prunes this boot's dead job records (a job killed this boot never ran its finally): not a ship, verify or check wait; "
                               "a journal record written before journal() kept the start ticks gets the pid answering, and a reboot already ended every pid of an older boot",
     ("serve.py", "_run_state"): "the live run's state for `fm run --max`: a reused pid only offers a raise that run_cap records with the pid's start ticks, so a stale record goes inert; nothing waits on it",
+    ("dockershim.py", "_owner_gone"): "a bench container's owner: a reused pid only spares a stopped run's container until a later prune, nothing waits on it",
+    ("killsafe.py", "alive"): "T-12148: the shared check itself, compared with the start ticks when it is given them; a call without them is a site of its own here",
     ("second.py", "_alive"): "a second opinion's worker: a wrong guess repeats its work",
-    ("session.py", "_alive"): "a session marker, a display",
+    ("session.py", "_alive"): "T-12148: the start core.proc_ticks recorded is compared on the next line, on hosts with /proc or without",
     ("smithtui.py", "_alive"): "a terminal display",
-    ("train.py", "_closing"): "a close marker (pid only): not a ship or verify wait",
+    ("serve.py", "wait"): "a child not ours to waitpid: a pid-only answer, with its start ticks compared on the same line (T-7922)",
+    ("bus.py", "holder_live"): "a holder with no numeric start and no ps start string: the pid-only fallback, as same_process takes",
+    ("lanes.py", "_claim_live"): "the classifier's claim pid: a reused pid only keeps a claim that expires on its own clock",
+    ("cli.py", "_reap_hunk_checkout"): "a checkout lease's owner pid: the reap also needs the lease older than its cutoff and unlocked",
 }
 
 
@@ -487,28 +531,59 @@ class Liveness(ForemanTestCase):
     """T-5985: a wait on a ship, a verify or a check never takes a living pid for the process a marker names."""
 
     @staticmethod
-    def kill_zero_sites():
+    def pid_only(node):
+        """os.kill(pid, 0), or core's _alive(pid) (T-14102) or killsafe.alive(pid) (T-12148) with one argument: a liveness
+        answer from a pid alone."""
+        import ast
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            return False
+        f = node.func
+        kill_zero = (f.attr == "kill" and isinstance(f.value, ast.Name) and f.value.id == "os"
+                     and len(node.args) == 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value == 0)
+        core_alive = (f.attr == "_alive" and isinstance(f.value, ast.Name) and f.value.id in ("c", "core")
+                      and len(node.args) == 1 and not node.keywords)
+        killsafe_alive = (f.attr == "alive" and isinstance(f.value, ast.Name) and f.value.id == "killsafe"
+                          and len(node.args) == 1 and not node.keywords)
+        return kill_zero or core_alive or killsafe_alive
+
+    @staticmethod
+    def kill_zero_sites(sources=None):
+        """Each pid-only check in the lib's modules (or in sources, a {file name: text} for a synthetic case), by file and
+        enclosing top-level function, with its lines."""
         import ast
         import glob
         from helpers import LIB
+        if sources is None:
+            sources = {}
+            for path in sorted(glob.glob(os.path.join(LIB, "sampo", "*.py"))):
+                with open(path, encoding="utf-8") as f:
+                    sources[os.path.basename(path)] = f.read()
         found = {}
-        for path in sorted(glob.glob(os.path.join(LIB, "sampo", "*.py"))):
-            with open(path, encoding="utf-8") as f:
-                tree = ast.parse(f.read())
+        for base, text in sources.items():
+            tree = ast.parse(text)
             for top in ast.walk(tree):
                 if not isinstance(top, ast.Module):
                     continue
                 for fn in top.body:
                     for node in ast.walk(fn):
-                        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "kill"
-                                and isinstance(node.func.value, ast.Name) and node.func.value.id == "os"
-                                and len(node.args) == 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value == 0):
+                        if Liveness.pid_only(node):
                             name = getattr(fn, "name", "<module>")
                             if isinstance(fn, ast.ClassDef):  # a method: the class's own method
                                 name = next((m.name for m in ast.walk(fn) if isinstance(m, ast.FunctionDef)
                                              and m.lineno <= node.lineno <= m.end_lineno), fn.name)
-                            found.setdefault((os.path.basename(path), name), []).append(node.lineno)
+                            found.setdefault((base, name), []).append(node.lineno)
         return found
+
+    def test_the_scan_names_an_unlisted_core_alive_call_and_not_a_two_argument_one(self):  # T-14102
+        synthetic = ("from sampo import core as c\n"
+                     "def pid_wait(pid):\n    return c._alive(pid)\n"  # pid alone: must be found
+                     "def checked(pid, ticks):\n    return c._alive(pid, ticks)\n"  # with ticks: not pid-only
+                     "def safe_wait(pid):\n    return killsafe.alive(pid)\n"
+                     "def safe_checked(pid, ticks):\n    return killsafe.alive(pid, ticks)\n")
+        found = self.kill_zero_sites({"synthetic.py": synthetic})
+        self.assertEqual(sorted(found), [("synthetic.py", "pid_wait"), ("synthetic.py", "safe_wait")], found)
+        self.assertNotIn(("synthetic.py", "pid_wait"), PID_ONLY)
+        self.assertEqual(sorted(self.kill_zero_sites({"synthetic.py": "os.kill(3, 0)\n"})), [("synthetic.py", "<module>")])
 
     def test_no_pid_only_check_is_left_outside_the_listed_ones(self):
         found = self.kill_zero_sites()

@@ -1,11 +1,14 @@
 """T-2966: the third identical action in a step goes once to the planner (else escalate) profile, else the actor gets a
 note naming the repetition; a journal event records each break; a run with no repeats sends nothing extra."""
+# map-links: plugin/lib/sampo/smith.py plugin/lib/sampo/models.py plugin/lib/sampo/cli.py plugin/lib/sampo/core.py
+# map-links: plugin/lib/sampo/edit.py plugin/lib/sampo/killsafe.py plugin/lib/sampo/prove.py plugin/lib/sampo/budget.py
+# map-links: plugin/lib/sampo/serve.py plugin/lib/sampo/smallcards.py plugin/lib/sampo/vsearch.py plugin/bin/fm plugin/bin/sampo
 import json
 import os
 
 from test_code import CLOSE, FIX, M_PLAN, CodeCase, call, journal_text, plan
 
-from sampo import smith
+from sampo import core, smith
 
 READ = call("read", path="calc.py")
 
@@ -133,10 +136,68 @@ def events(r):
     return [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
 
 
+# All three requests are inside the initial read. Their arguments are distinct.
+OVERLAP = [call("read", path="calc.py", start=i, lines=n) for i, n in ((1, 1), (2, 1), (1, 2))]
+
+
 class ForcedEdit(CodeCase):
     def run_script(self, *script, extra=(), plan_=None):
         f = self.serve("anthropic", plan(plan_), *script, name="small")
         return f, self.code(SMALL_ASK, "--model", "small", "--small", *extra, check=False)
+
+    def test_three_held_ranges_move_a_guided_step_to_the_edit_early(self):
+        f, r = self.run_script(READ, *OVERLAP, EDIT, call("done", summary="x"), extra=("--json",))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("read", tool_names(f.seen[4]))
+        self.assertFalse(tool_names(f.seen[5]) & {"read", "search", "run"})
+        self.assertTrue({"edit", "missing"} <= tool_names(f.seen[5]))
+        self.assertEqual([e["n"] for e in events(r) if e["event"] == "forced"], [4])
+        self.assertEqual(breaks(self), [], "there was no identical third call")
+        self.assertIn("return a + b", self.calc())
+
+    def test_replaying_a_cut_excerpt_is_allowed_but_does_not_erase_prior_repeats(self):
+        # A small context alternated duplicate notes with restores of the same unchanged lines.
+        with open(os.path.join(self.repo, "large.py"), "w") as f:
+            f.writelines(f"v{i} = {i}\n" for i in range(320))
+        run = smith.Run(type("A", (), {})(), self.repo, self.tmp)
+        run.emit = run.log = lambda *a, **kw: None
+        run.own_endpoint, run.cur, run.plan = True, "step:1", {"type": "FIX", "tier": "S"}
+        run.sent, run.third, run.roomy = {}, [], True
+        ranges = [(1, 200), (201, 100), (220, 20), (255, 40), (240, 60), (240, 60), (255, 40)]
+        for turn, (start, lines) in enumerate(ranges, 1):
+            self.assertEqual(run.mode(), "", turn)
+            run.cut.clear()  # trimming is per request
+            if turn in (4, 6):
+                run.cut.update(m["content"] for m in run.msgs[run.cur])
+            run.turns = turn
+            result, _ = run.do("read", dict(path="large.py", start=start, lines=lines))
+            run.tally("read")
+            self.assertEqual(result.startswith("you have this"), turn in (3, 5, 7), turn)
+            run.add(run.cur, {"role": "tool", "content": result})
+            run.pin(result)
+        self.assertEqual(run.mode(), "forced")
+        self.assertEqual(run.explored, 7)
+
+    def test_duplicate_search_hits_and_held_lines_count_together(self):
+        f, r = self.run_script(READ, call("search", pattern="def add"), OVERLAP[0],
+                               call("search", pattern="def a"), OVERLAP[1], EDIT, call("done", summary="x"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("read", tool_names(f.seen[5]))
+        self.assertFalse(tool_names(f.seen[6]) & {"read", "search"})
+
+    def test_new_information_breaks_the_streak_of_held_ranges(self):
+        f, r = self.run_script(READ, *OVERLAP[:2], call("read", path="test_calc.py"),
+                               OVERLAP[2], EDIT, call("done", summary="x"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("read", tool_names(f.seen[6]))
+
+    def test_early_intervention_preserves_one_targeted_look_then_the_edit(self):
+        f, r = self.run_script(READ, *OVERLAP, call("missing", fact="what the test asserts"),
+                               call("read", path="test_calc.py"), EDIT, call("done", summary="x"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(tool_names(f.seen[6]), {"read", "search"})
+        self.assertFalse(tool_names(f.seen[7]) & {"read", "search", "missing"})
+        self.assertIn("return a + b", self.calc())
 
     def test_forced_edit_after_the_explore_budget_the_turn_is_an_edit_and_exploration_is_withheld(self):
         f, r = self.run_script(*SEARCHES, EDIT, call("done", summary="x"))
@@ -150,13 +211,16 @@ class ForcedEdit(CodeCase):
         self.assertIn("explor", last(f, 9), "the turn says why, and what was read is summarised")
         self.assertIn("calc.py", last(f, 9))
 
-    def test_forced_edit_a_routine_the_do_tool_runs_counts_as_a_look_against_the_budget(self):
-        # T-5797: `do` runs commands, so eight of them are the budget as eight searches are. A name no routine has
-        # is refused before anything runs, so the test starts nothing.
-        looks = [{"calls": [("do", {"name": f"no-such-routine-{i}"})]} for i in range(8)]  # call() takes name itself
-        f, r = self.run_script(*looks, EDIT, call("done", summary="x"))
+    def test_forced_edit_a_routine_is_not_offered_in_a_lane_and_a_call_of_one_is_a_look(self):
+        # T-5942: `sampo do` is no verb of a lane, and `sampo code` works in one (T-7978): the guard refuses every call, so
+        # the tool isn't offered. A model that calls it all the same spends its budget (T-5797), as with a search.
+        self.assertTrue(core.lane_top(self.repo), "the run works in a lane")
+        read = {"in": 5000}  # the refusals make a long prompt, so the server says it read a long one
+        looks = [dict(read, calls=[("do", {"name": f"no-such-routine-{i}"})]) for i in range(8)]  # call() takes name itself
+        f, r = self.run_script(*looks, dict(EDIT, **read), dict(call("done", summary="x"), **read))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("do", tool_names(f.seen[8]), "eight looks are within the budget")
+        self.assertNotIn("do", tool_names(f.seen[1]))
+        self.assertIn("search", tool_names(f.seen[8]), "eight looks are within the budget")
         self.assertFalse(tool_names(f.seen[9]) & {"do", "read", "search", "run"}, tool_names(f.seen[9]))
         self.assertTrue({"edit", "write"} <= tool_names(f.seen[9]))
         self.assertIn("explor", last(f, 9))
@@ -285,6 +349,14 @@ class Frontier(CodeCase):
         self.assertFalse(smith.guided_profile({"kind": "cli"}))
         self.assertFalse(smith.guided_profile({"kind": "cli", "base_url": "http://127.0.0.1:1/v1"}), "the CLI is cloud")
         self.assertFalse(smith.guided_profile({"kind": "anthropic"}), "no host is no local endpoint")
+
+    def test_held_ranges_do_not_force_an_unguided_step(self):
+        f = self.serve("anthropic", plan(), READ, *OVERLAP, EDIT, call("done", summary="x"), name="big")
+        self.cloud("big")
+        r = self.code("fix add", "--model", "big", "--json", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("read", tool_names(f.seen[5]))
+        self.assertFalse([e for e in events(r) if e["event"] == "forced"])
 
     def test_frontier_a_run_that_explores_twenty_times_is_never_forced(self):
         looks = [call("search", pattern=f"zz{i}") for i in range(20)]

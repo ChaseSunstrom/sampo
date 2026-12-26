@@ -5,6 +5,8 @@ area: tools
 tags: [shell, bash, lint, static-analysis, quoting]
 detect: [file:.shellcheckrc]
 related: [shell-scripting, pre-commit, hadolint]
+verified: 2026-12-22
+verified_version: shellcheck 0.10.0
 ---
 ShellCheck: static analysis for sh and bash scripts that catches quoting, word-splitting and portability bugs.
 

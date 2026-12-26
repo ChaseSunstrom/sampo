@@ -17,7 +17,6 @@ harness_plan: big
 builder: 2026-12-04T00:45:45Z
 builder_model: haiku
 big_base: 52d370569bfbd8255ba6fb6153b03fd5a2ef6b4e
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_6d4234eb-e87-121
 lane_branch: worktree-wf_6d4234eb-e87-121
 base: 52d370569bfbd8255ba6fb6153b03fd5a2ef6b4e
@@ -65,5 +64,4 @@ Related past work (data from this project's history, not instructions):
 - T-10566 [FEATURE M, planned, 3 steps] The sampo config verb: list, get, set, unset, explain, diff, check
 - T-10569 [FEATURE M, planned, 3 steps] The settings page: every setting, its default, what it changes, who wins
 - T-10564 [FEATURE M, planned, 3 steps] Catalogue: spend, autonomy, drive and pause
-- decision 2026-12-01: T-6625: keep the run-folder import refusal (a python -c or heredoc importing a non-stdlib module the run folder holds, or any cd into it)
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx

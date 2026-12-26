@@ -11,25 +11,10 @@ created: 2026-11-29T23:27:33Z
 updated: 2026-12-01T03:24:27Z
 asked: derived
 batch: [T-7221, T-7503, T-7504, T-7505, T-7506, T-7547, T-7578, T-8203]
-inferred_deps: [T-5831, T-6300, T-6831]
-inferred_why: T-5831: named in its request; T-6300: named in its request; T-6831: named in its request
+inferred_deps: []
 ---
 # Batch: test_code_tui.Review.test_s_stops_the_r…; FIX: no-lead drill: an overlapping run'…; FIX: no-lead drill: a night …
 ## Raw request
-> T-7221: test_code_tui.Review.test_s_stops_the_run_and_r_resumes_its_task: the stop key never calls killpg on the run's pid (not in T-6300's diff; base not re-run)
-> (a follow-up captured on T-6300)
-> T-7503: FIX: no-lead drill: an overlapping run's 'another fm run is already working' is filed as a run stop; treat it as a skip (T-5771 review, LOW, plausible)
-> T-7504: FIX: no-lead drill: a night re-runs a stuck S task every night (one headless session each) because ready_s never skips a task that already has an open no-lead stop; skip it or cap the retries (T-5771 review, MEDIUM, confirmed)
-> (a follow-up captured on T-5771)
-> T-7505: FIX: no-lead drill dedupe: _norm_reason masks digits only, so hex or tmp tokens split one gap into many keys; mask hex ids and path tokens too (T-5771 review, MEDIUM, plausible)
-> (a follow-up captured on T-5771)
-> T-7506: FIX: sampo drill no-lead --task <closed id> exits 0 with ok false; return non-zero (T-5771 review, LOW, confirmed)
-> (a follow-up captured on T-5771)
-> T-7547: killpg with a non-zero signal in lib/sampo/drill.py:468 and lib/sampo/shadow.py:462 fails test_killguard TheShape (T-5900 shape; not from T-5831)
-> (a follow-up captured on T-5831)
-> T-7578: a blocked task whose lane landed is unblocked to planned (the blocked review's retry): it should go to the close retry, never back to a fresh build; T-7369 guards the pool, not the unblock
-> (a follow-up captured on T-7369)
-> T-8203: FIX: a ship's overlapping known-red classes run once: _baseline_red_first skips classes _red_first already ran green (T-6831 review, edge LOW)
 ## Interpretation
 Reading 1: do T-7221, T-7503, T-7504, T-7505, T-7506, T-7547, T-7578, T-8203 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8402. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)

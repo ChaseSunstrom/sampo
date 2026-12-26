@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import FM, ForemanTestCase, read_text, read_json
+from helpers import FM, ForemanTestCase, read_text, read_json, unfenced_path
 from sampo import core as c
 
 from sampo import setup
@@ -18,6 +18,39 @@ ORIGINAL = {
     "env": {"KEEP": "1"},
     "theme": "dark",
 }
+
+
+class CompactOutputModes(unittest.TestCase):  # T-14961: a path with a space stays one word; status reads the hook's state
+    def test_quoted_and_legacy_unquoted_on_entries_both_count_as_on(self):
+        with mock.patch.object(setup, "_compact_cmd", return_value="/opt/my sampo/hooks/compact"):
+            self.assertEqual(setup._compact_mode({"command": "'/opt/my sampo/hooks/compact'"}), "on")
+            self.assertEqual(setup._compact_mode({"command": "/opt/my sampo/hooks/compact"}), "on")
+            self.assertEqual(setup._compact_mode({"command": "'/opt/my sampo/hooks/compact' --shadow"}), "shadow")
+
+    def test_status_total_reads_the_state_the_hook_writes_to(self):
+        import json as _json
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "outputs"))
+            with open(os.path.join(t, "outputs", "shadow.jsonl"), "w") as f:
+                f.write(_json.dumps({"cmd_family": "pytest", "saved_chars": 1234}) + "\n")
+            with mock.patch.dict(os.environ, {"SAMPO_STATE": t}):
+                self.assertIn("would have cut 1,234 characters", setup._shadow_total())
+
+
+class DebuggerReconSearchFallback(unittest.TestCase):
+    def test_read_only_agents_use_supplied_paths_if_search_is_missing(self):
+        from helpers import PLUGIN
+        for name in ("debugger", "recon", "reviewer", "scout"):
+            with self.subTest(agent=name):
+                agent = read_text(os.path.join(PLUGIN, "agents", name + ".md"))
+                _, header, body = agent.split("---", 2)
+                tools = next(line for line in header.splitlines() if line.startswith("tools: "))[7:].split(", ")
+                # T-15049: card_call runs read cards only, each in a jail with no network and no write (callcards)
+                self.assertEqual(set(tools) - {"WebFetch", "WebSearch"}, {"Read", "Grep", "Glob", "mcp__plugin_sampo_sampo__card_call"})
+                self.assertIn("If Grep or Glob is unavailable", body)
+                self.assertIn("use Read on the named paths", body)
+                self.assertIn("search incomplete", body)
 
 
 class FmLink(unittest.TestCase):  # T-1333
@@ -84,8 +117,24 @@ class SessionLink(ForemanTestCase):  # T-1333
                                     for name in ("fm", "sampo")}, "exactly the links it made, each with its target")
 
 
+def _isolate_installer(case):
+    # An explicit state path wins over a temporary HOME, even for an uninstall.
+    # Keep the reset local so tests can still select a state directory deliberately.
+    # run.py removes operator switches. Each throwaway home would otherwise start a new
+    # writer index rebuild on install-user, outliving the temporary directory.
+    env = case.enterContext(mock.patch.dict(os.environ, FOREMAN_STATE_FALLBACK="0", FOREMAN_NO_BACKGROUND="1"))
+    for key in ("FOREMAN_STATE", "SAMPO_STATE", "FOREMAN_HOME", "SAMPO_HOME", "CLAUDE_CONFIG_DIR"):
+        env.pop(key, None)
+
+
 class SetupCase(unittest.TestCase):
+    # The installer runs inside this fixture's default checkout. setup.BLOCK
+    # was computed at import for the runner's own (possibly custom) checkout.
+    current_block = ("<!-- foreman:begin -->\n# Sampo\nSampo is installed. Operating rules: ~/.claude/rules/sampo.md. "
+                     "System map: ~/.claude/foreman/MASTER.md.\n<!-- foreman:end -->\n")
+
     def setUp(self):
+        _isolate_installer(self)
         self._tmp = tempfile.TemporaryDirectory()
         self.home = os.path.realpath(self._tmp.name)
         self.fhome = os.path.join(self.home, ".claude", "foreman")
@@ -118,6 +167,16 @@ class SetupCase(unittest.TestCase):
 class Install(SetupCase):
     OLD_RM = ["Bash(rm -rf /)", "Bash(rm -rf /*)", "Bash(rm -rf ~)", "Bash(rm -rf ~/)", "Bash(rm -rf ~/*)",
               "Bash(rm -rf $HOME)", "Bash(rm -rf $HOME/*)", "Bash(rm -fr /)", "Bash(rm -fr ~)"]
+
+    def test_an_earlier_installs_200k_env_and_120k_window_are_raised_to_the_lead_window(self):
+        # T-10931: the 120k (T-6125) and 200k (T-1796) an earlier install wrote are Sampo's own, so an update raises them
+        with open(self.settings, "w") as f:
+            json.dump({"autoCompactWindow": 120000, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200k"}}, f)
+        p = self.run_fm("install-user")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        s = self.load()
+        self.assertEqual(s["autoCompactWindow"], setup.LEAD_WINDOW_SET)  # T-12650: 1M, x 75% = the 750K point
+        self.assertEqual(s["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1M")
 
     def test_no_rm_rule_is_installed_and_an_old_install_is_pruned(self):
         # T-3704: CC reads "*" in a rule as a wildcard and asks (bypass-immune) when a deny rule's text sits in a command
@@ -155,14 +214,16 @@ class Install(SetupCase):
         self.assertIn("Bash(sudo *)", s["permissions"]["deny"])
         self.assertEqual(s["env"]["KEEP"], "1")
         self.assertEqual(s["env"]["CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"], setup.STOP_CAP)
-        self.assertEqual(s["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "70", "compact earlier: Foreman state makes it cheap")
-        self.assertEqual(s["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "200k", "T-1796: a 1M window re-read every reply")
+        self.assertEqual(s["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "75", "compact earlier: Foreman state makes it cheap")
+        self.assertEqual(s["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1M", "T-12650: 1M x 75% = the lead's 750K point")
+        self.assertNotIn("CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES", s["env"], "T-10925: the user's own sessions keep their summaries; only Sampo's workers turn them off")
         self.assertEqual((s["theme"], s["permissions"]["defaultMode"]), ("dark", "bypassPermissions"))
         md = read_text(self.claude_md)
         self.assertTrue(md.startswith("# graphify\n- keep me\n"))
         self.assertIn("<!-- foreman:begin -->", md)
-        self.assertIn("~/.claude/rules/foreman.md", md)
-        link = os.path.join(self.home, ".claude", "rules", "foreman.md")
+        self.assertIn("~/.claude/rules/sampo.md", md)
+        self.assertIn("~/.claude/foreman/MASTER.md", md)
+        link = os.path.join(self.home, ".claude", "rules", "sampo.md")
         self.assertEqual(os.path.realpath(link), os.path.join(self.fhome, "plugin", "rules", "sampo.md"))
         m = read_json(self.manifest_path())
         self.assertEqual(m["statusLine_original"], ORIGINAL["statusLine"])
@@ -225,11 +286,11 @@ class Install(SetupCase):
                     f.write("# before\r\n\n" + old + tail)
                 self.run_fm("install-user")
                 with open(self.claude_md, newline="") as f:
-                    self.assertEqual(f.read(), "# before\r\n\n" + setup.BLOCK.rstrip("\n") + tail)
+                    self.assertEqual(f.read(), "# before\r\n\n" + self.current_block.rstrip("\n") + tail)
                 self.run_fm("uninstall-user")
 
     def test_a_current_block_is_left_byte_for_byte_and_an_unclosed_one_is_not_touched(self):  # T-3506
-        for body in ("# a\n" + setup.BLOCK + "# b\n", "# a\n<!-- foreman:begin -->\nmine, never closed\n"):
+        for body in ("# a\n" + self.current_block + "# b\n", "# a\n<!-- foreman:begin -->\nmine, never closed\n"):
             with self.subTest(body=body):
                 with open(self.claude_md, "w", newline="") as f:
                     f.write(body)
@@ -288,6 +349,16 @@ class Install(SetupCase):
         self.run_fm("compact-output", "on")
         self.assertEqual(len(hooks()), 1, "on twice adds it once")
         self.assertIn("on", self.run_fm("compact-output").stdout)
+        s = self.load()  # T-6945: one turned on when it was a hook for Bash only takes the other tools at the next `on`
+        group, = [g for g in s["hooks"]["PostToolUse"] if any(h in hooks() for h in g["hooks"])]
+        tools, group["matcher"] = group["matcher"], "Bash"
+        with open(self.settings, "w") as f:
+            json.dump(s, f)
+        self.assertIn("adds Grep and MCP", self.run_fm("compact-output").stdout)
+        self.run_fm("compact-output", "on")
+        self.assertEqual([g["matcher"] for g in self.load()["hooks"]["PostToolUse"] if any(h in hooks() for h in g["hooks"])],
+                         [tools])
+        self.assertRegex("Grep", f"^(?:{tools})$")
         self.run_fm("compact-output", "off")
         self.assertEqual(hooks(), [])
         self.assertNotIn("hooks", self.load(), "an emptied hooks object goes too")
@@ -357,7 +428,8 @@ class Install(SetupCase):
         self.assertEqual(p.returncode, 0)
         self.assertIn("statusLine", p.stdout)
         self.assertEqual(read_text(self.settings), before)
-        self.assertFalse(os.path.exists(os.path.join(self.home, ".claude", "rules", "foreman.md")))
+        for name in c.RULES_NAMES:
+            self.assertFalse(os.path.lexists(os.path.join(self.home, ".claude", "rules", name)))
 
     def test_refuses_to_replace_a_foreign_rules_file(self):
         rules_dir = os.path.join(self.home, ".claude", "rules")
@@ -384,6 +456,8 @@ class Install(SetupCase):
         link = self._stub_link()
         p = self.run_fm("install-user")
         self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(os.path.lexists(link))
+        link = os.path.join(self.home, ".claude", "rules", "sampo.md")
         self.assertTrue(os.path.islink(link))
         self.assertEqual(os.path.realpath(link), os.path.join(self.fhome, "plugin", "rules", "sampo.md"))
         self.assertIn("# Foreman operating rules", read_text(link))
@@ -419,6 +493,57 @@ class Install(SetupCase):
         self.assertEqual(self.run_fm("install-user").returncode, 0)
         self.assertIn("statusLine", self.load())
 
+    def test_record_links_and_record_disabled_at_once_keep_each_others_keys(self):  # T-14171: no lost update
+        import argparse
+        import threading
+        self.run_fm("install-user")
+        made = []
+        for i in range(30):
+            lk = os.path.join(self.home, f"lk{i}")
+            os.symlink(f"/tgt/{i}", lk)
+            made.append(lk)
+        errors = []
+
+        def record():
+            try:
+                for lk in made:
+                    setup.record_links([lk])
+            except Exception as e:  # a thread's error must fail the test, not vanish
+                errors.append(e)
+
+        def disable():
+            try:
+                for i in range(30):
+                    setup.cmd_install(argparse.Namespace(record_disabled=[f"p{i}@x"], dry_run=False))
+            except Exception as e:
+                errors.append(e)
+        with mock.patch.dict(os.environ, {"HOME": self.home, "FOREMAN_HOME": self.fhome}), mock.patch("builtins.print"):
+            ts = [threading.Thread(target=record), threading.Thread(target=disable)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(60)
+        self.assertEqual(errors, [])
+        m = read_json(self.manifest_path())
+        self.assertTrue(set(made) <= set(m["fm_links"]), "the install's own fm link stays recorded too")
+        self.assertEqual(len(m["fm_links"]), len(made) + 1)
+        self.assertEqual(set(m["plugins_disabled"]), {f"p{i}@x" for i in range(30)})
+
+    def test_an_owned_link_no_record_has_is_backfilled_once(self):  # T-14171: an older install left it unrecorded
+        self.run_fm("install-user")
+        with mock.patch.dict(os.environ, {"HOME": self.home, "FOREMAN_HOME": self.fhome}):
+            P = setup.paths()
+            m = read_json(self.manifest_path())
+            m.pop("fm_links", None)
+            with open(self.manifest_path(), "w") as f:
+                json.dump(m, f)
+            setup.backfill_links()
+            want = {P["fm_link"]: os.readlink(P["fm_link"])}
+            self.assertEqual(read_json(self.manifest_path()).get("fm_links"), want)
+            before = read_text(self.manifest_path())
+            setup.backfill_links()  # the second SessionStart writes nothing
+            self.assertEqual(read_text(self.manifest_path()), before)
+
     def test_record_disabled_plugins_is_additive_and_only_touches_the_manifest(self):
         self.run_fm("install-user")
         before = self.load()
@@ -435,7 +560,8 @@ class Uninstall(SetupCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.load(), ORIGINAL)
         self.assertEqual(read_text(self.claude_md), "# graphify\n- keep me\n")
-        self.assertFalse(os.path.lexists(os.path.join(self.home, ".claude", "rules", "foreman.md")))
+        for name in c.RULES_NAMES:
+            self.assertFalse(os.path.lexists(os.path.join(self.home, ".claude", "rules", name)))
         self.assertFalse(os.path.exists(self.manifest_path()))
 
     def test_user_changes_after_install_are_kept(self):
@@ -592,6 +718,7 @@ class InstallScript(unittest.TestCase):
     """install.sh with stub claude and setup-plugins.sh: plugin-dev (--build-tools) only when building."""
 
     def setUp(self):
+        _isolate_installer(self)
         self._tmp = tempfile.TemporaryDirectory()
         tmp = os.path.realpath(self._tmp.name)
         self.fhome = os.path.join(tmp, "foreman")
@@ -610,10 +737,10 @@ class InstallScript(unittest.TestCase):
             with open(path, "w") as f:
                 f.write("#!/usr/bin/env bash\n" + body)
             os.chmod(path, 0o755)
-        # T-4935: a test that links the real plugin into fhome ran install.sh's step 7, a cargo build of the tree
+        # T-4935: a test that links the real plugin into fhome ran install.sh's step 10, a cargo build of the tree
         # under test (60 s timeouts under load); the build's own test stubs fastbuild.py, which reads no switch
         self.env = dict(os.environ, HOME=tmp, FOREMAN_HOME=self.fhome, FOREMAN_DOCTOR_BUILD="0",
-                        PATH=os.path.join(tmp, "bin") + os.pathsep + os.environ["PATH"])
+                        PATH=os.path.join(tmp, "bin") + os.pathsep + unfenced_path())  # else install.sh runs in a second fence, HOME's state read-only
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -661,7 +788,7 @@ class InstallScript(unittest.TestCase):
 
     def test_no_native_keeps_install_from_building_the_binary(self):
         # T-3608: `sampo doctor --full` runs install.sh --no-plugins with the caller's environment; its health check
-        # must not build and install the guard's binary, so it passes --no-native, which skips step 7
+        # must not build and install the guard's binary, so it passes --no-native, which skips step 10
         self.assertTrue(self.native_builds(), "a plain install with cargo present builds it")
         self.assertFalse(self.native_builds("--no-native"))
 
@@ -694,7 +821,7 @@ class InstallScript(unittest.TestCase):
             return [ln for ln in read_text(calls).splitlines() if ln.startswith(("plugin install", "sampo "))], p.stdout
         for old in ({"foreman@foreman": [{}], "foreman-ui@foreman": [{}]}, {"sampo@foreman": [{}], "sampo-ui@foreman": [{}]}):
             done, out = installs(old)
-            self.assertEqual(done, ["sampo migrate plugins"], old)
+            self.assertEqual(done, ["sampo migrate plugins"], old)  # plugin migration is independent of the home move
             self.assertIn("moved the plugin to sampo@sampo", out)
         done, _ = installs({})
         self.assertEqual(done, ["plugin install sampo@sampo --scope user", "plugin install sampo-ui@sampo --scope user"])
@@ -944,15 +1071,12 @@ class Newest(SetupCase):  # T-3742: models stay newest and best, by default
             self.assertEqual(json.load(f), {"pin": "sonnet", "newest": False})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SetupPluginsInSession(unittest.TestCase):
     """T-0039: inside a Claude Code session the guard can't see the installs in the script's body, so a real run
     refuses there and points at the pinned path (fm ask ID plugin --pin, then fm plugins install)."""
 
     def setUp(self):
+        _isolate_installer(self)
         self._tmp = tempfile.TemporaryDirectory()
         tmp = os.path.realpath(self._tmp.name)
         self.calls = os.path.join(tmp, "calls")
@@ -1042,3 +1166,96 @@ class NoClaude(ForemanTestCase):
                     env=dict(self.env, FOREMAN_MODEL="", **{cl[4]: "" for cl in models.CLOUD}))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no model", (r.stdout + r.stderr).lower())
+
+
+class LeadWindow(unittest.TestCase):  # T-10931: the lead's chosen 750K compaction window
+    def test_the_lead_window_is_750k_and_the_doctor_accepts_it(self):
+        from sampo import doctor
+        self.assertEqual(setup.LEAD_WINDOW, 750000)
+        self.assertEqual(doctor.LEAD_WINDOW_CEIL, setup.LEAD_WINDOW, "one value: doctor never WARNs on the lead's own window")
+        self.assertLess(doctor.LEAD_WINDOW_CEIL, 1000000, "a 1M window still WARNs (T-5962)")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "settings.json")
+            for value, status in ((setup.LEAD_WINDOW, "PASS"), (1000000, "WARN")):
+                with open(path, "w") as f:
+                    json.dump({"autoCompactWindow": value}, f)
+                self.assertEqual(doctor.check_lead_window([path]).status, status, value)
+
+    def test_lead_window_writes_1M_only_for_a_known_key_with_no_window_set(self):
+        self.assertEqual(setup.lead_window({}, knows=True), {"autoCompactWindow": setup.LEAD_WINDOW_SET})
+        self.assertEqual(setup.lead_window({}, knows=False), {}, "an unknown key is never written")
+        self.assertEqual(setup.lead_window({"autoCompactWindow": 1000000}, knows=True), {}, "the user's own value stays")
+
+    def test_an_earlier_sampo_120k_window_is_raised_even_when_the_key_is_unknown(self):
+        # T-6125 wrote 120000; that is Sampo's own value, so an update raises it (any other value stays the user's)
+        self.assertEqual(setup.lead_window({"autoCompactWindow": 120000}, knows=True), {"autoCompactWindow": setup.LEAD_WINDOW_SET})
+        self.assertEqual(setup.lead_window({"autoCompactWindow": 120000}, knows=False), {"autoCompactWindow": setup.LEAD_WINDOW_SET})
+        self.assertEqual(setup.lead_window({"autoCompactWindow": 120001}, knows=True), {}, "a value of the user's stays")
+
+    def test_the_env_window_is_the_lead_window_and_an_old_200k_one_is_raised(self):
+        from sampo import cost
+        self.assertEqual(cost.parse_tokens(setup.COMPACT_WINDOW), setup.LEAD_WINDOW_SET,
+                         "T-12650: the window Claude Code reads, 1M, before the percent")
+        self.assertEqual(cost.SESSION_OVER, setup.LEAD_WINDOW, "sampo cost flags a session past the lead window")
+        self.assertIn("200k", setup.LEGACY_WINDOWS["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "the value earlier installs wrote")
+
+    def test_the_compact_point_is_the_written_window_times_the_percent(self):
+        # T-12650: Claude Code compacts at CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of the window (docs: env-vars). The old
+        # 750k window at 70% compacted at 525k, not the lead's 750k; now 1M x 75% is the point, and doctor names a low one
+        from sampo import cost, doctor
+        self.assertEqual(cost.parse_tokens(setup.COMPACT_WINDOW) * int(setup.COMPACT_PCT) // 100, setup.LEAD_WINDOW)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "settings.json")
+            with open(path, "w") as f:
+                json.dump({"autoCompactWindow": 750000, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "750k",
+                                                                "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"}}, f)
+            r = doctor.check_lead_window([path])
+        self.assertEqual(r.status, "PASS", "a window under the ceiling is not late")
+        self.assertIn("compacts at 525000", r.detail, "the 70% point is named as below the lead's 750k")
+
+    def test_the_window_sampo_sets_without_its_percent_names_the_percent(self):  # T-12650: never 'lower it by hand' a value Sampo writes
+        from sampo import doctor
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "settings.json")
+            with open(path, "w") as f:
+                json.dump({"autoCompactWindow": setup.LEAD_WINDOW_SET}, f)
+            r = doctor.check_lead_window([path])
+        self.assertEqual(r.status, "WARN", r.detail)
+        self.assertNotIn("lower it by hand", r.detail)
+        self.assertIn(f"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE {setup.COMPACT_PCT}", r.detail, "the missing setting is named")
+
+
+class InstallerIsolation(unittest.TestCase):
+    def test_a_moved_launcher_state_cannot_override_an_installers_fake_home(self):
+        with tempfile.TemporaryDirectory() as outside:
+            overrides = dict.fromkeys(("FOREMAN_STATE", "SAMPO_STATE", "SAMPO_HOME", "CLAUDE_CONFIG_DIR"), outside)
+            self.enterContext(mock.patch.dict(os.environ, FOREMAN_HOME=outside, FOREMAN_NO_BACKGROUND=""))
+            for fixture in (SetupCase, InstallScript, SetupPluginsInSession):
+                with self.subTest(fixture=fixture.__name__), mock.patch.dict(os.environ, overrides):
+                    case = fixture()
+                    try:
+                        case.setUp()
+                        case.addCleanup(case.tearDown)
+                        env = getattr(case, "env", os.environ)
+                        self.assertFalse(overrides.keys() & env.keys())
+                        self.assertNotEqual(env.get("FOREMAN_HOME"), outside)
+                        self.assertEqual(env.get("FOREMAN_NO_BACKGROUND"), "1",
+                                         "a temporary install must not launch a detached writer index build")
+                    finally:
+                        case.doCleanups()
+                    for key in overrides:
+                        self.assertEqual(os.environ[key], outside)
+                    self.assertEqual(os.environ["FOREMAN_NO_BACKGROUND"], "")
+
+
+class UninstallManifestLock(unittest.TestCase):  # T-14171: uninstall's final manifest write takes the install lock
+    def test_the_final_manifest_write_is_under_the_manifest_lock(self):
+        import inspect
+        from sampo import setup
+        src = inspect.getsource(setup.cmd_uninstall)
+        self.assertIn("with _manifest_lock(P):", src)
+        self.assertLess(src.index("with _manifest_lock(P):"), src.index('os.remove(P["manifest"])'))
+
+
+if __name__ == "__main__":
+    unittest.main()

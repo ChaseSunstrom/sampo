@@ -18,7 +18,8 @@ class RefusedSha(ValueError):
 
 def _git(main, *argv):
     """(exit code, stdout) of git argv in main; the code is 1 when git can't run or runs past TIMEOUT."""
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         r = subprocess.run(["git", *argv], cwd=main, capture_output=True, text=True, timeout=TIMEOUT,
                            stdin=subprocess.DEVNULL, env=env)
@@ -41,7 +42,31 @@ def mark(main, sha):
     code, full = _git(main, "rev-parse", "--verify", "-q", sha + "^{commit}")
     if code or not _SHA.fullmatch(full):
         raise RefusedSha(f"this repo has no commit {sha}")
-    code, _ = _git(main, "update-ref", HOOK_REF, full)
+    code, _ = _git(main, "update-ref", "--no-deref", HOOK_REF, full)
     if code:
         raise RefusedSha(f"git would not set {HOOK_REF} to {full}")
+    return full
+
+
+def record_smoke(main, sha):
+    """After a successful smoke and publication, bind the marker to this checkout, privately.
+    Mark alone is also used for inspection and carries no evidence of a smoke."""
+    import tempfile
+    code, head = _git(main, "rev-parse", "--verify", "HEAD^{commit}")
+    if code or head != sha:
+        raise RefusedSha("the smoked tip is no longer current")
+    code, directory = _git(main, "rev-parse", "--absolute-git-dir")
+    if code or not os.path.isabs(directory):
+        raise RefusedSha("no local git directory")
+    full = mark(main, sha)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".sampo-smoke-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(full.encode("ascii") + b"\0" + os.fsencode(os.path.realpath(main)))
+        os.replace(tmp, os.path.join(directory, "sampo-hook-tested"))
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
     return full

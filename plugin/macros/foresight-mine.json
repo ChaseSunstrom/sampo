@@ -1,0 +1,4 @@
+{
+  "about": "mine the ledger's reds into per-file and per-rule hazard cards",
+  "steps": [["hazards", "--mine"]]
+}

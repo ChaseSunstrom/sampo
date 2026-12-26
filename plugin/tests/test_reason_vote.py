@@ -2,6 +2,9 @@
 (thinking off) samples of the action, runs the majority action (tool and target; the first when none holds a majority) and
 journals one vote record; a confident turn, a failed-check turn, a loop-break turn and a run without --vote draw none; the
 flag is refused without --reason state and out of range. The fake model answers each request with its next scripted reply."""
+# map-links: plugin/lib/sampo/smith.py plugin/lib/sampo/models.py plugin/lib/sampo/cli.py plugin/lib/sampo/core.py
+# map-links: plugin/lib/sampo/edit.py plugin/lib/sampo/killsafe.py plugin/lib/sampo/prove.py plugin/lib/sampo/budget.py
+# map-links: plugin/lib/sampo/serve.py plugin/lib/sampo/smallcards.py plugin/lib/sampo/vsearch.py plugin/bin/fm plugin/bin/sampo
 import json
 import os
 import types
