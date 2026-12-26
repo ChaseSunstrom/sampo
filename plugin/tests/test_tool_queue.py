@@ -9,8 +9,6 @@ from test_hooks import HookCase, parse
 from sampo import core as c
 from sampo import grants
 
-HEADLESS = {"FOREMAN_DRIVE_TASK": "T-0001"}
-
 
 def files(root):
     return sorted(os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs)
@@ -80,12 +78,16 @@ class GrantQueue(HookCase):
         # T-8319: a FOREMAN_DRIVE_TASK name counts only with the run window of the payload's session (the hook's "sess-1")
         self.assertTrue(pilotsig.fix_window(self.project(), self.tid, "sess-1", seconds=600))
         cmd = f"fm ask {self.tid} plugin --pin a@m --why 'w' --later"
-        for env in (HEADLESS, {}):
-            p = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}}, env=env)
+        # The worker must be a child of the process that opened the window.
+        # flags=[] launches it directly, outside the test runner's fork server.
+        headless = {"FOREMAN_DRIVE_TASK": self.tid}
+        for env in (headless, {}):
+            p = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}}, env=env, flags=[])
             self.assertNotIn("permissionDecision", json.dumps(parse(p) or {}), env)
         self.assertNotIn("asks.json", " ".join(files(self.p.dir)))
         plain = cmd.replace(" --later", "")
-        out = parse(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": plain}}, env=HEADLESS))
+        out = parse(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": plain}},
+                              env=headless, flags=[]))
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")  # without --later nothing changed
 
     def test_later_in_a_session_with_a_person_grants_nothing_not_even_after_a_yes(self):

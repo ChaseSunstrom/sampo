@@ -1838,14 +1838,28 @@ function orgUi(v) {  // built once per render: what is typed and the last answer
     team: adder("team", "Add a team", "a group of members", [["name", "Name"]], "Add team", b => v.api("POST", PATHS.teams(v.org), b), b => `Added ${b.name}.`)};
 }
 function projectForms(v, ui, p) {  // the two forms of the open project, kept while it stays open
-  const kept = v.memo.forms;
-  if (kept && kept.id === p.id && kept.name === p.name) return kept.cards;
-  const cards = [ui.adder("repo", `Add a repo to ${p.name}`, "an https, ssh or git address with no password in it", [["name", "Name"], ["url", "Address", "git@host:group/repo.git", "url"]], "Add repo",
+  const kept = v.memo.forms, titles = [`Add a repo to ${p.name}`, `Rename ${p.name}`];
+  if (kept && kept.id === p.id) {
+    // A rename and a machine report can land while someone is entering a repo.
+    // Keep the actual controls, including focus, selection and pending submits.
+    if (kept.name !== p.name) {
+      const input = kept.cards[1].querySelector("input[name=name]");
+      if (input.value === kept.name) input.value = p.name;
+      kept.cards.forEach((c, i) => {
+        c.querySelector(".fv-card-t").textContent = titles[i];
+        c.querySelector("form").setAttribute("aria-label", titles[i]);
+      });
+      kept.name = p.name;
+    }
+    return kept.cards;
+  }
+  const current = {id: p.id, name: p.name};
+  current.cards = [ui.adder("repo", titles[0], "an https, ssh or git address with no password in it", [["name", "Name"], ["url", "Address", "git@host:group/repo.git", "url"]], "Add repo",
                    b => v.api("POST", PATHS.repos(v.org, p.id), b), b => `Added ${b.name}.`),
-                 ui.adder("rename", `Rename ${p.name}`, "its environments and deployments follow", [["name", "New name"]], "Rename",
-                   b => v.api("PATCH", PATHS.project(v.org, p.id), b), b => `${p.name} is called ${b.name} now.`, p.name)];
-  v.memo.forms = {id: p.id, name: p.name, cards};
-  return cards;
+                 ui.adder("rename", titles[1], "its environments and deployments follow", [["name", "New name"]], "Rename",
+                   b => v.api("PATCH", PATHS.project(v.org, p.id), b), b => `${current.name} is called ${b.name} now.`, p.name)];
+  v.memo.forms = current;
+  return current.cards;
 }
 function projectDetail(v, ui, p, members, mine) {
   const repos = list(p, "repos"), given = new Map(list(p, "roles").map(r => [r.member, r.role]));

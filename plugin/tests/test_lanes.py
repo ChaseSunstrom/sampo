@@ -30073,6 +30073,8 @@ PAGE_BOXES = (  # T-8116: a page scrolled 500 px, an absolute box, and an SVG re
     "</g></svg>")
 
 
+@unittest.skipIf(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("FOREMAN_CHROME") == "none",
+                 "DomSvgBoxExtraction runs in the required Chrome job with Playwright installed")
 class DomSvgBoxExtraction(ForemanTestCase):  # T-8116: DOM and SVG boxes from the headless browser, normalised for scroll and dpr
     def test_private_home_keeps_the_installed_npx_package_available(self):
         installed = os.path.join(self.tmp, "tools")

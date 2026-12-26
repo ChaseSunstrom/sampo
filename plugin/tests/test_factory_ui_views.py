@@ -1376,9 +1376,11 @@ class Page(unittest.TestCase):
         say("Ravi Menon has the role of the organization on web again")
         self.assertEqual([(m, p, b) for m, p, b, _a in self.srv.log if "/roles/" in p],
                          [("PUT", "/api/v1/orgs/acme/projects/web/roles/u-ravi", {"role": "maintainer"}), ("DELETE", "/api/v1/orgs/acme/projects/web/roles/u-ravi", None)])
+        self.eval("document.querySelector('[data-form=repo]').elements.name.value = 'half typed'")
         fill("rename", name="shopfront")
         say("web is called shopfront now")
-        self.eval("document.querySelector('[data-form=repo]').elements.name.value = 'half typed'")
+        there('[data-form=repo][aria-label="Add a repo to shopfront"]')
+        self.assertEqual(self.eval("document.querySelector('[data-form=repo]').elements.name.value"), "half typed")
         self.eval("window.__emit('team.created', {})")
         self.until(lambda _g: self.eval("window.__host.calls.filter(c => c === 'GET /api/v1/orgs/acme').length") > 8, within=8)
         self.assertEqual(self.eval("document.querySelector('[data-form=repo]').elements.name.value"), "half typed", "a re-read keeps what is typed")

@@ -640,7 +640,10 @@ def _save(out, work, m, taken):
 def _browser(path):
     """A browser holding none of our secrets that can reach nothing: every work it shows is untrusted."""
     from sampo import shot
-    return shot.shared(path, (640, 480), env={k: os.environ[k] for k in ENV_KEEP if k in os.environ}, args=NET_OFF)
+    # _shade compares RGB channels at the same coverage. LCD subpixel rendering
+    # offsets them and makes the fringe of a high-contrast glyph look like faint ink.
+    return shot.shared(path, (640, 480), env={k: os.environ[k] for k in ENV_KEEP if k in os.environ},
+                       args=(*NET_OFF, "--disable-lcd-text"))
 
 
 FAILS = (OSError, RuntimeError, EOFError, ValueError, ArithmeticError)  # TimeoutError is an OSError

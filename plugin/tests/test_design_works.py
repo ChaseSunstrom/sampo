@@ -444,6 +444,7 @@ class Contained(unittest.TestCase):
         self.assertNotIn("LLM_API_KEY", seen["env"])
         self.assertEqual(seen["env"].get("PATH"), os.environ.get("PATH"))
         self.assertIn("--host-resolver-rules=MAP * ~NOTFOUND", seen["argv"])
+        self.assertIn("--disable-lcd-text", seen["argv"], "pixel contrast needs equal subpixel coverage in R, G and B")
 
 
 @unittest.skipUnless(render_chrome(), "no headless Chromium here")

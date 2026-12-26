@@ -15,9 +15,18 @@ def ask(tid, cmd=None, tool="Bash"):
 
 
 class Anergy(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        # A developer's GIT_PAGER or CI's GIT_* overrides make git reads ineligible.
+        self.enterContext(mock.patch.dict(os.environ))
+        for key in list(os.environ):
+            if key.upper().startswith("GIT_"):
+                del os.environ[key]
+
     def prompt(self, tid, cmd, wait, ms=0, t0=1000.0):
         with mock.patch("time.time", return_value=t0):
-            a.record("ask", ask(tid, cmd))
+            # Judge git reads in the fixture repo, independent of the checkout's config and hooks.
+            a.record("ask", dict(ask(tid, cmd), cwd=self.repo))
         with mock.patch("time.time", return_value=t0 + wait + ms / 1000):
             a.record("done", {"tool_use_id": tid, "duration_ms": ms})
 
@@ -52,9 +61,9 @@ class Anergy(ForemanTestCase):
     def test_a_class_people_refuse_is_not_reflex(self):
         for i in range(5):
             self.prompt(f"k{i}", "git status", 0.3)
-        a.record("ask", ask("open", "git status"))  # still open: allowed
+        a.record("ask", dict(ask("open", "git status"), cwd=self.repo))  # still open: allowed
         self.assertEqual(len(a.report()["reflex"]), 1)
-        a.record("ask", ask("refused", "git status"))  # a second that never ran was refused
+        a.record("ask", dict(ask("refused", "git status"), cwd=self.repo))  # a second that never ran was refused
         self.assertEqual(a.report()["reflex"], [])
 
     def test_unpaired_prompt_counts_but_is_not_timed(self):

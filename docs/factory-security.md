@@ -1,6 +1,6 @@
 # Factory security review (T-10509)
 
-Code id: 5cd31ecc30fe89d1a4cb3ac27c3f31480a493edb48ee2476e614603a651a5ede
+Code id: 5fb456ee632acbd2a7687b0d26aa664223f82cda204fd092684c9b3dc363eaf5
 
 What the hub exposes, what protects it and what does not. File names are under `plugin/lib/sampo/factory/` unless a path is
 given. A sentence here that the code no longer bears out is a fault: correct it with the change that made it false.
@@ -517,3 +517,10 @@ given. A sentence here that the code no longer bears out is a fault: correct it 
   * I tested the UI against local fixtures, verified the public files on the local hub and checked a fresh local
     agent report. Existing residuals and the separate designated owner review still apply. This entry records
     the author's checks and grants no approval for a merge or deployment.
+- 2026-12-26 (T-10509): Author review of the Projects refresh and figure rendering fixes for 5fb456ee632a against 5cd31ecc30fe.
+  * A rename of the same project ID keeps the mounted controls. Labels are updated as text. The form still
+    submits to the same project ID in this organization. No new data source, storage or permission was added.
+  * The works.py renderer requests grayscale text coverage so LCD color fringes cannot distort the contrast
+    reading. The isolated browser keeps its existing environment and network restrictions. The threshold is unchanged.
+  * I checked the rename and draft in Chromium and reproduced the LCD contrast problem. Existing residuals
+    and the separate owner review still apply.
