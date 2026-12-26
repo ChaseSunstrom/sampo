@@ -21,6 +21,20 @@ key; the rules and gates stay in Sampo.
 - Each turn is one tree. Its last line says what the turn did: tools, edits, the step it proved.
 - A Sampo permission prompt has a note under it that says what a yes grants.
 
+## When a lead session gets stuck in a worktree
+
+A shell can keep its working directory after a command finishes. If the lead started in the main checkout and
+changed into a nested worktree, the guard applies the worktree’s limits there. A project task may stay visible
+even though planning or blocking it requires the main checkout.
+
+Run `pwd` to check the folder. In the lead session, run the `cd` command from the guard hint **on its own**,
+then run `pwd` separately and check `sampo`. No special chat reply is required. A note in a task’s log leaves
+its status unchanged. Check the status before repeating a blocked command.
+
+The Stop hook can give a verified visitor one reminder while preserving pending job notifications. Builders
+should stay in their own worktrees. For a quick inspection from the main checkout, use `git -C path/to/lane status`
+or a subshell such as `(cd path/to/lane && make test)`.
+
 ## The pane
 
 `/fm` opens it beside the chat. It has three pages. `p` turns to the next one, and the pane opens again on the page where

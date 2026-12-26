@@ -1619,6 +1619,11 @@ PAGES = [
              '<a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/measurements.md">Read the measurement notes</a>.',
      "blocks": [
          ("text", "Why use Sampo", _why),
+         ("text", "Can a local model finish a coding task?", '<p>On December 26, 2026, we tested an API migration, '
+          'exact interval arithmetic and text wrapping in a small invoicing package. None of six attempts passed '
+          'every check. One run closed after passing the visible tests, then failed the independent suite. '
+          '<a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/measurements.md#completing-a-coding-task">'
+          'Inspect the tasks, attempts and grading rules</a>.</p>'),
          ("text", "Local models reading build logs", '<p>Can a small model locate a failure after progress messages '
           'push it out of view? Three local models used fewer prompt tokens with Smith’s new error summaries. '
           'They identified more locations and took longer on this sample. '

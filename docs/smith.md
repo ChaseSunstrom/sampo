@@ -47,6 +47,17 @@ unattended turn at a time. `sampo smith runners` lists the ones Smith knows, whi
 - The claude sessions Smith starts load none of your plugins, MCP servers or hooks, only the Ward. `lean = false` in
   code.toml turns that off.
 
+## Checking a full change
+
+A passing example can miss requirements. In [three coding tasks](measurements.md#completing-a-coding-task),
+one run closed with green visible tests and failed the independent interval arithmetic suite. For changes
+spanning modules, test callers and compatibility as well as the new behavior. Keep an independent test
+for review, especially if the model can edit its own tests.
+
+If the field-by-field planner gives fewer acceptance checks than change steps, Smith can ask once for the
+missing checks. The same validation rules apply to the reply. When a command pipes the planned check
+through a filter such as `head`, a zero exit can belong to the filter. Run the original check directly.
+
 ## Finding failures in noisy checks
 
 When progress messages hide the first diagnostic, Smith keeps a short excerpt of the redacted check output. The excerpt can include a TypeScript, Go, Rust or C/C++ error and its file and line. The check still runs in the usual environment and its exit status determines whether it passed. The location is a hint. Review the actual error before editing.

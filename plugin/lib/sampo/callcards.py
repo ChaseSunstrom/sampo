@@ -909,6 +909,24 @@ def _with_input_defaults(card, inputs):
     return clean
 
 
+# Copyable input examples for common read cards. No guessed targets, untrusted filenames or automatic retries.
+_READ_EXAMPLES = {
+    "read-ranges": {"files": ["app.py"], "ranges": ["app.py:1-3"]},
+    "tests-for": {"files": ["app.py"], "symbols": ["parse"]},
+    "def-body": {"path": "app.py", "name": "parse"},
+    "py-outline": {"path": "app.py"},
+    "symbol-refs": {"terms": ["parse"], "globs": ["*.py"]},
+    "jsonl-tally": {"path": "events.jsonl"},
+}
+
+
+def _input_example(card):
+    name = card["name"]
+    if (name in _READ_EXAMPLES and card.get("read")
+            and card["dir"] == os.path.realpath(os.path.join(c.PLUGIN_ROOT, "cards", name))):
+        return "Use worktree-relative paths. Example inputs " + json.dumps(_READ_EXAMPLES[name])
+
+
 def check_inputs(card, inputs, root, *, path_hints=None):
     """(the inputs with defaults filled, [errors]): every error names what would be valid."""
     if not isinstance(inputs, dict):
@@ -916,8 +934,9 @@ def check_inputs(card, inputs, root, *, path_hints=None):
     props, errors = card["inputs"].get("properties", {}), []
     for k in inputs:
         if k not in props:
-            near = _near(k, props)
-            errors.append(f"unknown input {k!r}" + (f": did you mean {near!r}?" if near else f"; this card takes none"))
+            near = _near(k, props, 0.65)
+            suffix = f": did you mean {near!r}?" if near else ("" if props else "; this card takes none")
+            errors.append(f"unknown input {k!r}" + suffix)
     for k in card["inputs"].get("required", []):
         if k not in inputs:
             errors.append(f"{k!r} is required")
@@ -3603,7 +3622,7 @@ def _call(name, inputs, root, *, cache=True, inject=None, inject_facts=None, gua
     if errors:
         if resolver and isinstance(clean, dict) and "version" not in clean:
             path_hints.append("run conflict-hunks in the assigned lane, review the sides and supply versions[path] as version")
-        return _result(name, "bad_input", error="; ".join(errors), next=path_hints[0] if path_hints else None)
+        return _result(name, "bad_input", error="; ".join(errors), next=path_hints[0] if path_hints else _input_example(card))
     if card["kind"] == "chain":  # no files of its own: each step is a call, checked and confined as any other
         if inject is not None or inject_facts is not None:
             return _result(name, "bad_input", error="a chain has no generator for a test case to stand in for: give "

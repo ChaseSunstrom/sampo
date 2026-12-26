@@ -1,6 +1,6 @@
 # Factory security review (T-10509)
 
-Code id: 0ccc40c742a312f29ff7080ea80b63f7f63f5aafc5a8381b635f310341b1e14e
+Code id: eea2eb32912a4f8ea2217195dbef06e13e45cb3f65bbbd88a582226a0dec32f6
 
 What the hub exposes, what protects it and what does not. File names are under `plugin/lib/sampo/factory/` unless a path is
 given. A sentence here that the code no longer bears out is a fault: correct it with the change that made it false.
@@ -532,3 +532,12 @@ given. A sentence here that the code no longer bears out is a fault: correct it 
     It does not execute diagnostic text, change exit codes or affect Factory commands or enrollment.
   * No change to handlers, permissions, listeners, authentication or browser code in the Factory. Existing limits
     and the separate owner review still apply.
+- 2026-12-26 (T-4670): Author review of worktree reminders, Smith and card input hints for eea2eb32912a against 0ccc40c742a3.
+  * The Stop hook only suggests a return for a verified visiting lead. The project, main checkout and
+    nested worktree must match. The path is shell-quoted. No command runs on behalf of the user.
+    The existing confinement decision and builder permissions are unchanged.
+  * Smith can ask for missing criteria once. Plan validation and the ordinary guard still apply.
+    A warning about filtered commands does not change exit status or verification evidence.
+  * Examples for invalid read-card inputs use fixed sample paths and values for bundled cards.
+    They do not apply changes, infer targets, or cause retries. Factory handlers, access controls
+    and network listeners are unchanged. Existing limits and the separate owner review still apply.

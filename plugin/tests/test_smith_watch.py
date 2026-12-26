@@ -242,6 +242,19 @@ class WatchedReap(unittest.TestCase):  # T-13868: a watched step reaps its detac
             run.run_cmd("ls")
         return job.call_args.kwargs.get("reap")
 
+    def test_filtered_check_reports_the_shell_status_without_calling_the_test_green(self):
+        run = smith.Run.__new__(smith.Run)
+        test = "python3 -m unittest discover -s tests"
+        run.plan, run.watching = {"criteria": [{"verify": test}]}, None
+        run.guard, run.note_fail, run.after = mock.Mock(return_value=""), mock.Mock(), mock.Mock()
+        run.run_job = mock.Mock(return_value=(0, "EEE"))
+        for cmd, filtered in [(test + " 2>&1 | head -40", True), (test + " | tail", True),
+                              (test, False), ("ls | head", False), ("set -o pipefail && " + test + " | tail", False)]:
+            answer = run.run_cmd(cmd)
+            self.assertTrue(answer.startswith("exit 0\nEEE"))
+            self.assertEqual("without the pipe" in answer, filtered)
+            self.assertEqual((run.code, run.ran), (0, "EEE"))
+
     def test_a_watched_step_reaps_unless_another_child_of_this_process_is_live(self):
         me = os.getpid()
         self.assertIs(self.run_with(mock.Mock(), []), True)

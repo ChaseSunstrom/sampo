@@ -8228,7 +8228,7 @@ def _unattended_ask(decision, rule, p=None):
         return decision
 
 
-def _lead_worktree_hint(pl, p):
+def _visiting_lead_root(pl, p):
     """A lead's shell can persist a cd into a nested worktree. The lane's active
     brief can confine that call too. Only the originating session identifies a
     visitor. This explains the refusal and never changes it."""
@@ -8242,6 +8242,13 @@ def _lead_worktree_hint(pl, p):
                 or c.main_worktree(lane) != root or not root.isprintable()):
             return ""
     except Exception:  # optional guidance must never interfere with the guard's answer
+        return ""
+    return root
+
+
+def _lead_worktree_hint(pl, p):
+    root = _visiting_lead_root(pl, p)
+    if not root:
         return ""
     return (f" This session started in the main checkout. If the lead shell moved here by accident, run "
             f"`cd {shlex.quote(root)}` alone, then check `pwd`. Use git -C for lane commands.")
@@ -16169,6 +16176,8 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     waiting = [t for t in sd.get("pending") or [] if t]
     scope = _drive_task(pl)  # fm run: one task per fresh session; the next gets its own
     d = g["drive"].setdefault(sid, {"count": 0})
+    if not getattr(p, "lane", None):
+        d.pop("return_from_lane", None)
     asks = set(waiting) if asked or (waiting and not full) else None  # a question or an `fm ask` is open: the user's reply
     if asks is not None and (scope or d.get("hold") or not _user_gone(p)):  # decides it, unless nobody is there to give it
         return None
@@ -16474,6 +16483,25 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
                                       returns_to=work["id"] if work is act else "")
     else:
         d.pop("wait_jobs", None)
+    # The lane view hides the lead's active task but still lists the project inbox.
+    # A shell here cannot plan or block those tasks. Keep the recorded job wakes,
+    # without offering another task (or treating a refused offer as progress).
+    if getattr(p, "lane", None) and not scope:
+        if not act and not wb.meta.get("lane"):
+            d["runnable"] = []
+            root = _visiting_lead_root(pl, p)
+            if (root and saved and sid and d.get("return_from_lane") != p.lane
+                    and d.get("count", 0) < DRIVE_MAX and not d.get("hold")):
+                d["return_from_lane"] = p.lane
+                return (f"Sampo drive: the lead shell is in a nested worktree. Unless the user wants it there, "
+                        f"run `cd {shlex.quote(root)}` alone, then `pwd` separately. Check `sampo` there for the "
+                        "current task. Leave background jobs running. No special reply is needed.")
+            if running:
+                d["waiting_on"] = []
+            return None
+        if running:
+            d["waiting_on"] = _first_three(running)
+            return None  # the lane can wait on its own check but cannot start side work for the lead
     if running:  # background work is out; its notification wakes the session. T-3539: with no active task too (a
         # session keeping the main checkout unfocused for lane merges got 361 pushes to focus one): the wait is said
         # once, and only a builder lane, which starts without a focus here, is offered. T-6705 reverses the lone-builder

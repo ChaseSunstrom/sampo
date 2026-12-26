@@ -2118,6 +2118,10 @@ def slot(run, profile, messages, check, what, fields=(), given=None):
             v = _field_gaps(run, profile, messages, v)  # T-4594: the type and each criterion's missing half, asked alone
             v, note = fit_plan(run, v)
         why = check(v)
+        if why and what == "plan":
+            amended = _complete_criteria(run, profile, messages, v, why)
+            if amended is not v:
+                v, why = amended, check(amended)
         if why and what == "plan" and _form_only(v, check):  # T-4282
             v, why = _form_rescue(run, profile, messages, check, v), None
         if not why:
@@ -2144,6 +2148,34 @@ def _ask_alone(run, profile, messages, question):
         return None
     messages.append({"role": "assistant", "content": r["text"]})
     return r["text"] or ""
+
+
+def _complete_criteria(run, profile, messages, v, why):
+    """On the field ladder criteria come before steps. Give a short set one chance to catch up
+    once the model knows all of the changes. Never shrink the plan or fill in a check ourselves."""
+    if not isinstance(v, dict) or v.get("tier") != "M":
+        return v
+    steps, criteria = v.get("steps"), v.get("criteria")
+    if not (isinstance(steps, list) and all(_plan_line(s) for s in steps)
+            and isinstance(criteria, list) and 0 < len(criteria) < 8):
+        return v
+    changes = [s for s in steps if core.change_step(s)]
+    if not len(criteria) < len(changes) <= 8 or why != core.change_coverage_gap("M", steps, criteria):
+        return v
+    need = len(changes) - len(criteria)
+    reply = _ask_alone(run, profile, messages,
+                       f"{need} additional acceptance criterion line(s) covering the changes still without a check. "
+                       f"{why}. Keep the existing criteria. Give only new lines, each written as "
+                       "what behavior is correct :: a shell command that fails now and exits 0 when correct")
+    added = _criteria(reply or "")
+    combined = criteria + added
+    if len(added) != need or len({cr["text"].strip().casefold() for cr in combined}) != len(combined):
+        return v
+    candidate = dict(v, criteria=combined)
+    # The M form has its own repair. Require every other normal check, including coverage, before keeping this reply.
+    if check_plan(candidate) and not _form_only(candidate, check_plan):
+        return v
+    return candidate
 
 
 def _judged_type(run):
@@ -4540,6 +4572,14 @@ class Run:
         note = ""
         if code == 0:
             self.after("Bash", {"command": cmd}, {"stdout": out, "stderr": "", "interrupted": False})
+            # A truncated test log can begin with "exit 0" even when every test failed.
+            # Point the model back to the actual criterion. Leave observations and evidence untouched.
+            pipe = _CANT_FAIL_PIPE.search(cmd)
+            if pipe and not _PIPEFAIL.search(cmd):
+                before = cmd[:pipe.start()].strip().removesuffix("2>&1").rstrip()
+                if before and any(isinstance(cr, dict) and before == str(cr.get("verify") or "").strip()
+                                  for cr in (self.plan or {}).get("criteria") or ()):
+                    note = "A filter can hide the check's exit status. Run the criterion without the pipe to verify it."
         else:  # T-2378: a failure is Claude Code's failure event, as it would be in a session
             note = self.failed("Bash", {"command": cmd}, out if code is not None else f"timed out after {RUN_TIMEOUT} s\n{out}")
             note = " ".join(x for x in (self.tool_gone(out if code is not None else ""), note) if x)

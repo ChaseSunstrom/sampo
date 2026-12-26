@@ -1,5 +1,11 @@
 # Choosing a local model and checking its work
 
+## Reference cards and calling cards
+
+Stack cards give an agent reference material. `sampo lib stats` shows what Sampo supplied automatically
+and what the session explicitly read. A calling card runs an operation and checks the result. A successful
+card call only establishes that operation’s outcome.
+
 ## Find and use a calling card
 
 A card gives a model a narrow operation with defined inputs and a checker. Start with `sampo card rank who calls parse` for a ranked list or `sampo card list` for the whole deck. Review `sampo card show py-outline` for the inputs. From the Sampo checkout, `sampo card call py-outline path=plugin/lib/sampo/core.py` returns the checked outline. A refusal or missing result leaves the question open.
@@ -7,6 +13,10 @@ A card gives a model a narrow operation with defined inputs and a checker. Start
 The MCP integration offers three read tools. Use `card_find` to rank read cards, `card_show` to inspect one definition and `card_call` to run a named read card with a JSON object of inputs. Check the returned status before using its facts. An empty result is insufficient evidence for completion.
 
 When cards are enabled, Sampo suggests matching calls during task creation. For example, `sampo task new "Find callers of saved_path" --type ANALYSIS --tier S --step "List saved_path callers" --ac "Report each call site :: sampo card call py-callers name=saved_path"` creates an analysis task with a check. A miss records a short pattern in the project. Smith can show a checked example from an earlier card test when the definition and cases still match. To request a reusable operation after a proven close, use `sampo task finish ID --card "rename a symbol across files"` with the real task ID. Omit paths and private data. If verification is still pending, retry just this request after the checks finish. Sensitive projects skip shared requests.
+
+An invalid read-card call can return example JSON in `next`. Replace the sample values with real
+worktree-relative paths. For example, `read-ranges` takes two arrays such as
+`{"files":["app.py"],"ranges":["app.py:1-3"]}`. An input error leaves the working tree alone.
 
 Use a short chain when you need both an outline and its callers. This example reads the Sampo checkout.
 

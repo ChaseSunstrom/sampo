@@ -325,6 +325,8 @@ A blocked command says how to authorize it. Before a command throws uncommitted 
 
 **It bets on its plans.** An M or L plan states `Choice N (NN%)`, and `sampo outcomes --judgment` scores those bets later. `sampo lane race T` builds two options side by side. A one-way step that is also ambiguous waits for you.
 
+**Full coding tasks.** On December 26, no local model run passed all checks in six attempts across three Ledger tasks. One run passed the visible tests and closed, then failed the independent suite. [See the task specifications, help provided, results and reproduction steps](docs/measurements.md#completing-a-coding-task).
+
 **Hook timings.** The hooks tank shows session timings. These p95 measurements are from November 5, 2026.
 
 <p align="center"><picture>

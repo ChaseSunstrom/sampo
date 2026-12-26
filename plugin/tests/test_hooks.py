@@ -1148,7 +1148,8 @@ class StopOnlyWaits(HookCase):  # T-6311: a Stop whose only open work is a backg
         self.assertEqual(os.listdir(os.path.dirname(base)), [aid + ".done"])
 
     def test_a_builder_with_a_leftover_job_and_a_report_or_a_commit_has_returned(self):  # T-4779
-        from sampo import hooks
+        # lanes binds core._git at import. Load it before the mock or later tests inherit the fake.
+        from sampo import hooks, lanes  # noqa: F401
         pl = {"agent_id": "a1b2c3d4", "agent_type": "sampo:fm-builder", "session_id": "sess-1", "cwd": self.repo,
               "background_tasks": [{"id": "job1", "type": "shell"}], "last_assistant_message": "Waiting."}
         self.fm("init")
@@ -16030,6 +16031,39 @@ class LaneSessionEditMain(HookCase):
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertIn("blocked confine", r.stderr)
             self.assertEqual("cd " + shlex.quote(self.repo) in r.stderr, lead, (extra, start, r.stderr))
+
+    def test_stop_in_a_visited_worktree_preserves_waits_and_returns_to_the_main_task_once(self):
+        lead = self.task("Build the next package")
+        self.fm("autonomy", "full")
+        self.fm("capture", "Scorecard waiting lanes", "--type", "FIX", "--tier", "M")
+        lane = os.path.join(self.repo, "target", "wt", "morning")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "lane/morning", lane], check=True)
+        env = {"CLAUDE_PROJECT_DIR": self.repo}
+        pl = {"session_id": "sess-1", "cwd": lane, "last_assistant_message": "Waiting for the checks.",
+              "background_tasks": [{"id": "checks", "type": "shell", "status": "running"}]}
+        def stop(**override):
+            r = self.hook("Stop", dict(pl, **override), env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return parse(r) or {}
+        first = stop()
+        self.assertIn("cd " + shlex.quote(self.repo), first.get("reason", ""), first)
+        self.assertNotIn("sampo task", first["reason"])
+        move = self.hook("PreToolUse", {"tool_name": "Bash", "cwd": lane,
+                                        "tool_input": {"command": "cd " + shlex.quote(self.repo)}}, env=env)
+        self.assertEqual(move.returncode, 0, move.stderr)
+        from sampo import hooks
+        state = hooks._read_gate(self.project())["drive"]["sess-1"]
+        self.assertIn("checks", state["wait_jobs"]["since"])
+        self.assertFalse(state.get("runnable"))
+        for jobs in (pl["background_tasks"], []):
+            again = stop(stop_hook_active=True, background_tasks=jobs)
+            self.assertNotIn("decision", again, again)
+        self.assertIn(lead, stop(cwd=self.repo, background_tasks=[]).get("reason", ""))
+        env["CLAUDE_PROJECT_DIR"] = lane
+        for jobs in ([], pl["background_tasks"]):
+            native = stop(session_id="own-lane", background_tasks=jobs)
+            self.assertNotIn("decision", native, native)
+            self.assertNotIn(self.repo, str(native))
 
     def lane_session(self, name=None):
         tid = self.task("Lane worker", focus=False)

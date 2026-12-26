@@ -13,12 +13,12 @@ The [Factory tour](https://chasesunstrom.github.io/sampo/#factory) shows a sampl
 | Test definitions | 46,054 | Lines beginning with `def test_` after optional whitespace under `plugin/tests`. This count includes fixtures and excludes dynamically generated tests. |
 | Stack cards | 1,310 | Sum of the per-area card counts. |
 
-The [saved aggregates](../site/data/stats.json) cover recorded activity from **November 1 through December 24, 2026**. The file’s generation date is the date counts were refreshed. `snapshot_date` dates the previous export retained for sections such as decisions and proof history. Experiments have their own dates.
+The source counts refer to [the snapshot commit](https://github.com/ChaseSunstrom/sampo/tree/af3bb6617a9bd06d930931d9a9c28cefa8a4f167). The [saved aggregates](../site/data/stats.json) cover recorded activity from **November 1 through December 24, 2026**. The file’s generation date is the date counts were refreshed. `snapshot_date` dates the previous export retained for sections such as decisions and proof history. Experiments have their own dates.
 
 The [README chart data](../demo/figures/data.json) comes from the development checkout. The daily Git chart counts the first appearance of each task ID in commit subjects from November 26 through December 25. A batch import can produce many first mentions on the same day. The public release history can differ from the development history. The source count can be checked on a checkout of the same tree.
 
 ```bash
-git grep -cE '^[[:space:]]*def test_' HEAD -- plugin/tests | awk -F: '{n += $NF} END {print n}'
+git grep -cE '^[[:space:]]*def test_' af3bb6617a9bd06d930931d9a9c28cefa8a4f167 -- plugin/tests | awk -F: '{n += $NF} END {print n}'
 ```
 
 ## Benchmarks and illustrations
@@ -27,6 +27,61 @@ git grep -cE '^[[:space:]]*def test_' HEAD -- plugin/tests | awk -F: '{n += $NF}
 - The homepage’s long-goal experiment groups results by run and arm. The ceiling and floor are controls. Only `l002` includes both the standalone and local-model arms. Read each arm’s denominator before comparing. No local shadow builds were recorded in this snapshot, so it cannot establish model parity.
 - The README’s hook timings were measured November 5. The task-type classifier was evaluated November 10 on held-out projects. A classifier score says how well the model routed requests. It does not measure the quality of its code.
 - The Claude Code [recording](../demo/live.mp4) and [still](assets/screens/claude-code.png) show a seeded example from November 8. The diagrams and example terminal transcripts illustrate workflows.
+
+## Completing a coding task
+
+**December 26, 2026. None of six finished attempts passed every check.** One additional interval run was
+interrupted by the operator and is listed separately in the [raw results](../bench/smith_tasks.json). An
+attempt ending in a model error or budget stop counts as a failure. These are exploratory runs across
+three tasks, including retries, with different levels of help. They cannot rank the models.
+
+| Task | Local model | Starting point | Smith closed | Regression suite | Example | Held-out suite |
+|---|---|---|---|---|---|---|
+| Alignment migration | Qwen 4B | Request, pilot | No | Pass | Fail | Fail |
+| Alignment migration | MiMo 9B | Request, pilot | No | Pass | Fail | Fail |
+| Alignment migration | Qwen 4B | Example, pilot | No | Fail | Fail | Fail |
+| Interval arithmetic | Qwen 4B | Example | Yes | Pass | Pass | **Fail** |
+| Text and invoice wrapping | Qwen 4B | Example | No | Fail | Fail | Fail |
+| Alignment migration | Qwen 4B | Request, retry | No | Pass | Fail | Fail |
+
+The invoicing package has eight source modules and 35 original tests. The three requests come from the
+[Ledger queue](../bench/spec-suite/queue_suite.py). Each attempt starts with its own fresh Git worktree.
+The migration must update every caller, preserve compatibility and put deprecation warnings at the caller.
+The interval task requires exact fractions, reflected operators, bounds and error handling. Wrapping has to
+preserve paragraph breaks, handle different first-line and subsequent indents, split long words and change
+invoice rendering.
+
+In request mode Smith devises the plan and checks. In example mode the tree already has a failing test
+and Smith gets `--verify 'python3 -m unittest discover -s tests'`. The wrapping specification supersedes
+two existing expectations about long words and indented invoice notes. The example tree and independent
+regression suite use those two revised expectations. No held-out test is placed in the model’s worktree.
+
+The [runner](../bench/smith_tasks.py) requires a completed Smith close, changed package source and three
+passing suites. After the process exits it copies the final package into clean read-only directories,
+restores the regression tests and runs those, the example and the held-out tests separately. An unchanged
+or rolled-back package may still pass regression tests. The interval run shows why closing on a visible
+example gives insufficient evidence for the full specification.
+
+The first three attempts used a pilot launcher with the same tasks and post-run grader. During the
+experiment Smith gained a targeted question for missing acceptance checks and a warning about filtered
+commands. The retry still failed. Runs used a 32,768-token profile, 32 initial steps with Smith’s normal
+progress extensions and a 360-second outer timeout. The local duty limit can stop a run sooner. Token
+totals count repeated context. The models can produce different results on another run.
+
+### Reproduce the coding tasks
+
+Use a disposable Linux environment with Landlock, Git and Python. The grader self-test checks that every
+starting package fails the new requirements and every reference implementation passes. It uses no model.
+The other commands execute model-written code and require a locally installed Ollama tag. The runner checks
+the local inference switch before starting a model. `--allow-local-eval` grants an exception for that
+invocation only.
+
+```bash
+PYTHONPATH=plugin/lib python3 bench/smith_tasks.py --self-test
+PYTHONPATH=plugin/lib python3 bench/smith_tasks.py --model qwen3.5-4b-32k:latest --task alignment
+PYTHONPATH=plugin/lib python3 bench/smith_tasks.py --model mimo-v2.6:9b --task alignment
+PYTHONPATH=plugin/lib python3 bench/smith_tasks.py --model qwen3.5-4b-32k:latest --mode example
+```
 
 ## Finding a failure in a log
 

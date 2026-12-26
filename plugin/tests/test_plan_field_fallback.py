@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 import test_code
 from test_code import CodeCase, FIX
@@ -143,6 +144,40 @@ class CriterionIsAskedAloneThenSetAside(Scripted):
         run, out = self.go(NOPE + fields(criteria=crit) + ["", "", ""])
         self.assertEqual(len(self.asked), 3 + 5 + 3)
         self.assertIsInstance(out, smith.NoValidSlot)
+
+
+class ChangeCoverage(Scripted):
+    def attempt(self, response, count=2):
+        steps = [f"update calc{i}.py to handle zero" for i in range(count)]
+        original = dict(type="FIX", tier="M", title="Handle zero", steps=steps,
+                        criteria=smith._criteria("sum handles zero :: python3 test_sum.py"))
+        reason = smith.check_plan(original)
+        self.assertIn("change steps", reason)
+        with mock.patch.object(smith, "_ask_alone", return_value=response) as ask:
+            got = smith._complete_criteria(None, {}, [], original, reason)
+        self.assertEqual(len(original["criteria"]), 1)
+        self.assertEqual(got["steps"], steps)
+        self.assertEqual(got["tier"], "M")
+        return original, got, ask
+
+    def test_ask_only_for_the_missing_check(self):
+        old, got, ask = self.attempt("product handles zero :: python3 test_product.py")
+        self.assertEqual(ask.call_count, 1)
+        self.assertIn("1 additional", ask.call_args.args[-1])
+        self.assertEqual(got["criteria"], old["criteria"] + smith._criteria("product handles zero :: python3 test_product.py"))
+
+    def test_a_missing_duplicate_or_vacuous_reply_cannot_cover_a_step(self):
+        for answer in (None, "sum handles zero :: python3 test_sum.py", "product handles zero :: true",
+                       "product handles zero ::", "product :: python3 check.py\nother :: python3 check.py"):
+            with self.subTest(answer=answer):
+                old, got, ask = self.attempt(answer)
+                self.assertIs(old, got)
+                self.assertEqual(ask.call_count, 1)
+
+    def test_do_not_ask_for_more_than_the_plan_can_hold(self):
+        old, got, ask = self.attempt("product handles zero :: python3 test_product.py", count=9)
+        self.assertIs(old, got)
+        ask.assert_not_called()
 
 
 class Runs(CodeCase):

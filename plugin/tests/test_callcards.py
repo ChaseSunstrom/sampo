@@ -9323,6 +9323,34 @@ class FunnelDirect(Base):  # T-14521: a call on a card never offered is a direct
         self.assertNotIn("leak -", text)
 
 
+class InputExamples(Base):
+    def test_bad_keys_suggest_valid_inputs_without_guessing_targets_or_fuzzy_matches(self):
+        for name in callcards._READ_EXAMPLES:
+            with self.subTest(name=name):
+                r = callcards.call(name, {"wrong_field": 1}, self.repo, record=False)
+                self.assertEqual("bad_input", r["status"])
+                self.assertFalse(r["retry_safe"])
+                self.assertEqual([], r["changed"])
+                self.assertIn("worktree-relative", r["next"])
+                self.assertEqual(callcards._READ_EXAMPLES[name], json.loads(r["next"].split("Example inputs ")[1]))
+        bad = callcards.call("symbol-refs", {"name": "parse"}, self.repo, record=False)
+        self.assertNotIn("did you mean 'mode'", bad["error"])
+        self.assertIn("terms", bad["next"])
+        typo = callcards.call("read-ranges", {"fiels": ["app.py"]}, self.repo, record=False)
+        self.assertIn("did you mean 'files'", typo["error"])
+
+    @confined
+    def test_shipped_examples_run_with_the_named_files(self):
+        with open(os.path.join(self.repo, "app.py"), "w") as f:
+            f.write("def parse():\n    return 42\n\n")
+        with open(os.path.join(self.repo, "events.jsonl"), "w") as f:
+            f.write('{"event": "example"}\n')
+        for name, example in callcards._READ_EXAMPLES.items():
+            with self.subTest(name=name):
+                r = callcards.call(name, example, self.repo, record=False)
+                self.assertEqual("facts", r["status"], r)
+
+
 class InferenceGuards(Base):  # T-14519 review: a write needs an explicit target
     def tool(self, sid, tool, target):
         line = {"ts": c.now(), "session_id": sid, "kind": "tool", "tool": tool, "target": target}
