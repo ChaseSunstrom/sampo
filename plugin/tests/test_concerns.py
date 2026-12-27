@@ -235,6 +235,13 @@ class Fold(Ledger):
         with open(path, "w", encoding="utf-8") as f:
             f.write("[broken")
         self.assertEqual(cn._briefs_naming(self.p, briefs()), {}, "a broken cache is rebuilt")
+        kept = {os.path.basename(b.path): [1, 1, []] for b in c.load_briefs(self.p)}
+        gone = {f"T-{n:04d}-gone.md": [1, 1, []] for n in range(2000, 3500)}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"v": 1, "files": {**kept, **gone}}, f)
+        self.assertEqual(cn._briefs_naming(self.p, []), {})
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["files"], kept, "a call with no briefs drops only the rows of missing files")
 
     def test_fold_landed_is_read_again_on_a_cached_fold(self):  # T-13962: a merge moves no ledger or brief file
         cid, tid = self.task_for("v6", "the cached fold sees the landing")

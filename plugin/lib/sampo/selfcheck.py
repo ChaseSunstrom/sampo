@@ -1139,12 +1139,12 @@ def _cached(p, briefs, now, pending=None):
         # T-5709: a line is {text, lead}; an older cache's plain string is a line that leads nothing
         saved = [_cached_hit(x) if isinstance(x, dict) else Hit(str(x))
                  for x in d.get("lines") or [] if isinstance(x, (dict, str))]
-        if 0 <= age < CACHE_S:
-            return saved
-        if _refresh_later(p, now):
-            return saved if 0 <= age < STALE_S else []
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
-        pass
+        saved, age = [], float("inf")  # none yet, or a broken one: a refresh saves the first as it saves the next
+    if 0 <= age < CACHE_S:
+        return saved
+    if _refresh_later(p, now):
+        return saved if 0 <= age < STALE_S else []
     return _pass(p, briefs, now, pending)
 
 

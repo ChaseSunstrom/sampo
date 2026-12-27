@@ -378,8 +378,10 @@ def _briefs_naming(p, briefs):
         for cid in ids:
             out.setdefault(cid, []).append(b.id)
     files = {**kept, **seen}
-    if len(files) > 2 * len(seen) + 1000:
-        files = seen  # most of it names files that are gone
+    if len(files) > 2 * len(seen) + 1000:  # a call with few briefs sees few: only the row of a file that is gone goes
+        with contextlib.suppress(OSError):
+            here = set(os.listdir(os.path.join(p.dir, "tasks")))
+            files = {k: v for k, v in files.items() if k in here}
     if files != kept:
         with contextlib.suppress(OSError):  # a read-only state folder just goes without the cache
             c.write_atomic(path, json.dumps({"v": 1, "files": files}), durable=False)

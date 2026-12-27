@@ -503,7 +503,14 @@ class SelfCheck(ForemanTestCase):
             self.addCleanup(held.close)
             selfcheck._cached(self.p, None, now + 2 * selfcheck.STALE_S)
             self.assertEqual(len(started), 2, "one is still running")
-        held.close()
+            held.close()
+            for text in ("", "[broken"):  # T-15210 review: a project's first pass blocked its caller as each one had
+                with open(os.path.join(self.p.dir, "selfcheck.json"), "w") as f:
+                    f.write(text)
+                os.remove(os.path.join(self.p.dir, selfcheck.REFRESH_STAMP))
+                before = len(started)
+                self.assertEqual(selfcheck._cached(self.p, None, now), [], text)
+                self.assertEqual(len(started), before + 1, text)
         os.remove(os.path.join(self.p.dir, "selfcheck.json"))
         selfcheck.refresh_main(self.p.slug)
         self.assertIn("2 of the user's asks", selfcheck._cached(self.p, None, time.time())[0])

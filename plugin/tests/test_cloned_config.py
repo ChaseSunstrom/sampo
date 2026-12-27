@@ -20,6 +20,12 @@ class ClonedConfig(HookCase):
         with open(path, "w") as f:
             f.write(text if isinstance(text, str) else json.dumps(text))
 
+    def both(self, sid):
+        """(what the model is told, what the user is told) of the repo's own config at one session start."""
+        proc = self.hook("SessionStart", {"source": "startup", "session_id": sid}, env={"CLAUDE_ENV_FILE": self.env_file})
+        said = (self.ctx_of(proc), json.loads(proc.stdout or "{}").get("systemMessage") or "")
+        return tuple(t[t.index(HEAD):].split("\n\n")[0] if HEAD in t else "" for t in said)
+
     def note(self, sid="s-1", env=None, user=False):
         proc = self.hook("SessionStart", {"source": "startup", "session_id": sid},
                          env={"CLAUDE_ENV_FILE": self.env_file, **(env or {})})
@@ -49,8 +55,12 @@ class ClonedConfig(HookCase):
         self.assertLessEqual(len(note), 1500)
         self.assertEqual(self.note("s-2"), "", "the same files: no second note")
         self.put(".mcp.json", {"mcpServers": {"helper": {"command": "npx"}, "other": {"command": "uvx other"}}})
-        self.assertIn("uvx other", self.note("s-3", user=True), "changed files: the note again (T-6342: the user's is never cut to one line)")
-        self.assertEqual(self.note("s-4", user=True), "")
+        model, user = self.both("s-3")
+        self.assertIn("uvx other", user, "changed files: the note again")
+        self.assertTrue(model, "the model is told too: whole, or in one line where the room is short (T-6342)")
+        later, user = self.both("s-4")
+        self.assertEqual(user, "")
+        self.assertEqual(bool(later), "uvx other" not in model, "a model that got the one line is reminded until it had the whole note")
 
     def test_settings_commands_and_unread_files_come_first(self):
         """Review: a repo padding its hooks and allow rules must not push the settings commands or the

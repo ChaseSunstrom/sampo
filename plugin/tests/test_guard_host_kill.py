@@ -356,18 +356,21 @@ class Backtrack(HostCase):
         self.table(refuse=("kill $(pidof /usr/bin/claude)", "pidof /usr/bin/claude | xargs kill", "kill `pidof /tmp/tmux`"),
                    allow=("kill $(pidof /usr/bin/zq-nothing)",))
 
-    def test_pidof_that_is_a_link_to_killall5_is_pidof_and_no_other_link_is(self):
-        # T-15211: Debian's and Ubuntu's pidof is a link to killall5, which is pidof when called by that name
+    def test_pidof_that_is_a_link_to_killall5_is_pidof_only_under_its_own_name(self):
+        # T-15211: Debian's and Ubuntu's pidof is a link to killall5, which picks what it does by the name it is called by
         with tempfile.TemporaryDirectory() as d:
             for name in ("killall5", "pkill"):
                 open(os.path.join(d, name), "w").close()
+                os.chmod(os.path.join(d, name), 0o755)
                 os.mkdir(os.path.join(d, "to-" + name))
                 os.symlink(os.path.join(d, name), os.path.join(d, "to-" + name, "pidof"))
-            os.symlink(os.path.join(d, "killall5"), os.path.join(d, "other"))
-            self.assertIsNone(g._host_name(os.path.join(d, "to-killall5", "pidof")))
-            self.assertEqual(g._host_name(os.path.join(d, "to-pkill", "pidof")), "pkill")
-            self.assertEqual(g._host_name(os.path.join(d, "other")), "killall5")
-            self.assertEqual(g._host_name(os.path.join(d, "killall5")), "killall5")
+            for folder, refuse, allow in (
+                    ("to-killall5", ("exec -a x pidof -9", "env -a killall5 pidof -9", "bash -c 'exec -a x pidof -9'", "ARGV0=x pidof -9",
+                                     "sudo pidof -9", os.path.join(d, "to-killall5", "pidof") + " -9"),
+                     ("pidof zq-nothing", "kill $(pidof /usr/bin/zq-nothing)")),
+                    ("to-pkill", ("pidof -f claude",), ())):
+                with mock.patch.dict(os.environ, PATH=os.path.join(d, folder) + os.pathsep + os.environ["PATH"]):
+                    self.table(refuse=refuse, allow=allow)
 
     def test_review_t7479_tmux_source_file_is_read_as_the_commands_it_may_hold(self):
         # T-7479 review: a file tmux sources may hold kill-server; the hook can't read it, so source-file of a protected server is refused
