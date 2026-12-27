@@ -391,7 +391,9 @@ class BareGitCalls(unittest.TestCase):
         with open(os.path.join(other, ".gitattributes"), "w", encoding="utf-8") as f:
             f.write("*.py\tfilter=a\u00a0b\n")  # git splits at a tab and a space alone
         self.assertIn("which the git config defines", lanepilot._driver_problem(other, scan))
-        with mock.patch.object(core, "_config_keys", return_value=None):
+        # past what this process remembers: a machine with git-lfs installed has listed this config already
+        with mock.patch.dict(core._DRIVERS, clear=True), mock.patch.object(core, "_LISTED", [None]), \
+                mock.patch.object(core, "_config_keys", return_value=None):
             self.assertIn("couldn't list git's filter drivers", bench._safe_git(repo, "status").stderr)
 
     def test_a_config_that_prints_past_the_cap_is_cut_and_its_git_is_killed(self):

@@ -14,6 +14,7 @@ import tempfile
 import time
 from unittest import mock
 
+from helpers import PLUGIN
 from test_guard import GuardCase
 
 import fmguard as g
@@ -934,6 +935,13 @@ done
 class WordsAfterASubstitution(HostCase):
     """T-6925: what stands after a $( ) in arithmetic or in the words of a command is no command (notes/FILES3.md, groups 3, 4 and 8:
     real commands live passes)."""
+
+    def setUp(self):
+        super().setUp()
+        # an installed Sampo is on PATH: where it isn't, `sampo` is a name the line's ssh might make, and these read as that
+        p = mock.patch.dict(os.environ, {"PATH": os.environ["PATH"] + os.pathsep + os.path.join(PLUGIN, "bin")})
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_the_words_after_the_first_operand_of_arithmetic_are_no_cd(self):
         # the $ of $(( $(date +%s) + hours * 3600 )) was taken for a cd to anywhere, so some 60 readings were made in two folders and

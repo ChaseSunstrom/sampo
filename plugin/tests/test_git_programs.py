@@ -18,6 +18,40 @@ LIB = os.path.dirname(os.path.dirname(os.path.abspath(core.__file__)))
 WHO = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
 HOOKS = ("post-checkout", "post-index-change", "reference-transaction", "pre-commit", "post-commit", "post-merge", "pre-rebase", "post-rewrite")
 
+# git-lfs with one object, in both forms git asks for. It needs the long-running one: a machine with git-lfs installed sets
+# filter.lfs.process, and a repository cannot unset it
+LFS_STAND_IN = r'''#!/usr/bin/env python3
+import subprocess, sys
+with open(URL, "w") as f:
+    for k in ("lfs.url", "lfs.skipdownloaderrors"):
+        f.write(subprocess.run(["git", "config", k], capture_output=True, text=True).stdout)
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+def swap(data, how):
+    a, b = (b"pointer", b"content") if how == b"smudge" else (b"content", b"pointer")
+    return data.replace(a, b)
+def read():  # the packets up to a flush, None at the end
+    got = []
+    while head := inp.read(4):
+        if head == b"0000":
+            return got
+        got.append(inp.read(int(head, 16) - 4))
+def send(*lines):
+    out.write(b"".join(b"%04x" % (len(x) + 4) + x for x in lines) + b"0000")
+    out.flush()
+if sys.argv[1] in ("smudge", "clean"):
+    out.write(swap(inp.read(), sys.argv[1].encode()))
+elif sys.argv[1] == "filter-process":
+    read(); send(b"git-filter-server\n", b"version=2\n")
+    read(); send(b"capability=clean\n", b"capability=smudge\n")
+    while (head := read()) is not None:
+        data = swap(b"".join(read()), head[0].split(b"=", 1)[1].strip())
+        send(b"status=success\n")
+        send(*[data] if data else [])
+        send()
+else:
+    sys.exit(1)
+'''
+
 
 class Planted(unittest.TestCase):
     def setUp(self):
@@ -332,24 +366,23 @@ class WhatThePersonSetUp(Planted):
         bin_ = os.path.join(self.tmp, "bin")
         os.mkdir(bin_)
         with open(os.path.join(bin_, "git-lfs"), "w") as f:
-            f.write(f"#!/bin/sh\ngit config lfs.url > '{self.tmp}/url'\ngit config lfs.skipdownloaderrors >> '{self.tmp}/url'\n"
-                    "case $1 in\nsmudge) sed s/pointer/content/;;\nclean) sed s/content/pointer/;;\n*) exit 1;;\nesac\n")
+            f.write(LFS_STAND_IN.replace("URL", repr(os.path.join(self.tmp, "url"))))
         os.chmod(os.path.join(bin_, "git-lfs"), 0o755)
         self.write(self.repo, ".gitattributes", "*.bin filter=lfs\n")
         self.write(self.repo, "a.bin", "pointer\n")
-        self.plain(self.repo, "add", "-A")
-        self.plain(self.repo, "commit", "-qm", "lfs")
+        off = ("-c", "filter.lfs.process=", "-c", "filter.lfs.clean=", "-c", "filter.lfs.required=false")  # stored as written
+        self.plain(self.repo, *off, "add", "-A")
+        self.plain(self.repo, *off, "commit", "-qm", "lfs")
         for k in ("clean", "smudge"):
             self.plain(self.repo, "config", f"filter.lfs.{k}", bench.LFS_DRIVER[k])
         self.plain(self.repo, "config", "filter.lfs.required", "true")
         self.plain(self.repo, "config", "lfs.url", "https://host.invalid/asks")
-        short = {**core._DRIVER_VARS, "filter": ("clean", "smudge")}  # the stand-in has no long-running form
-        return mock.patch.dict(os.environ, {"PATH": bin_ + os.pathsep + os.environ["PATH"]}), mock.patch.object(core, "_DRIVER_VARS", short)
+        return mock.patch.dict(os.environ, {"PATH": bin_ + os.pathsep + os.environ["PATH"]})
 
     def test_a_lane_has_the_files_of_git_lfs_and_nothing_is_fetched(self):
-        path, short = self.lfs()
+        path = self.lfs()
         wt = os.path.join(self.tmp, "b")
-        with path, short:
+        with path:
             r = core._git(self.repo, "worktree", "add", "-q", "--detach", wt, "main", timeout=60, proc=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(os.path.join(wt, "a.bin")) as f:

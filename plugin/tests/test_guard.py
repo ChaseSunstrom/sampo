@@ -2745,6 +2745,13 @@ class HostContextFiles(GuardCase):
            "{home}/.config/opencode/agents/x.md", "{repo}/.codex/skills/x/SKILL.md", "{repo}/.gemini/commands/x.toml",
            "{repo}/.opencode/agents/x.md")
 
+    def setUp(self):
+        super().setUp()
+        # opencode reads XDG_CONFIG_HOME before ~/.config: a host that sets it (the CI runner) would move the folder
+        p = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": os.path.join(self.home, ".config")})
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_a_new_one_needs_the_users_yes(self):
         for d in self.NEW:
             with self.subTest(path=d):

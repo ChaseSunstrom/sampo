@@ -171,7 +171,9 @@ class NumbersAndPrivate(unittest.TestCase):
             r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
             words += [w for w in r.stdout.strip().replace("@", " ").split() if len(w) > 3]
         try:
-            words.append(getpass.getuser())
+            user = getpass.getuser()
+            if user not in ("runner", "root"):  # a CI or system account names nobody, and the page says "task runner"
+                words.append(user)
         except (KeyError, OSError):
             pass
         host = socket.gethostname().split(".")[0]

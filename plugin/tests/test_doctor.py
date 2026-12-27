@@ -3006,7 +3006,9 @@ class CrashHeal(unittest.TestCase):
 
     def test_clean_checkout_avoids_python_stat_walk(self):
         before = self.git("ls-files", "-s")
-        with unittest.mock.patch.object(self.py, "_git", wraps=self.py._git) as calls:
+        # any filter in the config rightly needs the walk, and a machine with git-lfs installed has one
+        with unittest.mock.patch.object(self.py, "config_list", return_value=b"core.bare\0"), \
+                unittest.mock.patch.object(self.py, "_git", wraps=self.py._git) as calls:
             self.assertEqual(self.py.heal(self.root), ([], []))
         self.assertFalse(any("-s" in call.args or "ls-tree" in call.args for call in calls.call_args_list))
         self.assertEqual(self.git("ls-files", "-s"), before)
