@@ -1144,6 +1144,8 @@ def _cached(p, briefs, now, pending=None):
                  for x in d.get("lines") or [] if isinstance(x, (dict, str))]
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         saved, age = [], float("inf")  # none yet, or a broken one: a refresh saves the first as it saves the next
+    if age < 0:  # the clock was set back: how old they are is unknown, so they stand until the refresh is in
+        return saved if _refresh_later(p, now) else _pass(p, briefs, now, pending)
     if 0 <= age < CACHE_S:
         return saved
     if _refresh_later(p, now):

@@ -2844,19 +2844,6 @@
  ],
  [
   [
-   "fast",
-   "guard_ms",
-   "load",
-   "ms",
-   "ts"
-  ],
-  {
-   "plugin/lib/sampo/fastbuild.py": 1,
-   "plugin/tests/test_fast_equiv.py": 1
-  }
- ],
- [
-  [
    "file",
    "new",
    "old"

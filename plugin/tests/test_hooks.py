@@ -5967,7 +5967,8 @@ class FmSwitchTyping(_FmSwitch):
         self.assertEqual(len(self.stamps()), 1)  # unreadably deep: stamps, never loops
         self.unstamp()
         t0 = cpu_seconds()
-        self.bash("ssh a " + "x;" * 20000 + " tmux ls")  # a huge line: read in a few seconds at most
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ssh a " + "x;" * 20000 + " tmux ls"}, "tool_use_id": "toolu_huge"},
+                  timeout=60)  # a huge line: read in a few seconds at most (the CPU below); the wall limit is only for a hang
         self.assertLess(cpu_seconds() - t0, 20)  # CPU, not wall: a loaded host must not fail a cheap read (T-14273)
 
     # round 7: here-strings, the 200 KB cut, options that run a command
@@ -7244,8 +7245,16 @@ class ZeroReadWait(unittest.TestCase):  # T-13248
             with self.subTest(cmd=cmd):
                 self.assertIn("timeout N tail --pid=P", (self.wait(cmd) or ("", ""))[1])
 
+    def test_a_saved_script_named_for_a_gnu_tool_is_looked_up_under_the_path_as_typed(self):
+        # T-15210 review (typed path lost in _strip_wrappers): ./gnuls was looked for as the saved ./ls
+        loop = "while true; do read -rt 1 </dev/zero; done"
+        for name in ("gnuls", "gnucat"):  # gnucat: the tool's own branch must not take the script's place
+            cmd = f"cat > {name} <<'TXT'\n{loop}\nTXT\n./{name}"
+            with self.subTest(cmd=cmd):
+                self.assertIn("timeout N tail --pid=P", (self.wait(cmd) or ("", ""))[1])
+
     def test_a_timed_read_inside_a_literal_child_shell_sees_the_enclosing_redirect(self):
-        for command in ("while true; do bash -c 'read -rt1' </dev/zero; done",
+        for command in("while true; do bash -c 'read -rt1' </dev/zero; done",
                         "until false; do bash -c 'read -t 1'; done </dev/urandom"):
             for background in (False, True):
                 with self.subTest(command=command, background=background):

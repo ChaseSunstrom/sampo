@@ -2332,6 +2332,43 @@ class LinkedPrograms(GuardCase):  # T-3700: a program run by a path a link or co
             self.assertTrue(cats(f"{box}/gnuls -la"), "the script's rm -rf is read")
             self.assertTrue(cats(f"{box}/gnuls"), "the script's rm -rf is read with no argument")
 
+    def test_every_reading_that_opens_the_command_word_opens_the_typed_gnu_named_path(self):
+        # T-15210 review 2: _runs_hook and the state walk got _strip_wrappers' rewritten word: ./gnuls was looked for as ./ls
+        cats = lambda cmd: {c for c, _ in g.findings("Bash", {"command": cmd}, self.ctx())}  # noqa: E731
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(self.home)) as box:
+            os.mkdir(os.path.join(box, "hooks"))
+            hook = os.path.join(box, "hooks", "hook")
+            with open(hook, "w") as f:
+                f.write("#!/bin/sh\n")
+            for name in ("gnuls", "gnuenv", "coreutils", "env", "gnutimeout", "flock"):  # an earlier command's links; most are named for programs that run another
+                os.symlink(hook, os.path.join(box, name))
+            os.mkdir(os.path.join(box, "a=b"))
+            os.symlink(hook, os.path.join(box, "a=b", "env"))
+            for cmd in (f"cd {box} && echo x | ./gnuls UserPromptSubmit", f"echo x | {box}/gnuls UserPromptSubmit",
+                        f"cd {box} && echo x | ./gnuenv UserPromptSubmit", f"echo x | {box}/gnuenv UserPromptSubmit",
+                        f"cd {box} && echo x | ./coreutils UserPromptSubmit", f"echo x | {box}/env UserPromptSubmit",
+                        f"cd {box} && echo x | " + "".join(f"A{n}=1 " for n in range(50)) + "./env UserPromptSubmit",
+                        f"cd {box} && echo x | ./flock UserPromptSubmit -c true", f"cd {box} && echo x | env -S './env UserPromptSubmit'",
+                        f"cd {box} && echo x | env -S './flock UserPromptSubmit -c true'", f"echo x | {box}/a=b/env UserPromptSubmit",
+                        f"cd {box} && xargs -a ev ./env < payload",
+                        f"cd {box} && echo x | ./gnutimeout UserPromptSubmit", f"cd {box} && ln -s {hook} nice && echo x | ./nice UserPromptSubmit",
+                        f"cd {box} && ln -s {hook} gnucat && echo x | gnucat UserPromptSubmit"):  # made on the line, by bare name
+                with self.subTest(hook=cmd):
+                    self.assertIn("self-authorize", cats(cmd))
+            os.mkdir(os.path.join(box, "rm"))
+            os.symlink("/bin/rm", os.path.join(box, "rm", "coreutils"))  # anyone's file of that name: its link is followed
+            self.assertIn("rm-outside", cats(f"cd {box}/rm && ./coreutils x -rf {self.home}"))
+            for cmd in ("/usr//bin/coreutils rm -rf ~", "/usr/bin/../bin/coreutils rm -rf ~", "cd /usr/bin && ./coreutils rm -rf ~"):
+                with self.subTest(multi=cmd):
+                    self.assertTrue(cats(cmd))
+            script = os.path.join(box, "gnutest")
+            with open(script, "w") as f:
+                f.write("export FOREMAN_STATE=/tmp/fake\nsampo status\n")
+            os.chmod(script, 0o755)
+            for cmd in (f"{box}/gnutest", f"cd {box} && ./gnutest"):
+                with self.subTest(state=cmd):
+                    self.assertTrue(g.state_env_run(cmd, box), "the script's state name asks")
+
     def test_the_systems_gnu_tools_run_by_path_are_the_tools(self):
         # the review of 53f35b221c: keeping every typed path left /usr/bin/gnudd no dd to the rules that read its name
         for cmd in ("/usr/bin/gnudd if=x of=/dev/sda", "/usr/bin/gnucp /tmp/x {fhome}/plugin/lib/fmguard.py", "/usr/bin/gnutruncate -s0 {fhome}/plugin/lib/fmguard.py",

@@ -7002,10 +7002,17 @@ def _plainly_named(cmd):
     return text if text != cmd else None
 
 
-def _typed_path(argv, renamed):
+def _typed_path(argv, renamed, bare=False):
     """The command word as typed where _strip_wrappers read it as a GNU tool's: ./gnuls may be anyone's script, so the file
-    it names is read as one, while every rule judges the line as the tool's (/usr/bin/gnurm is rm). Neither is guessed."""
-    return renamed[-1] if argv and renamed and "/" in renamed[-1] and _plain_tool(renamed[-1]) == argv[0] else argv[0] if argv else ""
+    it names is read as one, while every rule judges the line as the tool's (/usr/bin/gnurm is rm). Neither is guessed. A
+    bare gnuls is the tool PATH finds; only a rule that looks for a link the line makes under that name asks for it (bare)."""
+    typed = renamed[-1] if argv and renamed and _plain_tool(renamed[-1]) == argv[0] else ""
+    return typed if typed and (bare or "/" in typed) else argv[0] if argv else ""
+
+
+def _outside_bin(word):
+    """Whether a command word is a path outside the system's own program folders: it may be anyone's file of that name."""
+    return "/" in word and not re.fullmatch(r"/(?:usr/(?:local/)?)?bin", os.path.dirname(word))
 
 
 _GNU_OR_SCRIPT = "or give the script another name"  # how _gnu_by_path's refusal ends: a script's reading keeps it (_piece_findings)
@@ -7014,14 +7021,15 @@ _GNU_OR_SCRIPT = "or give the script another name"  # how _gnu_by_path's refusal
 def _gnu_by_path(cmds):
     """T-15210 review: the refusal of a wrapper, or a program after find's -exec, named by a path that ends in a GNU tool's
     gnu name (./gnutimeout 5 ls): it may be a script of that name, and no reading opens it there (_typed_path does for the
-    command itself)."""
+    command itself, the last word renamed, so that one is not asked about here)."""
     for x in cmds:
         argv = _strip_wrappers(x.argv, renamed=(run := []))[0]
-        if argv and _typed_path(argv, run) != argv[0]:
-            run.pop()
-        run += (w for a, w in zip(x.argv, x.argv[1:]) if a.startswith(("-exec", "-ok")) and _plain_tool(w) != w)
-        for w in run:
-            if "/" in w and not re.fullmatch(r"/(?:usr/(?:local/)?)?bin", os.path.dirname(w)):
+        wrappers = run[:-1] if argv and _typed_path(argv, run) != argv[0] else run
+        if argv and os.path.basename(argv[0]) == "coreutils" and _outside_bin(argv[0]):  # /usr//bin/coreutils rm: the multi-call program, or a file of that name
+            return [("system", f"{_clip(argv[0])} may be the system's coreutils or a file of that name, and the guard can't tell which: "
+                               f"call the tool by its own name, {_GNU_OR_SCRIPT}")]
+        for w in (*wrappers, *(w for a, w in zip(x.argv, x.argv[1:]) if a.startswith(("-exec", "-ok")) and _plain_tool(w) != w)):
+            if _outside_bin(w):
                 name = os.path.basename(_plain_tool(w))
                 return [("system", f"{_clip(w)} may be the system's {name} or a script of that name, and the guard can't tell which: "
                                    f"call the tool as {name}, {_GNU_OR_SCRIPT}")]
@@ -7043,7 +7051,7 @@ def _strip_wrappers(argv, dropped=None, renamed=None):
                 renamed.append(a)  # (_typed_path, _gnu_by_path)
             argv, a = [*argv[:i], plain, *argv[i + 1:]], plain
         base = os.path.basename(a)
-        if base == "coreutils" and i + 1 < len(argv):  # T-15211: the multi-call program: coreutils rm …, --coreutils-prog=rm …
+        if base == "coreutils" and i + 1 < len(argv) and not _outside_bin(a):  # T-15211: the multi-call program: coreutils rm …, --coreutils-prog=rm …
             flag, eq, tool = argv[i + 1].partition("=")
             if eq and flag in ("--coreutils-prog", "--coreutils-prog-shebang"):
                 argv = [*argv[:i], tool, *argv[i + 2:]]
@@ -15105,6 +15113,7 @@ _USER_EVENTS = frozenset({"UserPromptSubmit", "PermissionRequest", "PostToolUse"
 
 _HOOK_NAMES = ("hook", "guard", "fast")
 _HOOK_EVENTS = _USER_EVENTS | {"BeforeAgent", "AfterTool"}  # and what hook --agent gemini calls two of them
+_WRAPPERS_BY_NAME = {n for n, spec in _WRAPPER_SPEC.items() if spec[0]} | {"env", "xargs", "flock", "rustup", "coreutils"}
 
 
 def _runs_hook(argv, places, lost, values, line, links, copies, ctx, stdin=None):
@@ -15113,9 +15122,24 @@ def _runs_hook(argv, places, lost, values, line, links, copies, ctx, stdin=None)
     to it (hooks/guard, hooks/fast) and the native binary, which turns itself into the hook (sampo-fast --hook HOOK EVENT).
     T-15186: and an interpreter given it as its script. A relative word is read from the folders the command may run in (places), through a link
     or a copy of it; in a folder nobody can name (lost, $D/hook, a bare word PATH finds) the name decides. An event nobody can read may be one."""
-    argv, via_xargs = _strip_wrappers(argv)
-    if not argv:
-        return False
+    whole, (argv, via_xargs) = argv, _strip_wrappers(argv, dropped := [], renamed := [])
+    # T-15210: the link or copy is looked for under the word as typed (./gnuls, a bare gnuls), not ls
+    calls = [([_typed_path(argv, renamed, bare=True), *argv[1:]], via_xargs)] if argv else []
+    # and a wrapper's own name may be the link: ./env UserPromptSubmit, or a bare one that the line itself makes
+    # (as typed, and with an env -S text read as its words); after xargs its input may hold the event
+    texts = [[*whole[:n], *re.sub(r"^(?:-S|--split-string=)", "", w).split(), *whole[n + 1:]] for n, w in enumerate(whole) if " " in w and any(x in w for x in _WRAPPERS_BY_NAME)][:20]
+    for words in (whole, [*dropped, *argv] if dropped != whole[:len(dropped)] else [], *texts):
+        fed = False
+        for n, w in enumerate(words):
+            if ("/" in w or links or copies) and (fed or n + 1 < len(words)) and not re.match(r"[A-Za-z_]\w*\+?=", w) \
+                    and os.path.basename(_plain_tool(w)) in _WRAPPERS_BY_NAME:
+                calls.append((words[n:], fed))
+            fed = fed or os.path.basename(w) == "xargs"
+    return any(_hook_call(x, via, places, lost, values, line, links, copies, ctx, stdin) for x, via in calls)
+
+
+def _hook_call(argv, via_xargs, places, lost, values, line, links, copies, ctx, stdin):
+    """_runs_hook for one command whose wrappers are gone."""
     base = os.path.basename(argv[0])
     if base[:6] == "python" and re.fullmatch(_PY_SUFFIXED, base) or base[:4] == "pypy":
         kind, word, _ = _py_args(argv[1:])
@@ -17170,7 +17194,7 @@ def _state_walk(cmd, facts, depth):
             facts["other"] = True
             continue
         dropped = []
-        argv, _ = _strip_wrappers(x.argv, dropped)
+        argv, _ = _strip_wrappers(x.argv, dropped, renamed := [])
         for w in dropped:  # a prefix assignment: HOME=/x sampo status, env HOME=/x sampo status
             _state_word(facts, w, named=False)
         for k, w in enumerate(x.argv):  # T-5547 round 8: every sudo or doas word, not only the head
@@ -17272,7 +17296,7 @@ def _state_walk(cmd, facts, depth):
         here = [t for op, t in feeds if op == "<<<"]
         heredoc = any(op != "<<<" for op, _ in feeds)
         if "/" in argv[0] and not (_C_SHELLS.match(name) or _STATE_INTERP.match(name) or name in _STATE_DOT):
-            _state_read(argv[0], facts, depth, exec_path=True, prog="exec", args=args)  # a program named by its path: its script may set a name
+            _state_read(_typed_path(argv, renamed), facts, depth, exec_path=True, prog="exec", args=args)  # a program named by its path: its script may set a name
         if name == "trap" and args:  # trap 'sampo state' EXIT: the text runs later, once the set is in place
             facts["later"].append(args[0])  # walked after the loop: the names it sees are the whole text's
         elif name == "eval":
@@ -21594,12 +21618,13 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
     sys_unread = ([("system", unreadable)] if unreadable else []) + hd_unsure
     # T-15224: last, so a more exact refusal of the line is told first. The texts around a nested one are read too: a name may be
     # set there (export n='BASH_CMDS[ls]'; bash -c 'printf -v "$n" …')
-    plain = "\n".join((shell, *map(_decode_ansi_c, _outer_texts(shell)))).translate(_UNQUOTE)
+    raw = "\n".join(dict.fromkeys((cmd, cmd.replace("\\\n", ""))))  # heredoc bodies too; joined lines as they are and as one
+    plain = "\n".join((raw, *(y for x in map(_decode_ansi_c, _outer_texts(shell)) for y in (x, x.replace("\\\n", ""))))).translate(_UNQUOTE)
     if _TABLE_WORD.search(plain) or "[" in plain and _NAMER_WORD.search(plain) or "${!" in plain or "${(" in plain:
         zsh = any("zsh" in t for t in (plain, os.environ.get("SHELL") or ""))
         spoken = any(re.search(_TABLES[zsh], t) for t in (plain, *(w for x in cmds for w in x.argv)))  # argv: $'BASH\x5fCMDS' decoded
         sys_unread += [("system", told) for x in cmds if (told := _told_programs(_strip_wrappers(x.argv)[0], x.argv, zsh, spoken))][:1] or (
-            [("system", _TABLE_WRITE)] if any(map(_SETS_A_TABLE.search, (lit, re.sub(r"'[^']*'", "", shell)))) else [])
+            [("system", _TABLE_WRITE)] if _SETS_A_TABLE.search(raw) or _MOVED_REF.search(plain) or zsh and _ZSH_SETS_A_TABLE.search(raw) else [])
     sys_unread += _gnu_by_path(cmds)
     if not depth and not _IN_SCRIPT and any(g == "confine" for g, _ in found):  # T-5980: a confined session's refusal
         # (no grant lifts it either) names the real cause; this one would hide it behind self-authorize's earlier place in
@@ -28665,7 +28690,8 @@ def _told_programs(argv, typed, zsh, spoken=False):
     bare = name in _FILLERS or name in ("printf", "print", "set")  # they fill a whole table by its name alone
     if (any(re.match(table + r"(?:\[|\+?=)", w) for w in typed[:1 + len(typed) - len(argv)] + names)
             or any(re.fullmatch(table, w) for w in names if bare)
-            or name in _DECLARERS and any(re.match(r"-\w*n", w) for w in argv[1:]) and any(re.search("=" + table + "$", w) for w in names)
+            or name in ("declare", "typeset", "local") and any(re.match(r"-\w*n", w) for w in argv[1:]) and any(
+                re.search("=" + table + "$", w) or re.fullmatch(r"\w+", w) for w in names)  # a reference to nothing yet: what it names comes later
             or any(re.match(r"[^\[=]*[\0$`{][^\[=]*\[", re.sub(r"\$\{[^{}]*\}", "\0", w)) for w in names)
             # the line names a table, and here sets something whose name (or a reference's target) the shell fills in: it may be that one
             # (and any reference at all: a later for or declare can point it elsewhere)
@@ -28680,10 +28706,14 @@ _TABLE_WRITE = ("a write to the shell's own table of commands, aliases or functi
 # T-15224: an expansion that sets what it names, wherever the shell expands one (a word, a redirection, a heredoc's body):
 # ${BASH_CMDS[x]:=y}; ${!n:=y} and zsh's ${(P)n::=y} whatever they name, as a table's name can be put together from parts
 # there and no ordinary command sets a variable that way
-# read in the text, as the words the guard splits are not bash's here: a subscript that is not plainly closed (${!a[@]}, ${!a[i]})
-# may hold anything, so a ] with an = after it anywhere later is taken for its end
-_SETS_A_TABLE = lazy(r"(?s)\$\{(?:(?:BASH_(?:CMDS|ALIASES)|(?:dis_)?(?:commands|[gs]?aliases|functions)|!(?:\w+|[@*#?]))"
-                     r"(?:\[(?!(?:[@*]|\$?\w+)\]\}).*?\])?|\([^{}\n]*P[^{}\n]*?):{0,2}=")
+# read in the raw text, quotes and comments too: every reading of those that let a quoted example pass could be made to hide a
+# real one. A subscript that is not plainly closed (${!a[@]}, ${!a[i]}) may hold anything, so a ] with an = after it anywhere
+# later is taken for its end. The second is for zsh, whose expansions take flags before the name
+_SETS_A_TABLE = lazy(r"(?s)\$\{(?:BASH_(?:CMDS|ALIASES)|!(?:\w+|[@*#?]))"
+                     r"(?:\[(?!(?:[@*]|\$?\w+)\]\}).*?\])?:{0,2}=")
+_ZSH_SETS_A_TABLE = lazy(r"(?s)\$\{[\^=~+]*(?:\(.*?P.*?|(?:\(.*?)?(?:dis_)?(?:commands|[gs]?aliases|functions)(?:\[.*?\])?):{0,2}=")
+# a reference that a later for points elsewhere (declare -n r=x; for r in BASH_{CMDS,X})
+_MOVED_REF = lazy(r"(?s)\b(?:declare|typeset|local)\s[^;&|\n]*?-\w*n\w*\b[^;&|\n]*?\b(\w+)(?:=[^;&|\n]*)?\s*[;&|\n].*?\bfor\s+\1\b")
 
 
 def _host_name(path):

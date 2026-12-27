@@ -426,6 +426,13 @@ class Backtrack(HostCase):
                      ": ${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}; ls claude", ": ${x:- #} ${BASH_CMDS[ls]:=/usr/bin/killall}; ls claude",
                      ": <<< ${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}; ls claude", ": <<E\n${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}\nE\nls claude",
                      ": ${BASH_CMDS[${x:- ls}]:=/usr/bin/killall}; ls claude",
+                     "echo \"'\"; : ${x:-\n#} ${BASH_CMDS[ls]:=/usr/bin/killall}; echo \"'\"; ls claude",
+                     "zsh -c 'n=commands; : ${(P)n[${:-ls}]::=/usr/bin/killall}; ls claude'", "zsh -c ': ${~commands[ls]::=/usr/bin/killall}; ls claude'",
+                     "zsh -c ': ${(s{x})commands[ls]::=/usr/bin/killall}; ls claude'", "declare -n r; for r in BASH_{CMDS,X}; do r[ls]=/usr/bin/killall; done; ls claude",
+                     "declare -n r=x; for r in BASH_{CMDS,X}; do r[ls]=/usr/bin/killall; done; ls claude", "zsh -c ': ${(AA)=commands::=ls /usr/bin/killall}; ls claude'",
+                     "echo x\\\\\nhash -p /usr/bin/killall ls; ls claude", "declare -g -n r=x; for r in BASH_{CMDS,X}; do r[ls]=/usr/bin/killall; done; ls claude",
+                     "declare -'n' \"r\"=x; for r in BASH_{CMDS,X}; do r[ls]=/usr/bin/killall; done; ls claude",
+                     ": <<E\n${BASH_CM\\\nDS[ls]\\\n:=/usr/bin/killall}\nE\nls claude",
                      "zsh -c 'n=\"commands[ls]\"; : ${(Ps.).)n::=/usr/bin/killall}; ls claude'", "r=(x); i=(0); : ${!r[i[0]]:=/usr/bin/killall}; ls claude",
                      "n='BASH_CMDS[ls]'; : ${!n:=/usr/bin/killall}; ls claude", "n=BASH_CMDS; mapfile \"$n\" < f; ls claude"):
             with self.subTest(line=line):
@@ -439,8 +446,8 @@ class Backtrack(HostCase):
                  "for f in functions aliases; do grep $f x; done", "kind=functions; echo $kind", "printf '%s\\n' commands", "export X=functions",
                  "set -- functions", "declare \"arr[$i]=x\"", "declare x=${a[0]}",
                  "git commit -m 'BASH_CMDS[ls]=x is refused'", "typeset -p functions", "echo $'a\\tb'",
-                 "declare -n r=arr; r[0]=x", "n=HOME; echo \"${!n}\"", "n=HOME; echo \"${!n:-none}\"", "echo \"${!FOO@}\"", "echo ${!a[@]}; b[1]=x",
-                 "git commit -m 'refuse ${!n:=x}'", "echo ${a[0]:=x}")
+                 "declare -n r=arr; r[0]=x", "declare -n r=arr; for i in a b; do echo hi; done", "n=HOME; echo \"${!n}\"", "n=HOME; echo \"${!n:-none}\"", "echo \"${!FOO@}\"", "echo ${!a[@]}; b[1]=x",
+                 "echo ${a[0]:=x}", "zsh -c 'echo ${(f)x} ${(j:,:)a}; b[1]=x'")
         for shell in ("/bin/bash", "/usr/bin/zsh"):
             with mock.patch.dict(os.environ, SHELL=shell):
                 self.table(refuse=(), allow=lines)

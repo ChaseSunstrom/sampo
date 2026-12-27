@@ -11120,7 +11120,7 @@ def _zero_read_loop(text, nesting=0, in_loop=False, stdin=None):
     saved, output = {}, ""
     for cmd in g._split(g._tokens(g._lines("\n".join(lines)))):
         prefix = []
-        argv, _ = g._strip_wrappers(cmd.argv, prefix)
+        argv, _ = g._strip_wrappers(cmd.argv, prefix, renamed := [])
         name = os.path.basename(argv[0]) if argv else ""
         args = argv[1:]
         if "while" in prefix or "until" in prefix or name == "for":
@@ -11162,6 +11162,8 @@ def _zero_read_loop(text, nesting=0, in_loop=False, stdin=None):
                 scripts.append(saved.get(os.path.normpath(path), ""))
         elif argv and saved:
             scripts.append(saved.get(os.path.normpath(argv[0]), ""))
+        if argv and (typed := g._typed_path(argv, renamed)) != argv[0]:  # ./gnuls may be a script saved above
+            scripts.append(saved.get(os.path.normpath(typed), ""))
         for script in scripts:
             result = _zero_read_loop(script, nesting + 1, bool(loops), cmd.stdin)
             if result:

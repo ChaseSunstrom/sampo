@@ -2257,7 +2257,7 @@ class DesignCritic(CloseSetup):
         tid = self.ui_task()
         low = self.reply(dict(self.ALL_NINE, colour=5))
         for i in range(critic.MAX_ROUNDS):
-            self.write("ui/card.css", f".card {{ color: #{i}{i}{i}; }}\n")
+            self.write("ui/card.css", f".card {{ color: #{i}{i}{i}; }}{" " * i}\n")
             self.reshoot()  # the shot is taken again after the UI change it shows (T-13897)
             subprocess.run(["git", "-C", self.repo, "commit", "-qam", f"round {i}"], check=True)
             gaps, _ = self.refusals(tid, low)

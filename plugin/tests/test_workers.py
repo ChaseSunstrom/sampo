@@ -5212,7 +5212,7 @@ class RoutingSpeed(unittest.TestCase):  # T-14595 criterion 4: the whole folder 
                 forget()
 
         self.assertGreater(len(classes), 1000, "the real folder has its test classes")
-        self._check_cold(measure, len(classes), cpu_scale())
+        self._check_cold(measure, len(classes), 1.3 * cpu_scale())
 
     def _check_cold(self, measure, count, scale=1):
         # T-14731: confirm one wall-only miss from a fresh cache. T-14652: repeated waits

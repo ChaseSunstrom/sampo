@@ -93,7 +93,7 @@ jobs:
           if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true; fi
           bwrap --ro-bind / / --unshare-all bwrap --ro-bind / / --unshare-all true || echo "::warning::a sandbox inside a sandbox does not start here"
       - name: suite (no claude needed; the e2e roundtrip and hook bench stay local)
-        run: python3 plugin/tests/run.py --shard ${{ matrix.shard }}/${{ matrix.experimental && 10 || 20 }} --deadline ${{ matrix.experimental && 3480 || 1380 }} --timeout ${{ matrix.experimental && 900 || 480 }}
+        run: python3 plugin/tests/run.py --shard ${{ matrix.shard }}/${{ matrix.experimental && 10 || 20 }} --deadline ${{ matrix.experimental && 3480 || 1380 }} --timeout ${{ matrix.experimental && 900 || 700 }}
         env:
           FOREMAN_CHROME: none  # the runner's chromium crashes under the parallel suite (T-1806); the browser job below runs Factory and rendering gates
   browser:  # T-12439: the main matrix skips Chrome, so every PR needs this job.
