@@ -21342,12 +21342,9 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
                                             "user's own word or approval"))
         rm_vars = env or fixed  # T-0190: a literal set once before a branch holds for rm as for a write
         host = _host_name(_cmd_file(argv[0], cwd)) if argv and name not in _HOST_KILL else None  # T-6925 review: a copy of tmux is tmux
-        if (host == "killall5" and argv[0] == "pidof" and all(w in _KEYWORDS for w in c.argv[:len(c.argv) - len(argv)])
-                and "ARGV0" not in os.environ and not any("ARGV0" in re.sub(r"[\"'\\]", "", t) for t in (shell, _DCWD.get("line") or "", *_outer_texts(shell)))
+        if (host == "killall5" and argv[0] == "pidof" and _plain_pidof(argv, c.argv, (shell, _DCWD.get("line"), *_outer_texts(shell)))
                 and os.path.basename(os.path.realpath(_cmd_file(argv[0], cwd))) == host):
-            host = None  # T-15211: Debian's and Ubuntu's pidof is a link to killall5, which is pidof when called by that name.
-            # The bare word alone, after shell keywords at most: exec -a x pidof, env -a killall5 pidof or zsh's ARGV0=x
-            # (exported, or set for a shell around it) calls it by another
+            host = None
         names, val = [name] + ([alt] if alt else []) + ([host] if host else []), None  # T-3700 repair: the typed name too
         if re.search(r"[$`]", name) and not _after_stray_close(cmds, idx):  # T-0587: a name bash computes, read every way
             # it may run (T-5867: not the words a tail read finds after a stray ")": they are arguments, not a command)
@@ -28562,6 +28559,21 @@ def _host_bins():
             continue
         out.setdefault(len(data), {})[hashlib.sha256(data).hexdigest()] = name
     return out
+
+
+_PIDOF_WORD = lazy(r"-[sxqcz]+|[A-Za-z_/][\w./+-]*")
+_MAY_RENAME = lazy(r"[{}*?~]|\b(?:zsh|exec|env|export|declare|typeset|local|readonly|read|printf|eval|source|set|alias|hash|enable|function|"
+                   r"builtin|command|mapfile|readarray|getopts|xargs|PATH|ARGV0)\b|(?:^|[;&|(\s])\.\s")
+
+
+def _plain_pidof(argv, typed, texts):
+    """T-15211: Debian's and Ubuntu's pidof is a link to killall5, which is pidof only when it is called by that name. True
+    where nothing can call it by another: pidof and plain names, after shell keywords at most, in a line and the lines
+    around it that hold no word able to set a program's name (exec -a, env -a or -S, zsh's ARGV0, a variable made with a
+    computed name). It fails closed: whatever else stands there, pidof is read as killall5, as it was before."""
+    return (all(_PIDOF_WORD.fullmatch(w) for w in argv[1:]) and len(argv) > 1 and typed[len(typed) - len(argv):] == argv
+            and all(w in _KEYWORDS for w in typed[:len(typed) - len(argv)]) and "ARGV0" not in os.environ
+            and not any("$'" in t or _MAY_RENAME.search(re.sub(r"[\"'\\]", "", t)) for t in texts if t))
 
 
 def _host_name(path):
