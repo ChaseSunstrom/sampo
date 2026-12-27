@@ -523,6 +523,7 @@ class SelfCheck(ForemanTestCase):
         want = [str(h) for h in selfcheck._pass(self.p, None, now)]
         self.assertTrue(want)
         os.remove(os.path.join(self.p.dir, "selfcheck.json"))
+        mock = unittest.mock
         with mock.patch.dict(os.environ), mock.patch.object(selfcheck.c, "lock_hold", lambda path, blocking=True: None), \
                 mock.patch.object(selfcheck.subprocess, "Popen", mock.Mock(side_effect=AssertionError("no refresh"))):
             os.environ.pop("FOREMAN_NO_BACKGROUND", None)
