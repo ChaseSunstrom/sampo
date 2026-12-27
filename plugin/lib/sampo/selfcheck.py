@@ -10,6 +10,8 @@ import glob
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 
 from sampo import core as c
@@ -1072,17 +1074,83 @@ def _cached_hit(x):
     return h
 
 
-def _cached(p, briefs, now, pending=None):
-    path = os.path.join(p.dir, "selfcheck.json")
+STALE_S = 3600  # T-15210: a saved pass older than this is not said again while its refresh runs
+REFRESH_LOCK, REFRESH_STAMP, REFRESH_RETRY_S = "selfcheck.refresh.lock", "selfcheck.refresh.stamp", 900
+
+
+def _refresh_later(p, now):
+    """T-15210: start one detached pass (nice 10) that saves the lines, unless one runs or began under REFRESH_RETRY_S
+    ago. The pass took 206 s on 2026-12-27, longer than its callers wait, so it was never saved and every next and every
+    Stop began it again. False when the caller has to run the pass itself: background work is off, or the process or its
+    stamp can't be made."""
+    if os.environ.get("FOREMAN_NO_BACKGROUND"):
+        return False
+    held = c.lock_hold(os.path.join(p.dir, REFRESH_LOCK), blocking=False)
+    if not held:
+        return True  # a refresh is running
     try:
-        with open(path, encoding="utf-8") as f:
+        stamp = os.path.join(p.dir, REFRESH_STAMP)
+        try:
+            with open(stamp, encoding="utf-8") as f:
+                if 0 <= now - float(f.read()) < REFRESH_RETRY_S:
+                    return True
+        except (OSError, ValueError):
+            pass
+        c.write_atomic(stamp, repr(now), durable=False)
+        # -I: no cwd on sys.path, so a module planted in the user's repo can't shadow the stdlib (T-6343)
+        c.reap_later(subprocess.Popen(
+            [sys.executable, "-I", "-c", "import os, sys; os.nice(10); sys.path.insert(0, sys.argv[1]); "
+             "from sampo import selfcheck; selfcheck.refresh_main(sys.argv[2])",
+             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), p.slug],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            cwd=os.sep, env=c.detached_env()))
+        return True
+    except OSError:
+        return False
+    finally:
+        held.close()
+
+
+def refresh_main(slug):
+    """What _refresh_later's process runs: one pass, saved for the next caller. The lock is held until it ends."""
+    p = c.project_by_slug(slug)
+    held = p and c.lock_hold(os.path.join(p.dir, REFRESH_LOCK))  # waits: the process that started it may still hold it
+    if held:
+        with held:
+            if _saved_age(p, time.time()) >= CACHE_S:
+                _pass(p, None, time.time())
+
+
+def _saved_age(p, now):
+    """Seconds since the saved pass began; infinite with none, or one from the future."""
+    try:
+        with open(os.path.join(p.dir, "selfcheck.json"), encoding="utf-8") as f:
+            age = now - float(json.load(f)["at"])
+        return age if age >= 0 else float("inf")
+    except (OSError, ValueError, TypeError, KeyError):
+        return float("inf")
+
+
+def _cached(p, briefs, now, pending=None):
+    try:
+        with open(os.path.join(p.dir, "selfcheck.json"), encoding="utf-8") as f:
             d = json.load(f)
-        if 0 <= now - float(d.get("at", 0)) < CACHE_S:
-            # T-5709: a line is {text, lead}; an older cache's plain string is a line that leads nothing
-            return [_cached_hit(x) if isinstance(x, dict) else Hit(str(x))
-                    for x in d.get("lines") or [] if isinstance(x, (dict, str))]
+        age = now - float(d.get("at", 0))
+        # T-5709: a line is {text, lead}; an older cache's plain string is a line that leads nothing
+        saved = [_cached_hit(x) if isinstance(x, dict) else Hit(str(x))
+                 for x in d.get("lines") or [] if isinstance(x, (dict, str))]
+        if 0 <= age < CACHE_S:
+            return saved
+        if _refresh_later(p, now):
+            return saved if 0 <= age < STALE_S else []
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
+    return _pass(p, briefs, now, pending)
+
+
+def _pass(p, briefs, now, pending=None):
+    """Run CHECKS and save their lines."""
+    path = os.path.join(p.dir, "selfcheck.json")
     # next reports joined requests from its current snapshot in text and JSON. Caching a second copy
     # here would repeat it and keep an old warning alive for five minutes after a member passed.
     checks = (_ordinary_waiting if check is asks_waiting else check for check in CHECKS)

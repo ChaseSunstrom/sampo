@@ -478,6 +478,36 @@ class SelfCheck(ForemanTestCase):
         note = self.hook("UserPromptSubmit", {"prompt": "hi", "session_id": "sess-1"}).stdout
         self.assertNotIn("self-check:", note, "the prompt note's 400 characters stay for the task and its next step")
 
+    def test_an_old_cache_is_served_at_once_while_one_process_refreshes_it(self):
+        # T-15210: the pass outlived its caller's timeout, so it was never saved and each next and each Stop began it again
+        from unittest import mock
+        self.ask("remake the rune page as kalevala", 20)
+        now, started = time.time(), []
+        first_lines = selfcheck.lines(self.p, now=now)
+        self.ask("re-record the readme demo video", 6)
+        late = now + selfcheck.CACHE_S + 1
+
+        def popen(argv, **kw):
+            started.append(argv)
+            return mock.Mock(pid=1)
+        with mock.patch.dict(os.environ), mock.patch.object(selfcheck.subprocess, "Popen", popen), \
+                mock.patch.object(selfcheck.c, "reap_later", lambda proc: proc):
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+            self.assertEqual(selfcheck._cached(self.p, None, late), first_lines, "the last pass's lines, no wait")
+            self.assertEqual(selfcheck._cached(self.p, None, late + 1), first_lines)
+            self.assertEqual(len(started), 1, "one refresh, not one per caller")
+            self.assertEqual(started[0][-1], self.p.slug)
+            self.assertEqual(selfcheck._cached(self.p, None, now + selfcheck.STALE_S + 1), [], "too old to say again")
+            self.assertEqual(len(started), 2, "a refresh that never saved is started again")
+            held = selfcheck.c.lock_hold(os.path.join(self.p.dir, selfcheck.REFRESH_LOCK), blocking=False)
+            self.addCleanup(held.close)
+            selfcheck._cached(self.p, None, now + 2 * selfcheck.STALE_S)
+            self.assertEqual(len(started), 2, "one is still running")
+        held.close()
+        os.remove(os.path.join(self.p.dir, "selfcheck.json"))
+        selfcheck.refresh_main(self.p.slug)
+        self.assertIn("2 of the user's asks", selfcheck._cached(self.p, None, time.time())[0])
+
     def laned(self, title, name=None):
         tid = first(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step",
                             "s", "--json").stdout)["id"]

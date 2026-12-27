@@ -102,6 +102,30 @@ class Fits(HookCase):
             os.remove(os.path.join(self.p.dir, "selfcheck.json"))  # what an earlier hook cached
         self.assertIn("unused, and fits now: sampo release", self.fm("next").stdout)
 
+    def test_the_transcripts_are_scanned_once_per_window_and_a_use_since_then_still_counts(self):
+        # T-15210: 47 GB of transcripts were read inline by sampo next, 174 s a call, for an answer that is 30 days wide
+        from unittest import mock
+        from sampo import cost
+        real, scans = cost.transcript_uses, []
+
+        def scan(p, since):
+            scans.append(since)
+            return real(p, since)
+        now = time.time()
+        with mock.patch.object(cost, "transcript_uses", scan):
+            self.assertEqual(fits.unused(self.p, ["tidy", "release"], now), ["tidy", "release"])
+            self.assertEqual(fits.unused(self.p, ["tidy"], now + 60), ["tidy"], "the saved answer")
+            self.assertEqual(len(scans), 1)
+            self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "sampo tidy"}})
+            self.assertEqual(fits.unused(self.p, ["tidy", "release"], now + 120), ["release"], "used since the scan")
+            self.assertEqual(len(scans), 1, "read from the events since the scan, not from the transcripts")
+            fits.unused(self.p, ["tidy"], now + fits.USED_S + 1)
+            self.assertEqual(len(scans), 2, "a new scan once the saved one is old")
+            with open(os.path.join(self.p.dir, fits.USED_FILE), "w") as f:
+                f.write("[broken")
+            fits.unused(self.p, ["tidy"], now + fits.USED_S + 2)
+            self.assertEqual(len(scans), 3, "an unreadable file is scanned again")
+
     def test_the_night_runs_the_fitting_read_only_verbs_and_logs_what_they_found(self):
         from sampo import night
         briefs = c.load_briefs(self.p)

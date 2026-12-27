@@ -5615,10 +5615,11 @@ def transcript_uses(p, since):
     return {"by_role": dict(by_role), "loaded": dict(loaded), "sessions": sessions}
 
 
-def counts(p, since):
+def counts(p, since, *, transcripts=True):
     """T-3499: what sampo usage counts in p since then, one pass over the events: skill loads, playbook reads and fm
     commands (Counters), the Next followed and ignored, skills named and not loaded, and the never-used skills and
-    playbooks. fits reads the same counts, so "unused" has one definition."""
+    playbooks. fits reads the same counts, so "unused" has one definition. T-15210: with transcripts=False only the
+    events are read, every session as one with no transcript."""
     from sampo import outcomes, playbooks, skillfollow
     ran_steps = set()  # T-11376: (session, skill it was named) whose own steps' commands it ran after that
     listed = playbooks.listed()  # T-1621: a load through fm playbooks show is a read too
@@ -5707,7 +5708,8 @@ def counts(p, since):
         books.update(row["playbooks"])
         cmds.update(row["commands"])
         missed.update(row["named_not_loaded"])
-    tu = transcript_uses(p, since)  # T-10710: the lead's and subagents' own loads and card calls
+    # T-10710: the lead's and subagents' own loads and card calls
+    tu = transcript_uses(p, since) if transcripts else {"by_role": {}, "loaded": {}, "sessions": set()}
     by_role = tu["by_role"]
     for sid, names in tu["loaded"].items():
         loaded[sid] |= names
