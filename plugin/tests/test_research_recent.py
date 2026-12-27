@@ -266,7 +266,7 @@ class RecentWindow(unittest.TestCase):
         self.assertEqual(failures, [("Hacker News", "not the JSON it should be (JSONDecodeError)")])
 
     def test_json_nested_past_the_recursion_limit_is_a_named_failure_not_a_crash(self):
-        fetch = lambda url, headers=None: ("[" * 100000, None) if "algolia" in url else _empty(url)
+        fetch = lambda url, headers=None: ("[" * 5_000_000, None) if "algolia" in url else _empty(url)
         _, failures, _ = r.community_recent("q", 7, fetch=fetch)
         self.assertEqual(failures, [("Hacker News", "not the JSON it should be (RecursionError)")])
 

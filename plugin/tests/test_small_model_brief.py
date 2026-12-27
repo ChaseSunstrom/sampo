@@ -87,7 +87,7 @@ class ExampleRuns(SampoTestCase):
         """The stand-in for the local model: each ask answers the next reply; returns the prompts it was asked."""
         asked, it = [], iter(replies)
 
-        def ask(card, prompt, *, budget, pinned):
+        def ask(card, prompt, *, budget, pinned, sources=None):
             self.assertGreaterEqual(budget, 1)
             self.assertIsNone(pinned)
             asked.append(prompt)

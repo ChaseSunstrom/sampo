@@ -82,7 +82,8 @@ class ProveLane(ForemanTestCase):
         self.git("commit", "-am", phase, cwd=self.lane)
         r = self.fm("task", "prove", self.tid, "--run", "python3 -m unittest test_app", "--json", check=False)
         result = json.loads(r.stdout)
-        self.assertEqual((result["red"], result["green"]), (1, 0), result)
+        self.assertIn(result["red"], (1, 5), result)  # unittest on 3.12 exits 5 when no test ran, even after a class error
+        self.assertEqual(result["green"], 0, result)
         self.assertFalse(result["proved"], result)
         self.assertNotEqual(r.returncode, 0)
         brief = c.find_brief(c.find_project(self.repo), self.tid)

@@ -188,8 +188,8 @@ class Judged(_Bench):
         self.fm("bench", "build", "--judged", env=self.env)
         self.fm("bench", "run", "--ids", self.docs, "--label", "j", env=dict(self.env, STUB_DOCS="1"))
         judge = [x for x in self.calls() if "--plugin-dir" not in x["args"]][-1]
-        self.assertIn("<diff>", judge["stdin"])
-        self.assertIn("</reply>", judge["stdin"])
+        self.assertRegex(judge["stdin"], r"(?s)<diff-([0-9a-f]{32})>\n.*\n</diff-\1>")  # each fence carries the call's own marker
+        self.assertRegex(judge["stdin"], r"(?s)<reply-([0-9a-f]{32})>\n.*\n</reply-\1>")
         n = len(self.calls())
         res = json.loads(self.fm("bench", "run", "--ids", self.docs, "--label", "k", "--json",
                                  env=dict(self.env, STUB_FAIL="1"), check=False).stdout)

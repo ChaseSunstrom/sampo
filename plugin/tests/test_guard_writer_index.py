@@ -8,6 +8,7 @@ import contextlib
 import os
 import shutil
 import signal
+import sys
 import tempfile
 import time
 import unittest
@@ -873,7 +874,7 @@ class Unknown(unittest.TestCase):
         # Python loads a sourceless module only from beside its name, never from __pycache__ (a cache of a source)
         with tempfile.TemporaryDirectory() as d:
             self.tree(d, {"__init__.py": "", "pure.py": "def ok():\n    return 1\n",
-                          "__pycache__/pure.cpython-314.pyc": ""})
+                          f"__pycache__/pure.{sys.implementation.cache_tag}.pyc": ""})
             self.assertIn("ok", g._build_index(d)["modules"]["sampo.pure"]["safe"])
 
     def test_a_planted_bytecode_for_a_module_refuses_the_index(self):
@@ -1464,6 +1465,7 @@ class Unknown(unittest.TestCase):
     def test_a_cache_with_a_specialized_opcode_and_chosen_cache_bytes_is_planted(self):
         # review (T-11272): code == and co_code read the bytecode deoptimized with zeroed caches, while marshal.loads keeps
         # a specialized opcode and the cache bytes as written; Python would run those, so the cache is planted
+        import dis
         import marshal
         import opcode
         names = (getattr(opcode, "_specializations", None) or {}).get("LOAD_ATTR") or []
@@ -1478,7 +1480,8 @@ class Unknown(unittest.TestCase):
             raw, base = fn.co_code, opcode.opmap["LOAD_ATTR"]
             at = next(i for i in range(0, len(raw), 2) if raw[i] == base)
             evil = bytearray(raw)
-            evil[at], evil[at + 2], evil[at + 3] = opcode._specialized_opmap[names[0]], 0x7F, 0x7F
+            spec = getattr(opcode, "_specialized_opmap", None) or dis._all_opmap  # 3.12 numbers them in dis
+            evil[at], evil[at + 2], evil[at + 3] = spec[names[0]], 0x7F, 0x7F
             blob = marshal.dumps(code)
             self.assertEqual(blob.count(raw), 1, "control: the bytecode appears once in the dump")
             body = blob.replace(raw, bytes(evil))
