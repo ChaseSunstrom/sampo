@@ -775,6 +775,8 @@ class TrackedTree(unittest.TestCase):
         self.assertEqual(hits, [], "these tracked plugin files name the login as a path, an account or a quoted value")
 
     def test_no_tracked_file_holds_a_machine_name(self):  # T-12259: derived at run time, so a new box is covered too
+        if os.environ.get("GITHUB_ACTIONS") == "true":  # as T-4100 above: its 10.x addresses are the runner's, and the made-up ones here
+            self.skipTest("a hosted runner's own addresses are not the user's machines")
         names, gaps = profile.machine_names()
         if gaps:  # a box without ip (macOS, a slim container) cannot be scanned for its routes: said, as the other sources are
             self.skipTest("these sources could not be read here, so the scan is incomplete: " + ", ".join(gaps))

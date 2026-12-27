@@ -720,6 +720,7 @@ class ScoutStreak(Base):
         try:
             proc.stdin.write(raw)
             proc.stdin.close()
+            proc.stdin = None  # communicate() on Python 3.12 flushes a closed one
             time.sleep(1.0)
             self.assertEqual(events.stat().st_size, 0, "no row lands while another process holds the lock")
         finally:
