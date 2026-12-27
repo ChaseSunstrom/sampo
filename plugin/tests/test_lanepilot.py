@@ -8927,6 +8927,10 @@ class StallRoot(ForemanTestCase):
         with self.awaiting([self.TID]) as aw:
             aw.side_effect = lambda p, b, q, fresh=False: [self.TID] if q == 0 else []
             self.assertTrue(self.gate().startswith("no builder return and a commit in the last 30 min"), self.gate())
+            # T-15240: the pilot's own fix commit, its line still in the spool behind a busy lock: 27 minutes of review ended on this wait
+            for tid, sha, held in (("T-1", self.TIP, True), (self.TID, "f" * 40, True), (self.TID, self.TIP, False)):
+                with self.subTest(tid=tid, sha=sha), mock.patch.object(lanepilot, "_spool_read", return_value=[("pilot_commit", tid, {"sha": sha, "round": 1})]):
+                    self.assertEqual(self.gate().startswith("no builder return"), held)
 
     def test_B_a_lane_whose_builder_never_returned_and_not_awaiting_a_merge_says_so(self):
         with self.awaiting([]):

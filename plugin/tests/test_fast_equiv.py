@@ -47,7 +47,7 @@ SPAWN_KEYS = ("SAMPO_MEM_PSI_BAR", "FOREMAN_MEM_PSI_BAR",
               "SAMPO_SPAWN_MEM_GB", "SAMPO_SPAWN_LOAD_PER_CPU", "FOREMAN_SPAWN_MEM_GB", "FOREMAN_SPAWN_LOAD_PER_CPU")
 
 
-VOLATILE = ("ts", "ms", "load", "fast", "guard_ms")
+VOLATILE = ("ts", "ms", "load", "fast", "guard_ms", "ran_out")  # ran_out: the parts a hook past 3.5 s skipped, by the clock alone (T-15213)
 OS_ADDED = ("__CF_USER_TEXT_ENCODING",)  # T-4993: macOS puts it in every process's environment at exec (env -i shows it)
 REAL_STATE = c.state_dir()  # read before any test points FOREMAN_HOME at its own folder: recorded inputs, read only
 TRANSCRIPTS = os.path.join(os.path.expanduser("~"), ".claude", "projects")
@@ -563,7 +563,7 @@ class Base(SampoTestCase):
                     rows = [fastbuild.comparable_event(json.loads(x)) for x in data.decode().splitlines()]
                     fast = fast or any(r.get("fast") is True for r in rows)
                     load = rows[-1].get("load") if rows else None
-                    data = [([k for k in r if k != "fast"], {k: v for k, v in r.items() if k not in VOLATILE})
+                    data = [([k for k in r if k not in ("fast", "ran_out")], {k: v for k, v in r.items() if k not in VOLATILE})
                             for r in rows]
                 elif f == "hooks.log.last":  # Up to eight rows. Preserve every digest and its position.
                     data = re.sub(rb"(?m)^\d+ (?=[0-9a-f]{40}$)", b"{t} ", data)
@@ -586,7 +586,7 @@ class Base(SampoTestCase):
             for line in out[log].splitlines(keepends=True):
                 digest = b"{t} " + hashlib.sha1(line.removeprefix(b"{ts} ")).hexdigest().encode() + b"\n"
                 total = re.search(rb" total (\d+(?:\.\d+)?);", line)
-                threshold = total and float(total[1]) >= 1000 or b"hook still running at 1000 ms," in line
+                threshold = total and float(total[1]) >= 1000 or b"hook still running at 1000 ms," in line or b"hook ran out of time at " in line
                 if threshold and digest in hashes and Base.timing.fullmatch(line):
                     hashes.remove(digest)
                     if total and float(total[1]) >= 2000:
@@ -625,7 +625,9 @@ class Base(SampoTestCase):
         rb"\{ts\} PreToolUse (?:slow hook \(ms\):|hook still running at 1000 ms, last mark [\w.-]+ \(ms so far\):)"
         rb"(?: (?:start|imports|state|parse|check|rules|asks|snapshot|said|after|total|note\.[a-z][a-z0-9-]*)"
         rb" \d+(?:\.\d+)?)+; load per cpu (?:\d+\.\d|\?)"
-        rb"(?:; at [^:\n]+:[^:\n]+:\d+(?: < [^:\n]+:[^:\n]+:\d+)*)?\n")
+        rb"(?:; at [^:\n]+:[^:\n]+:\d+(?: < [^:\n]+:[^:\n]+:\d+)*)?\n"
+        rb"|\{ts\} PreToolUse hook ran out of time at \d+(?:\.\d+)? ms \(deadline \d+ ms\); skipped: note\.[a-z0-9., -]+"  # over 3.5 s
+        rb"; the guard's verdict stood\n")
 
     def checked_ledger(self, data):
         previous = b""

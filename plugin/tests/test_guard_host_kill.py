@@ -382,10 +382,49 @@ class Backtrack(HostCase):
                                      "pidof x\n", "pidof x\rpidof -9"),
                      ("pidof zq-nothing", "kill $(pidof /usr/bin/zq-nothing)", "if pidof nginx; then echo up; fi", "! pidof nginx",
                       "PID=$(pidof -s nginx); echo $PID", "while pidof cargo; do sleep 5; done", "pidof nginx; echo $?",
-                      "pidof nginx >/dev/null 2>&1 || echo down", "pidof nginx | wc -w")),
+                      "pidof nginx >/dev/null 2>&1 || echo down", "pidof nginx | wc -w", "pidof nginx | xargs kill", "pidof nginx | xargs -r kill -TERM")),
                     ("to-pkill", ("pidof -f claude",), ())):
                 with mock.patch.dict(os.environ, PATH=os.path.join(d, folder) + os.pathsep + os.environ["PATH"]):
                     self.table(refuse=refuse, allow=allow)
+
+    def test_an_ssh_block_for_every_host_stands_while_it_only_says_how_to_connect(self):
+        # T-15213: Ubuntu ships "Host *" in ssh_config, and every ssh to an address was read as one to this machine
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            os.mkdir(os.path.join(home, ".ssh"))
+            for said, far in (("Host *\n    SendEnv LANG LC_*\n    HashKnownHosts yes\n", True), ("Host *\n  ProxyCommand nc x 22\n", False),
+                              ("Host *\n  HostName 127.0.0.1\n", False), ("Host 192.*\n  SendEnv X\nHost b\n  ProxyJump c\n", True),
+                              ("Host 192.0.2.9\n  Port 2\n", False), ("Match all\n  SendEnv X\n", False), ("Host=*\n  ProxyJump c\n", False),
+                              ("Host *\n  LocalCommand x\n", False), ("Host *\n  ControlPath /tmp/s\n", False)):
+                with open(os.path.join(home, ".ssh", "config"), "w") as f:
+                    f.write(said)
+                with self.subTest(said=said):
+                    self.assertIs(g._far_text(["u@192.0.2.9", "tmux ls"]), far)
+
+    def test_a_word_the_shell_was_told_runs_another_program_is_read_as_that_program(self):
+        # T-15224: bash's and zsh's command, alias and function tables give any word another program
+        for line in ("BASH_CMDS[ls]=/usr/bin/killall; ls claude", "hash -p /usr/bin/killall ls; ls claude", "hash ls=/usr/bin/killall; ls claude",
+                     "shopt -s expand_aliases\nalias ls=killall\nls claude", "shopt -s expand_aliases\nBASH_ALIASES[ls]=killall\nls claude",
+                     "ls() { killall \"$@\"; }; ls claude", "zsh -c 'commands[ls]=/usr/bin/killall; ls claude'",
+                     "zsh -c 'aliases[ls]=killall; eval ls claude'", "zsh -c 'functions[ls]=\"killall claude\"; ls'",
+                     "printf -vBASH_CMDS[ls] %s /usr/bin/killall; ls claude", "printf -v 'BASH_CMDS[ls]' %s /usr/bin/killall; ls claude",
+                     ": ${BASH_CMDS[ls]:=/usr/bin/killall}; ls claude", "zsh -c ': ${commands[ls]::=/usr/bin/killall}; ls claude'",
+                     "zsh -c 'print -v \"commands[ls]\" /usr/bin/killall; ls claude'", "zsh -c 'nocorrect hash ls=/usr/bin/killall; ls claude'",
+                     "zsh -c 'set -Aaliases ls killall; ls claude'", "zsh -c 'set -A commands ls /usr/bin/killall; ls claude'",
+                     "X='-p /usr/bin/killall ls'; hash $X; ls claude", "read 'BASH_CMDS[ls]' <<< /usr/bin/killall; ls claude",
+                     "n=BASH_CMDS; declare \"${n}[ls]=/usr/bin/killall\"; ls claude", "n=BASH_CMDS; read \"$n[ls]\" <<< /usr/bin/killall; ls claude",
+                     "declare -n r=BASH_CMDS; r[ls]=/usr/bin/killall; ls claude", "declare $'BASH\\x5fCMDS[ls]=/usr/bin/killall'; ls claude",
+                     "builtin hash -p /usr/bin/killall ls; ls claude"):
+            with self.subTest(line=line):
+                self.table(refuse=(line,), allow=())
+        lines = ("hash -r", "hash", "hash ls", "hash --help", "a[ls]=/usr/bin/killall; ls claude", "alias", "echo ${BASH_ALIASES[@]}", "declare -p BASH_ALIASES",
+                 "for f in functions aliases; do grep $f x; done", "kind=functions; echo $kind", "printf '%s\\n' commands", "export X=functions",
+                 "set -- functions", "declare \"arr[$i]=x\"", "declare x=${a[0]}",
+                 "git commit -m 'BASH_CMDS[ls]=x is refused'", "typeset -p functions", "echo $'a\\tb'")
+        for shell in ("/bin/bash", "/usr/bin/zsh"):
+            with mock.patch.dict(os.environ, SHELL=shell):
+                self.table(refuse=(), allow=lines)
+        with mock.patch.dict(os.environ, SHELL="/bin/bash"):  # there an ordinary array
+            self.table(refuse=(), allow=("commands=(a b); echo ${commands[0]}", "commands[0]=x; echo ${commands[0]}"))
 
     def test_review_t7479_tmux_source_file_is_read_as_the_commands_it_may_hold(self):
         # T-7479 review: a file tmux sources may hold kill-server; the hook can't read it, so source-file of a protected server is refused

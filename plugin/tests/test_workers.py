@@ -1397,7 +1397,9 @@ class KeptGreens(SchedulerCase):
         self.box("a")
         workers.set_trusted("a", True)
         workers.set_first(True)
-        self.env = outer(XDG_CACHE_HOME=os.path.join(self.tmp, "cache"), FM_TEST_TIMES=os.path.join(self.tmp, "t.json"))
+        runtime = tempfile.mkdtemp(prefix="rt-", dir=self.tmp)  # its own slot pool: the suite this test runs in holds the machine's
+        self.env = outer(XDG_CACHE_HOME=os.path.join(self.tmp, "cache"), FM_TEST_TIMES=os.path.join(self.tmp, "t.json"),
+                         XDG_RUNTIME_DIR=runtime)
         self.env.pop("SAMPO_WORKERS", None)
         return self.ran
 

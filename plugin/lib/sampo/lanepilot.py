@@ -844,9 +844,11 @@ def gate(p, b, main, *, preview=None, dry_plan=None):
     if b.id not in (preview[0] if preview is not None else lanes.awaiting_merge(p, c.load_briefs(p), 0, fresh=True)):
         return Wait("not awaiting a merge (still running, parked, or its last merge failed)", "not-awaiting-merge")
     # T-6966 (review): a lane with no builder return may still have a builder at work (no launcher record to tell it
-    # apart): it is reviewed only once quiet 30 min, as the land holds it, not at the first commit
+    # apart): it is reviewed only once quiet 30 min, as the land holds it, not at the first commit. T-15240: awaiting_merge leaves
+    # the pilot's own fix commits out of that clock by the ledger, and a busy lock keeps their lines in the spool: read here too
     if not lanes._builder_returned(b) and b.id not in (
-            preview[30] if preview is not None else lanes.awaiting_merge(p, c.load_briefs(p), 30, fresh=True)):
+            preview[30] if preview is not None else lanes.awaiting_merge(p, c.load_briefs(p), 30, fresh=True)) \
+            and tip not in spooled_pilot_shas(p, b.id):
         return Wait(QUIET_WAIT, "builder-not-returned")
     why = contract.over(p, freeze=False, refresh=False) if dry_plan is not None else contract.over(p)
     if why:

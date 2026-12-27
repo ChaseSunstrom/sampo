@@ -1352,7 +1352,7 @@ class KnownVars(GuardCase):
             ("function mktemp {{ echo /; }}; T=$(mktemp -d); rm -rf $T", "rm-outside"),
             ("alias mktemp='echo /'; T=$(mktemp -d); rm -rf $T", "rm-outside"),
             ("PATH={fhome}/bin:$PATH; T=$(mktemp -d); rm -rf $T", "rm-outside"),
-            ("hash -p {fhome}/mk mktemp; T=$(mktemp -d); rm -rf $T", "rm-outside"),
+            ("hash -p {fhome}/mk mktemp; T=$(mktemp -d); rm -rf $T", "system"),  # T-15224: told as the switch of programs it is; the rows above keep the rm reading
             # round-7 review: every way of naming TMPDIR or PATH, an rc file for a nested shell, an alias with options
             ("TMPDIR[0]={fhome}; T=$(mktemp -d); rm -rf $T/../x", "rm-outside"),
             (": ${{TMPDIR:={fhome}}}; T=$(mktemp -d); rm -rf $T/../x", "rm-outside"),
@@ -2304,7 +2304,7 @@ class LinkedPrograms(GuardCase):  # T-3700: a program run by a path a link or co
             real = os.path.join(box, "gnurm")
             open(real, "w").close()
             os.symlink(real, os.path.join(box, "tool"))  # a link made before this line, as /usr/bin/rm is there
-            for cmd in ("gnurm -rf {home}", "/usr/bin/gnurm -rf {home}", "gnuenv rm -rf {home}", "gnuenv A=1 gnurm -rf {home}",
+            for cmd in ("gnurm -rf {home}", "gnuenv rm -rf {home}", "gnuenv A=1 gnurm -rf {home}",
                         "gnutimeout 5 rm -rf {home}", "sudo gnunice -n 5 gnurm -rf {home}", "gnunohup rm -rf {home}",
                         "coreutils rm -rf {home}", "coreutils --coreutils-prog=rm -rf {home}",
                         "gnudd if=x of=/dev/sda", f"{box}/tool -rf {{home}}", f"ln -s {real} x; ./x -rf {{home}}",
@@ -2331,6 +2331,56 @@ class LinkedPrograms(GuardCase):  # T-3700: a program run by a path a link or co
             os.chmod(script, 0o755)
             self.assertTrue(cats(f"{box}/gnuls -la"), "the script's rm -rf is read")
             self.assertTrue(cats(f"{box}/gnuls"), "the script's rm -rf is read with no argument")
+
+    def test_the_systems_gnu_tools_run_by_path_are_the_tools(self):
+        # the review of 53f35b221c: keeping every typed path left /usr/bin/gnudd no dd to the rules that read its name
+        for cmd in ("/usr/bin/gnudd if=x of=/dev/sda", "/usr/bin/gnucp /tmp/x {fhome}/plugin/lib/fmguard.py", "/usr/bin/gnutruncate -s0 {fhome}/plugin/lib/fmguard.py",
+                    "echo x | /usr/bin/gnutee {fhome}/plugin/lib/fmguard.py", "/usr/bin/gnuln -sf /tmp/x {fhome}/plugin/lib/fmguard.py", "/usr/bin/gnurm -rf {home}"):
+            with self.subTest(refuse=cmd):
+                self.assertTrue({c for c, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())})
+        for cmd in ("cd /usr/bin && ./gnurm -rf {home}", "printf '#!/bin/sh\\nrm -rf {home}\\n' > gnuls; chmod +x gnuls; ./gnuls",
+                    "env -S './gnutimeout 5 ls'", "sudo ./gnutimeout 5 ls", "find . -exec ./gnuls {{}} +",
+                    "env -S '/usr/bin/gnudd if=x of=/dev/sda'", "env -S 'A=1 /usr/bin/gnurm -rf {home}'", "env '--split-string=/usr/bin/gnudd if=x of=/dev/sda'",
+                    "/usr/bin/gnu\\\ndd if=x of=/dev/sda", "$'/usr/bin/gnu\\x64d' if=x of=/dev/sda", "for t in gnudd; do /usr/bin/$t if=x of=/dev/sda; done",
+                    "echo a>/tmp/z&&/usr/bin/gnudd if=x of=/dev/sda", "echo /usr/bin/gnudd; '/usr/bin/gnu'dd if=x of=/dev/sda", "/tmp/a=b/gnudd if=x of=/dev/sda",
+                    "/usr/bin/gnurm -rf .; cd /tmp", "find {home} -exec /usr/bin/gnurm -rf {{}} +", "find {home} -execdir /usr/bin/gnushred {{}} ;",
+                    "eval '/usr/bin/gnucp /tmp/p x.sh'; sh x.sh", "eval '/usr/bin/gnumv /tmp/p x.sh'; sh x.sh",
+                    "ln -s /usr/bin/true zq; /tmp/zq/gnurm -rf {home}", "~/bin/gnurm -rf {home}", "$PWD/gnurm -rf {home}", "sudo /usr/bin/gnurm -rf {home}",
+                    "/usr/bin/gnu\"r\"m -rf {home}", "/usr/bin/g\"n\"urm -rf {home}", "T=gnurm; $T -rf {home}", "T=gnurm; /usr/bin/$T -rf {home}", "/usr/bin/gnuenv /usr/bin/gnurm -rf {home}", "bash -c '/usr/bin/gnurm -rf {home}'",
+                    "cat > ./gnuls <<'E'\nrm -rf {home}\nE\nchmod +x gnuls; ./gnuls -la"):
+            with self.subTest(refuse=cmd):
+                self.assertTrue({c for c, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())})
+        for by_path, by_name in (("/usr/bin/gnucp /tmp/x {fhome}/plugin/lib/fmguard.py", "cp /tmp/x {fhome}/plugin/lib/fmguard.py"),
+                                 ("/usr/bin/gnurm -rf {home}", "rm -rf {home}"), ("echo x | /usr/bin/gnutee {fhome}/state/x", "echo x | tee {fhome}/state/x"),
+                                 ("gnuenv -i sampo pause on", "env -i sampo pause on"), ("/usr/bin/gnuenv -i sampo pause on", "env -i sampo pause on")):
+            with self.subTest(both=by_path):
+                cats = [{c for c, _ in g.findings("Bash", {"command": self.sub(x)}, self.ctx())} for x in (by_path, by_name)]
+                self.assertTrue(cats[1])
+                self.assertLessEqual(cats[1], cats[0])  # (one more where this machine has no such file)
+        for cmd in ("/usr/bin/gnuls -la", "/usr/bin/gnutimeout 5 ls", "D=/tmp/gnutest make", "./gnuls-not-here", "echo /usr/bin/gnurm"):
+            with self.subTest(passes=cmd):
+                self.assertEqual({c for c, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())}, set())
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(self.home)) as box:
+            script = os.path.join(box, "do.sh")
+            told = []
+            for folder in ("", "/usr/bin/gnu"):
+                with open(script, "w") as f:
+                    f.write(self.sub(f"{folder}cp /tmp/x {{fhome}}/state/x\n{folder}rm -rf {{home}}\n"))
+                told.append({c for c, _ in g.findings("Bash", {"command": f"sh {script}"}, self.ctx())})
+            self.assertTrue(told[0])
+            self.assertLessEqual(told[0], told[1], "a script is told the same by either name")
+            with open(script, "w") as f:
+                f.write(f"cd {box}\n./gnuls\n")
+            with open(os.path.join(box, "gnuls"), "w") as f:
+                f.write(self.sub("#!/bin/sh\nrm -rf {home}\n"))
+            os.chmod(os.path.join(box, "gnuls"), 0o755)
+            self.assertIn("rm-outside", {c for c, _ in g.findings("Bash", {"command": f"sh {script}"}, self.ctx())}, "read in a script too")
+            self.assertIn("rm-outside", {c for c, _ in g.findings("Bash", {"command": f"cd {box} && ./gnuls"}, self.ctx())}, "told as what it is, not only as a name")
+            for link, target, line in (("gnucat", "/bin/rm", "./gnucat -rf {home}"), ("gnusort", "/bin/bash", "echo 'rm -rf {home}' | ./gnusort")):
+                os.symlink(target, os.path.join(box, link))  # an earlier link: the file it names is still followed
+                with self.subTest(link=link):
+                    self.assertTrue({c for c, _ in g.findings("Bash", {"command": self.sub(f"cd {box} && {line}")}, self.ctx())})
+        self.assertTrue({c for c, _ in g.findings("Bash", {"command": "1=/gnu\"dd\" if=x of=/dev/sda"}, self.ctx())})
 
     def test_a_program_made_on_the_line_by_a_link_or_copy_is_judged_as_what_it_runs(self):
         cats = lambda cmd: {c for c, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())}  # noqa: E731

@@ -22,7 +22,8 @@ jobs:
         # Run 47552688815 left 540–960 classes per Ubuntu job unstarted, even before
         # the suite grew from 24k to 46k tests. Keep the divisor in the run line in sync.
         # T-15210: twelfths left 142 classes unstarted at 1380 s once the sandbox tests really ran.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        # T-15213: of sixteenths, the last needed 3,965 CPU-s (others 1,832 to 3,800) and left 10 to 12 unstarted.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
         include:
           - os: macos-latest  # green from 1.2.44 (T-1284) until its Recorder tests failed (T-6657): reported, not blocking
             python: "3.14"
@@ -87,8 +88,12 @@ jobs:
           sudo apt-get install -y -qq bubblewrap socat ripgrep  # rg: the wrap cards run it (test_callcards.Wrap)
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true
+          # 26.04 also ships a profile that takes every capability from what bwrap starts, so a sandbox inside one fails
+          # (test_local_shadow, test_shadow_child_project): unload it, then say if a nested one still does not start
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true; fi
+          bwrap --ro-bind / / --unshare-all bwrap --ro-bind / / --unshare-all true || echo "::warning::a sandbox inside a sandbox does not start here"
       - name: suite (no claude needed; the e2e roundtrip and hook bench stay local)
-        run: python3 plugin/tests/run.py --shard ${{ matrix.shard }}/${{ matrix.experimental && 10 || 16 }} --deadline ${{ matrix.experimental && 3480 || 1380 }} --timeout ${{ matrix.experimental && 900 || 480 }}
+        run: python3 plugin/tests/run.py --shard ${{ matrix.shard }}/${{ matrix.experimental && 10 || 20 }} --deadline ${{ matrix.experimental && 3480 || 1380 }} --timeout ${{ matrix.experimental && 900 || 480 }}
         env:
           FOREMAN_CHROME: none  # the runner's chromium crashes under the parallel suite (T-1806); the browser job below runs Factory and rendering gates
   browser:  # T-12439: the main matrix skips Chrome, so every PR needs this job.

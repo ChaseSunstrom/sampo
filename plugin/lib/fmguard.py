@@ -6987,12 +6987,51 @@ def _plain_tool(word):
     """T-15211: a command word (a name or a path) with a GNU coreutils name's gnu prefix taken off: gnurm is rm. Any other
     word comes back as it is (gnuplot, gnumake)."""
     base = os.path.basename(word)
-    return word[:len(word) - len(base)] + base[3:] if base.startswith("gnu") and base[3:] in _GNU_TOOLS else word
+    if not base.startswith("gnu") or base[3:] not in _GNU_TOOLS or re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", word):  # D=/tmp/gnutest names no command
+        return word
+    return word[:len(word) - len(base)] + base[3:]
 
 
-def _strip_wrappers(argv, dropped=None):
+_GNU_NAME = lazy(r"(?<![\w.+-])gnu(" + "|".join(sorted(map(re.escape, _GNU_TOOLS), key=len, reverse=True)) + r")(?![\w.+-])")
+
+
+def _plainly_named(cmd):
+    """T-15210 review: the line with each GNU tool's gnu name written as the tool's own, or None: one more reading of it
+    (_read_bash), for the rules that look for cp, env or rm in the text."""
+    text = _GNU_NAME.sub(r"\1", cmd) if "gnu" in cmd else cmd
+    return text if text != cmd else None
+
+
+def _typed_path(argv, renamed):
+    """The command word as typed where _strip_wrappers read it as a GNU tool's: ./gnuls may be anyone's script, so the file
+    it names is read as one, while every rule judges the line as the tool's (/usr/bin/gnurm is rm). Neither is guessed."""
+    return renamed[-1] if argv and renamed and "/" in renamed[-1] and _plain_tool(renamed[-1]) == argv[0] else argv[0] if argv else ""
+
+
+_GNU_OR_SCRIPT = "or give the script another name"  # how _gnu_by_path's refusal ends: a script's reading keeps it (_piece_findings)
+
+
+def _gnu_by_path(cmds):
+    """T-15210 review: the refusal of a wrapper, or a program after find's -exec, named by a path that ends in a GNU tool's
+    gnu name (./gnutimeout 5 ls): it may be a script of that name, and no reading opens it there (_typed_path does for the
+    command itself)."""
+    for x in cmds:
+        argv = _strip_wrappers(x.argv, renamed=(run := []))[0]
+        if argv and _typed_path(argv, run) != argv[0]:
+            run.pop()
+        run += (w for a, w in zip(x.argv, x.argv[1:]) if a.startswith(("-exec", "-ok")) and _plain_tool(w) != w)
+        for w in run:
+            if "/" in w and os.path.dirname(w) not in ("/bin", "/usr/bin", "/usr/local/bin"):
+                name = os.path.basename(_plain_tool(w))
+                return [("system", f"{_clip(w)} may be the system's {name} or a script of that name, and the guard can't tell which: "
+                                   f"call the tool as {name}, {_GNU_OR_SCRIPT}")]
+    return []
+
+
+def _strip_wrappers(argv, dropped=None, renamed=None):
     """Drop env assignments and exec wrappers (sudo, env, timeout, xargs, npx…). Returns (argv, via_xargs). A list given
-    as `dropped` gets the words dropped, as read (an env -S string split into its words: T-4686)."""
+    as `dropped` gets the words dropped, as read (an env -S string split into its words: T-4686); one given as `renamed`
+    each GNU tool's gnu name read as the tool's own."""
     if argv and (a := argv[0]).isalnum() and a not in _WRAPPER_SPEC and a not in _KEYWORDS and a not in FM_PROGRAMS \
             and a not in ("function", "coreutils") and not a.startswith(("python", "gnu")):
         return argv[:], False  # a plain program's name, as most commands have: nothing below would drop it
@@ -7000,9 +7039,9 @@ def _strip_wrappers(argv, dropped=None):
     while i < len(argv):
         a = argv[i]
         if (plain := _plain_tool(a)) != a:  # T-15211: gnurm is rm, for every rule that reads the name after this
-            if "/" not in a:  # T-15210 review: a bare name is rewritten; a path keeps the typed file, the script it names is read
-                argv = [*argv[:i], plain, *argv[i + 1:]]
-            a = plain
+            if renamed is not None:
+                renamed.append(a)  # (_typed_path, _gnu_by_path)
+            argv, a = [*argv[:i], plain, *argv[i + 1:]], plain
         base = os.path.basename(a)
         if base == "coreutils" and i + 1 < len(argv):  # T-15211: the multi-call program: coreutils rm …, --coreutils-prog=rm …
             flag, eq, tool = argv[i + 1].partition("=")
@@ -10196,7 +10235,7 @@ def _names_moved(cmds, text):
 
 
 _HIDDEN_LIMIT = 1 << 18  # of one file: about a third of a second to parse
-_HIDDEN_CPU = 0.5  # seconds a command may spend on names its files put together
+_HIDDEN_CPU = 1.5  # seconds a command may spend on names its files put together (0.5 ran out on a hosted runner: T-15244)
 _NAMES_SAMPO = {}  # (real path, mtime_ns, size) -> whether the file names Sampo's modules (T-4400: out-of-draft scripts)
 
 
@@ -10395,8 +10434,10 @@ def _draft_read(cmd, ctx, unread=True):
 
     clock = [time.process_time() + _HIDDEN_CPU]
 
-    def hides(text):  # past the time, or in a longer file, the answer is what it was before the names were folded: none hidden
-        return len(text) <= _HIDDEN_LIMIT and time.process_time() < clock[0] and bool(_hidden_import(text))
+    def hides(text):  # a longer file is not asked (none hidden); past the time, one that hands its import machinery a text counts as hiding (T-15244)
+        if len(text) > _HIDDEN_LIMIT:
+            return False
+        return bool(_hidden_import(text) if time.process_time() < clock[0] else _JOINS_TEXT.search(_nfkc(text)))
 
     def sampo_draft(p, shell=True, look=True):
         real = os.path.realpath(p)  # a symlink is judged by its target
@@ -10535,11 +10576,13 @@ def _draft_read(cmd, ctx, unread=True):
         want = set(re.findall(r"[A-Za-z_]\w*", cmd))
         tests = _DRAFT_RUNNER.search(cmd)
         left, texts = list(every), {}
-        while left and len(texts) < 64 and time.process_time() < clock[0]:
+        while left and len(texts) < 64:
             now = [p for p in left if p == script or (stem := os.path.basename(p)[:-3]) in want or tests and re.match(r"test_|conftest$|\w+_test$", stem)
                    or stem == "__init__" and os.path.basename(os.path.dirname(p)) in want]
             if not now:
                 break
+            if time.process_time() >= clock[0] and texts:  # T-15244: a file it loads is still unread, so nothing says it is clean
+                return "python loads more of a draft folder than the guard can read in time: run it from a folder with fewer files"
             left = [p for p in left if p not in now]
             for p in now:
                 try:
@@ -20370,6 +20413,7 @@ def _read_bash(cmd, ctx, depth, tails, at, script_end, shared, whole):
     itself, once more with that loop as written (_kept_loops). T-15196: and each of these with an interpreter's name written plainly
     (_respelled). These readings only add to the first."""
     others = [t for t in (operators_apart(cmd), _kept_loops(cmd)) if t is not None]
+    others += [t for x in (cmd, *others) if (t := _plainly_named(x)) is not None]
     if depth or cmd.count("$(") <= 8 or _subst_depth(cmd) <= 8:  # (_check_once refuses a line nested deeper, before anything walks it)
         others += dict.fromkeys(t for x in (cmd, *others) for t in _respelled(x, whole or not depth))
     files = [None if shared is None else tuple(list(x) for x in shared) for _ in others]  # as they stand before the first reading adds to them
@@ -20635,7 +20679,9 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
         if env is not None:
             env = _track_vars(raw[idx], env, tilde, pwd=cwds[0] if len(cwds) == 1 else None)  # T-4256
         known = outside if env is None else {**outside, **env}
-        argv, via_xargs = _strip_wrappers(c.argv, wrapped := [])
+        argv, via_xargs = _strip_wrappers(c.argv, wrapped := [], renamed := [])
+        if renamed and argv:  # the checks on its file read the path as typed, `name` is the tool's
+            argv[0] = _typed_path(argv, renamed)
         quiet = range(len(c.argv)) if "quiet" in c.argv else ()  # asked once: once a word, 20,000 words took four seconds
         for filled in (w for j in quiet if (w := _quiet_filled(c.argv, j))):
             found.append(("system", f"{_clip(filled)} in the options of sampo quiet is filled in by the shell at run time, so the "
@@ -20666,7 +20712,7 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
         line_cwd, line_cwds, line_lost, _ = outer or (cwd, cwds, lost, rd)
         if not c.piped:
             chain = []
-        name = os.path.basename(argv[0]) if argv else ""
+        name = os.path.basename(_plain_tool(argv[0])) if argv else ""
         if argv and "/" in argv[0] and name not in _REMOVERS:  # T-6645: a program given by path is judged as the file it names
             real = {_plain_tool(os.path.basename(os.path.realpath(os.path.join(w, os.path.expanduser(argv[0]))))) for w in cwds}
             name = next((r for r in sorted(real) if r in _REMOVERS), name)  # any folder that names a remover: fail closed
@@ -21546,6 +21592,10 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
     # and a shell-filled verb with a later word the shell may fill (it may become an option word at run time) is no grant
     raw_opt = _FM_FLAG_RE.search(masked) or (re.search(r"\$\(|`|\$\{", lit) and _FM_FLAG_RE.search(cmd))
     sys_unread = ([("system", unreadable)] if unreadable else []) + hd_unsure
+    if _TABLE_WORD.search(plain := shell.translate(_UNQUOTE)) or "[" in plain and _NAMER_WORD.search(plain) or "$'" in shell:  # T-15224: last, so a more exact refusal of the line is told first
+        zsh = any("zsh" in t for t in (shell, _DCWD.get("line") or "", os.environ.get("SHELL") or "", *_outer_texts(shell)))
+        sys_unread += [("system", told) for x in cmds if (told := _told_programs(_strip_wrappers(x.argv)[0], x.argv, zsh))][:1]
+    sys_unread += _gnu_by_path(cmds)
     if not depth and not _IN_SCRIPT and any(g == "confine" for g, _ in found):  # T-5980: a confined session's refusal
         # (no grant lifts it either) names the real cause; this one would hide it behind self-authorize's earlier place in
         # CATEGORIES. Only on the typed line, read whole by check(): a nested reading or a script's scan filters what it
@@ -22407,7 +22457,7 @@ def _piece_findings(carried, read, chunk, first, path, ctx, depth, acc):
             pass
         elif f[0] in ("core", "confine", "brief") and _SCRIPT_GIT_WRITE in f[1]:
             pass  # T-14217: keep the typed tree-write finding even through an outer script
-        elif f == ("system", "script nests too deep to read") or f[0] == "system" and f[1].endswith(_DEEP):
+        elif f == ("system", "script nests too deep to read") or f[0] == "system" and f[1].endswith((_DEEP, _GNU_OR_SCRIPT)):
             pass  # from a script further down the chain: it keeps its way up (T-1931 review)
         elif f[1] == "command nesting too deep to analyse: split the command":  # T-1936: exact, not any "too deep"
             # a chain of scripts this deep hides its last one: refuse, never read as clean. Only from the third
@@ -28564,7 +28614,7 @@ def _host_bins():
 
 
 _PIDOF_LINE = lazy(r"(?:(?:if|while|until|!) |kill (?:-[A-Z0-9]+ )?\$\(|(?:p|pid|pids|PID|PIDS)=\$\()?pidof(?: -[sxqcz]+)*(?: [A-Za-z_/][\w./+-]*)+\)?"
-                   r"(?: 2?>/dev/null)?(?: 2>&1)?(?:; (?:then|do) (?:echo|sleep) [\w .-]*; (?:fi|done)| (?:&&|\|\|) echo [\w .-]*| \| wc -[lw]|"
+                   r"(?: 2?>/dev/null)?(?: 2>&1)?(?:; (?:then|do) (?:echo|sleep) [\w .-]*; (?:fi|done)| (?:&&|\|\|) echo [\w .-]*| \| wc -[lw]| \| xargs(?: -r)? kill(?: -[A-Z0-9]+)?|"
                    r"; echo \$(?:\?|p|pid|pids|PID|PIDS))?")
 
 
@@ -28574,6 +28624,49 @@ def _plain_pidof(texts):
     variable, a function, an alias or a program's name. Lists of what to refuse, and then of commands to allow, were each
     got past; whatever is not such a line is refused as killall5, as it was before."""
     return "ARGV0" not in os.environ and all(_PIDOF_LINE.fullmatch(t.strip(" ")) for t in texts if t)
+
+
+_UNQUOTE = str.maketrans("", "", "\"'\\")
+_TABLE_WORD = lazy(r"BASH_(?:CMDS|ALIASES)|\bhash\b|(?:commands|aliases|functions)\b|\$'")
+_NAMER_WORD = lazy(r"\b(?:declare|typeset|local|export|readonly|read|mapfile|readarray|printf|print|getopts|wait|let)\b")
+_TABLES = {False: r"BASH_(?:CMDS|ALIASES)", True: r"(?:BASH_(?:CMDS|ALIASES)|(?:dis_)?(?:commands|[gs]?aliases|functions))"}
+_DECLARERS = frozenset(("declare", "typeset", "local", "export", "readonly"))  # operands are NAME or NAME=VALUE
+_FILLERS = frozenset(("read", "mapfile", "readarray", "getopts", "wait", "let"))  # operands are names they fill
+
+
+def _filled_names(name, args):
+    """The operands of a builtin that name what it sets: all of a declarer's or a filler's, only the -v target of printf
+    and print, only the array of zsh's set -A."""
+    if name in _DECLARERS or name in _FILLERS:
+        return [re.sub(r"^-[A-Za-z]*(?=.*\[)", "", w) for w in args]
+    flag = {"printf": "v", "print": "v", "set": "A"}.get(name)
+    for n, w in enumerate(args if flag else ()):
+        if m := re.match(r"-[A-Za-z]*?" + flag, w):
+            return [w[m.end():]] if w[m.end():] else args[n + 1:n + 2]
+    return []
+
+
+def _told_programs(argv, typed, zsh):
+    """T-15224: why a command that tells the shell which program a word runs is refused, else None: hash -p FILE NAME (zsh:
+    hash NAME=FILE), or a write to bash's or zsh's tables of commands, aliases and functions. After one, ls may be killall,
+    and every later word of the line would be read as what it no longer runs. Only the shell itself can write them: an
+    assignment, ${TABLE[x]:=…} in any word, or a builtin that sets what its operands name, one with a computed name and a
+    subscript too. Reading the tables, hash -r and hash NAME pass; in bash the zsh names are ordinary variables."""
+    while argv and argv[0] in ("nocorrect", "noglob", "-"):  # zsh's own prefixes
+        argv = argv[1:]
+    name, table = os.path.basename(argv[0]) if argv else "", _TABLES[zsh]
+    if name == "hash" and any(re.match(r"-\w*p", w) or re.search(r"[=$`{*?\[]", w) for w in argv[1:]):
+        return "hash gives a word another program to run, so the guard can't read what later words run: call the program by its own path"
+    names = _filled_names(name, argv[1:])
+    bare = name in _FILLERS or name in ("printf", "print", "set")  # they fill a whole table by its name alone
+    if (any(re.search(r"\$\{" + table + r"\[[^\]]*\]:{0,2}=", w) for w in typed)
+            or any(re.match(table + r"(?:\[|\+?=)", w) for w in typed[:1 + len(typed) - len(argv)] + names)
+            or any(re.fullmatch(table, w) for w in names if bare)
+            or name in _DECLARERS and any(re.match(r"-\w*n", w) for w in argv[1:]) and any(re.search("=" + table + "$", w) for w in names)
+            or any(re.match(r"[^\[=]*[\0$`{][^\[=]*\[", re.sub(r"\$\{[^{}]*\}", "\0", w)) for w in names)):
+        return ("a write to the shell's own table of commands, aliases or functions gives a word another program to run, so the "
+                "guard can't read what later words run: call the program by its own path")
+    return None
 
 
 def _host_name(path):
@@ -29407,7 +29500,12 @@ def _far_text(args):
                     said += f.read()
     except OSError:
         return False
-    return not re.search(rf"(?<![\d.]){re.escape(m[1])}(?![\d.])", own + said) and not re.search(r"(?im)^\s*(?:match|include\s+(?!/etc/ssh/ssh_config\.d/))|^\s*host\s[^\n]*[*?]", said)
+    # a block for every host (Host *, which Ubuntu ships) may stand while it only sets what cannot send the text elsewhere or run anything here
+    everyone = "".join(b for b in re.split(r"(?im)^(?=\s*host[\s=])", said) if re.match(r"(?i)\s*host[\s=][^\n]*[*?]", b))
+    return not (re.search(rf"(?<![\d.]){re.escape(m[1])}(?![\d.])", own + said)
+                or re.search(r"(?im)^\s*(?:match|include[\s=]+(?!/etc/ssh/ssh_config\.d/))", said)
+                or re.search(r"(?im)^[ \t]*(?!host[\s=]|#|$|(?:SendEnv|HashKnownHosts|GSSAPIAuthentication|ServerAliveInterval|ConnectTimeout|"
+                             r"IdentityFile|AddKeysToAgent|ForwardX11Trusted|StrictHostKeyChecking|LogLevel)[\s=])\S", everyone))
 
 
 def _plain_maker(w):

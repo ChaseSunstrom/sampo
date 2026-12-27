@@ -1090,7 +1090,7 @@ def _refresh_later(p, now):
     if not held:
         # T-15210 review: None is a refresh holding the lock (True: it saves the lines) or a folder that can't be written
         # (False: this process runs the pass and says its lines, as before the background refresh)
-        return os.path.isfile(lock) and os.access(lock, os.W_OK)
+        return os.path.isfile(lock) and not os.path.islink(lock) and os.access(lock, os.W_OK)
     try:
         stamp = os.path.join(p.dir, REFRESH_STAMP)
         try:

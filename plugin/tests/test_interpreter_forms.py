@@ -74,6 +74,9 @@ class HiddenImports(GuardCase):
         put("m1.py", "import near\n")
         put("near.py", self.HIDDEN[0])  # go imports m1, which imports it
         self.assertIsNotNone(self.bash(f"python3 {go}"))
+        os.utime(os.path.join(folder, "near.py"), (1, 1))  # read afresh, with no time left: T-15244, it passed on a slow machine
+        with mock.patch.object(g, "_HIDDEN_CPU", 0):
+            self.assertIsNotNone(self.bash(f"python3 {go}"))
         put("near.py", "print(1)\n")
         put("test_x.py", self.HIDDEN[1])
         self.assertIsNone(self.bash(f"python3 {go}"))
