@@ -570,9 +570,13 @@ class Wired(unittest.TestCase):
         self.assertIn("not seen:", wired.render(wired.scan(self.plugin)))
 
 
+# a hang guard: the scan of the whole tree took 20 s CPU here (2026-12-27) and passed 37 s on a hosted runner
+SCAN_S = 120
+
+
 class WiredVerb(SampoTestCase):
     def test_verb_runs_on_the_real_tree_and_every_row_is_a_real_definition(self):
-        data = json.loads(self.fm("wired", "--json").stdout)
+        data = json.loads(self.fm("wired", "--json", timeout=SCAN_S).stdout)
         self.assertIsInstance(data["rows"], list)
         self.assertEqual(data["count"], len(data["rows"]))
         for r in data["rows"][:20]:
@@ -581,7 +585,7 @@ class WiredVerb(SampoTestCase):
         self.assertNotIn("cli.main", [f"{r['module']}.{r['name']}" for r in data["rows"]])
 
     def test_the_demo_verb_is_a_row_of_the_real_tree(self):  # T-13964 (T-6461): a git author's name hid it
-        rows = json.loads(self.fm("wired", "--json").stdout)["rows"]
+        rows = json.loads(self.fm("wired", "--json", timeout=SCAN_S).stdout)["rows"]
         demo = [r for r in rows if r["kind"] == "verb" and r["name"] == "demo"]
         self.assertEqual([r["file"] for r in demo], ["plugin/lib/sampo/cli.py"])
         with open(os.path.join(PLUGIN, "lib", "sampo", "cli.py"), encoding="utf-8") as f:
@@ -597,16 +601,16 @@ class WiredVerb(SampoTestCase):
         self.assertEqual(st["allin.ratchet"], "none")  # targets calls ratio directly
 
     def test_plain_output_one_row_per_line(self):
-        out = self.fm("wired").stdout
+        out = self.fm("wired", timeout=SCAN_S).stdout
         self.assertIn("wired", out.splitlines()[0])
 
     def test_an_unknown_module_is_an_error_not_an_empty_list(self):
         """a typo in --module printed "0 public functions … no verb or hook reaches", the same as a fully wired module"""
-        p = self.fm("wired", "--module", "no_such_mod", check=False)
+        p = self.fm("wired", "--module", "no_such_mod", check=False, timeout=SCAN_S)
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("no_such_mod", p.stderr)
         self.assertNotIn("0 public functions", p.stdout)
-        self.assertEqual(self.fm("wired", "--module", "wired.py").returncode, 0)  # a real one, with or without .py
+        self.assertEqual(self.fm("wired", "--module", "wired.py", timeout=SCAN_S).returncode, 0)  # a real one, with or without .py
 
 
 # T-12261: the default path is what a hook, the run verb and the lane verb's accept, land, train, brief and start reach. Here

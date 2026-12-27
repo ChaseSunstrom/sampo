@@ -266,7 +266,7 @@ class HookPayloadExtraData(ForemanTestCase):
     fix from the base; the nesting case does."""
 
     def check(self, event):
-        body = '{"session_id": "spar", "x": ' + "[" * 100000 + "]" * 100000 + "}"
+        body = '{"session_id": "spar", "x": ' + "[" * 5_000_000 + "]" * 5_000_000 + "}"  # a hosted runner's deeper stack parses 100,000
         day = spar._day()
         try:
             before = spar._log_size(day)

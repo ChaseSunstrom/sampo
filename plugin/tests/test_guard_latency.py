@@ -61,7 +61,7 @@ class Latency(IsolatedSource):
         t = time.process_time()
         g._writer_index()
         build = time.process_time() - t
-        self.assertLess(build, INDEX_BAR, f"the writer index took {build:.2f}s CPU to build (this machine is {scale:.1f}x a quiet one)")
+        self.assertLess(build, INDEX_BAR * scale, f"the writer index took {build:.2f}s CPU to build (this machine is {scale:.1f}x a quiet one)")
         times = {name: self.cpu(cmd) for name, cmd in cases().items()}
         worst = max(times, key=times.get)
         print(f"\nguard latency worst: {worst} {times[worst]:.3f}s (bar {BAR}s); index build {build:.3f}s; all: "
@@ -80,6 +80,7 @@ class Latency(IsolatedSource):
         self.assertEqual([id(n) for n in every], [id(n) for n in ast.walk(tree)])
 
     def test_planted_quadratic_fails(self):
+        self.cpu("echo hi")  # the first check of a process also compiles and imports: not the pace of a check
         real, base = g.check, max(self.cpu("echo hi"), 0.001)
 
         def slow(tool, inp, ctx):
