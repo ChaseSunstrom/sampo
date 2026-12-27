@@ -195,9 +195,9 @@ class Files(unittest.TestCase):
         job = wl.load(text)["jobs"]["test"]
         self.assertEqual(len(job["strategy"]["matrix"]["include"]), text.count("- os: macos-latest"))
         self.assertEqual(list(job["strategy"]["matrix"]["python"]), ["3.12", "3.14"])
-        self.assertEqual(len(job["steps"]), 5)
+        self.assertEqual(len(job["steps"]), 7)
         self.assertIn("pip install", job["steps"][3]["run"])
-        self.assertIn("--shard ${{ matrix.shard }}", job["steps"][4]["run"])
+        self.assertIn("--shard ${{ matrix.shard }}", job["steps"][6]["run"])
         found = wl.lint_text(text.replace("--shard ${{ matrix.shard }}", "--shard ${{ matrix.shrad }}"))
         self.assertEqual([m for _, m in found], ["matrix.shrad: no matrix key or include entry defines 'shrad'"])
         found = wl.lint_text(text.replace("--shard ${{ matrix.shard }}", "--shard ${{ matrix.shard "))

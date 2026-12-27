@@ -162,6 +162,8 @@ class ControlPin(unittest.TestCase):
         # these tests move the pin as its owner: the folder and the processes they really run in may be a lane's (T-13991)
         from sampo import core
         self.enterContext(mock.patch.object(core, "builder_why", return_value=""))
+        # T-15210: as helpers.SampoTestCase does: a machine with no Sampo state of its own (CI) reads every consent as moved
+        self.enterContext(mock.patch.object(core, "consent_overridden", return_value=False))
 
     def chain(self, procs):
         """Stand in for procfs: the walk starts at pid 100 and reads each pid's (env names, parent pid) from procs.
