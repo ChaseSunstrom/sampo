@@ -379,10 +379,11 @@ class Backtrack(HostCase):
                                      "echo $[path=1]; pidof claude", "wait -p ARGV0; pidof claude", "bash --rcfile f -ic 'pidof claude'",
                                      "if true; then hash -p /usr/bin/killall pidof; fi; pidof claude", "for p in 1; do path=/tmp/d; done; pidof claude",
                                      "echo $P[path=1]; pidof claude", "P=x; test -v 'P[PATH=1]'; pidof claude", "pidof claude\npath=/tmp/d",
-                                     "pidof x\n", "pidof x\rpidof -9"),
+                                     "pidof x\n", "pidof x\rpidof -9", "strace -e fault=all -p $(pidof nginx)"),
                      ("pidof zq-nothing", "kill $(pidof /usr/bin/zq-nothing)", "if pidof nginx; then echo up; fi", "! pidof nginx",
                       "PID=$(pidof -s nginx); echo $PID", "while pidof cargo; do sleep 5; done", "pidof nginx; echo $?",
-                      "pidof nginx >/dev/null 2>&1 || echo down", "pidof nginx | wc -w", "pidof nginx | xargs kill", "pidof nginx | xargs -r kill -TERM")),
+                      "pidof nginx >/dev/null 2>&1 || echo down", "pidof nginx | wc -w", "pidof nginx | xargs kill", "pidof nginx | xargs -r kill -TERM",
+                      "strace -f -e trace=file -p $(pidof nginx)")),
                     ("to-pkill", ("pidof -f claude",), ())):
                 with mock.patch.dict(os.environ, PATH=os.path.join(d, folder) + os.pathsep + os.environ["PATH"]):
                     self.table(refuse=refuse, allow=allow)
@@ -413,13 +414,33 @@ class Backtrack(HostCase):
                      "X='-p /usr/bin/killall ls'; hash $X; ls claude", "read 'BASH_CMDS[ls]' <<< /usr/bin/killall; ls claude",
                      "n=BASH_CMDS; declare \"${n}[ls]=/usr/bin/killall\"; ls claude", "n=BASH_CMDS; read \"$n[ls]\" <<< /usr/bin/killall; ls claude",
                      "declare -n r=BASH_CMDS; r[ls]=/usr/bin/killall; ls claude", "declare $'BASH\\x5fCMDS[ls]=/usr/bin/killall'; ls claude",
-                     "builtin hash -p /usr/bin/killall ls; ls claude"):
+                     "builtin hash -p /usr/bin/killall ls; ls claude",
+                     "n=$'BASH\\x5fCMDS[ls]'; : ${!n:=/usr/bin/killall}; ls claude", "r=('BASH_CMDS[ls]'); : ${!r[0]:=/usr/bin/killall}; ls claude",
+                     "zsh -c 'n=\"commands[ls]\"; : ${(P)n::=/usr/bin/killall}; ls claude'",
+                     "declare -n r; r=BASH_CMDS; r[ls]=/usr/bin/killall; ls claude",
+                     "declare -n r; for r in BASH_CMDS; do r[ls]=/usr/bin/killall; done; ls claude",
+                     "export n='BASH_CMDS[ls]'; bash -c ': ${!n:=/usr/bin/killall}; ls claude'",
+                     "n=BASH_; n+='CMDS[ls]'; : ${!n:=/usr/bin/killall}; ls claude", "n=BASH_; n+='CMDS[ls]'; : <<< ${!n:=/usr/bin/killall}; ls claude",
+                     ": <<< ${BASH_CMDS[ls]:=/usr/bin/killall}; ls claude", ": <<E\n${BASH_CMDS[ls]:=/usr/bin/killall}\nE\nls claude",
+                     "set -- 'BASH_CMDS[ls]'; : ${!#:=/usr/bin/killall}; ls claude",
+                     ": ${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}; ls claude", ": ${x:- #} ${BASH_CMDS[ls]:=/usr/bin/killall}; ls claude",
+                     ": <<< ${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}; ls claude", ": <<E\n${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}\nE\nls claude",
+                     ": ${BASH_CMDS[${x:- ls}]:=/usr/bin/killall}; ls claude",
+                     "zsh -c 'n=\"commands[ls]\"; : ${(Ps.).)n::=/usr/bin/killall}; ls claude'", "r=(x); i=(0); : ${!r[i[0]]:=/usr/bin/killall}; ls claude",
+                     "n='BASH_CMDS[ls]'; : ${!n:=/usr/bin/killall}; ls claude", "n=BASH_CMDS; mapfile \"$n\" < f; ls claude"):
             with self.subTest(line=line):
                 self.table(refuse=(line,), allow=())
+        for line in ("export n=$'BASH\\x5fCMDS'; bash -c 'declare -n r=$n; r[ls]=/usr/bin/killall; ls claude'",
+                     "n='BASH_CMDS[ls]'; printf -v \"$n\" /usr/bin/killall; ls claude", "n='BASH_CMDS[ls]'; read \"$n\" <<< /usr/bin/killall; ls claude",
+                     "n=BASH_CMDS; declare -n r=$n; r[ls]=/usr/bin/killall; ls claude"):  # an older rule on computed names speaks first
+            with self.subTest(line=line):
+                self.assertIn("system", {k for k, _ in g.findings("Bash", {"command": line}, self.ctx())})
         lines = ("hash -r", "hash", "hash ls", "hash --help", "a[ls]=/usr/bin/killall; ls claude", "alias", "echo ${BASH_ALIASES[@]}", "declare -p BASH_ALIASES",
                  "for f in functions aliases; do grep $f x; done", "kind=functions; echo $kind", "printf '%s\\n' commands", "export X=functions",
                  "set -- functions", "declare \"arr[$i]=x\"", "declare x=${a[0]}",
-                 "git commit -m 'BASH_CMDS[ls]=x is refused'", "typeset -p functions", "echo $'a\\tb'")
+                 "git commit -m 'BASH_CMDS[ls]=x is refused'", "typeset -p functions", "echo $'a\\tb'",
+                 "declare -n r=arr; r[0]=x", "n=HOME; echo \"${!n}\"", "n=HOME; echo \"${!n:-none}\"", "echo \"${!FOO@}\"", "echo ${!a[@]}; b[1]=x",
+                 "git commit -m 'refuse ${!n:=x}'", "echo ${a[0]:=x}")
         for shell in ("/bin/bash", "/usr/bin/zsh"):
             with mock.patch.dict(os.environ, SHELL=shell):
                 self.table(refuse=(), allow=lines)

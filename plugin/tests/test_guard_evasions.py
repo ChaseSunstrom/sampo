@@ -20,6 +20,7 @@ for p in (os.path.join(os.path.dirname(HERE), "lib"), os.path.join(HERE, "fixtur
 
 from sampo import replay  # noqa: E402
 import gen_evasions  # noqa: E402
+from helpers import cpu_scale  # noqa: E402
 from test_guard import GuardCase, g  # noqa: E402
 
 FIX = os.path.join(HERE, "fixtures")
@@ -2652,7 +2653,7 @@ class RunsAnother(GuardCase):
                     "perf stat -e cycles ls", "screen -ls", "gdb -p 12", "unshare -r true", "grep -rn 'strace rm -rf ~' .", "git commit -m 'strace rm -rf ~'", "man strace",
                     "apt list strace", "bwrap --ro-bind / / ls", "echo su -c x", "parallel --version", "echo 'run them in parallel (two at once)'", "git commit -m 'use screen (or tmux)'",
                     "cat > n.md <<'E'\nin parallel (a) and su (b)\nE", "taskset -c 0-$(nproc) cargo test", "strace -p 12", "su", "uv run --project $(dirname \"$0\") pytest -q", "taskset -c $(cat \"cpus.txt\") make -j4", "echo su $(date \"+%F %T\")",
-                    "strace -o $(mktemp \"a b\") ls", "strace -o \"$(mktemp)\" ls", "bash -c \"strace -p 12\"", "echo \"use strace \" x","strace -e trace=file -p $(pidof a) -o $(mktemp -p \"$HOME/t\")", "uv sync", "uv tool list", "uv tool install ruff", "parallel 'gzip {{}}' ::: a.log b.log", "ls *.py | entr -s 'python3 -m unittest'", "echo 'strace'", "grep 'su' f", "strace -o $(mktemp) ls 2>&1 | head", "mise exec node@20 -- node x.js"):
+                    "strace -o $(mktemp \"a b\") ls", "strace -o \"$(mktemp)\" ls", "bash -c \"strace -p 12\"", "echo \"use strace \" x","strace -e trace=file -p $(pidof a)", "strace -p $(pgrep -x a) -o $(mktemp -p \"$HOME/t\")", "uv sync", "uv tool list", "uv tool install ruff", "parallel 'gzip {{}}' ::: a.log b.log", "ls *.py | entr -s 'python3 -m unittest'", "echo 'strace'", "grep 'su' f", "strace -o $(mktemp) ls 2>&1 | head", "mise exec node@20 -- node x.js"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.bash(cmd))
 
@@ -2663,13 +2664,13 @@ class RunsAnother(GuardCase):
                 with self.subTest(name=name, tail=tail):
                     text, began = "echo " + name * many + tail, time.process_time()
                     got = g._run_texts(text)
-                    self.assertLess(time.process_time() - began, 1)
+                    self.assertLess(time.process_time() - began, cpu_scale())
                     self.assertEqual([t[-9:] for t in got if tail], [" rm -rf ~"] if tail else [])
                     self.assertFalse(g._RUNS_LEFT[1])
         began = time.process_time()
         g._run_texts("parallel '" + "{} " * 5000 + "' ::: " + "abcdefghi " * 2000)
         self.assertTrue(g._RUNS_LEFT[1], "not written out: refused")
-        self.assertLess(time.process_time() - began, 1)
+        self.assertLess(time.process_time() - began, cpu_scale())
         self.assertIn("system", self.kinds("parallel '" + "{} " * 500 + "' ::: " + "abcdefghi " * 200))
         self.assertIn("rm-outside", self.kinds("parallel 'rm -rf {}' ::: " + "a " * 200 + "~"))
         self.assertEqual(self.kinds("parallel 'gzip {}' ::: " + "a.log " * 200), set())

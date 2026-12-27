@@ -7021,7 +7021,7 @@ def _gnu_by_path(cmds):
             run.pop()
         run += (w for a, w in zip(x.argv, x.argv[1:]) if a.startswith(("-exec", "-ok")) and _plain_tool(w) != w)
         for w in run:
-            if "/" in w and os.path.dirname(w) not in ("/bin", "/usr/bin", "/usr/local/bin"):
+            if "/" in w and not re.fullmatch(r"/(?:usr/(?:local/)?)?bin", os.path.dirname(w)):
                 name = os.path.basename(_plain_tool(w))
                 return [("system", f"{_clip(w)} may be the system's {name} or a script of that name, and the guard can't tell which: "
                                    f"call the tool as {name}, {_GNU_OR_SCRIPT}")]
@@ -20054,7 +20054,7 @@ _SUBST_OPEN = lazy(r"\$\(|`")
 _DEAD_HINT = lazy(r"'[^']*(?:\$[('\"]|`)|\\[$`]|\\(?:[xuU]0*(?:24|28|60)|0{0,2}(?:44|50|140))|"
                   r"=(?:'[^']*[$`(]|\"[^\"]*\$\"|\"[^\"$`\\]*\()|\$\{?[A-Za-z_]\w*\}?\(|<<(?!<)")
 _NAME_ARGS = frozenset("read printf unset mapfile readarray getopts wait test [ [[".split())  # take a name: a[x] is one
-_DECLARERS = frozenset("declare typeset local export readonly".split())
+_DECLARERS = frozenset("declare typeset local export readonly".split())  # their operands are NAME or NAME=VALUE
 _EVALUATORS = _NAME_ARGS | _DECLARERS | {"let"}
 _ARITH_RUNNERS = frozenset("eval command builtin exec time nohup env nice sudo xargs coproc then do else elif if while "
                            "until ! { }".split())  # a word before the command that leaves the next word the command
@@ -21592,9 +21592,14 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
     # and a shell-filled verb with a later word the shell may fill (it may become an option word at run time) is no grant
     raw_opt = _FM_FLAG_RE.search(masked) or (re.search(r"\$\(|`|\$\{", lit) and _FM_FLAG_RE.search(cmd))
     sys_unread = ([("system", unreadable)] if unreadable else []) + hd_unsure
-    if _TABLE_WORD.search(plain := shell.translate(_UNQUOTE)) or "[" in plain and _NAMER_WORD.search(plain) or "$'" in shell:  # T-15224: last, so a more exact refusal of the line is told first
-        zsh = any("zsh" in t for t in (shell, _DCWD.get("line") or "", os.environ.get("SHELL") or "", *_outer_texts(shell)))
-        sys_unread += [("system", told) for x in cmds if (told := _told_programs(_strip_wrappers(x.argv)[0], x.argv, zsh))][:1]
+    # T-15224: last, so a more exact refusal of the line is told first. The texts around a nested one are read too: a name may be
+    # set there (export n='BASH_CMDS[ls]'; bash -c 'printf -v "$n" …')
+    plain = "\n".join((shell, *map(_decode_ansi_c, _outer_texts(shell)))).translate(_UNQUOTE)
+    if _TABLE_WORD.search(plain) or "[" in plain and _NAMER_WORD.search(plain) or "${!" in plain or "${(" in plain:
+        zsh = any("zsh" in t for t in (plain, os.environ.get("SHELL") or ""))
+        spoken = any(re.search(_TABLES[zsh], t) for t in (plain, *(w for x in cmds for w in x.argv)))  # argv: $'BASH\x5fCMDS' decoded
+        sys_unread += [("system", told) for x in cmds if (told := _told_programs(_strip_wrappers(x.argv)[0], x.argv, zsh, spoken))][:1] or (
+            [("system", _TABLE_WRITE)] if any(map(_SETS_A_TABLE.search, (lit, re.sub(r"'[^']*'", "", shell)))) else [])
     sys_unread += _gnu_by_path(cmds)
     if not depth and not _IN_SCRIPT and any(g == "confine" for g, _ in found):  # T-5980: a confined session's refusal
         # (no grant lifts it either) names the real cause; this one would hide it behind self-authorize's earlier place in
@@ -28613,7 +28618,7 @@ def _host_bins():
     return out
 
 
-_PIDOF_LINE = lazy(r"(?:(?:if|while|until|!) |kill (?:-[A-Z0-9]+ )?\$\(|(?:p|pid|pids|PID|PIDS)=\$\()?pidof(?: -[sxqcz]+)*(?: [A-Za-z_/][\w./+-]*)+\)?"
+_PIDOF_LINE = lazy(r"(?:(?:if|while|until|!) |kill (?:-[A-Z0-9]+ )?\$\(|strace (?:-f |-e trace=[\w,]+ )*-p \$\(|(?:p|pid|pids|PID|PIDS)=\$\()?pidof(?: -[sxqcz]+)*(?: [A-Za-z_/][\w./+-]*)+\)?"
                    r"(?: 2?>/dev/null)?(?: 2>&1)?(?:; (?:then|do) (?:echo|sleep) [\w .-]*; (?:fi|done)| (?:&&|\|\|) echo [\w .-]*| \| wc -[lw]| \| xargs(?: -r)? kill(?: -[A-Z0-9]+)?|"
                    r"; echo \$(?:\?|p|pid|pids|PID|PIDS))?")
 
@@ -28630,7 +28635,6 @@ _UNQUOTE = str.maketrans("", "", "\"'\\")
 _TABLE_WORD = lazy(r"BASH_(?:CMDS|ALIASES)|\bhash\b|(?:commands|aliases|functions)\b|\$'")
 _NAMER_WORD = lazy(r"\b(?:declare|typeset|local|export|readonly|read|mapfile|readarray|printf|print|getopts|wait|let)\b")
 _TABLES = {False: r"BASH_(?:CMDS|ALIASES)", True: r"(?:BASH_(?:CMDS|ALIASES)|(?:dis_)?(?:commands|[gs]?aliases|functions))"}
-_DECLARERS = frozenset(("declare", "typeset", "local", "export", "readonly"))  # operands are NAME or NAME=VALUE
 _FILLERS = frozenset(("read", "mapfile", "readarray", "getopts", "wait", "let"))  # operands are names they fill
 
 
@@ -28646,7 +28650,7 @@ def _filled_names(name, args):
     return []
 
 
-def _told_programs(argv, typed, zsh):
+def _told_programs(argv, typed, zsh, spoken=False):
     """T-15224: why a command that tells the shell which program a word runs is refused, else None: hash -p FILE NAME (zsh:
     hash NAME=FILE), or a write to bash's or zsh's tables of commands, aliases and functions. After one, ls may be killall,
     and every later word of the line would be read as what it no longer runs. Only the shell itself can write them: an
@@ -28659,14 +28663,27 @@ def _told_programs(argv, typed, zsh):
         return "hash gives a word another program to run, so the guard can't read what later words run: call the program by its own path"
     names = _filled_names(name, argv[1:])
     bare = name in _FILLERS or name in ("printf", "print", "set")  # they fill a whole table by its name alone
-    if (any(re.search(r"\$\{" + table + r"\[[^\]]*\]:{0,2}=", w) for w in typed)
-            or any(re.match(table + r"(?:\[|\+?=)", w) for w in typed[:1 + len(typed) - len(argv)] + names)
+    if (any(re.match(table + r"(?:\[|\+?=)", w) for w in typed[:1 + len(typed) - len(argv)] + names)
             or any(re.fullmatch(table, w) for w in names if bare)
             or name in _DECLARERS and any(re.match(r"-\w*n", w) for w in argv[1:]) and any(re.search("=" + table + "$", w) for w in names)
-            or any(re.match(r"[^\[=]*[\0$`{][^\[=]*\[", re.sub(r"\$\{[^{}]*\}", "\0", w)) for w in names)):
-        return ("a write to the shell's own table of commands, aliases or functions gives a word another program to run, so the "
-                "guard can't read what later words run: call the program by its own path")
+            or any(re.match(r"[^\[=]*[\0$`{][^\[=]*\[", re.sub(r"\$\{[^{}]*\}", "\0", w)) for w in names)
+            # the line names a table, and here sets something whose name (or a reference's target) the shell fills in: it may be that one
+            # (and any reference at all: a later for or declare can point it elsewhere)
+            or spoken and (any(re.match(r"[^=]*[$`{]", w) for w in names)
+                           or name in ("declare", "typeset", "local") and any(re.match(r"-\w*n", w) for w in argv[1:]))):
+        return _TABLE_WRITE
     return None
+
+
+_TABLE_WRITE = ("a write to the shell's own table of commands, aliases or functions gives a word another program to run, so the "
+                "guard can't read what later words run: call the program by its own path")
+# T-15224: an expansion that sets what it names, wherever the shell expands one (a word, a redirection, a heredoc's body):
+# ${BASH_CMDS[x]:=y}; ${!n:=y} and zsh's ${(P)n::=y} whatever they name, as a table's name can be put together from parts
+# there and no ordinary command sets a variable that way
+# read in the text, as the words the guard splits are not bash's here: a subscript that is not plainly closed (${!a[@]}, ${!a[i]})
+# may hold anything, so a ] with an = after it anywhere later is taken for its end
+_SETS_A_TABLE = lazy(r"(?s)\$\{(?:(?:BASH_(?:CMDS|ALIASES)|(?:dis_)?(?:commands|[gs]?aliases|functions)|!(?:\w+|[@*#?]))"
+                     r"(?:\[(?!(?:[@*]|\$?\w+)\]\}).*?\])?|\([^{}\n]*P[^{}\n]*?):{0,2}=")
 
 
 def _host_name(path):

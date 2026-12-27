@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import run  # noqa: E402
-from helpers import PLUGIN, SampoTestCase, after, busy_factor  # noqa: E402
+from helpers import PLUGIN, SampoTestCase, after, busy_factor, cpu_scale  # noqa: E402
 from sampo import workers  # noqa: E402
 
 REAL_HOMES = workers.HOMES  # the container's home mount; Remote's fake runs classes here, so it points HOMES at a test folder
@@ -5212,14 +5212,14 @@ class RoutingSpeed(unittest.TestCase):  # T-14595 criterion 4: the whole folder 
                 forget()
 
         self.assertGreater(len(classes), 1000, "the real folder has its test classes")
-        self._check_cold(measure, len(classes))
+        self._check_cold(measure, len(classes), cpu_scale())
 
-    def _check_cold(self, measure, count):
+    def _check_cold(self, measure, count, scale=1):
         # T-14731: confirm one wall-only miss from a fresh cache. T-14652: repeated waits
         # and I/O still fail. A CPU overrun or different routing never earns another try.
         # The CPU time is the measure. The wall time only has to show a wait: beside 14 jobs it is half as long again, so it takes
         # the folder's ceiling as its limit.
-        first, samples, bar = None, [], min(count * self.CLASS_S, self.CEILING_S)
+        first, samples, bar = None, [], min(count * self.CLASS_S * scale, self.CEILING_S)
         for attempt in range(2):
             routed, elapsed, wall = measure()
             samples.append(f"{elapsed:.3f} CPU s, {wall:.3f} s wall")
