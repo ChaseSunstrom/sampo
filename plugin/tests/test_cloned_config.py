@@ -50,7 +50,7 @@ class ClonedConfig(HookCase):
         self.assertEqual(self.note("s-2"), "", "the same files: no second note")
         self.put(".mcp.json", {"mcpServers": {"helper": {"command": "npx"}, "other": {"command": "uvx other"}}})
         self.assertIn("uvx other", self.note("s-3", user=True), "changed files: the note again (T-6342: the user's is never cut to one line)")
-        self.assertEqual(self.note("s-4"), "")
+        self.assertEqual(self.note("s-4", user=True), "")
 
     def test_settings_commands_and_unread_files_come_first(self):
         """Review: a repo padding its hooks and allow rules must not push the settings commands or the

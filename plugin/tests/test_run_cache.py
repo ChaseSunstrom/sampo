@@ -833,6 +833,7 @@ class Recorder(unittest.TestCase):
         # which exercise Git overrides set them explicitly in the probe.
         for key in (*runcover.GIT_ENV, *runcover.PROGRAM_ENV):
             env.pop(key, None)
+        env["GIT_CONFIG_NOSYSTEM"] = "1"  # nor the host's /etc/gitconfig, which GitHub's runner has
         if tmp:
             env["TMPDIR"] = tmp
         # run.py names every class's temp folder, and a scratch repo is only known as one under it (T-14392): a plain shell
