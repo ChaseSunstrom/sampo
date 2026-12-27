@@ -4252,6 +4252,10 @@ class Approvals(HookCase):
         self.assertEqual((self.allow(tid), self.pending()), ([], []))
 
 
+# a sleep that runs under any name: uutils' sleep is one program for every tool and refuses a name it does not know
+_SLEEP = shutil.which("gnusleep") or "/bin/sleep"
+
+
 class HookClaudeShape(unittest.TestCase):
     """T-1233 review: the Claude Code process behind a hook is found by a fixed shape — at most one python layer (this
     hook's own dispatcher, by absolute path) and then at most one system shell whose -c starts with the hook — never by
@@ -4289,9 +4293,9 @@ class HookClaudeShape(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, True)
         os.makedirs(os.path.join(d, "bin"))
         claude = os.path.join(d, "bin", "claude")
-        shutil.copy("/bin/sleep", claude)  # a real binary, installed where PATH finds claude
+        shutil.copy(_SLEEP, claude)  # a real binary, installed where PATH finds claude
         procs = [subprocess.Popen([claude, "30"]),  # the installed claude
-                 subprocess.Popen(["claude", "30"], executable="/bin/sleep")]  # argv[0] claude, another exe
+                 subprocess.Popen(["claude", "30"], executable=_SLEEP)]  # argv[0] claude, another exe
         self.addCleanup(lambda: [(p.kill(), p.wait()) for p in procs])
         with mock.patch.dict(os.environ, {"PATH": os.path.join(d, "bin")}):
             self.assertTrue(hooks._claude_exe_ok(procs[0].pid), "the installed binary passes")
@@ -4304,10 +4308,10 @@ class HookClaudeShape(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, True)
         os.makedirs(os.path.join(d, "bin"))
         claude = os.path.join(d, "bin", "claude")
-        shutil.copy("/bin/sleep", claude)
+        shutil.copy(_SLEEP, claude)
         os.symlink(claude, os.path.join(d, "helper"))
         renamed = subprocess.Popen([os.path.join(d, "helper"), "30"])  # neither its name nor argv[0] says claude
-        other = subprocess.Popen(["sleep", "30"])
+        other = subprocess.Popen([_SLEEP, "30"])
         self.addCleanup(lambda: [(p.kill(), p.wait()) for p in (renamed, other)])
         with mock.patch.dict(os.environ, {"PATH": os.path.join(d, "bin")}):
             for proc, nested in ((renamed, True), (other, False)):

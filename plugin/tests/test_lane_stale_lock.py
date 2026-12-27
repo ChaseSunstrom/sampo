@@ -112,7 +112,7 @@ class LaneStaleLock(ForemanTestCase):
 
     def test_a_lock_a_live_git_holds_is_left(self):
         path = self.lock(os.path.join(self.gitdir(), "index.lock"))
-        pr = subprocess.Popen(["git", "300"], executable=shutil.which("sleep"), cwd=self.lane, stdout=subprocess.DEVNULL)
+        pr = subprocess.Popen(["git", "300"], executable=shutil.which("gnusleep") or shutil.which("sleep"), cwd=self.lane, stdout=subprocess.DEVNULL)
         self.procs.append(pr)
         self.failure()
         self.assertTrue(os.path.exists(path))

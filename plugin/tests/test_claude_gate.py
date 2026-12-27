@@ -1410,12 +1410,13 @@ class RoundFour(WorkerFileCase):
         from sampo import smith
         if not smith.FD_EXEC:
             self.skipTest("no /proc/self/fd here")
-        echo = os.path.realpath(shutil.which("echo"))
-        with open(echo, "rb") as f:
+        # true, not echo: uutils makes echo a link of one program that refuses to run under another name
+        true = os.path.realpath(shutil.which("true"))
+        with open(true, "rb") as f:
             if f.read(4) != b"\x7fELF":
-                self.skipTest("echo is not a binary here")
+                self.skipTest("true is not a binary here")
         os.makedirs(self.bin, exist_ok=True)
-        shutil.copy(echo, os.path.join(self.bin, "myelf"))
+        shutil.copy(true, os.path.join(self.bin, "myelf"))
         self.assertEqual(self.declare("myelf").returncode, 0)
         argv = self.run_worker("myelf")
         with mock.patch.object(smith, "_sealed_copy", return_value=None):

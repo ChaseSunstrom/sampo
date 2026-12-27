@@ -47,8 +47,9 @@ class StaleGitLock(ForemanTestCase):
         return path
 
     def fake_git(self, cwd):
-        """A live process whose argv[0] is git (a sleep under that name), started in cwd."""
-        pr = subprocess.Popen(["git", "300"], executable=shutil.which("sleep"), cwd=cwd, stdout=subprocess.DEVNULL)
+        """A live process whose argv[0] is git (a sleep under that name), started in cwd. GNU's where there is one: uutils'
+        sleep refuses a name it does not know."""
+        pr = subprocess.Popen(["git", "300"], executable=shutil.which("gnusleep") or shutil.which("sleep"), cwd=cwd, stdout=subprocess.DEVNULL)
         self.procs.append(pr)
         return pr
 
