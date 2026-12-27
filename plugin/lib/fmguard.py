@@ -28562,19 +28562,24 @@ def _host_bins():
 
 
 _PIDOF_WORD = lazy(r"-[sxqcz]+|[A-Za-z_/][\w./+-]*")
-_MAY_RENAME = lazy(r"[{}*~]|(?<!\$)\?|\w\[|=\(|\(\s*\)|\bpath=|\b(?:zsh|shopt|autoload|unhash|BASH_CMDS|BASH_ALIASES|exec|env|export|declare|typeset|local|readonly|read|printf|eval|source|set|alias|hash|enable|function|"
-                   r"builtin|command|mapfile|readarray|getopts|xargs|PATH|ARGV0)\b|(?:^|[;&|(\s])\.\s")
+_PIDOF_NAME = r"(?:[pP]|pids?|PIDS?)"
+_PIDOF_LINE = lazy(r"(?:(?:if|then|else|elif|while|until|do|!)\s+)*(?:(?:pidof|echo|sleep|kill|cd|true|false|test|\[|\]|grep|head|tail|wc|sort|ps|ls|"
+                   r"cat|date|systemctl|service|fi|done|then|else|do)(?:\s.*)?|" + _PIDOF_NAME + r"=\S*|for\s+" + _PIDOF_NAME + r"\s+in(?:\s.*)?|[^\w\s]?)")
 
 
 def _plain_pidof(argv, typed, texts):
     """T-15211: Debian's and Ubuntu's pidof is a link to killall5, which is pidof only when it is called by that name. True
-    where nothing can call it by another: pidof and plain names, after shell keywords at most, in a line and the lines
-    around it that hold no word able to set a program's name (exec -a, env -a or -S, zsh's ARGV0, a variable made with a
-    computed name) or to give pidof another meaning (a function, an alias, bash's and
-    zsh's command tables). It fails closed: whatever else stands there, pidof is read as killall5, as it was before."""
+    where nothing can call it by another or give the word another program: pidof with plain names, after shell keywords at
+    most, and in its line and every line around it only the commands and the names _PIDOF_LINE lists, none of which can set
+    a variable, a function, an alias or a program's name. A list of the ways to rename it was got past five times, so this
+    lists what is known to be harmless; whatever else stands there, pidof is read as killall5, as it was before."""
+    def plain(text):
+        text = re.sub(r"[\"'\\]", "", text)
+        parts = re.split(r"\$?\(|[;&|)`\n]", re.sub(r"\d?>&\d", "", text))
+        return not re.search(r"[{}~]|\$\[", text) and all(_PIDOF_LINE.fullmatch(part.strip()) for part in parts)
     return (all(_PIDOF_WORD.fullmatch(w) for w in argv[1:]) and len(argv) > 1 and typed[len(typed) - len(argv):] == argv
             and all(w in _KEYWORDS for w in typed[:len(typed) - len(argv)]) and "ARGV0" not in os.environ
-            and not any("$'" in t or _MAY_RENAME.search(re.sub(r"[\"'\\]", "", t)) for t in texts if t))
+            and not any("$'" in t or not plain(t) for t in texts if t))
 
 
 def _host_name(path):
