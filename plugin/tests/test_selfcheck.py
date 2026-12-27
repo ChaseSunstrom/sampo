@@ -13,6 +13,7 @@ import time
 import types
 import unittest
 import unittest.mock
+from unittest import mock
 
 from helpers import ForemanTestCase
 
