@@ -21342,10 +21342,12 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
                                             "user's own word or approval"))
         rm_vars = env or fixed  # T-0190: a literal set once before a branch holds for rm as for a write
         host = _host_name(_cmd_file(argv[0], cwd)) if argv and name not in _HOST_KILL else None  # T-6925 review: a copy of tmux is tmux
-        if host == "killall5" and argv[0] == "pidof" and len(c.argv) == len(argv) and os.path.basename(
-                os.path.realpath(_cmd_file(argv[0], cwd))) == host:
+        if (host == "killall5" and argv[0] == "pidof" and all(w in _KEYWORDS for w in c.argv[:len(c.argv) - len(argv)])
+                and "ARGV0" not in os.environ and not any("ARGV0" in re.sub(r"[\"'\\]", "", t) for t in (shell, _DCWD.get("line") or "", *_outer_texts(shell)))
+                and os.path.basename(os.path.realpath(_cmd_file(argv[0], cwd))) == host):
             host = None  # T-15211: Debian's and Ubuntu's pidof is a link to killall5, which is pidof when called by that name.
-            # The bare word alone: exec -a x pidof, env -a killall5 pidof or ARGV0=x pidof calls it by another
+            # The bare word alone, after shell keywords at most: exec -a x pidof, env -a killall5 pidof or zsh's ARGV0=x
+            # (exported, or set for a shell around it) calls it by another
         names, val = [name] + ([alt] if alt else []) + ([host] if host else []), None  # T-3700 repair: the typed name too
         if re.search(r"[$`]", name) and not _after_stray_close(cmds, idx):  # T-0587: a name bash computes, read every way
             # it may run (T-5867: not the words a tail read finds after a stray ")": they are arguments, not a command)
