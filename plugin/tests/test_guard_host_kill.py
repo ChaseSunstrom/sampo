@@ -370,9 +370,12 @@ class Backtrack(HostCase):
                                      "sudo pidof -9", os.path.join(d, "to-killall5", "pidof") + " -9", "env '-S-a x pidof -9'",
                                      "env '-S-a killall5 pidof -9 -o 1'", "env '--split-string=-a x pidof -9'", "pidof -9", "pidof",
                                      "export $'\\x41RGV0=x'; zsh -c 'pidof -9'", "declare -x AR{G,}V0=x; pidof nginx",
-                                     "n=ARG; export ${n}V0=x; zsh -c 'pidof nginx'", "printf -v x y; pidof nginx", ". ./f; pidof nginx"),
+                                     "n=ARG; export ${n}V0=x; zsh -c 'pidof nginx'", "printf -v x y; pidof nginx", ". ./f; pidof nginx",
+                                     "BASH_CMDS[pidof]=/usr/bin/killall; pidof claude", "commands[pidof]=/usr/bin/killall; pidof claude",
+                                     "shopt -s expand_aliases\nBASH_ALIASES[pidof]=killall\npidof claude", "path=/tmp/d; pidof claude",
+                                     "path=(/tmp/d); pidof claude", "pidof() (killall claude); pidof claude"),
                      ("pidof zq-nothing", "kill $(pidof /usr/bin/zq-nothing)", "if pidof nginx; then echo up; fi", "! pidof nginx",
-                      "P=$(pidof -s nginx); echo $P", "while pidof cargo; do sleep 5; done")),
+                      "P=$(pidof -s nginx); echo $P", "while pidof cargo; do sleep 5; done", "pidof nginx; echo $?")),
                     ("to-pkill", ("pidof -f claude",), ())):
                 with mock.patch.dict(os.environ, PATH=os.path.join(d, folder) + os.pathsep + os.environ["PATH"]):
                     self.table(refuse=refuse, allow=allow)
