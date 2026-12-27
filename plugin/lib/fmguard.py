@@ -7000,7 +7000,9 @@ def _strip_wrappers(argv, dropped=None):
     while i < len(argv):
         a = argv[i]
         if (plain := _plain_tool(a)) != a:  # T-15211: gnurm is rm, for every rule that reads the name after this
-            argv, a = [*argv[:i], plain, *argv[i + 1:]], plain
+            if "/" not in a:  # T-15210 review: a bare name is rewritten; a path keeps the typed file, the script it names is read
+                argv = [*argv[:i], plain, *argv[i + 1:]]
+            a = plain
         base = os.path.basename(a)
         if base == "coreutils" and i + 1 < len(argv):  # T-15211: the multi-call program: coreutils rm …, --coreutils-prog=rm …
             flag, eq, tool = argv[i + 1].partition("=")

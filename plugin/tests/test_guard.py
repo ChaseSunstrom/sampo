@@ -2321,6 +2321,17 @@ class LinkedPrograms(GuardCase):  # T-3700: a program run by a path a link or co
                 with self.subTest(passes=cmd):
                     self.assertEqual(cats(cmd), set())
 
+    def test_a_script_named_for_a_gnu_tool_and_run_by_path_is_read_as_the_file_it_is(self):
+        # T-15210 review: _strip_wrappers rewrote ./gnuls to ./ls, so the script the path names was never read
+        cats = lambda cmd: {c for c, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())}  # noqa: E731
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(self.home)) as box:
+            script = os.path.join(box, "gnuls")
+            with open(script, "w") as f:
+                f.write(f"#!/bin/sh\nrm -rf {self.home}\n")
+            os.chmod(script, 0o755)
+            self.assertTrue(cats(f"{box}/gnuls -la"), "the script's rm -rf is read")
+            self.assertTrue(cats(f"{box}/gnuls"), "the script's rm -rf is read with no argument")
+
     def test_a_program_made_on_the_line_by_a_link_or_copy_is_judged_as_what_it_runs(self):
         cats = lambda cmd: {c for c, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())}  # noqa: E731
         for cmd in ("ln -s /bin/rm x; ./x -rf {home}", "ln -s /bin/rm x && ln -s x y && ./y -rf {home}",  # a link to a link

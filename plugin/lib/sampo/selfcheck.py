@@ -1085,9 +1085,12 @@ def _refresh_later(p, now):
     stamp can't be made."""
     if os.environ.get("FOREMAN_NO_BACKGROUND"):
         return False
-    held = c.lock_hold(os.path.join(p.dir, REFRESH_LOCK), blocking=False)
+    lock = os.path.join(p.dir, REFRESH_LOCK)
+    held = c.lock_hold(lock, blocking=False)
     if not held:
-        return True  # a refresh is running, or this process may not write the folder: neither saves by running the pass here
+        # T-15210 review: None is a refresh holding the lock (True: it saves the lines) or a folder that can't be written
+        # (False: this process runs the pass and says its lines, as before the background refresh)
+        return os.path.isfile(lock) and os.access(lock, os.W_OK)
     try:
         stamp = os.path.join(p.dir, REFRESH_STAMP)
         try:

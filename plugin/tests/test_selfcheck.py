@@ -515,6 +515,18 @@ class SelfCheck(ForemanTestCase):
         selfcheck.refresh_main(self.p.slug)
         self.assertIn("2 of the user's asks", selfcheck._cached(self.p, None, time.time())[0])
 
+    def test_an_unwritable_state_folder_runs_the_pass_here_and_says_its_lines(self):
+        # T-15210 review: lock_hold is None for a folder it can't write, and that read as a refresh running: no line said
+        self.ask("re-record the readme demo video", 6)
+        now = time.time()
+        want = [str(h) for h in selfcheck._pass(self.p, None, now)]
+        self.assertTrue(want)
+        os.remove(os.path.join(self.p.dir, "selfcheck.json"))
+        with mock.patch.dict(os.environ), mock.patch.object(selfcheck.c, "lock_hold", lambda path, blocking=True: None), \
+                mock.patch.object(selfcheck.subprocess, "Popen", mock.Mock(side_effect=AssertionError("no refresh"))):
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+            self.assertEqual([str(h) for h in selfcheck._cached(self.p, None, now)], want)
+
     def laned(self, title, name=None):
         tid = first(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step",
                             "s", "--json").stdout)["id"]
