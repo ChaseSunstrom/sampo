@@ -671,7 +671,7 @@ class ParserOnce(unittest.TestCase):
             add("marks", cli.cmd_help, tier=("Every task", 999), help="duplicate")
         with mock.patch.object(cli, "_REGISTRATIONS", cli._REGISTRATIONS + (_reg_dup,)), \
                 mock.patch.object(cli, "HELP_TIERS", []):
-            with self.assertRaisesRegex(ValueError, "conflicting subparser: marks"):
+            with self.assertRaisesRegex((ValueError, argparse.ArgumentError), "conflicting subparser: marks"):  # Python 3.12 raises its own
                 cli._build_parser()
 
 

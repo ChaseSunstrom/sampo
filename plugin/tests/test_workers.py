@@ -3955,7 +3955,7 @@ exit 7
         from sampo import budget, cost
         p = self.booking()
         top = 0.5 + workers.AGENT_OVER_USD
-        deep = '{"type": "result", "result": "x", "total_cost_usd": 0.1, "a": ' + "[" * 100_000 + "]" * 100_000 + "}"
+        deep = '{"type": "result", "result": "x", "total_cost_usd": 0.1, "a": ' + "[" * 5_000_000 + "]" * 5_000_000 + "}"
         cases = [("", 0.5), ("plain words", 0.5), ('{"type": "result", "resu', 0.5), (deep, 0.5), ("[1]", 0.5),
                  (json.dumps(dict(self.RESULT, result="y" * (workers.AGENT_OUT_MAX + 1))), 0.5)]
         cases += [(json.dumps(dict(self.RESULT, total_cost_usd=v)), 0.5)
@@ -4156,6 +4156,9 @@ exit 7
         files = workers.tree_files(self.repo)
         session = tp.begin(tp.sync(self.repo, files, workers.tree_id(self.repo, files)), 60)
         work = os.path.realpath(self.work)
+        # GNU timeout -k ends with 137 when it had to kill; uutils (Ubuntu 26.04) says 124
+        gnu = "uutils" not in subprocess.run(["timeout", "--version"], capture_output=True, text=True).stdout
+        timed_out = 137 if gnu else 124
         for private in (None, os.path.join(self.tmp, "private")):
             tp.private = private
             if private:
@@ -4163,7 +4166,7 @@ exit 7
             homes = os.path.join(os.path.realpath(private) if private else work, "home")
             for n, (code, timeout, want) in enumerate((("pass", 30, (0, False)),
                                                        ("import sys; sys.exit(3)", 30, (3, False)),
-                                                       ("import time; time.sleep(60)", 1, (137, False)))):
+                                                       ("import time; time.sleep(60)", 1, (timed_out, False)))):
                 with self.subTest(private=bool(private), code=code):
                     r, tmp, home = self.run_class_and_its_dirs(tp, session, code, timeout, n + (3 if private else 0))
                     self.assertEqual((r.rc, r.lost), want, r)

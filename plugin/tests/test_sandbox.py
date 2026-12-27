@@ -438,7 +438,7 @@ class SessionTier(ForemanTestCase):
 
     def test_off_refuses_a_backup_nested_past_the_recursion_limit_with_a_policy_error(self):
         # T-13679: a deeply nested backup raises RecursionError in the decoder; it is refused like corrupt JSON
-        exc = self._refused_backup(("[" * 100000 + "]" * 100000).encode())
+        exc = self._refused_backup(("[" * 5_000_000 + "]" * 5_000_000).encode())
         self.assertIn("RecursionError", str(exc))
 
     def test_off_refuses_a_settings_file_that_is_not_utf8_with_a_policy_error_and_no_bytes(self):

@@ -93,8 +93,8 @@ class PluginResearchNote(unittest.TestCase):
 
     def test_every_filed_gap_task_has_a_task_file(self):
         root = os.path.dirname(PLUGIN)
-        if not os.path.isdir(os.path.join(root, ".sampo")):
-            self.skipTest("this checkout has no .sampo folder")
+        if not os.path.isdir(os.path.join(root, ".sampo", "tasks")):
+            self.skipTest("this checkout has no task files (the public tree)")
         self.assertEqual(missing_task_files(filed_section_ids(self.text), root), [], "a filed id has no task file")
 
     def test_the_task_file_lookup_reports_a_made_up_id(self):
