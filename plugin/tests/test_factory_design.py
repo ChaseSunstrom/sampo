@@ -613,7 +613,9 @@ class Gallery(unittest.TestCase):
             ids = self.js(b, """(() => { const rows = [...document.querySelectorAll("[data-fx-component=table] tbody tr")];
               rows[0].click(); rows[1].click(); return [rows[0].getAttribute("data-id"), rows[1].getAttribute("data-id")]; })()""")
             self.until(b, OPEN)
-            self.settle(b, 1.0)  # both transitions' promises settle: an unhandled rejection is reported by now
+            # Wait through slow frames until the second transition has released its shared name.
+            self.until(b, """![...document.querySelectorAll("*")].some(n => n.style && n.style.viewTransitionName)""")
+            self.settle(b, 0.1)  # let an unhandled rejection reach the browser's event stream
             got = self.js(b, """(() => [document.querySelector("[data-g=sheet-id]").textContent,
               [...document.querySelectorAll("*")].filter(n => n.style && n.style.viewTransitionName).length])()""")
         finally:
@@ -911,11 +913,31 @@ class Gallery(unittest.TestCase):
     def test_counters_roll_from_their_start_when_motion_is_allowed(self):
         b, errs = self.open((1280, 900), "dark", reduced=False)
         try:
-            # a counter rolled 0 to 9,000 (--fx-duration-count, 500 ms): the frames in between show the numeral moving
-            seen = self.js(b, """new Promise(res => { const el = document.querySelector("[data-fx-component=counter]");
-              fx.counter(el, 0); fx.counter(el, 9000); const vals = [], t0 = performance.now();
-              const tick = () => { vals.push(el.textContent.trim()); if (performance.now() - t0 < 1500) requestAnimationFrame(tick); else res(vals); };
-              requestAnimationFrame(tick); })""", wait=True)
+            # Sample the real roll on a controlled frame clock. A busy runner may deliver only
+            # two paint callbacks in the entire 500 ms roll. A separate test awaits live frames.
+            seen = self.js(b, """(() => {
+              const el = document.querySelector("[data-fx-component=counter]");
+              const request = window.requestAnimationFrame, cancel = window.cancelAnimationFrame;
+              let now = performance.now(), frame = null;
+              const vals = [];
+              try {
+                window.requestAnimationFrame = cb => { frame = cb; return -1; };
+                window.cancelAnimationFrame = id => { if (id === -1) frame = null; else cancel.call(window, id); };
+                performance.now = () => now;
+                fx.counter(el, 0); fx.counter(el, 9000);
+                for (let i = 0; frame && i < 100; i++) {
+                  const tick = frame;
+                  frame = null;
+                  tick(now += 16);
+                  vals.push(el.textContent.trim());
+                }
+                return vals;
+              } finally {
+                delete performance.now;
+                window.requestAnimationFrame = request;
+                window.cancelAnimationFrame = cancel;
+              }
+            })()""")
         finally:
             b.close()
         self.assertEqual(errs, [])

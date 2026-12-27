@@ -52,3 +52,42 @@ A purpose is a preference. An avoid entry excludes the job and also excludes cal
 Use `sampo card reach` to measure retrieval on held-out examples. Use `sampo card gap` to see which task kinds the calling cards serve and which they leave uncovered. Use `sampo card bench` to summarize recorded comparisons with and without cards. The `--by model` view groups comparable pairs by the model that answered. Fewer than ten pairs are insufficient for a verdict. For a saved run, use `sampo card bench --held RUN` with its run ID to restrict the benchmark to holdouts graded by Sonnet or Opus. Use `sampo exam gap` to review saved comparisons against the reference arm. A new paid reference run requires separate authorization. Keep task IDs, checks and model configurations aligned when comparing cost per verified result.
 
 Use `sampo card verify NAME --model PROFILE` to have one named local code model write the card a second time in a scratch copy and compare the results. It takes one profile, not a list, and the profile must be a local code profile. The card is marked proven only when both writers agree; a disagreement, or any failure to run, leaves it provisional, and the command exits 1. `pick` then ranks the proven card first. `--json` prints the status record.
+
+## Test Jeff on task type and size separately
+
+From a source checkout, `bench/jeff_specialists.py` trains two independent LoRA adapters against a frozen local Jeff v1.3 base. You need a working Jeff installation with `jeff-train`, `jeff-evaluate`, the `sampo-decide` reference adapter and an available NVIDIA GPU. The runner uses `SAMPO_JEFF_HOME` or `~/.local/share/sampo/jeff`. It does not download weights, start a service, register a profile or change which model answers a capture.
+
+Start with the eligible project hashes and counts. Inventory reads local history without running a model.
+
+```sh
+PYTHONPATH=plugin/lib python3 bench/jeff_specialists.py --inventory
+```
+
+Choose the split before scoring. Save a private JSON plan like this one, replacing the four example IDs with distinct hashes from the inventory. Pick a date that leaves enough examples on both sides of the cutoff in the training projects.
+
+```json
+{
+  "train": ["aaaaaaaaaaaa"],
+  "dev": ["bbbbbbbbbbbb"],
+  "temperature": ["cccccccccccc"],
+  "project": ["dddddddddddd"],
+  "recent_from": "2026-01-01"
+}
+```
+
+The trainer fits weights on earlier requests from `train`, selects a checkpoint on `dev` and calibrates confidence on `temperature`. The `project` group is held out entirely. Requests from `train` on or after the cutoff form a separate recent test. An optional `prior` array of example IDs reserves an earlier benchmark before splitting. Unlisted projects are omitted. After removing explicit tags and duplicate requests, all groups except `prior` need examples for both decisions. Existing local data exclusions still apply.
+
+```sh
+PYTHONPATH=plugin/lib python3 bench/jeff_specialists.py \
+  --plan "$HOME/sampo-plan.json" --output "$HOME/sampo-candidates"
+printf '%s\n' 'Fix duplicate rows when importing the same CSV twice' |
+  PYTHONPATH=plugin/lib python3 bench/jeff_specialists.py --probe "$HOME/sampo-candidates"
+```
+
+Use a fresh private output directory. If local models are off, training and probing refuse to run. Add `--allow-local-eval` only for an authorized offline evaluation. That one invocation leaves the normal setting unchanged. Keep the plan, weights and report private. The report contains hashes and identifiers. Training on sanitized text can still leave private information in the weights.
+
+In `report.json`, `candidates` compares the two adapters with the installed model and the rules on the stripped requests. `replay` also simulates an untagged capture with each model, including the shorter prompt, the 80% confidence threshold and the effect of the chosen type on the size rule.
+
+Compare `routed` correct decisions against the reference and the `baseline` rules. The `fallback` count shows how the size rule would score given the type already chosen. The exploratory `request_only` and `old_request_only` runs keep the same limit and threshold and remove the surrounding question for the new and installed adapters respectively. Add `--request-only` to a probe to try this variant. Check how often a model cleared the threshold and how often it was right when it did. The replay assumes a timely answer from a single eligible backend. It cannot establish service availability or authorize a live route.
+
+Type targets come from the original task tags. Size targets use scoped file counts, with 1–2 files for S, 3–7 for M and 8 or more for L. A task can contribute to both tests. For those tasks, `joint` counts how often both answers were correct together. Each replay uses one type decision per task, including when the size rule needs it. These scores measure intake decisions. Use complete tasks with executable checks to assess coding performance.
