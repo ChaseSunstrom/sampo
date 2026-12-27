@@ -851,6 +851,8 @@ REVIEWED_PLACED = {
     ("agents.py", "_mark_ran"): "T-10610: agent-hosts/<host>.ran in the state folder: an empty file, only its time is read",
     ("core.py", "_made_worktree"): "T-15181: sampo-stored in the git folder of a worktree that git has just made (_git_files reads which): an empty "
                                    "file, outside every checkout and never committed; only whether it is there is read",
+    ("fits.py", "unused"): "T-15210: fits-used.json (USED_FILE) in the state folder (p.dir): a time and the names of Sampo features, no text",
+    ("selfcheck.py", "_refresh_later"): "T-15210: selfcheck.refresh.stamp (REFRESH_STAMP) in the state folder (p.dir): one time, no text",
     ("core.py", "proc_note"): "T-15144: proc-notes/<kind>-<pid>-<start>-<random> in the state folder (_notes_dir): an empty file, made with "
                               "O_EXCL and mode 0600, removed with its process",
     ("bus.py", "_joint_save"): "T-14945: bus/plans/<id>.json in the state folder (_joint_dir), mode 0600; joint_plans takes only a plan whose id is "
