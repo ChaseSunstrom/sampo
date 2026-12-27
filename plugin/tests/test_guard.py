@@ -2297,6 +2297,30 @@ class RedefinedPython(GuardCase):  # T-3206: a python redefined earlier on the l
 
 
 class LinkedPrograms(GuardCase):  # T-3700: a program run by a path a link or copy made earlier on the line is that program
+    def test_the_gnu_names_and_the_multi_call_program_are_the_tools_they_run(self):
+        # T-15211: Ubuntu 25.10 and later: /usr/bin/rm is a link to gnurm, and gnurm -rf ~ was no rm to the guard
+        cats = lambda cmd: {c for c, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())}  # noqa: E731
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(self.home)) as box:
+            real = os.path.join(box, "gnurm")
+            open(real, "w").close()
+            os.symlink(real, os.path.join(box, "tool"))  # a link made before this line, as /usr/bin/rm is there
+            for cmd in ("gnurm -rf {home}", "/usr/bin/gnurm -rf {home}", "gnuenv rm -rf {home}", "gnuenv A=1 gnurm -rf {home}",
+                        "gnutimeout 5 rm -rf {home}", "sudo gnunice -n 5 gnurm -rf {home}", "gnunohup rm -rf {home}",
+                        "coreutils rm -rf {home}", "coreutils --coreutils-prog=rm -rf {home}",
+                        "gnudd if=x of=/dev/sda", f"{box}/tool -rf {{home}}", f"ln -s {real} x; ./x -rf {{home}}",
+                        f"cp {real} x; ./x -rf {{home}}"):
+                with self.subTest(refused=cmd):
+                    plain = re.sub(r"\bgnu(?=[a-z])", "", cmd).replace("--coreutils-prog=", "").replace("coreutils ", "")
+                    self.assertTrue(cats(cmd), cmd)
+                    if box not in cmd:
+                        self.assertEqual(cats(cmd), cats(plain), f"as {plain}")
+                    else:
+                        self.assertIn("rm-outside", cats(cmd))
+            for cmd in ("gnuls -la", "gnucat a.txt", "gnuplot fig.gp", "gnurm build/x.o", "gnutimeout 5 gnuls", "coreutils ls",
+                        "gnumake all"):
+                with self.subTest(passes=cmd):
+                    self.assertEqual(cats(cmd), set())
+
     def test_a_program_made_on_the_line_by_a_link_or_copy_is_judged_as_what_it_runs(self):
         cats = lambda cmd: {c for c, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())}  # noqa: E731
         for cmd in ("ln -s /bin/rm x; ./x -rf {home}", "ln -s /bin/rm x && ln -s x y && ./y -rf {home}",  # a link to a link

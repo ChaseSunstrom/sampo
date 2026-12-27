@@ -6973,16 +6973,43 @@ def _quiet_call(argv, i=0):
     return len(argv) - len(inner) if inner[:2] != ["sh", "-c"] else k + 1, inner
 
 
+# T-15211: Ubuntu 25.10 and later install GNU coreutils beside uutils as gnuNAME, and /usr/bin/rm, cp and mv link to theirs
+_GNU_TOOLS = frozenset(
+    "[ arch b2sum base32 base64 basename basenc cat chcon chgrp chmod chown chroot cksum comm cp csplit cut date dd df dir "
+    "dircolors dirname du echo env expand expr factor false fmt fold groups head hostid hostname id install join kill link ln "
+    "logname ls md5sum mkdir mkfifo mknod mktemp mv nice nl nohup nproc numfmt od paste pathchk pinky pr printenv printf ptx "
+    "pwd readlink realpath rm rmdir runcon seq sha1sum sha224sum sha256sum sha384sum sha512sum shred shuf sleep sort split "
+    "stat stdbuf stty sum sync tac tail tee test timeout touch tr true truncate tsort tty uname unexpand uniq unlink uptime "
+    "users vdir wc who whoami yes".split())
+
+
+def _plain_tool(word):
+    """T-15211: a command word (a name or a path) with a GNU coreutils name's gnu prefix taken off: gnurm is rm. Any other
+    word comes back as it is (gnuplot, gnumake)."""
+    base = os.path.basename(word)
+    return word[:len(word) - len(base)] + base[3:] if base.startswith("gnu") and base[3:] in _GNU_TOOLS else word
+
+
 def _strip_wrappers(argv, dropped=None):
     """Drop env assignments and exec wrappers (sudo, env, timeout, xargs, npx…). Returns (argv, via_xargs). A list given
     as `dropped` gets the words dropped, as read (an env -S string split into its words: T-4686)."""
     if argv and (a := argv[0]).isalnum() and a not in _WRAPPER_SPEC and a not in _KEYWORDS and a not in FM_PROGRAMS \
-            and a != "function" and not a.startswith("python"):
+            and a not in ("function", "coreutils") and not a.startswith(("python", "gnu")):
         return argv[:], False  # a plain program's name, as most commands have: nothing below would drop it
     i = 0
     while i < len(argv):
         a = argv[i]
+        if (plain := _plain_tool(a)) != a:  # T-15211: gnurm is rm, for every rule that reads the name after this
+            argv, a = [*argv[:i], plain, *argv[i + 1:]], plain
         base = os.path.basename(a)
+        if base == "coreutils" and i + 1 < len(argv):  # T-15211: the multi-call program: coreutils rm …, --coreutils-prog=rm …
+            flag, eq, tool = argv[i + 1].partition("=")
+            if eq and flag in ("--coreutils-prog", "--coreutils-prog-shebang"):
+                argv = [*argv[:i], tool, *argv[i + 2:]]
+                continue
+            if not flag.startswith("-"):
+                i += 1
+                continue
         n = a.find("=")  # NAME= or NAME+= ([A-Za-z_][A-Za-z0-9_]*\+?=) by string tests, no regex to compile: T-3692
         name = a[:n - 1] if n > 0 and a[n - 1] == "+" else a[:n]
         if n > 0 and name.isascii() and name.isidentifier() or a in _KEYWORDS:  # T-0159: `do rm …` is rm; T-0270: +=
@@ -20639,7 +20666,7 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
             chain = []
         name = os.path.basename(argv[0]) if argv else ""
         if argv and "/" in argv[0] and name not in _REMOVERS:  # T-6645: a program given by path is judged as the file it names
-            real = {os.path.basename(os.path.realpath(os.path.join(w, os.path.expanduser(argv[0])))) for w in cwds}
+            real = {_plain_tool(os.path.basename(os.path.realpath(os.path.join(w, os.path.expanduser(argv[0]))))) for w in cwds}
             name = next((r for r in sorted(real) if r in _REMOVERS), name)  # any folder that names a remover: fail closed
         args = argv[1:]
         if name in _ENV_WORDS:
@@ -20665,7 +20692,7 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
             elif prog != argv[0] and _NAMES["typed"]:
                 _NAMES["made"] = True
             elif prog != argv[0]:  # judged under the program's name too; argv keeps the typed path for the checks on its file
-                alt, name, _NAMES["made"] = name, os.path.basename(prog), True
+                alt, name, _NAMES["made"] = name, _plain_tool(os.path.basename(prog)), True
         if name in ("ln", "cp"):  # T-13143: cp -s makes the links ln -s makes
             # Resolve each definition once in the folder where the command would create it.
             operands = [_expand(_with_vars(a, known), ctx) for a in args]
@@ -28535,6 +28562,8 @@ def _host_name(path):
     """T-6925 review: the host-kill program a command word runs: its own name, its link's target's name, or a copy's
     (the same size and sha256 as a program of that name here). None when it is none of them."""
     real = os.path.realpath(path)
+    if (os.path.basename(path), os.path.basename(real)) == ("pidof", "killall5"):
+        return None  # T-15211: Debian's and Ubuntu's pidof is this link, and killall5 called by that name is pidof
     for p in (os.path.basename(path), os.path.basename(real)):
         if p in _HOST_KILL:
             return p
