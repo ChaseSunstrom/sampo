@@ -828,12 +828,12 @@ class Recorder(unittest.TestCase):
         with open(os.path.join(self.d, "probe.py"), "w") as f:
             f.write("import os, subprocess, sys, tempfile\nsys.path.insert(0, 'lib')\n" + code)
         env = dict(os.environ, RUNPY_COVER=out, RUNPY_COVER_ROOTS=os.pathsep.join(run._roots(self.d)),
-                   HOME=self.home, XDG_CONFIG_HOME=self.home)
+                   HOME=self.home, XDG_CONFIG_HOME=self.home,
+                   RUNPY_COVER_SYSTEM_CONFIG=os.devnull)  # nor what this host's /etc/gitconfig holds (a GitHub runner has one)
         # The ordinary probe owns a separate repository and empty HOME. Tests
         # which exercise Git overrides set them explicitly in the probe.
         for key in (*runcover.GIT_ENV, *runcover.PROGRAM_ENV):
             env.pop(key, None)
-        env["GIT_CONFIG_NOSYSTEM"] = "1"  # nor the host's /etc/gitconfig, which GitHub's runner has
         if tmp:
             env["TMPDIR"] = tmp
         # run.py names every class's temp folder, and a scratch repo is only known as one under it (T-14392): a plain shell

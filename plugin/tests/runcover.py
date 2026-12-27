@@ -402,7 +402,7 @@ def _config_files(top, e):
         return None
     home = e.get("HOME")
     xdg = e.get("XDG_CONFIG_HOME") or (os.path.join(home, ".config") if home else None)
-    files = ["/etc/gitconfig"]
+    files = [os.environ.get("RUNPY_COVER_SYSTEM_CONFIG") or "/etc/gitconfig"]  # T-15210: the recorder's own tests name an empty one
     if home:
         files.append(os.path.join(home, ".gitconfig"))
     if xdg:
