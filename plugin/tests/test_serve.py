@@ -11725,7 +11725,8 @@ class ForgeCssOrphans(unittest.TestCase):  # T-5311: every class a forge.css rul
         markup = read_text(os.path.join(root, "site", "index.html")) + read_text(os.path.join(root, "site", "build.py"))
         self.assertNotRegex(css, r"\.cue\b|@keyframes cue\b|animation:cue\b",
                             "no markup has class cue, so no .cue rule or its keyframes may stay")
-        for cls in ("copy", "also", "acts", "side", "label", "text", "record", "foot"):
+        self.assertNotRegex(css, r"\.(also|acts)\b", "the landing no longer has these two, so no rule for them may stay")
+        for cls in ("copy", "side", "label", "text", "record", "foot"):
             self.assertRegex(markup, r'class="[^"]*\b%s\b' % cls, f"forge.css styles .{cls}, which no markup uses")
 
 

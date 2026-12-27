@@ -553,10 +553,12 @@ class TrueNumbers(unittest.TestCase):
         pages = site("pages")
         with open(os.path.join(ROOT, "site", "data", "stats.json"), encoding="utf-8") as f:
             stats = json.load(f)
-        suite, changes = (read_text(os.path.join(ROOT, *p)) for p in (("bench", "spec-suite", "README.md"), ("CHANGELOG.md",)))
+        tasks = json.loads(read_text(os.path.join(ROOT, "bench", "smith_tasks.json")))
+        suite, changes =(read_text(os.path.join(ROOT, *p)) for p in (("bench", "spec-suite", "README.md"), ("CHANGELOG.md",)))
         duels = {d["name"]: d for d in stats["duels"]}
         records = {"40,000": duels["long"]["compact_at"] == 40000, "$1": "--budget 1 --marathon" in suite, "25%": pages.LOSS == 1.25,
                    "200": louhi.PROMOTE_MIN == 200, "5": louhi.PROMOTE_POINTS == 0.05, "0.05": louhi.PROMOTE_P == 0.05,
+                   **dict.fromkeys(("26", "2026"), tasks["date"] == "2026-12-26"),  # the day of the full coding tasks
                    "44": "failed 61 of 105 hidden tests" in changes, "105": duels["long"]["cases"][0]["foreman"]["tests"][1] == 105}
         self.assertEqual([n for n, true in records.items() if not true], [], "the page's number is no longer its record's")
         page = next(p for p in pages.PAGES if p["slug"] == "benchmarks")

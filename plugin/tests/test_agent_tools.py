@@ -63,8 +63,10 @@ class Names(unittest.TestCase):  # T-5501: the agents lost the fm- prefix; a ses
     def test_no_live_file_names_an_agent_by_its_old_name(self):
         out = subprocess.run(["git", "-C", os.path.dirname(PLUGIN), "grep", "-lE", "sampo:fm-(" + "|".join(c.AGENT_KINDS) + ")", "--",
                               "plugin", "mods", "docs", "scripts", "site", "README.md", "INSTALL.md", "MASTER.md", "SAMPO.md",
-                              ":!plugin/tests", ":!docs/LANE_REVIEW.md", ":!docs/research", ":!docs/factory-security.md"], capture_output=True, text=True)
+                              ":!plugin/tests", ":!docs/LANE_REVIEW.md", ":!docs/research", ":!docs/factory-security.md",
+                              ":!site/data/stats.json"], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, f"git did not search the checkout, so this says nothing about the names (exit {out.returncode}: {out.stderr.strip()})")
+        # site/data/stats.json counts recorded launches under the name each one ran by
         # the Factory's review record: its past entries keep their words (security.record_edit_reason), the page above them does not
         live, history = read_text(os.path.join(os.path.dirname(PLUGIN), "docs", "factory-security.md")).split("\n## Re-stamps\n")
         self.assertNotRegex(live, "sampo:fm-")

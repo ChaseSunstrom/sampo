@@ -73,8 +73,19 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: git identity for the tests' commits
         run: git config --global user.name CI && git config --global user.email ci@example.invalid
-      - name: Install pytest for the test-digest card fixture
-        run: python3 -m pip install --disable-pip-version-check pytest==8.4.2
+      - name: Install pytest for the test-digest card fixture and Pillow for the picture tests
+        run: python3 -m pip install --disable-pip-version-check pytest==8.4.2 pillow==13.0.0
+      # The runner's tool cache is writable by everyone, and the fence refuses to run such a Python (T-15210).
+      - name: Let only its owner change this job's Python
+        run: sudo chmod -R go-w "$pythonLocation"
+      # Workers run under bubblewrap; Ubuntu 24.04 also stops an ordinary user's namespaces (T-15210).
+      - name: Give the sandbox tests a sandbox that starts
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --unshare-all true
       - name: suite (no claude needed; the e2e roundtrip and hook bench stay local)
         run: python3 plugin/tests/run.py --shard ${{ matrix.shard }}/${{ matrix.experimental && 10 || 12 }} --deadline ${{ matrix.experimental && 3480 || 1380 }} --timeout ${{ matrix.experimental && 900 || 480 }}
         env:

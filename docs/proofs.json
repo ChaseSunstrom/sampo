@@ -123,6 +123,14 @@
     "docs/factory.md": [
       "test_factory_serve.Units.test_writes_the_hub_and_agent_units_under_the_user_unit_dir",
       "test_factory_serve.Units.test_the_hub_unit_serves_on_loopback_and_the_port"
+    ],
+    "docs/hands.md": [
+      "test_hands_doc.Names.test_every_purpose_is_named",
+      "test_hands_doc.Commands.test_every_command_the_page_shows_is_known_to_the_cli"
+    ],
+    "docs/measurements.md": [
+      "test_measurements_doc.CodingTasks.test_each_row_of_the_table_is_a_recorded_run",
+      "test_measurements_doc.CodingTasks.test_the_headline_counts_the_runs_that_passed_every_check"
     ]
   },
   "site": {
