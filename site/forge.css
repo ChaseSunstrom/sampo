@@ -136,6 +136,9 @@ body.forge{margin:0;background:var(--f-night);color:var(--f-ink);font:400 17px/1
 .forge .copy{flex:none;font:500 12px/1 var(--font-mono);letter-spacing:.06em;color:var(--f-gold);background:none;border:0;padding:0 2px 0 18px;cursor:pointer;transition:transform .4s var(--ease-spring),color .2s} /* design-lint: allow untokened-duration 12's art timing, kept as drawn */
 .forge .copy:hover{color:var(--f-ink)}
 .forge .copy:active{transform:translateY(1px) scale(.94)}
+.forge .also{font-size:14px;color:var(--f-muted);max-width:540px}
+.forge .also code{color:var(--f-ash);font-size:12px}
+.forge .acts{display:flex;flex-wrap:wrap;gap:12px 14px;align-items:center;margin-top:26px}
 .forge .plate,.forge .btn2{--cut:9px;display:inline-flex;align-items:center;gap:12px;min-height:44px;padding:0 22px;font:600 15px/1 var(--font-text);letter-spacing:.02em;text-decoration:none;cursor:pointer;border:0;clip-path:polygon(var(--cut) 0,calc(100% - var(--cut)) 0,100% var(--cut),100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,var(--cut) 100%,0 calc(100% - var(--cut)),0 var(--cut));transition:transform .4s var(--ease-spring),filter .3s} /* design-lint: allow untokened-duration 12's art timing, kept as drawn */
 .forge .plate{color:var(--f-h-1a1206);background:linear-gradient(180deg,var(--f-h-ffe9b4) 0,var(--f-h-e9c98a) 22%,var(--f-h-c9984c) 62%,var(--f-h-8e6226) 100%);box-shadow:inset 0 1px 0 rgba(255,250,230,.9),inset 0 -2px 0 rgba(60,36,10,.55),inset 0 0 0 1px rgba(90,60,20,.5)}
 .forge .plate::before{content:"";width:7px;height:7px;background:var(--f-h-3a2408);transform:rotate(45deg);box-shadow:inset 1px 1px 0 rgba(255,240,200,.5)}
@@ -444,6 +447,8 @@ body.forge{margin:0;background:var(--f-night);color:var(--f-ink);font:400 17px/1
 .forge .hero .cap{margin:18px var(--f-gutter) 0;order:2}
 .forge .hero .lede{order:3;margin:26px var(--f-gutter) 0}
 .forge .hero .install{order:4;margin-left:var(--f-gutter);margin-right:var(--f-gutter)}
+.forge .hero .also{order:5;margin:0 var(--f-gutter)}
+.forge .hero .acts{order:6;margin:24px var(--f-gutter) 40px}
 .forge .hero::after{display:none}
 .forge .sec,.forge .sec.flip{grid-template-columns:minmax(0,1fr)}
 .forge .sec.flip .text{order:0}
@@ -728,8 +733,8 @@ html.rest .forge *,html.rest .forge ::before,html.rest .forge ::after{animation-
   animation:hero-sheen var(--dur-grow) var(--ease-enter) var(--dur-small) both}
 .anim .forge .hero-copy > .rise.in{transition:none;animation:hero-arrive var(--dur-stage) var(--ease-enter) var(--dur-tap) backwards}
 .anim .forge .hero-copy > .lede.in{animation-delay:var(--dur-enter)}
-.anim .forge .hero-copy > .install.in{animation-delay:var(--dur-move)}
-.anim .forge .hero-copy > .cap.in{animation-delay:var(--dur-stage)}
+.anim .forge .hero-copy > .install.in,.anim .forge .hero-copy > .also.in{animation-delay:var(--dur-move)}
+.anim .forge .hero-copy > .cap.in,.anim .forge .hero-copy > .acts.in{animation-delay:var(--dur-stage)}
 .anim .forge .hero-copy > .rise.in:focus-within{animation:none}
 @keyframes drop{from{opacity:0;transform:translateY(-8px)}}
 @keyframes drift{from{transform:translateX(-3%)}to{transform:translateX(3%)}}
@@ -970,11 +975,10 @@ html.rest .forge *,html.rest .forge ::before,html.rest .forge ::after{animation-
 .forge .tour-views a {
   padding: 12px 18px; display: grid; gap: 3px; text-decoration: none;
   border-left: 3px solid var(--edge); color: var(--f-ink);
-  transition: background-color var(--dur-small), border-color var(--dur-small);
 }
-.forge .tour-views a b { font: 600 18px/1.4 var(--font-text); transition: color var(--dur-small); }
+.forge .tour-views b { font: 600 18px/1.4 var(--font-text); }
 .forge .tour-views span { font: 400 15px/1.45 var(--font-text); }
-.forge .tour-views a:hover, .forge .tour-views a[aria-current] { background: var(--pane-2); border-color: var(--accent); }
+.forge .tour-views a:is(:hover,[aria-current]) { background: var(--pane-2); border-color: var(--accent); }
 .forge .tour-views a[aria-current] b { color: var(--accent); }
 .forge .tour-guide { display: inline-block; margin-top: 24px; }
 .forge .factory-tour figure { margin: 0; padding: 8px; border: 1px solid var(--edge); border-radius: 20px; background: var(--pane); }
