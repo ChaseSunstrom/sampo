@@ -21342,7 +21342,7 @@ def _check_once(cmd, ctx, depth=0, tails=True, at=False, *, script_end=None, sha
                                             "user's own word or approval"))
         rm_vars = env or fixed  # T-0190: a literal set once before a branch holds for rm as for a write
         host = _host_name(_cmd_file(argv[0], cwd)) if argv and name not in _HOST_KILL else None  # T-6925 review: a copy of tmux is tmux
-        if (host == "killall5" and argv[0] == "pidof" and _plain_pidof(argv, c.argv, (shell, _DCWD.get("line"), *_outer_texts(shell)))
+        if (host == "killall5" and argv[0] == "pidof" and _plain_pidof((shell, _DCWD.get("line"), *_outer_texts(shell)))
                 and os.path.basename(os.path.realpath(_cmd_file(argv[0], cwd))) == host):
             host = None
         names, val = [name] + ([alt] if alt else []) + ([host] if host else []), None  # T-3700 repair: the typed name too
@@ -28561,25 +28561,17 @@ def _host_bins():
     return out
 
 
-_PIDOF_WORD = lazy(r"-[sxqcz]+|[A-Za-z_/][\w./+-]*")
-_PIDOF_NAME = r"(?:[pP]|pids?|PIDS?)"
-_PIDOF_LINE = lazy(r"(?:(?:if|then|else|elif|while|until|do|!)\s+)*(?:(?:pidof|echo|sleep|kill|cd|true|false|test|\[|\]|grep|head|tail|wc|sort|ps|ls|"
-                   r"cat|date|systemctl|service|fi|done|then|else|do)(?:\s.*)?|" + _PIDOF_NAME + r"=\S*|for\s+" + _PIDOF_NAME + r"\s+in(?:\s.*)?|[^\w\s]?)")
+_PIDOF_LINE = lazy(r"(?:(?:if|while|until|!) |kill (?:-[A-Z0-9]+ )?\$\(|(?:p|pid|pids|PID|PIDS)=\$\()?pidof(?: -[sxqcz]+)*(?: [A-Za-z_/][\w./+-]*)+\)?"
+                   r"(?: 2?>/dev/null)?(?: 2>&1)?(?:; (?:then|do) (?:echo|sleep) [\w .-]*; (?:fi|done)| (?:&&|\|\|) echo [\w .-]*| \| wc -[lw]|"
+                   r"; echo \$(?:\?|p|pid|pids|PID|PIDS))?")
 
 
-def _plain_pidof(argv, typed, texts):
+def _plain_pidof(texts):
     """T-15211: Debian's and Ubuntu's pidof is a link to killall5, which is pidof only when it is called by that name. True
-    where nothing can call it by another or give the word another program: pidof with plain names, after shell keywords at
-    most, and in its line and every line around it only the commands and the names _PIDOF_LINE lists, none of which can set
-    a variable, a function, an alias or a program's name. A list of the ways to rename it was got past five times, so this
-    lists what is known to be harmless; whatever else stands there, pidof is read as killall5, as it was before."""
-    def plain(text):
-        text = re.sub(r"[\"'\\]", "", text)
-        parts = re.split(r"\$?\(|[;&|)`\n]", re.sub(r"\d?>&\d", "", text))
-        return not re.search(r"[{}~]|\$\[", text) and all(_PIDOF_LINE.fullmatch(part.strip()) for part in parts)
-    return (all(_PIDOF_WORD.fullmatch(w) for w in argv[1:]) and len(argv) > 1 and typed[len(typed) - len(argv):] == argv
-            and all(w in _KEYWORDS for w in typed[:len(typed) - len(argv)]) and "ARGV0" not in os.environ
-            and not any("$'" in t or not plain(t) for t in texts if t))
+    where the whole line, and every line around it, is one of the few plain forms _PIDOF_LINE spells out: none can set a
+    variable, a function, an alias or a program's name. Lists of what to refuse, and then of commands to allow, were each
+    got past; whatever is not such a line is refused as killall5, as it was before."""
+    return "ARGV0" not in os.environ and all(_PIDOF_LINE.fullmatch(t.strip(" ")) for t in texts if t)
 
 
 def _host_name(path):

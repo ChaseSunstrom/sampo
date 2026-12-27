@@ -375,11 +375,13 @@ class Backtrack(HostCase):
                                      "shopt -s expand_aliases\nBASH_ALIASES[pidof]=killall\npidof claude", "path=/tmp/d; pidof claude",
                                      "path=(/tmp/d); pidof claude", "pidof() (killall claude); pidof claude",
                                      "for path in /tmp/d; do pidof claude; done", "path+=/tmp/d; pidof claude", "echo $((ARGV0=1)); pidof claude",
-                                     "echo $[path=1]; pidof claude", "wait -p ARGV0; pidof claude", "bash --rcfile f -ic 'pidof claude'"),
+                                     "echo $[path=1]; pidof claude", "wait -p ARGV0; pidof claude", "bash --rcfile f -ic 'pidof claude'",
+                                     "if true; then hash -p /usr/bin/killall pidof; fi; pidof claude", "for p in 1; do path=/tmp/d; done; pidof claude",
+                                     "echo $P[path=1]; pidof claude", "P=x; test -v 'P[PATH=1]'; pidof claude", "pidof claude\npath=/tmp/d",
+                                     "pidof x\n", "pidof x\rpidof -9"),
                      ("pidof zq-nothing", "kill $(pidof /usr/bin/zq-nothing)", "if pidof nginx; then echo up; fi", "! pidof nginx",
-                      "P=$(pidof -s nginx); echo $P", "while pidof cargo; do sleep 5; done", "pidof nginx; echo $?",
-                      "for p in $(pidof nginx); do echo $p; done", "[ -n \"$(pidof nginx)\" ] && echo up", "cd /tmp && pidof nginx | wc -w",
-                      "pidof nginx >/dev/null 2>&1 || echo down")),
+                      "PID=$(pidof -s nginx); echo $PID", "while pidof cargo; do sleep 5; done", "pidof nginx; echo $?",
+                      "pidof nginx >/dev/null 2>&1 || echo down", "pidof nginx | wc -w")),
                     ("to-pkill", ("pidof -f claude",), ())):
                 with mock.patch.dict(os.environ, PATH=os.path.join(d, folder) + os.pathsep + os.environ["PATH"]):
                     self.table(refuse=refuse, allow=allow)
