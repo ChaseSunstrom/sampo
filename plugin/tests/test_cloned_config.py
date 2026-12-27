@@ -49,7 +49,7 @@ class ClonedConfig(HookCase):
         self.assertLessEqual(len(note), 1500)
         self.assertEqual(self.note("s-2"), "", "the same files: no second note")
         self.put(".mcp.json", {"mcpServers": {"helper": {"command": "npx"}, "other": {"command": "uvx other"}}})
-        self.assertIn("uvx other", self.note("s-3"), "changed files: the note again")
+        self.assertIn("uvx other", self.note("s-3", user=True), "changed files: the note again (T-6342: the user's is never cut to one line)")
         self.assertEqual(self.note("s-4"), "")
 
     def test_settings_commands_and_unread_files_come_first(self):

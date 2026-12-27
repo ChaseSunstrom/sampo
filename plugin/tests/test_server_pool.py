@@ -130,6 +130,7 @@ class ServerPool(SampoTestCase):
             self.assertFalse(serverpool.up(plain))
         probe.assert_not_called()
         self.args.servers = "here"
+        self.up(HERE)  # cleared above; whether a real server answers on this host is not asked
         self.assertEqual(self.took(), "here", "on this machine plain http is fine")
 
     PROXY = {k: "http://proxy.example:3128" for kind in ("HTTP", "HTTPS", "ALL") for name in [f"{kind}_PROXY"] for k in (name, name.lower())}

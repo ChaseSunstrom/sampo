@@ -341,7 +341,7 @@ class ControlPin(unittest.TestCase):
         clean = {100: (set(), 50), 50: ({"HOME"}, 1)}
         for procs, accepted in ((marked, False), (clean, True)):
             getppid, read_proc, procfs = self.chain(procs)
-            with self.subTest(accepted=accepted), getppid, read_proc, procfs, mock.patch.dict(os.environ), \
+            with self.subTest(accepted=accepted), getppid, read_proc, procfs, self.owner_trusted(), mock.patch.dict(os.environ), \
                     mock.patch.object(self.control, "_trunk_from_cwd", return_value=self.repo), \
                     mock.patch.object(self.control.py, "state_root", return_value=self.state), \
                     mock.patch.object(sys, "stdin", mock.Mock(isatty=lambda: True)), \
