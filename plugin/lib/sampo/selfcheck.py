@@ -1087,7 +1087,7 @@ def _refresh_later(p, now):
         return False
     held = c.lock_hold(os.path.join(p.dir, REFRESH_LOCK), blocking=False)
     if not held:
-        return True  # a refresh is running
+        return True  # a refresh is running, or this process may not write the folder: neither saves by running the pass here
     try:
         stamp = os.path.join(p.dir, REFRESH_STAMP)
         try:

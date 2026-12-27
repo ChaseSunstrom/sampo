@@ -342,16 +342,47 @@ def _naming(raw):
     return found
 
 
+BRIEF_NAMES = "brief_names.json"  # T-15210: {"v": 1, "files": {task file: [mtime ns, size, [the K- ids its raw request names]]}}
+
+
 def _briefs_naming(p, briefs):
-    """{concern id: [task ids whose raw request names it]} over the briefs (loaded when not given)."""
-    out = {}
+    """{concern id: [task ids whose raw request names it]} over the briefs (loaded when not given). T-15210: a brief not
+    read yet (the index's stub) whose file kept its time and size answers from BRIEF_NAMES: a cache only. A file
+    written in the last two seconds is not kept (another write may leave both as they are)."""
+    path, now = os.path.join(p.dir, BRIEF_NAMES), time.time_ns()
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+        kept = got["files"] if got["v"] == 1 and isinstance(got["files"], dict) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        kept = {}
+    out, seen = {}, {}
     for b in (c.load_briefs(p) if briefs is None else briefs):
-        try:
-            raw = b.section("Raw request") or ""
-        except (AttributeError, TypeError):
-            continue
-        for cid in _naming(raw):
+        name = sig = None
+        if getattr(b, "_sections", "") is None and b.path:
+            try:
+                st = os.stat(b.path)
+                name, sig = os.path.basename(b.path), [st.st_mtime_ns, st.st_size]
+            except OSError:
+                pass
+        row = kept.get(name) if name else None
+        if isinstance(row, list) and len(row) == 3 and row[:2] == sig and isinstance(row[2], list):
+            ids = row[2]
+        else:
+            try:
+                ids = sorted(_naming(b.section("Raw request") or ""))
+            except (AttributeError, TypeError):
+                continue
+        if name and now - sig[0] > 2_000_000_000:
+            seen[name] = [*sig, ids]
+        for cid in ids:
             out.setdefault(cid, []).append(b.id)
+    files = {**kept, **seen}
+    if len(files) > 2 * len(seen) + 1000:
+        files = seen  # most of it names files that are gone
+    if files != kept:
+        with contextlib.suppress(OSError):  # a read-only state folder just goes without the cache
+            c.write_atomic(path, json.dumps({"v": 1, "files": files}), durable=False)
     return out
 
 
