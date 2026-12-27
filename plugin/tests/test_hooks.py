@@ -18167,6 +18167,9 @@ class TypingAim(ForemanTestCase):
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "sleep 300")
         self.tmux("split-window", "-t", "work", "sleep 300")
         self.tmux("new-session", "-d", "-s", "other", "sleep 300")
+        end = time.monotonic() + 30  # a new pane reads as tmux or sh until its program runs, and those would take typing
+        while set(self.tmux("list-panes", "-a", "-F", "#{pane_current_command}").split()) != {"sleep"} and time.monotonic() < end:
+            time.sleep(0.02)
         self.panes = dict(x.split() for x in self.tmux("list-panes", "-a", "-F", "#{session_name}:#{window_index}.#{pane_index} #{pane_id}").splitlines())
 
     def tmux(self, *words):

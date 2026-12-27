@@ -81,6 +81,9 @@ class MigratePointers(MigrateBase):
         (self.key / "memory").write_text("retained")
         self.other = projects / (self.key.name + "-other")
         self.other.mkdir()
+        p = mock.patch.dict(os.environ, XDG_CONFIG_HOME=os.path.join(self.h, ".config"))  # not the host's own units
+        p.start()
+        self.addCleanup(p.stop)
         self.unit = Path(self.h, ".config/systemd/user/sampo.service")
         self.source = {
             self.settings: json.dumps({"hooks": {"Stop": [{"command": self.old + "/bin/fm stop"}]}}),

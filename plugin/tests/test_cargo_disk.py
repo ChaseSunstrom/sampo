@@ -1073,7 +1073,9 @@ class TheGateFolders(RustCase):
         live = self.private(os.getpid(), 2, suffix="123456")
         held = self.private(self.dead_pid(), 2, suffix="fedcba")
         skipped = []
-        with unittest.mock.patch.object(lanes.killsafe, "_start_ticks", return_value=1):  # its run began before it wrote the folder
+        from sampo import recover
+        # its run began before it wrote the folder; a host booted after that (a fresh CI runner) would read as a reused pid
+        with unittest.mock.patch.object(lanes.killsafe, "_start_ticks", return_value=1), unittest.mock.patch.object(recover, "btime", return_value=1):
             gone = lanes.sweep_gate_leftovers(self.p, held=[os.path.join(held, "debug")], skipped=skipped)
         self.assertEqual([n for n, _ in gone], [os.path.basename(dead)])
         self.assertFalse(os.path.exists(dead))
