@@ -130,6 +130,17 @@ def _project_rows(p, real, with_agent, names):
     return proj, rows
 
 
+def identity_names(roots):
+    """Git names to scrub across projects. A local config lookup must not time out waiting for a test slot."""
+    from sampo import foresight
+    names = set()
+    for root in dict.fromkeys(roots):
+        names.add((foresight.github_repo(root) or "/").split("/")[0])
+        names.add(c._git(root, "config", "--get", "user.name", timeout=5, fresh=True).strip())
+    names.discard("")
+    return names
+
+
 def collect(with_agent=False, projects=None):
     """(rows, manifest without its hash): every kept row in a fixed order, the canary last."""
     projects = c.all_projects() if projects is None else projects
@@ -139,12 +150,7 @@ def collect(with_agent=False, projects=None):
     # every project's name, not just the row's own: a task of one names another (sensitive ones' names too)
     names = {x for p, _ in projects for x in (p.slug, os.path.basename(reals[p.slug]))} - {"foreman", "sampo"}  # the tool's own
     names |= {getpass.getuser(), os.path.basename(os.path.expanduser("~"))}  # ls -l output names the owner (T-2974 live run)
-    from sampo import foresight
-    for p, _ in projects:  # a bare Owner/repo or owner.github.io names the account too, as does git's user.name
-        names.add((foresight.github_repo(reals[p.slug]) or "/").split("/")[0])
-        code, who = c.run_command(reals[p.slug], "git config user.name", timeout=5)
-        names.add(who.strip() if code == 0 else "")
-    names.discard("")
+    names.update(identity_names(reals.values()))
     bad, ex = set(), {"sensitive": 0, "optout": 0}
     for p, _ in projects:
         try:

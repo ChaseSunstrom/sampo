@@ -1,0 +1,164 @@
+{
+  "plan": "05cab72e4f9c8f91c02149e8c6a21f495bc9d2c2e08563bbf60551316fcd4cb0",
+  "seal": "1ce247c06835b1332cb75b0bb8f5e8cc596480fa16863386bc12caacb5245490",
+  "totals": {
+    "submitted": 0,
+    "accepted": 0,
+    "independent": 0,
+    "passed": 0,
+    "calls": 24,
+    "input_tokens": 300452,
+    "output_tokens": 79481,
+    "unmetered": 0,
+    "seconds": 865.486,
+    "cases": 6,
+    "false_accepts": 0,
+    "false_rejections": 0,
+    "automatic": 6
+  },
+  "attempts": [
+    {
+      "language": "python",
+      "terminal": "regression_failed",
+      "seconds": 189.961,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "code": 1,
+        "repair": 3,
+        "tests": 0
+      },
+      "read_files": 2,
+      "read_bytes": 34992,
+      "calls": 4,
+      "input_tokens": 66051,
+      "output_tokens": 15927,
+      "unmetered": 0,
+      "case": 1,
+      "independent": false,
+      "passed": false,
+      "automatic": true,
+      "changed_files": 0
+    },
+    {
+      "language": "python",
+      "terminal": "format",
+      "seconds": 241.579,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "code": 1,
+        "repair": 3,
+        "tests": 0
+      },
+      "read_files": 2,
+      "read_bytes": 34976,
+      "calls": 4,
+      "input_tokens": 63137,
+      "output_tokens": 22376,
+      "unmetered": 0,
+      "case": 2,
+      "independent": false,
+      "passed": false,
+      "automatic": true,
+      "changed_files": 0
+    },
+    {
+      "language": "python",
+      "terminal": "regression_failed",
+      "seconds": 128.205,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "code": 1,
+        "repair": 3,
+        "tests": 0
+      },
+      "read_files": 2,
+      "read_bytes": 25027,
+      "calls": 4,
+      "input_tokens": 44200,
+      "output_tokens": 11542,
+      "unmetered": 0,
+      "case": 3,
+      "independent": false,
+      "passed": false,
+      "automatic": true,
+      "changed_files": 0
+    },
+    {
+      "language": "javascript",
+      "terminal": "regression_failed",
+      "seconds": 160.303,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "code": 1,
+        "repair": 3,
+        "tests": 0
+      },
+      "read_files": 2,
+      "read_bytes": 20525,
+      "calls": 4,
+      "input_tokens": 46359,
+      "output_tokens": 15763,
+      "unmetered": 0,
+      "case": 4,
+      "independent": false,
+      "passed": false,
+      "automatic": true,
+      "changed_files": 0
+    },
+    {
+      "language": "javascript",
+      "terminal": "regression_failed",
+      "seconds": 37.138,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "code": 1,
+        "repair": 3,
+        "tests": 0
+      },
+      "read_files": 2,
+      "read_bytes": 20525,
+      "calls": 4,
+      "input_tokens": 40400,
+      "output_tokens": 3098,
+      "unmetered": 0,
+      "case": 5,
+      "independent": false,
+      "passed": false,
+      "automatic": true,
+      "changed_files": 0
+    },
+    {
+      "language": "javascript",
+      "terminal": "regression_failed",
+      "seconds": 108.3,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "code": 1,
+        "repair": 3,
+        "tests": 0
+      },
+      "read_files": 2,
+      "read_bytes": 20525,
+      "calls": 4,
+      "input_tokens": 40305,
+      "output_tokens": 10775,
+      "unmetered": 0,
+      "case": 6,
+      "independent": false,
+      "passed": false,
+      "automatic": true,
+      "changed_files": 0
+    }
+  ],
+  "replies": {
+    "length": 6,
+    "patch": 8,
+    "invalid": 10
+  }
+}

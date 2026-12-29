@@ -116,9 +116,16 @@ def prepare(work, folds):
 def environment(work):
     scratch = work / "scratch"
     scratch.mkdir(exist_ok=True)
-    return dict(PATH="/usr/bin:/bin", HOME=str(scratch), TMPDIR=str(work), HF_HUB_OFFLINE="1",
-                TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", PYTHONDONTWRITEBYTECODE="1",
-                OMP_NUM_THREADS="4", MKL_NUM_THREADS="4")
+    env = dict(PATH="/usr/bin:/bin", HOME=str(scratch), TMPDIR=str(work), HF_HUB_OFFLINE="1",
+               TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", PYTHONDONTWRITEBYTECODE="1",
+               OMP_NUM_THREADS="4", MKL_NUM_THREADS="4")
+    # The offline environment must preserve an operator's device limits, including an empty CUDA mask.
+    for name in ("JEFF_DEVICE", "CUDA_VISIBLE_DEVICES"):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    if env.get("JEFF_DEVICE") == "cpu":
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    return env
 
 
 def train(home, work, head):
@@ -167,11 +174,24 @@ def publish_candidate(work, output, head):
     return dest
 
 
+# Transformers can pick an installed Flash Linear Attention kernel even without a GPU.
+# Hide only that optional accelerator in the CPU evaluator child so it selects the reference PyTorch path.
+_CPU_EVALUATOR = """import sys
+sys.modules["fla"] = None
+from jeff.evaluate import main
+sys.exit(main())
+"""
+
+
 def evaluate(home, work, checkpoint, data, name):
     output = work / (name + ".json")
-    argv = [home / ".venv/bin/jeff-evaluate", "--local", "--checkpoint", checkpoint, "--data", data,
-            "--batch-size", "8", "--output", output]
-    subprocess.run(argv, cwd=home, env=environment(work), check=True, stdout=subprocess.DEVNULL)
+    env = environment(work)
+    argv = [home / ".venv/bin/jeff-evaluate"]
+    if env.get("JEFF_DEVICE") == "cpu":
+        env["USE_HUB_KERNELS"] = "NO"
+        argv = [home / ".venv/bin/python", "-I", "-c", _CPU_EVALUATOR]
+    argv.extend(["--local", "--checkpoint", checkpoint, "--data", data, "--batch-size", "8", "--output", output])
+    subprocess.run(argv, cwd=home, env=env, check=True, stdout=subprocess.DEVNULL)
     if json.loads(output.read_text())["dataset_sha256"] != digest(data.read_bytes()):
         raise ValueError("Jeff evaluated a different dataset")
     return output.with_suffix(".predictions.jsonl")
@@ -383,16 +403,149 @@ def probe(home, work, bundle, request, *, request_only=False):
     return results
 
 
+def parse_date(value):
+    when = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        raise ValueError("a timezone is required")
+    return when.astimezone(dt.timezone.utc)
+
+
+def after_freeze(rows, created, cutoff):
+    """Exclude exact and normalized repeats from before the cutoff, including uncertain dates."""
+    old, fresh = set(), []
+    for row in rows:
+        key = normalized(row)
+        timestamp = created.get((row["family"], row["id"].split(":", 1)[1]))
+        if timestamp is None or timestamp <= cutoff:
+            old.add(key)
+        elif key and row["suite"] == "sampo-intake-type":
+            fresh.append(row)
+    kept = []
+    for row in fresh:
+        key = normalized(row)
+        if key not in old:
+            kept.append(row)
+            old.add(key)
+    return kept
+
+
+def future_examples(cutoff):
+    # Lake exports retain only a day. Look up the exact timestamp for matching eligible projects.
+    rows = list(population())
+    projects = {r["family"] for r in rows if r["suite"] == "sampo-intake-type"}
+    dates = {}
+    for project, _ in core.all_projects():
+        family = lake._h(os.path.realpath(project.root))
+        if family not in projects:
+            continue
+        for brief in core.load_briefs(project, include_archive=True):
+            try:
+                stamp = parse_date(str(brief.meta.get("created") or ""))
+            except ValueError:
+                continue
+            dates[family, lake._h(family + brief.id)] = stamp
+    return after_freeze(rows, dates, cutoff)
+
+
+def intake_examples(cutoff):
+    """Separate prospective check. A raw type tag is observable even before the task closes.
+
+    Never add open work to the training lake. Check project consent before reading briefs and
+    exclude prior requests even if the prior copy was untagged or the timestamp is missing.
+    """
+    import getpass
+
+    projects = [(p, os.path.realpath(p.root)) for p, _ in core.all_projects()]
+    denied, names = set(), {getpass.getuser(), os.path.basename(os.path.expanduser("~"))}
+    for project, root in projects:
+        try:
+            meta = core.read_meta(project)
+            if meta.get("lake_optout") or meta.get("sensitive") or core.detect_sensitive(root):
+                denied.add(root)
+        except (core.CorruptState, OSError):
+            denied.add(root)
+        names.update({project.slug, os.path.basename(root)} - {"foreman", "sampo"})
+    names.update(lake.identity_names(root for _, root in projects))
+    names.discard("")
+    mods = lake._modules()
+    prior, fresh = set(), []
+    seen = set()
+    for project, root in projects:
+        if root in denied or lake.kind_of(root) != "real":
+            continue
+        family = lake._h(root)
+        for brief in core.load_briefs(project, include_archive=True):
+            raw = lake._request(brief)
+            text = lake.clean(raw, {root, project.root}, names, mods)
+            body = intake_state(jeff.untagged(text), request_only=True)
+            key = normalized({"state": body})
+            if not key:
+                continue
+            try:
+                when = parse_date(str(brief.meta.get("created") or ""))
+            except ValueError:
+                when = None
+            if when is None or when <= cutoff:
+                prior.add(key)
+                continue
+            if not jeff.TAG.match(raw):
+                continue
+            row = {"prov": dict(project=family, task=lake._h(family + brief.id), day=when.date().isoformat()),
+                   "fields": {"request": {"text": text}}}
+            for use, state, label in jeff._rows_of(row):
+                if use == "intake-type":
+                    fresh.append((when, key, jeff._example(use, row, state, label)))
+    result = []
+    for _, key, example in sorted(fresh, key=lambda x: (x[0], x[2]["id"])):
+        if key not in prior and example["id"] not in seen:
+            result.append(example)
+            prior.add(key)
+            seen.add(example["id"])
+    return result
+
+
+def confirm(home, work, bundle, cutoff, *, at_intake=False):
+    """Compare both type adapters using only new labels. No threshold tuning or size inference."""
+    rows = intake_examples(cutoff) if at_intake else future_examples(cutoff)
+    report = dict(after=cutoff.isoformat(), n=len(rows), confidence_bar=capclass.BAR,
+                  example_sha256=digest(encode(rows)), status="empty" if not rows else "scored")
+    if at_intake:
+        report["cohort"] = "intake_including_open"
+    if not rows:
+        return report
+    candidate = bundle / "sampo-intake-type"
+    files = json.loads((bundle / "report.json").read_text())["candidates"]["type"]["files"]
+    for filename in ("adapter_model.safetensors", "readout.safetensors", "adapter_config.json", "decision_config.json"):
+        if digest((candidate / filename).read_bytes()) != files[filename]:
+            raise ValueError("candidate changed since evaluation")
+    for name in ("intake", "request_only"):
+        tests = [dict(r, state=intake_state(r["state"], request_only=name == "request_only")) for r in rows]
+        data = work / f"{name}.jsonl"
+        data.write_bytes(encode(tests))
+        original = home / "adapters" / jeff.NAME
+        old = predictions(evaluate(home, work, original, data, name + "-old"), tests)
+        new = predictions(evaluate(home, work, candidate, data, name + "-new"), tests)
+        report[name] = dict(installed=measures(rows, "type", old, old), specialist=measures(rows, "type", old, new))
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument("--inventory", action="store_true", help="List eligible project hashes and counts only")
     actions.add_argument("--plan", type=Path, help="JSON grouping distinct project hashes for both training runs")
     actions.add_argument("--probe", type=Path, help="Read one untagged request on stdin and try this offline bundle")
+    actions.add_argument("--confirm", type=Path, help="Test a frozen bundle on newer tagged tasks")
+    parser.add_argument("--at-intake", action="store_true", help="Separately test new explicit labels including open tasks")
+    parser.add_argument("--after", type=parse_date, help="Exclusive creation time for --confirm, with time zone")
     parser.add_argument("--request-only", action="store_true", help="Probe with just the clipped request as state")
     parser.add_argument("--output", type=Path, help="New private output directory for candidates and aggregate scores")
     parser.add_argument("--allow-local-eval", action="store_true", help="Permit this offline run when local models are off")
     args = parser.parse_args()
+    if args.at_intake and not args.confirm:
+        parser.error("--at-intake requires --confirm and --after")
+    if bool(args.confirm) != bool(args.after):
+        parser.error("--confirm and --after must be supplied together")
     if args.request_only and not args.probe:
         parser.error("--request-only requires --probe")
     if args.output and not args.plan:
@@ -409,6 +562,9 @@ def main():
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="sampo-intake-") as folder:
         work = Path(folder)
+        if args.confirm:
+            print(json.dumps(confirm(home, work, args.confirm.resolve(), args.after, at_intake=args.at_intake), indent=2))
+            return
         if args.probe:
             import sys
             result = probe(home, work, args.probe.resolve(), sys.stdin.read(), request_only=args.request_only)

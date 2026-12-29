@@ -67,7 +67,7 @@ For example, a TypeScript error at `web/cart.ts(103,14)` can scroll out of the l
 ## Benchmarks that call Claude
 
 A benchmark, eval or comparison that would call a Claude model refuses until you type `! sampo claude-bench on` in your
-project. `sampo claude-bench off` closes it again. Local models are never refused.
+project. `sampo claude-bench off` closes it again. The Claude permission applies only to Claude. Local model controls still apply to local evaluations.
 
 - A custom `--worker` counts as Claude until you declare it: `! sampo claude-bench worker NAME`. The declaration pins the
   file's path and hash, so an edited script counts as Claude again. It can't name an interpreter, a shell or a wrapper
@@ -107,3 +107,11 @@ fixed rule answers first, then a local model, then a cloud one, and never a clou
 - A server of yours goes in `$SAMPO_HOME/models.json` with `"own": true` and `key_env`, the name of the variable that
   holds its key. It is asked after the local servers and before the clouds, also by the model cards, and never for a
   sensitive project. `sampo doctor` lists what the layer can reach and which uses are live.
+
+## Debug a local coding run
+
+When a run has a deadline, Smith counts the time spent waiting for the workspace against the time left for a shell command. A command with no time remaining is skipped.
+
+For a guided test after an edit, Smith prefers a check the worker can run. When all criteria use scripts stored in Smith’s private journal, it can suggest the project’s own regression command. That command supplies feedback. Smith still runs the original criteria through the evidence recorder. A worker permission error leaves the check unverified.
+
+See [Measuring local coding and classification](local-capability.md) for reproducible attempts with raw traces, independent grading and a separate experiment for small Python packages.

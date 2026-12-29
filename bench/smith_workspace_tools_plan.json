@@ -1,0 +1,13 @@
+{
+  "model": "gpt-oss:20b",
+  "parent": "e7f45af74f2bccf155e66c090fd8ed72b0759be5aec8867b1e52796ac4fb6778",
+  "seed": 42,
+  "temperatures": [
+    0,
+    0.2,
+    0.35,
+    0.5
+  ],
+  "think": "low",
+  "transport": "644075ce382c12fe45e925a255f56caf17959a7cceab4a9e1ebfa266f8400444"
+}

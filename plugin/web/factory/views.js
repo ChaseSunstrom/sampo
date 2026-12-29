@@ -51,7 +51,7 @@ const DEPLOY_TONE = { __proto__: null, live: "green", failed: "red", rolled_back
                      deploying: "violet"};
 const TRAIN_TONE = { __proto__: null, running: "blue", green: "green", red: "red", landed: "other"};
 const TASK_ORDER = ["active", "queued", "blocked", "done_today"];
-const TASK_TONE = { __proto__: null, active: "blue", queued: "pale", blocked: "red", done_today: "green"};
+const TASK_TONE = { __proto__: null, active: "blue", queued: "violet", blocked: "red", done_today: "green"};
 
 // ---- the stylesheet: tokens from the live page (with fallbacks), a container query for phone widths ----
 const CSS = `
@@ -81,6 +81,7 @@ a.fv-project-link:hover{background:var(--hover)}
 .fv[data-area="machines"]{--fx-area:var(--fx-area-machines)}
 .fv-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px 18px;margin:0 0 18px}
 .fv-sub{margin:4px 0 0;font-size:15px;color:var(--ash)}
+.fv-queue-note{margin-bottom:14px}
 .fv-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(184px,1fr));gap:12px;margin:0 0 16px}
 .fv-kpi{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px;padding:16px 18px;overflow:hidden;
   border:1px solid var(--glass-edge,rgba(255,255,255,.09));border-radius:16px;
@@ -117,6 +118,11 @@ a.fv-project-link:hover{background:var(--hover)}
 .fv-dim{color:var(--ash)}
 .fv-mut{color:var(--muted);font-size:14px}
 .fv-mono{font-family:var(--fx-font-mono,ui-monospace,monospace);font-size:14px;letter-spacing:-.01em}
+.fv-task-seen{display:block;font-weight:400;font-size:13px}
+.fv-task-reading{display:flex;gap:10px;align-items:center;justify-content:space-between;min-width:0}
+.fv-task-reading svg{display:block;width:100%;height:6px;min-width:0;flex:1;border-radius:3px;background:var(--track,var(--hair));fill:var(--tone)}
+.fv-task-reading .fv-mono{text-align:right}
+.fv-task-reading .fv-mut{margin-left:auto}
 .fv-meter{display:flex;align-items:center;gap:10px;min-width:0}
 .fv-meter .ch-meter{flex:1 1 auto;height:8px;border-radius:4px}
 .fv-meter span:last-child{flex:none;font-size:13px;font-weight:600;color:var(--ash)}
@@ -138,6 +144,20 @@ button.fv-chip:hover{color:var(--red);border-color:color-mix(in srgb,var(--red) 
 button.fv-chip:focus-visible{outline:2px solid var(--fx-focus,var(--blue));outline-offset:2px}
 .fv-grid2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px}
 .fv-grid2>.fv-card{margin:0}
+.fv[data-fv=costs] .fv-grid2{margin-bottom:16px}
+.fv-usage-filter{max-width:100%;width:210px}
+.fv[data-fv=costs] .ch-leg li>span{overflow-wrap:anywhere}
+.fv[data-fv=costs] .fv-kpi{grid-template-columns:minmax(0,1fr)}
+.fv[data-fv=costs] .fv-kpi-v{overflow-wrap:anywhere}
+@container (max-width:360px){.fv[data-fv=costs] .fv-kpi{padding:14px 12px}}
+.fv-usage-tokens{display:flex;flex-wrap:wrap;gap:0 10px}
+.fv-usage-models .fv-c:nth-child(n+3){text-align:right}
+@container (max-width:720px){
+  .fv-usage-models [data-usage-model]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,.85fr);gap:6px}
+  .fv-usage-models .fv-c:nth-child(-n+2){grid-column:1/-1}
+  .fv-usage-models .fv-c:nth-child(n+3){text-align:left}
+  .fv-usage-models .fv-c .fv-cl{display:block;margin:0}
+}
 @container (max-width:980px){.fv-grid2{grid-template-columns:minmax(0,1fr)}}
 .fv-row-h .fv-c{white-space:nowrap}
 .fv-mach{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -210,6 +230,7 @@ button.fv-chip:focus-visible{outline:2px solid var(--fx-focus,var(--blue));outli
   .fv-grid2{grid-template-columns:minmax(0,1fr)}
   .fv-row{display:flex;flex-wrap:wrap;gap:4px 14px;padding:12px 4px}
   .fv-row-h{display:none}
+  .fv-c.fv-task-cell{flex:1 1 100%;display:grid;align-items:center;grid-template-columns:92px minmax(0,1fr);padding:3px 0}
   .fv-c{flex:0 1 auto}
   .fv-c.wide{flex:1 1 100%}
   .fv-cl{display:inline;white-space:nowrap}
@@ -519,10 +540,10 @@ const partOf = v => v && typeof v === "object" && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "gates" ? partOf(x) : plain(x)])) : null;
 // The first rows of a long list and the button for the next ones: a full fleet has 150,000 sessions, and each is a dozen nodes.
 const PAGE = 100;
-function paged(v, key, all) {
+function paged(v, key, all, redraw = v.refresh) {
   const cap = Math.min(all.length, v.memo[key] || PAGE), left = all.length - cap;
   const more = left ? h("button", {class: "fv-btn ghost", type: "button", "data-more": "", text: `Show ${Math.min(PAGE, left)} more`}) : null;
-  if (more) more.addEventListener("click", () => { v.memo[key] = cap + PAGE; v.refresh(); });
+  if (more) more.addEventListener("click", () => { v.memo[key] = cap + PAGE; redraw(); });
   return {rows: all.slice(0, cap), more, note: left ? ` · showing ${cap} of ${all.length}` : ""};
 }
 const FOLD = 8, FOLD_PROJECTS = 20;  // the bars a chart keeps apart; the rest are one, called "other"
@@ -686,33 +707,53 @@ function projectWork(v, projects, key) {
   return out;
 }
 
-// ---- tasks: the counts each machine reports, totalled and per machine ----
+// ---- tasks: compare one status at a time. A lane, a queue entry and a closure can overlap. ----
+const taskCount = (m, key) => {
+  const n = m.tasks?.[key];
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+};
+function taskReading(m, column) {
+  const {key, label, peak, tone} = column, value = taskCount(m, key);
+  const name = `${m.name || m.id} · ${label}`;
+  const props = {class: "fv-task-reading t-" + tone, "data-task-count": key};
+  if (value == null) return h("span", props, h("span", {class: "fv-mut", role: "img", text: "—",
+    title: "Not reported", "aria-label": name + " not reported"}));
+  const summary = `${name} · ${value}`;
+  const bar = sv("svg", {role: "img", "aria-label": summary, width: "100%", height: 6},
+    sv("title", {text: summary}), sv("rect", {width: (peak ? value / peak * 100 : 0) + "%", height: 6, rx: 3}));
+  const figure = h("span", {class: "fv-mono", "aria-hidden": "true", text: value});
+  figure.style.minWidth = String(peak).length + "ch";  // the bars in one column share the same scale
+  return h("span", props, bar, figure);
+}
 const tasks = view("tasks", "Tasks", 20, MACHINE_EVENTS.concat(["task.updated"]), machines, (ms, v) => {
   const projects = reportedProjects(ms), selected = fromQuery("project");
   if (selected) return projectWork(v, projects, selected);
-  const keys = TASK_ORDER.concat("done").filter(k => ms.some(m => fin((m.tasks || {})[k])))
-    .sort((a, b) => ((TASK_ORDER.indexOf(a) + 1) || 99) - ((TASK_ORDER.indexOf(b) + 1) || 99) || a.localeCompare(b));
-  const total = Object.fromEntries(keys.map(k => [k, ms.reduce((a, m) => a + (fin((m.tasks || {})[k]) ? m.tasks[k] : 0), 0)]));
-  v.sub.textContent = ms.length ? `Status counts from ${plural(ms.length, "machine")} · A task can appear in more than one count` : "no machine yet";
-  if (!keys.length && projects.length) return projectIndex(v, projects);
-  if (!ms.length || !keys.length) return empty("No task counts yet", "Each machine's agent reports its task counts with every report.");
-  const tones = Object.fromEntries(keys.map((k, i) => [k, TASK_TONE[k] || C.TONES[(i + 3) % C.TONES.length]]));
-  const chart = h("div", {class: "fv-chart"});
-  const spec = {label: "Tasks by machine", fmt: n => String(Math.round(n)), keys: keys.map(k => ({key: k, name: human(k), tone: tones[k]})),
-                rows: ms.map(m => ({label: m.name || m.id, parts: keys.map(k => ({key: k, value: (m.tasks || {})[k] || 0}))}))};
-  const cols = [{label: "Machine", width: "minmax(0,1.9fr)", cls: "wide"}].concat(keys.map(k => ({label: human(k), width: "minmax(0,.7fr)", tag: 1})));
-  const notes = {active:"Lanes in a working stage", queued:"Runnable tasks", blocked:"Lanes on hold", done_today:"Closed today"};
-  const out = [
-    h("div", {class: "fv-kpis"}, keys.map(k => kpi(human(k), String(total[k]), notes[k], tones[k], k))),
-    ...(projects.length ? [projectIndex(v, projects)] : []),
-    card("By machine", "stacked by status", chart, C.legend(spec.keys)),  // full width: the machines table needs its columns
-      card("Machines", plural(ms.length, "machine"), rows(cols, ms.map(m => {
-        const [word, tone, on] = presence(m);
-        return {item: m, cells: [h("span", {class: "fv-main"}, dot(tone, on), m.name || m.id, h("span", {class: "fv-mut", text: " · " + word})),
-                                 ...keys.map(k => h("span", {class: "fv-mono", text: String((m.tasks || {})[k] || 0)}))]};
-      }), m => ({"data-machine": m.id})))];
-  queueMicrotask(() => v.life.alive && v.keep(C.stacked(chart, spec)));
-  return out;
+  const notes = {active: "Working lanes", queued: "Runnable tasks", blocked: "Lanes on hold", done_today: "Closed today", done: "Reported closures"};
+  const columns = TASK_ORDER.concat("done").map(key => {
+    const values = ms.map(m => taskCount(m, key)).filter(n => n != null);
+    return {key, label: human(key).replace(/^./, c => c.toUpperCase()), tone: TASK_TONE[key] || "other",
+            total: values.reduce((a, b) => a + b, 0), peak: Math.max(0, ...values), reporting: values.length};
+  }).filter(col => col.reporting);
+  if (!columns.length) {
+    v.sub.textContent = projects.length ? "Machines reported project activity without task counts." : "Waiting for task counts";
+    return projects.length ? projectIndex(v, projects) :
+      empty("No task counts yet", "Each machine's agent reports its task counts with every report.");
+  }
+  const online = ms.filter(isOnline).length;
+  v.sub.textContent = `Latest reports from ${plural(ms.length, "machine")} · ${online} online. Counts can overlap.`;
+  const summary = h("div", {class: "fv-kpis"}, columns.map(({key, label, total, tone, reporting}) =>
+    kpi(label, String(total), notes[key] + (reporting === ms.length ? "" : ` · ${reporting}/${ms.length} reporting`), tone, key)));
+  const page = paged(v, "taskMachines", ms);
+  const cols = [{label: "Machine", width: "minmax(0,1.6fr)", cls: "wide"}].concat(
+    columns.map(({label}) => ({label, cls: "fv-task-cell", tag: 1})));
+  const table = rows(cols, page.rows.map(m => {
+    const [word, tone, on] = presence(m);
+    const who = h("span", {class: "fv-main"}, dot(tone, on), m.name || m.id,
+      h("span", {class: "fv-task-seen fv-mut", text: [word, ago(m.last_report_at || m.last_seen)].filter(s => s !== "—").join(" · ")}));
+    return {item: m, cells: [who, ...columns.map(col => taskReading(m, col))]};
+  }), m => ({"data-machine": m.id}));
+  return [summary, card("By machine", "Bars compare machines within each status. A dash means no report." + page.note, table, page.more),
+          ...(projects.length ? [projectIndex(v, projects)] : [])];
 });
 
 // A live report can precede the first recorded event. Show matching rows on
@@ -734,31 +775,51 @@ function reportSelection(org, view, items) {
 }
 
 // ---- queue: a bounded preview of the next tasks on each machine ----
+function queueReport(ms) {
+  // Match the live map. Counts and previews overlap on each machine, never across machines.
+  let total = 0, counted = 0, any = false;
+  const rows = ms.flatMap(m => {
+    const items = rowsOf(m, "queue"), n = taskCount(m, "queued");
+    total += Math.max(items.length, n ?? 0);
+    if (n != null && n >= items.length) counted++;
+    if (n != null || Array.isArray(m.queue)) any = true;
+    return items.map((q, i) => ({m, q, place: i + 1}));
+  });
+  const partial = counted < ms.length || ms.cut;
+  if (!any) return {rows, summary: "Queue data unavailable", note: "Waiting for machines to send task counts or previews."};
+  if (!total && partial) return {rows, summary: "Queue total unavailable",
+    note: "No tasks in the preview. Some machines have not reported a queue count."};
+  if (!total) return {rows, summary: "Nothing queued", note: "Active sessions can keep working while the queue is empty."};
+  const qualifier = partial ? "At least " : "", summary = qualifier + total + " queued";
+  const missing = total - rows.length;
+  if (!rows.length) return {rows, summary, missing, note: "No task details in the latest reports."};
+  return {rows, summary: summary + " · " + rows.length + " in the machine preview", missing,
+    note: missing ? qualifier + plural(missing, "more task") + " outside the preview." : ""};
+}
+function queueNote(report, org) {
+  if (!report.note) return null;
+  const link = report.missing ? h("a", {class: "ch-go", href: reportHref(org, "tasks"), text: "See counts by machine"}) : null;
+  return h("p", {class: "fv-sub fv-queue-note"}, report.note, " ", link);
+}
 const queue = view("queue", "Queue", 22, MACHINE_EVENTS.concat(["task.updated"]), machines, (ms, v) => {
   // T-10555: what a machine holds for a yes. It is told here and answered only at that machine: a page can't prove who reads it
   const asks = ms.flatMap(m => rowsOf(m, "asks").map(a => h("li", {"data-ask": a.id}, h("span", {text: a.text}), h("span", {class: "fv-mut", text: m.name || m.id}))));
   const held = paged(v, "asks", asks);
   const waits = asks.length ? [card("Waiting for you", plural(asks.length, "ask") + held.note, h("ul", {class: "ch-rows"}, held.rows), ...[held.more].filter(Boolean))] : [];
+  const report = queueReport(ms);
   const {items: next, banner} = reportSelection(v.org, "queue",
-    ms.flatMap(m => rowsOf(m, "queue").map((q, i) => Object.assign({}, q, {machine: m.name || m.id, place: i + 1}))));
+    report.rows.map(({m, q, place}) => ({...q, machine: m.name || m.id, place})));
   if (banner.length) {
     if (!next.length) { v.sub.textContent = ""; return banner; }
     waits.length = 0;
     waits.push(...banner);
+    v.sub.textContent = plural(next.length, "matching task");
+  } else {
+    v.sub.textContent = next.length ? report.summary : "Latest machine reports";
+    if (!next.length && !report.missing) return [...waits, empty(report.summary, report.note)];
+    if (!next.length) return [...waits, card(report.summary, null, queueNote(report, v.org))];
+    if (report.note) waits.push(queueNote(report, v.org));
   }
-  v.sub.textContent = next.length ? `${plural(next.length, "queued task")} on ${plural(new Set(next.map(q => q.machine)).size, "machine")}`
-                                  : "nothing queued";
-  if (!banner.length && !next.length && !ms.some(m => Array.isArray(m.queue) || fin(m.tasks?.queued))) {
-    v.sub.textContent = "No queue report";
-    return [...waits, empty("Queue data unavailable", "The machines haven’t sent queue details or counts yet.")];
-  }
-  const total = ms.reduce((n, m) => n + (fin(m.tasks?.queued) ? m.tasks.queued : 0), 0);
-  if (!banner.length && total > next.length) {
-    v.sub.textContent = `${total} queued · ${next.length} in the machine preview`;
-    waits.push(h("p", {class:"fv-sub", text:"Each machine reports up to 12 upcoming tasks. The total includes the rest of its backlog."}));
-    if (!next.length) return waits;
-  }
-  if (!next.length) return [...waits, empty("Nothing queued", "Active sessions can keep working while the queue is empty.")];
   const cols = [{label: "#", width: "minmax(0,.4fr)", tag: 1}, {label: "Task", width: "minmax(0,2.2fr)", cls: "wide"},
                 {label: "Type", width: "minmax(0,.6fr)", tag: 1}, {label: "Tier", width: "minmax(0,.5fr)", tag: 1},
                 {label: "Stage", width: "minmax(0,.9fr)"}, {label: "Machine", width: "minmax(0,1fr)"}];
@@ -803,11 +864,11 @@ const pipeline = view("pipeline", "Pipeline", 8, MACHINE_EVENTS.concat(["machine
   };
   const acts = (m, names, r) => h("span", {class: "fv-acts"}, names.map(a => button(m, a, r)));
   const all = ms.flatMap(m => rowsOf(m, "lanes").map(l => ({m, l})));
-  const next = ms.flatMap(m => rowsOf(m, "queue").map((q, i) => ({m, q, place: i + 1})));
+  const report = queueReport(ms), next = report.rows;
   // a held task with a lane is among the blocked lanes; one without is in no other list
   const inLane = new Set(all.map(({m, l}) => JSON.stringify([m.id, l.project, l.task])));
   const held = ms.flatMap(m => rowsOf(m, "held").filter(r => !inLane.has(JSON.stringify([m.id, r.project, r.id]))).map(r => ({m, r})));
-  v.sub.textContent = `${plural(all.length, "lane")} in the pipeline, ${plural(next.length, "task")} in the queue preview`;
+  v.sub.textContent = `${plural(all.length, "lane")} in the pipeline · ${report.summary}`;
   const takes = ms.some(m => (m.orders || []).length);
   const where = h("ul", {class: "ch-rows"}, ms.map(m => {
     const t = m.tests || {}, [word, tone, busy] = presence(m);
@@ -843,7 +904,9 @@ const pipeline = view("pipeline", "Pipeline", 8, MACHINE_EVENTS.concat(["machine
       h("span", {class: "fv-mono fv-main", text: t.id || "—"}), pill(human(t.state || "unknown"), t.state === "running" ? "green" : "other", t.state === "running"),
       h("span", {class: "fv-mut", text: [m.name || m.id, t.started ? `started ${ago(t.started)}` : null, t.gates && fin(t.gates.total) ? `${t.gates.done || 0} of ${t.gates.total} gates` : null].filter(Boolean).join(" · ")})))))] : []),
     ...(board.length ? board : [empty("No lane is running", "A lane appears here when a machine's builder starts a task.")]),
-    card("Next up", (next.length ? plural(next.length, "task") : "nothing queued") + page.note, h("ul", {class: "ch-rows"}, page.rows.map(({m, q, place}) => h("li", {"data-pipe-next": q.id || ""},
+    card("Next up", next.length ? plural(next.length, "task") + page.note : null,
+      queueNote(report, v.org),
+      h("ul", {class: "ch-rows"}, page.rows.map(({m, q, place}) => h("li", {"data-pipe-next": q.id || ""},
       h("span", {class: "fv-mono fv-mut", text: String(place)}), h("span", {class: "fv-mono fv-main", text: q.id || "—"}), h("span", {text: q.title || ""}),
       h("span", {class: "fv-mut", text: [q.project, m.name || m.id].filter(Boolean).join(" · ")}), acts(m, ["raise", "lower", "hold"], q)))), page.more),
     ...(held.length ? [card("Held", plural(held.length, "task") + heldPage.note, h("ul", {class: "ch-rows"}, heldPage.rows.map(({m, r}) => h("li", {"data-pipe-held": r.id || ""},
@@ -976,7 +1039,7 @@ const claims = view("claims", "Claims", 45, [], (api, org) => api("GET", PATHS.c
     c => ({"data-claim": c.key || ""}))), ...notes];
 });
 
-// ---- costs: usage rollups per project, stacked by provider, and per account (T-6403) ----
+// ---- costs: usage by project, provider, account and reported model (T-6403, T-10514) ----
 const norm = v => v == null ? "" : String(v);  // one key for a null, an absent and an empty field, grouped and filtered alike
 // A revoked machine's usage counts on until it is 400 days old, or until someone with the right to revoke removes it here.
 function goneUi(v, gone) {
@@ -996,55 +1059,158 @@ function goneUi(v, gone) {
   return card("Revoked machines", "their usage still counts above" + (may ? "" : "; an owner can remove it") + page.note,
     h("ul", {class: "ch-rows"}, page.rows.map(item)), ...[page.more].filter(Boolean), ui.note, ui.alert);
 }
-const costs = view("costs", "Costs", 50, ["usage.recorded", "machine.report"],
-  (api, org) => api("GET", PATHS.usage(org)).then(j => ({rows_: list(j, "usage"), gone: list(j, "revoked")})), ({rows_, gone}, v) => {
-  const sum = (xs, k) => xs.reduce((a, r) => a + (fin(r[k]) ? r[k] : 0), 0);
-  const total = sum(rows_, "cost_usd");
-  const folded = sum(rows_, "groups");  // what the hub summed into one row, since it was past the groups an answer holds
-  v.sub.textContent = rows_.length ? `${money(total)} across ${plural(new Set(rows_.map(r => r.project)).size, "project")}`
-    + (folded ? `; ${plural(folded, "smaller group")} counted as other` : "") : "no usage yet";
-  const removable = goneUi(v, gone);
-  if (!rows_.length) return [empty("No usage recorded yet", "Usage arrives with each machine's report and rolls up here by project, provider and account."), removable];
-  // a name past the dearest few is counted under "other": a machine may send any number of them
-  const kept = {};
-  for (const [k, most] of [["provider", FOLD], ["project", FOLD_PROJECTS], ["account", FOLD_PROJECTS]]) {
-    const cost = new Map();
-    rows_.forEach(r => cost.set(norm(r[k]), (cost.get(norm(r[k])) || 0) + (fin(r.cost_usd) ? r.cost_usd : 0)));
-    kept[k] = cost.size <= most ? null : new Set([...cost].sort((a, b) => b[1] - a[1]).slice(0, most - 1).map(x => x[0]));
+// Work from a single bounded response. Zero USD can mean that a machine did not get a price.
+function usageRows(j) {
+  const amount = n => fin(n) && n >= 0 ? n : 0;
+  return rowsOf({usage: list(j, "usage")}, "usage").map(r => {
+    const tin = amount(r.tokens_in), tout = amount(r.tokens_out), folded = amount(r.groups);
+    return {project: norm(r.project), account: norm(r.account), provider: norm(r.provider),
+      model: folded ? "" : norm(r.model), cost: amount(r.cost_usd), tin, tout, tokens: tin + tout,
+      entries: amount(r.rows), folded};
+  });
+}
+const usageSum = (rs, metric) => rs.reduce((n, r) => n + r[metric], 0);
+const usageCost = value => value > 0 && value < .01 ? "<$0.01" : money(value);
+const providerLabel = name => KIND[name]?.name || name || "Unknown provider";
+
+// Rank and fold for the selected measure. A literal project or account called "other" is still its own group.
+function usageGroups(data, key, metric, limit) {
+  const groups = new Map(), rest = [];
+  for (const row of data) {
+    if (row.folded) { rest.push(row); continue; }
+    const id = key(row);
+    if (!groups.has(id)) groups.set(id, {id, items: [], value: 0});
+    const g = groups.get(id);
+    g.items.push(row);
+    g.value += row[metric];
   }
-  const nameOf = (r, k) => (!kept[k] || kept[k].has(norm(r[k])) ? norm(r[k]) : "other");
-  const group = k => { const g = new Map(); rows_.forEach(r => { const key = nameOf(r, k); if (!g.has(key)) g.set(key, []); g.get(key).push(r); }); return g; };
-  const providers = [...group("provider").entries()].map(([p, rs]) => ({key: p, cost: sum(rs, "cost_usd")})).sort((a, b) => b.cost - a.cost);
-  const tone = (p, i) => (KIND[p] || {}).tone || C.TONES[i % C.TONES.length];
-  const keys = providers.map((p, i) => ({key: p.key, name: (KIND[p.key] || {}).name || p.key || "unknown", tone: tone(p.key, i)}));
-  const projects = [...group("project").entries()].map(([p, rs]) => ({label: p || "no project", total: sum(rs, "cost_usd"),
-    parts: keys.map(k => ({key: k.key, value: sum(rs.filter(r => nameOf(r, "provider") === k.key), "cost_usd")}))})).sort((a, b) => b.total - a.total);
-  const accounts = [...group("account").entries()].map(([a, rs]) => ({name: a || "no account", cost: sum(rs, "cost_usd"),
-    tin: sum(rs, "tokens_in"), tout: sum(rs, "tokens_out")})).sort((a, b) => b.cost - a.cost);
-  const tin = sum(rows_, "tokens_in"), tout = sum(rows_, "tokens_out");
-  const chart = h("div", {class: "fv-chart", "data-chart": "cost"});
-  const spec = {label: "Cost by project", fmt: money, tick: v => "$" + v.toLocaleString("en-US"), keys, rows: projects};
-  const totalKpi = kpi("Total cost", money(total), `${plural(projects.length, "project")} · ${plural(keys.length, "provider")}`, "amber");
-  totalKpi.querySelector(".fv-kpi-v").dataset.total = "";
-  const free = rows_.filter(r => (r.cost_usd || 0) === 0 && (r.tokens_in || 0) > 0);
-  const out = [
-    h("div", {class: "fv-kpis"}, totalKpi,
-      kpi("Tokens in", compact(tin), "prompt and context", "blue"),
-      kpi("Tokens out", compact(tout), "generated", "violet"),
-      kpi("Free tokens", compact(sum(free, "tokens_in") + sum(free, "tokens_out")), free.length ? "local models, no bill" : "none local", "green")),
-    h("div", {class: "fv-grid2"},
-      card("Cost by project", "stacked by provider", chart,
-        C.legend(keys, Object.fromEntries(providers.map(p => [p.key, money(p.cost)])))),
-      card("By account", "the shared account pool", rows(
-        [{label: "Account", width: "minmax(0,1.2fr)", cls: "wide"}, {label: "Cost", width: "minmax(0,.7fr)", tag: 1}, {label: "Tokens", width: "minmax(0,.8fr)", tag: 1}],
-        accounts.map(a => { const bar = h("span", {class: "fv-share", "aria-hidden": "true"}, h("span"));
-          bar.firstChild.style.width = (total > 0 ? (a.cost / total) * 100 : 0).toFixed(1) + "%";
-          return {item: a, cells: [h("div", {}, h("span", {class: "fv-main", text: a.name}), bar),
-            h("span", {class: "fv-mono", text: money(a.cost)}),
-            h("span", {class: "fv-mut", text: `${compact(a.tin)} in · ${compact(a.tout)} out`})]}; }),
-        a => ({"data-account": a.name})))), removable];
-  queueMicrotask(() => v.life.alive && v.keep(C.stacked(chart, spec)));
-  return out;
+  const top = [...groups.values()].sort((a, b) => b.value - a.value);
+  if (limit && top.length + Number(!!rest.length) > limit) {
+    for (const group of top.splice(limit - 1)) rest.push(...group.items);
+  }
+  if (rest.length) top.push({id: null, items: rest, value: usageSum(rest, metric)});
+  return top;
+}
+
+function projectUsage(v, data, totals) {
+  const labels = {cost: "Cost", tokens: "Tokens", entries: "Usage entries"};
+  const metrics = ["cost", "tokens"].filter(k => totals[k] > 0);
+  if (!metrics.length && totals.entries) metrics.push("entries");
+  if (!metrics.length) return card("By project", null,
+    h("p", {class: "fv-mut", text: "These reports have no dollar amounts, token counts or entry counts."}));
+  const chart = h("div", {class: "fv-chart", "data-chart": "cost"}), legend = h("div");
+  const box = card("By project", null, chart, legend);
+  const buttons = h("div", {class: "ch-mode", role: "group", "aria-label": "Project chart measure"});
+  let stop;
+  function show(metric) {
+    const fmt = metric === "cost" ? n => n >= 1000 ? "$" + compact(n) : usageCost(n) : compact;
+    const tick = metric === "cost" ? n => "$" + (n < 1 ? String(n) : compact(n)) : compact;
+    const providers = usageGroups(data, r => r.provider, metric, FOLD);
+    const tones = providers.map(({id}) => id === null ? "other" : KIND[id]?.tone);
+    const spare = C.TONES.filter(t => !tones.includes(t));
+    const keys = providers.map(({id}, i) => ({key: "p" + i, name: id === null ? "Other providers" : providerLabel(id),
+      tone: tones[i] || spare.shift()}));
+    const provider = new Map();
+    providers.forEach((group, i) => group.items.forEach(r => provider.set(r, i)));
+    const projects = usageGroups(data, r => r.project, metric, FOLD_PROJECTS).map(({id, items}) => {
+      const parts = keys.map(k => ({key: k.key, value: 0}));
+      for (const r of items) parts[provider.get(r)].value += r[metric];
+      return {label: id === null ? "Other projects" : id || "no project", parts};
+    });
+    const label = labels[metric] + " by project";
+    box.querySelector(".fv-card-t").textContent = label;
+    for (const b of buttons.children) b.setAttribute("aria-pressed", String(b.dataset.usageMetric === metric));
+    legend.replaceChildren(C.legend(keys, Object.fromEntries(providers.map((g, i) => [keys[i].key, fmt(g.value)]))));
+    if (stop) stop();
+    stop = C.stacked(chart, {label, keys, rows: projects, fmt, tick});
+  }
+  if (metrics.length > 1) {
+    for (const key of metrics) {
+      const b = h("button", {type: "button", class: "fv-btn ghost small", "data-usage-metric": key, text: labels[key]});
+      b.addEventListener("click", () => { v.memo.metric = key; show(key); });
+      buttons.append(b);
+    }
+    box.querySelector(".fv-card-h").append(buttons);
+  }
+  v.keep(() => stop && stop());
+  queueMicrotask(() => {
+    if (v.life.alive && box.isConnected) show(metrics.includes(v.memo.metric) ? v.memo.metric : metrics[0]);
+  });
+  return box;
+}
+
+function accountUsage(data, totals) {
+  const metric = totals.cost ? "cost" : totals.tokens ? "tokens" : "entries";
+  const accounts = usageGroups(data, r => r.account, metric, FOLD_PROJECTS);
+  return card("By account", null, rows(
+    [{label: "Account", width: "minmax(0,1.2fr)", cls: "wide"}, {label: "Cost", width: "minmax(0,.7fr)", tag: 1},
+     {label: "Tokens", width: "minmax(0,.8fr)", tag: 1}],
+    accounts.map(({id, items, value}) => {
+      const name = id === null ? "Other accounts" : id || "no account";
+      const bar = h("span", {class: "fv-share", "aria-hidden": "true"}, h("span"));
+      bar.firstChild.style.width = (totals[metric] ? value / totals[metric] * 100 : 0).toFixed(1) + "%";
+      return {item: name, cells: [h("div", {}, h("span", {class: "fv-main", text: name}), bar),
+        h("span", {class: "fv-mono", text: usageCost(usageSum(items, "cost"))}),
+        h("span", {class: "fv-mut fv-usage-tokens"},
+          h("span", {text: compact(usageSum(items, "tin")) + " in"}), h("span", {text: compact(usageSum(items, "tout")) + " out"}))]};
+    }), name => ({"data-account": name})));
+}
+
+function modelUsage(v, data, projects) {
+  const body = h("div", {class: "fv-usage-models"}), box = card("By model", null, body);
+  const cols = [{label: "Model", width: "minmax(0,2fr)", cls: "wide"}, {label: "Provider", width: "minmax(0,1.2fr)"},
+    {label: "Tokens in", tag: 1}, {label: "Tokens out", tag: 1}, {label: "Cost", tag: 1}];
+  const number = value => h("span", {class: "fv-mono", text: value});
+  function draw(project) {
+    const selected = project ? data.filter(r => !r.folded && r.project === project) : data;
+    const note = selected.some(r => r.model) ? null : h("p", {class: "fv-mut",
+      text: "No model names in these reports. Check Sessions for active workers."});
+    const groups = usageGroups(selected, r => JSON.stringify([r.provider, r.model]), "tokens");
+    const page = paged(v, "modelLimit", groups, () => draw(project));
+    const table = rows(cols, page.rows.map(({id, items}) => {
+      const first = items[0], label = id === null ? "Other groups" : first.model || "Unreported";
+      return {item: label, cells: [h("span", {class: "fv-main", text: label}),
+        h("span", {class: "fv-dim", text: id === null ? "—" : providerLabel(first.provider)}),
+        number(usageSum(items, "tin").toLocaleString("en-US")), number(usageSum(items, "tout").toLocaleString("en-US")),
+        number(usageCost(usageSum(items, "cost")))]};
+    }), label => ({"data-usage-model": label}));
+    body.replaceChildren(...[note, table, page.more].filter(Boolean));
+  }
+  if (!projects.has(v.memo.modelProject)) v.memo.modelProject = "";
+  if (projects.size > 1) {
+    const select = h("select", {"data-model-project": "", "aria-label": "Filter models by project"},
+      h("option", {value: "", text: "All projects"}),
+      [...projects].sort().map(p => h("option", {value: p, text: p})));
+    select.value = v.memo.modelProject;
+    select.addEventListener("change", () => { v.memo.modelProject = select.value; draw(select.value); });
+    box.querySelector(".fv-card-h").append(h("div", {class: "fv-f fv-usage-filter"}, select));
+  }
+  draw(v.memo.modelProject);
+  return box;
+}
+
+const costs = view("costs", "Costs", 50, ["usage.recorded", "machine.report"],
+  (api, org) => api("GET", PATHS.usage(org) + "?models=1").then(j => ({data: usageRows(j), gone: list(j, "revoked")})), ({data, gone}, v) => {
+  const removable = goneUi(v, gone);
+  if (!data.length) {
+    v.sub.textContent = "No usage yet";
+    return [empty("No usage recorded yet", "Machine reports supply usage history. Check Sessions for active workers."), removable];
+  }
+  const totals = Object.fromEntries(["cost", "tokens", "tin", "tout", "entries", "folded"].map(k => [k, usageSum(data, k)]));
+  const projects = new Set(data.filter(r => !r.folded && r.project).map(r => r.project));
+  const named = data.filter(r => r.model), labels = new Set(named.map(r => r.model));
+  const coverage = totals.folded ? "Visible groups only" : totals.entries ? `${usageSum(named, "entries").toLocaleString("en-US")} of ${totals.entries.toLocaleString("en-US")} entries`
+    : "From machine reports";
+  v.sub.textContent = (projects.size ? plural(projects.size, "project") + " · " : "") + "Reported usage history"
+    + (totals.folded ? ` · ${plural(totals.folded, "smaller group")} counted as other` : "");
+  const cost = kpi("Reported cost", usageCost(totals.cost), "USD · known prices", "amber");
+  cost.querySelector(".fv-kpi-v").dataset.total = "";
+  return [h("div", {class: "fv-kpis"}, cost,
+      kpi("Tokens in", compact(totals.tin), "prompt and context", "blue"),
+      kpi("Tokens out", compact(totals.tout), "generated", "violet"),
+      kpi("Model labels", labels.size ? String(labels.size) : "—", coverage, "green")),
+    h("div", {class: "fv-grid2"}, projectUsage(v, data, totals), accountUsage(data, totals)),
+    modelUsage(v, data, projects), removable];
 });
 
 // ---- deployments: start one, roll a live one back, read the log ----

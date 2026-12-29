@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from sampo import callcards, core, models, smith, smithbench
 
@@ -20,6 +21,8 @@ import queue_suite  # noqa: E402
 
 VERIFY = "python3 -m unittest discover -s tests"
 SECONDS = 360
+# Leave time for startup, unwinding and a terminal event before the outer hard stop.
+WORKER_SECONDS = SECONDS - 10
 STEPS = 32
 EXAMPLES = {
     "alignment": """
@@ -99,18 +102,28 @@ print("passed", result.testsRun)
 """
 
 
-def check(source, tests):
+def verify(source, tests, timeout=20):
     with tempfile.TemporaryDirectory(prefix="smith-grade-") as temp:
         tree = Path(temp) / "tree"
         scratch = Path(temp) / "scratch"
         (scratch / "tmp").mkdir(parents=True)
         smithbench._write(tree, {**source, **tests})
         result = callcards._spawn([sys.executable, "-I", "-B", "-c", RUNNER], str(tree), "",
-                                  callcards._system_reads() + [str(tree)], [], str(scratch), 20)
+                                  callcards._system_reads() + [str(tree)], [], str(scratch), timeout)
         if result["jail"]:
             raise RuntimeError(result["jail"])
-        return (result["rc"] == 0 and not result["timed_out"] and not result["over"]
-                and bool(re.fullmatch(r"passed [1-9]\d*\n", result["out"])))
+        passed = (result["rc"] == 0 and not result["timed_out"] and not result["over"]
+                  and bool(re.fullmatch(r"passed [1-9]\d*\n", result["out"])))
+        detail = (result["err"] + "\n" + result["out"]).strip().replace(str(tree), ".")
+        if result["timed_out"]:
+            detail += "\nCheck timed out. Look for a non-terminating loop."
+        if result["over"]:
+            detail += "\nCheck exceeded the output limit."
+        return passed, detail[-3500:]
+
+
+def check(source, tests):
+    return verify(source, tests)[0]
 
 
 BASE = {p: s for p, s in hard.BASE_FILES.items() if p.startswith("ledger/")}
@@ -155,6 +168,8 @@ def calibrate(task):
 
 def score(repo, task, mode, model, digest, events, rc, timed_out):
     end = smithbench._terminal(events)
+    timed_out = timed_out or (end.get("event") == "error" and
+                              str(end.get("text", "")).startswith("fm code: stopped: out of time (--deadline "))
     tokens = [e for e in events if e["event"] == "tokens"]
     closed = rc == 0 and not timed_out and end.get("event") == "closed" and not end.get("more")
     try:
@@ -170,7 +185,7 @@ def score(repo, task, mode, model, digest, events, rc, timed_out):
                 output_tokens=sum(t["call_out"] for t in tokens))
 
 
-def run(work, model, digest, task, mode):
+def run(work, model, digest, task, mode, evidence=None):
     repo, home, state = work / "repo", work / "home", work / "foreman"
     profile = dict(kind="openai", model=model, base_url="http://127.0.0.1:11434/v1",
                    context=32768, tools=True, think=False, own=True)
@@ -194,9 +209,12 @@ def run(work, model, digest, task, mode):
     if paths is None:
         raise RuntimeError(note)
     argv = [sys.executable, smithbench.FM, "code", task["message"].strip(), *flags, "--model", "local-eval",
-            "--json", "--max-steps", str(STEPS), "--stale-ok", "a throwaway repository for local evaluation"]
+            "--json", "--max-steps", str(STEPS), "--deadline", str(WORKER_SECONDS),
+            "--stale-ok", "a throwaway repository for local evaluation"]
     timed_out = False
-    with (work / "events").open("w") as out, (work / "error").open("w") as err:
+    # Keep events outside the worker's writable tree, including interrupted trials.
+    trace = work if evidence is None else evidence
+    with (trace / "events").open("x") as out, (trace / "error").open("x") as err:
         proc = subprocess.Popen(argv, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                 start_new_session=True)
         try:
@@ -208,7 +226,7 @@ def run(work, model, digest, task, mode):
                 core.kill_group(proc)
                 proc.wait()
             smithbench.kill_marked(str(work))
-    events = list(smithbench._events((work / "events").read_text(errors="replace")))
+    events = list(smithbench._events((trace / "events").read_text(errors="replace")))
     return score(repo, task, mode, model, digest, events, proc.returncode, timed_out)
 
 
@@ -220,20 +238,33 @@ def main():
     group.add_argument("--self-test", action="store_true", help="Check the grader against the starting and reference code")
     parser.add_argument("--allow-local-eval", action="store_true",
                         help="Allow this local benchmark even when normal local inference is switched off")
+    parser.add_argument("--evidence", type=Path, help="New private folder for raw traces and per-attempt scores")
     parser.add_argument("--mode", choices=["request", "example"], default="request")
     parser.add_argument("--task", choices=list(tasks), action="append", help="Repeat to select tasks. Default runs all.")
     args = parser.parse_args()
     if args.model and models.local_off() and not args.allow_local_eval:
         parser.error("local models are off. An isolated evaluation requires explicit --allow-local-eval consent.")
     digest = local_id(args.model) if args.model else None
-    for name in args.task or tasks:
+    evidence = args.evidence
+    if evidence:
+        if not args.model:
+            parser.error("--evidence requires a model")
+        evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for index, name in enumerate(args.task or tasks, 1):
         task = tasks[name]
         if args.self_test:
             calibrate(task)
             print(name, "grader OK")
         else:
+            started = time.monotonic()
+            trace = evidence / f"{index:02d}-{name}" if evidence else None
+            if trace:
+                trace.mkdir(mode=0o700)
             with tempfile.TemporaryDirectory(prefix="smith-task-") as temp:
-                row = run(Path(temp), args.model, digest, task, args.mode)
+                row = run(Path(temp), args.model, digest, task, args.mode, trace)
+            row["elapsed_seconds"] = round(time.monotonic() - started, 3)
+            if trace:
+                (trace / "score.json").write_text(json.dumps(row, indent=2) + "\n")
             print(json.dumps(row), flush=True)
 
 

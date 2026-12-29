@@ -24,6 +24,22 @@ def sent_tokens(body):
 
 
 class History(unittest.TestCase):
+    def test_ranked_and_previous_listings_can_still_be_shortened_in_plans_and_closing_looks(self):
+        names = [f".sampo/tasks/T-{i:04d}-padding-title.md" for i in range(300)] + ["src/price.py"]
+        run = mock.Mock(root="/repo", request="Fix src/price.py", fence=lambda s: "<f>" + s + "</f>")
+        for query in ("", run.request):
+            for role in ("system", "user"):
+                ordered = smith.smith_context.ordered(names, query)
+                before = "The tree's files:\n" + run.fence(smith._file_list(ordered))
+                content = [{"role": role, "content": before}, {"role": "user", "content": "x" * 11000}]
+                with mock.patch.object(smith, "_names", return_value=names) as read:
+                    out = smith.fit(run, LOCAL, content)
+                read.assert_called_once_with(run.root)
+                self.assertEqual(out[0]["content"], "The tree's files:\n" + run.fence(smith._file_list(ordered, 20)))
+                self.assertEqual("src/price.py" in out[0]["content"], bool(query))
+                self.assertEqual(out[1], content[1])
+                self.assertEqual(content[0]["content"], before)
+
     def test_each_fit_reads_one_fresh_file_list_for_all_shorter_versions(self):
         names = [f"module_{i:04}.py" for i in range(210)]
         run = type("R", (), {"emit": lambda *a: None, "root": "/repo", "fence": lambda s, t: f"<f>{t}</f>"})()
@@ -80,6 +96,15 @@ class History(unittest.TestCase):
 
 
 class Fit(CodeCase):
+    def test_planner_gets_a_named_file_even_after_two_hundred_earlier_paths(self):
+        for i in range(230):
+            open(os.path.join(self.repo, f"aaa-{i:04d}-padding.txt"), "w").close()
+        subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
+        f, result, output = self.run_with(2400, request="Make calc.py add accurately")
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("calc.py", f.seen[0]["messages"][0]["content"])
+        self.assertIn("left out", output)
+
     def files(self):
         for i in range(NAMES):
             open(os.path.join(self.repo, f"module_with_a_long_name_{i:04d}_for_padding.txt"), "w").close()

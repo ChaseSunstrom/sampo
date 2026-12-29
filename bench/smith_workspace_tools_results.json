@@ -1,0 +1,158 @@
+{
+  "plan": "63687ff649a90c033599353c3db1ca51988a812a3c15c9e0b8eb088100af4abd",
+  "seal": "1c40b45449353573bf0b6546448a523c33bd55091c265294d4d065986a12be1c",
+  "totals": {
+    "submitted": 1,
+    "accepted": 0,
+    "independent": 0,
+    "passed": 0,
+    "calls": 25,
+    "input_tokens": 183023,
+    "output_tokens": 6848,
+    "unmetered": 0,
+    "seconds": 163.265,
+    "cases": 6,
+    "false_accepts": 0,
+    "false_rejections": 0
+  },
+  "attempts": [
+    {
+      "language": "python",
+      "terminal": "spec_failed",
+      "seconds": 96.228,
+      "submitted": true,
+      "accepted": false,
+      "stages": {
+        "select": 1,
+        "code": 1,
+        "repair": 3,
+        "tests": 2
+      },
+      "read_files": 1,
+      "read_bytes": 32601,
+      "calls": 7,
+      "input_tokens": 80056,
+      "output_tokens": 3971,
+      "unmetered": 0,
+      "case": 1,
+      "independent": false,
+      "passed": false
+    },
+    {
+      "language": "python",
+      "terminal": "no_source",
+      "seconds": 36.057,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "select": 2,
+        "code": 0,
+        "repair": 0,
+        "tests": 0
+      },
+      "read_files": 0,
+      "read_bytes": 0,
+      "calls": 2,
+      "input_tokens": 5558,
+      "output_tokens": 81,
+      "unmetered": 0,
+      "case": 2,
+      "independent": false,
+      "passed": false
+    },
+    {
+      "language": "python",
+      "terminal": "format",
+      "seconds": 6.34,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "select": 2,
+        "code": 1,
+        "repair": 3,
+        "tests": 0
+      },
+      "read_files": 1,
+      "read_bytes": 20760,
+      "calls": 6,
+      "input_tokens": 34806,
+      "output_tokens": 300,
+      "unmetered": 0,
+      "case": 3,
+      "independent": false,
+      "passed": false
+    },
+    {
+      "language": "javascript",
+      "terminal": "no_source",
+      "seconds": 1.791,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "select": 2,
+        "code": 0,
+        "repair": 0,
+        "tests": 0
+      },
+      "read_files": 0,
+      "read_bytes": 0,
+      "calls": 2,
+      "input_tokens": 9324,
+      "output_tokens": 104,
+      "unmetered": 0,
+      "case": 4,
+      "independent": false,
+      "passed": false
+    },
+    {
+      "language": "javascript",
+      "terminal": "no_source",
+      "seconds": 17.089,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "select": 2,
+        "code": 0,
+        "repair": 0,
+        "tests": 0
+      },
+      "read_files": 0,
+      "read_bytes": 0,
+      "calls": 2,
+      "input_tokens": 9419,
+      "output_tokens": 2048,
+      "unmetered": 0,
+      "case": 5,
+      "independent": false,
+      "passed": false
+    },
+    {
+      "language": "javascript",
+      "terminal": "format",
+      "seconds": 5.76,
+      "submitted": false,
+      "accepted": false,
+      "stages": {
+        "select": 2,
+        "code": 1,
+        "repair": 3,
+        "tests": 0
+      },
+      "read_files": 2,
+      "read_bytes": 20525,
+      "calls": 6,
+      "input_tokens": 43860,
+      "output_tokens": 344,
+      "unmetered": 0,
+      "case": 6,
+      "independent": false,
+      "passed": false
+    }
+  ],
+  "replies": {
+    "read_files": 3,
+    "apply_patch": 4,
+    "text": 16,
+    "length": 2
+  }
+}

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import unittest
 
-from helpers import FM, ForemanTestCase
+from helpers import FM, ForemanTestCase, read_text
 
 from sampo import core as c
 from sampo import mcp
@@ -678,7 +678,7 @@ class McpCards(_Mcp):  # T-5603: a session finds a read card and runs it in one 
         self.fm("init")
         self._module()
         self.assertFalse(callcards.cards(self.repo)[0]["panel-funnel"]["read"])  # the write card the refusal names
-        before = open(os.path.join(self.repo, "mod.py")).read()
+        before = read_text(os.path.join(self.repo, "mod.py"))
         out, _ = self.talk(self.call(1, "card_call", name="panel-funnel", inputs={}),
                            self.call(2, "card_call", name="no-such-card", inputs={}),
                            self.call(3, "card_call", name="py-outline", inputs={"path": "mod.py"}, extra=1))
@@ -687,7 +687,7 @@ class McpCards(_Mcp):  # T-5603: a session finds a read card and runs it in one 
         self.assertIn("read", _text(by[1]))
         self.assertTrue(by[2]["result"]["isError"])
         self.assertTrue(by[3]["result"]["isError"])  # an argument the schema doesn't name
-        self.assertEqual(open(os.path.join(self.repo, "mod.py")).read(), before)
+        self.assertEqual(read_text(os.path.join(self.repo, "mod.py")), before)
 
     def test_card_call_and_card_find_refuse_a_malformed_input_before_any_run(self):
         self.fm("init")
@@ -728,11 +728,11 @@ class McpCards(_Mcp):  # T-5603: a session finds a read card and runs it in one 
     def test_card_call_read_only_refuses_a_write_card_from_its_own_load(self):
         self.fm("init")
         self._module()
-        before = open(os.path.join(self.repo, "mod.py")).read()
+        before = read_text(os.path.join(self.repo, "mod.py"))
         r = self.fm("card", "call", "panel-funnel", "--read-only", "--root", self.repo, check=False)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("writes files", r.stdout)
-        self.assertEqual(open(os.path.join(self.repo, "mod.py")).read(), before)
+        self.assertEqual(read_text(os.path.join(self.repo, "mod.py")), before)
         ok = self.fm("card", "call", "py-outline", "--read-only", "--inputs", '{"path": "mod.py"}', "--root", self.repo,
                      check=False)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)

@@ -241,3 +241,126 @@ class Specialists(unittest.TestCase):
             finally:
                 run.assert_not_called()
                 self.assertFalse(path.exists())
+
+    def test_isolated_environment_keeps_device_limits_without_inheriting_unrelated_settings(self):
+        with mock.patch.dict(js.os.environ, {"JEFF_DEVICE": "cpu", "CUDA_VISIBLE_DEVICES": "1", "OTHER": "value"}, clear=True):
+            env = js.environment(self.work)
+        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "")
+        self.assertEqual(env["JEFF_DEVICE"], "cpu")
+        self.assertNotIn("OTHER", env)
+        self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+        for mask in ("", "1"):
+            with mock.patch.dict(js.os.environ, {"CUDA_VISIBLE_DEVICES": mask}, clear=True):
+                self.assertEqual(js.environment(self.work)["CUDA_VISIBLE_DEVICES"], mask)
+
+    def test_cpu_evaluator_skips_the_cuda_only_accelerator_in_the_child(self):
+        data = self.work / "data.jsonl"
+        data.write_bytes(b"{}\n")
+        for cpu in (False, True):
+            name = "cpu" if cpu else "default"
+            output = self.work / (name + ".json")
+            output.write_text(json.dumps({"dataset_sha256": js.digest(data.read_bytes())}))
+            with mock.patch.dict(js.os.environ, {"JEFF_DEVICE": "cpu"} if cpu else {}, clear=True), \
+                    mock.patch.object(js.subprocess, "run") as run:
+                js.evaluate(self.work, self.work, self.work, data, name)
+            argv = run.call_args.args[0]
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(argv[argv.index("--data") + 1], data)
+            if cpu:
+                self.assertEqual(argv[:3], [self.work / ".venv/bin/python", "-I", "-c"])
+                self.assertIn('sys.modules["fla"] = None', argv[3])
+                self.assertEqual(env["USE_HUB_KERNELS"], "NO")
+                self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "")
+            else:
+                self.assertEqual(argv[0], self.work / ".venv/bin/jeff-evaluate")
+                self.assertNotIn("USE_HUB_KERNELS", env)
+
+    def test_after_freeze_excludes_unknown_times_same_second_and_normalized_repeats(self):
+        cutoff = js.parse_date("2026-12-27T07:17:25Z")
+        later = js.parse_date("2026-12-27T01:17:26-06:00")
+        self.assertGreater(later, cutoff)
+        with self.assertRaises(ValueError):
+            js.parse_date("2026-12-27")
+        old = self.rows[0]
+        tag = "sampo-intake-type:"
+        rows = [dict(old, id=tag + key, state=state) for key, state in [
+            ("prior", "repair T-1200 link"), ("repeat", "REPAIR T-1234  link"),
+            ("unknown", "lost time"), ("other", "lost time"), ("fresh", "new issue"), ("dup", "new issue")]]
+        dates = {(old["family"], key): later for key in ("repeat", "other", "fresh", "dup")}
+        dates[old["family"], "prior"] = cutoff
+        self.assertEqual(js.after_freeze(rows, dates, cutoff), [rows[-2]])
+
+    def test_empty_confirmation_never_calls_a_model_or_counts_a_win(self):
+        with mock.patch.object(js, "future_examples", return_value=[]), mock.patch.object(js, "evaluate") as ask:
+            result = js.confirm(self.work, self.work, self.work, js.parse_date("2026-12-27T00:00:00Z"))
+        self.assertEqual(result["status"], "empty")
+        self.assertEqual(result["n"], 0)
+        ask.assert_not_called()
+
+    def test_confirmation_scores_both_prompts_and_checks_the_candidate(self):
+        folder = self.work / "sampo-intake-type"
+        folder.mkdir()
+        files = {}
+        for filename in ("adapter_model.safetensors", "readout.safetensors", "adapter_config.json", "decision_config.json"):
+            (folder / filename).write_bytes(b"candidate")
+            files[filename] = js.digest(b"candidate")
+        (self.work / "report.json").write_text(json.dumps(dict(candidates=dict(type=dict(files=files)))))
+        with mock.patch.object(js, "future_examples", return_value=[self.rows[0]]), \
+                mock.patch.object(js, "evaluate", side_effect=self.simulated_eval) as ask:
+            cutoff = js.parse_date("2026-12-27T00:00:00Z")
+            result = js.confirm(self.work, self.work, self.work, cutoff)
+            self.assertEqual(ask.call_count, 4)
+            self.assertEqual(result["request_only"]["specialist"]["with_fallback"], 1)
+            self.assertEqual(result["intake"]["installed"]["with_fallback"], 1)
+            (folder / "decision_config.json").write_bytes(b"new config")
+            with self.assertRaisesRegex(ValueError, "candidate changed"):
+                js.confirm(self.work, self.work, self.work, cutoff)
+            self.assertEqual(ask.call_count, 4)
+
+    def test_intake_scores_explicit_new_labels_without_waiting_for_close(self):
+        from types import SimpleNamespace as Obj
+        from sampo import foresight
+
+        def captured(n, message, time="2026-12-28T04:30:00+02:00"):
+            return Obj(id=str(n), meta={"status": "captured", "created": time},
+                       sections=[("Raw request", "> " + message)])
+
+        briefs = [
+            captured(1, "old problem T-342", "2026-12-28T00:00:00Z"),
+            captured(2, "FIX: old problem T-907"),
+            captured(3, "prior without time", ""),
+            captured(4, "FIX: prior without time"),
+            captured(5, "unknown type"),
+            captured(6, "FEATURE: add the bell"),
+            captured(7, "FEATURE: add the bell"),
+            captured(8, "PERF: speed up the clock"),
+        ]
+        projects = [(Obj(root="/" + name, slug=name), {}) for name in
+                    ["ordinary", "secret", "optout", "private", "fixtures", "alias"]]
+        projects[-1][0].root = "/private"
+        cutoff = js.parse_date("2026-12-28T00:00:00Z")
+        with mock.patch.object(js.core, "all_projects", return_value=projects), \
+                mock.patch.object(js.core, "read_meta", side_effect=lambda p: {
+                    "lake_optout": p.slug == "optout", "sensitive": p.slug == "alias"}), \
+                mock.patch.object(js.core, "detect_sensitive", side_effect=lambda p: p == "/secret"), \
+                mock.patch.object(js.core, "run_command", side_effect=AssertionError("verification queue")), \
+                mock.patch.object(js.core, "_git", return_value="tester\n") as config, \
+                mock.patch.object(foresight, "github_repo", return_value=""), \
+                mock.patch.object(js.core, "load_briefs", return_value=briefs) as load:
+            rows = js.intake_examples(cutoff)
+        self.assertEqual(config.call_count, len({p.root for p, _ in projects}))
+        config.assert_any_call("/ordinary", "config", "--get", "user.name", timeout=5, fresh=True)
+        load.assert_called_once_with(projects[0][0], include_archive=True)
+        self.assertEqual(sorted((r["label"], r["state"]) for r in rows),
+                         [("FEATURE", "add the bell"), ("PERFORMANCE", "speed up the clock")])
+        self.assertTrue(all(r["suite"] == "sampo-intake-type" for r in rows))
+
+    def test_at_intake_label_is_separate_even_when_empty(self):
+        with mock.patch.object(js, "intake_examples", return_value=[]), \
+                mock.patch.object(js, "future_examples") as closed, mock.patch.object(js, "evaluate") as ask:
+            result = js.confirm(self.work, self.work, self.work, js.parse_date("2026-12-27T00:00:00Z"),
+                                at_intake=True)
+        self.assertEqual(result["cohort"], "intake_including_open")
+        self.assertEqual(result["status"], "empty")
+        closed.assert_not_called()
+        ask.assert_not_called()

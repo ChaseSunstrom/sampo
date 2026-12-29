@@ -171,7 +171,10 @@ TOOLS = [
      "that cover a file or name); def-body path= name= (a whole function, method or class by name); py-callers name= "
      "(every definition, call, import and reference of a Python name; 21 to 23 s); py-outline path= (a file's imports, "
      "classes and functions with signatures and lines); read-ranges files=[paths] ranges=[path:from-to] (numbered "
-     "ranges of several files at once). card_find names more by task. Refuses a card that writes files.",
+     "ranges of several files at once). Use worktree-relative paths. For read-ranges, pass inputs "
+     '{"files":["app.py"],"ranges":["app.py:1-3"]}. For code-slice, pass inputs '
+     '{"path":"app.py","ranges":[{"start":1,"end":2}]}. Use card_show for the full schema and card_find for more '
+     "cards. Refuses a card that writes files.",
      _obj(["name"], name=_str("a read card's name, e.g. py-outline", 41),
           inputs={"type": "object", "description": "the card's inputs, by its schema (key: value)"}), None),
     ("batch", "Several read calls in one call (K-395506): calls is 1 to 8 {name, arguments} objects, each run as its own "

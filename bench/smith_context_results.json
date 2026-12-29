@@ -1,0 +1,416 @@
+{
+  "revision": "38024ef90f862c9789cd6d08de8f361d727a2dd8",
+  "commits_per_group": 100,
+  "ranker": "0b0cf1be96396d0045ea7a81dbb7b63c0345c445e250f7ea122160c3dae94d8d",
+  "development": {
+    "totals": {
+      "requests": 75,
+      "multi": 68,
+      "paths": 330
+    },
+    "git": {
+      "20": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "50": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "100": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "200": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      }
+    },
+    "without_state": {
+      "20": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "50": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "100": {
+        "paths": 1,
+        "any": 1,
+        "all": 0,
+        "all_multi": 0
+      },
+      "200": {
+        "paths": 1,
+        "any": 1,
+        "all": 0,
+        "all_multi": 0
+      }
+    },
+    "recent": {
+      "20": {
+        "paths": 84,
+        "any": 42,
+        "all": 5,
+        "all_multi": 4
+      },
+      "50": {
+        "paths": 103,
+        "any": 50,
+        "all": 10,
+        "all_multi": 7
+      },
+      "100": {
+        "paths": 112,
+        "any": 54,
+        "all": 11,
+        "all_multi": 7
+      },
+      "200": {
+        "paths": 122,
+        "any": 57,
+        "all": 12,
+        "all_multi": 8
+      }
+    },
+    "request": {
+      "20": {
+        "paths": 14,
+        "any": 11,
+        "all": 2,
+        "all_multi": 1
+      },
+      "50": {
+        "paths": 25,
+        "any": 16,
+        "all": 4,
+        "all_multi": 2
+      },
+      "100": {
+        "paths": 29,
+        "any": 17,
+        "all": 4,
+        "all_multi": 2
+      },
+      "200": {
+        "paths": 31,
+        "any": 18,
+        "all": 4,
+        "all_multi": 2
+      }
+    },
+    "combined": {
+      "20": {
+        "paths": 80,
+        "any": 42,
+        "all": 5,
+        "all_multi": 4
+      },
+      "50": {
+        "paths": 106,
+        "any": 49,
+        "all": 9,
+        "all_multi": 6
+      },
+      "100": {
+        "paths": 123,
+        "any": 55,
+        "all": 15,
+        "all_multi": 10
+      },
+      "200": {
+        "paths": 130,
+        "any": 56,
+        "all": 17,
+        "all_multi": 12
+      }
+    }
+  },
+  "earlier": {
+    "totals": {
+      "requests": 96,
+      "multi": 90,
+      "paths": 407
+    },
+    "git": {
+      "20": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "50": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "100": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "200": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      }
+    },
+    "without_state": {
+      "20": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "50": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "100": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "200": {
+        "paths": 4,
+        "any": 2,
+        "all": 1,
+        "all_multi": 1
+      }
+    },
+    "recent": {
+      "20": {
+        "paths": 150,
+        "any": 71,
+        "all": 20,
+        "all_multi": 17
+      },
+      "50": {
+        "paths": 181,
+        "any": 75,
+        "all": 25,
+        "all_multi": 22
+      },
+      "100": {
+        "paths": 199,
+        "any": 79,
+        "all": 29,
+        "all_multi": 26
+      },
+      "200": {
+        "paths": 200,
+        "any": 79,
+        "all": 29,
+        "all_multi": 26
+      }
+    },
+    "request": {
+      "20": {
+        "paths": 23,
+        "any": 18,
+        "all": 2,
+        "all_multi": 2
+      },
+      "50": {
+        "paths": 42,
+        "any": 27,
+        "all": 3,
+        "all_multi": 3
+      },
+      "100": {
+        "paths": 51,
+        "any": 29,
+        "all": 5,
+        "all_multi": 5
+      },
+      "200": {
+        "paths": 54,
+        "any": 30,
+        "all": 6,
+        "all_multi": 6
+      }
+    },
+    "combined": {
+      "20": {
+        "paths": 136,
+        "any": 66,
+        "all": 17,
+        "all_multi": 15
+      },
+      "50": {
+        "paths": 178,
+        "any": 75,
+        "all": 28,
+        "all_multi": 25
+      },
+      "100": {
+        "paths": 209,
+        "any": 80,
+        "all": 31,
+        "all_multi": 28
+      },
+      "200": {
+        "paths": 210,
+        "any": 80,
+        "all": 32,
+        "all_multi": 29
+      }
+    }
+  },
+  "check": {
+    "totals": {
+      "requests": 82,
+      "multi": 69,
+      "paths": 319
+    },
+    "git": {
+      "20": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "50": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "100": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "200": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      }
+    },
+    "without_state": {
+      "20": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "50": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "100": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      },
+      "200": {
+        "paths": 0,
+        "any": 0,
+        "all": 0,
+        "all_multi": 0
+      }
+    },
+    "recent": {
+      "20": {
+        "paths": 142,
+        "any": 63,
+        "all": 23,
+        "all_multi": 17
+      },
+      "50": {
+        "paths": 166,
+        "any": 67,
+        "all": 26,
+        "all_multi": 19
+      },
+      "100": {
+        "paths": 174,
+        "any": 67,
+        "all": 27,
+        "all_multi": 20
+      },
+      "200": {
+        "paths": 174,
+        "any": 67,
+        "all": 27,
+        "all_multi": 20
+      }
+    },
+    "request": {
+      "20": {
+        "paths": 47,
+        "any": 35,
+        "all": 10,
+        "all_multi": 4
+      },
+      "50": {
+        "paths": 67,
+        "any": 44,
+        "all": 15,
+        "all_multi": 6
+      },
+      "100": {
+        "paths": 78,
+        "any": 46,
+        "all": 18,
+        "all_multi": 8
+      },
+      "200": {
+        "paths": 84,
+        "any": 48,
+        "all": 19,
+        "all_multi": 9
+      }
+    },
+    "combined": {
+      "20": {
+        "paths": 149,
+        "any": 70,
+        "all": 23,
+        "all_multi": 16
+      },
+      "50": {
+        "paths": 184,
+        "any": 75,
+        "all": 32,
+        "all_multi": 23
+      },
+      "100": {
+        "paths": 209,
+        "any": 77,
+        "all": 41,
+        "all_multi": 30
+      },
+      "200": {
+        "paths": 218,
+        "any": 77,
+        "all": 44,
+        "all_multi": 33
+      }
+    }
+  }
+}

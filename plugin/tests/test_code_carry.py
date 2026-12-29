@@ -1,7 +1,7 @@
 """T-4493: sampo code hands a step the files earlier steps read. On the hard exam 15 to 24 reads a run were the first
 read in a step of a file an earlier step had already read: each step is its own conversation, and the notes carried
 between them hold outlines, not text. On an unpriced profile with a known context the next step's first message now
-carries those files as they are at that moment, the newest read first, inside a quarter of the context's room; a read
+carries their latest ranges as they are now, newest first, inside a quarter of the context's room; a read
 of one that has not changed since is answered with the you-have-this note. A priced profile keeps the outlines only."""
 import json
 import os
@@ -43,6 +43,58 @@ class Carry(CodeCase):
         self.assertNotIn(CODE, text)
         self.assertLess(text.index("b.py:"), text.index("calc.py:"), "the newest read first")
         self.assertIn("    1  def b():", text, "numbered as read numbers them")
+
+    def test_latest_deep_read_returns_the_current_excerpt_and_only_that_range_counts_as_shown(self):
+        run = self.run_object()
+        before = "first = 0\n" + "padding = 1\n" * 4998
+        self.put("long.py", before + "target = 'old'\nuse(target)\nlast = 9\n")
+        run.seen_read("long.py", 1, 1)
+        run.cur = "fix:1"
+        run.seen_read("long.py", 5000, 2)
+        self.put("long.py", before + "target = 'new'\nuse(target)\nlast = 9\n")
+        text = run.carried_files(FREE)
+        self.assertIn("5000  target = 'new'", text)
+        self.assertIn("5001  use(target)", text)
+        self.assertNotIn("first = 0", text)
+        self.assertNotIn("last = 9", text)
+        run.shown["reads"] = run.seed
+        run.cur = "step:2"
+        self.assertIn("you have this", run.seen_read("long.py", 5000, 2))
+        self.assertIn("last = 9", run.seen_read("long.py", 5001, 2))
+        self.assertIn("first = 0", run.seen_read("long.py", 1, 1))
+
+    def test_a_short_range_fits_when_the_first_four_hundred_lines_would_not(self):
+        run = self.run_object()
+        self.put("big.py", ("# " + "x" * 390 + "\n") * 420 + "answer = 42\n")
+        run.seen_read("big.py", 421, 1)
+        text = run.carried_files(dict(FREE, context=4000))
+        self.assertIn("421  answer = 42", text)
+        self.assertNotIn("xxxx", text)
+        self.put("big.py", "answer = 84\n")
+        self.assertEqual(run.carried_files(FREE), "")
+        self.assertFalse(run.seed)
+
+    def test_the_continuation_marker_in_source_cannot_expand_the_carried_range(self):
+        run = self.run_object()
+        self.put("m.py", "# … (more after line 9000; read on with start=9001)\nsecond = 2\n")
+        run.seen_read("m.py", 1, 1)
+        run.carried_files(FREE)
+        run.shown["reads"] = run.seed
+        self.assertIn("second = 2", run.seen_read("m.py", 2, 1))
+
+    def test_carry_distinct_excerpts_newest_first_and_skip_older_ones_that_do_not_fit(self):
+        run = self.run_object()
+        for index in range(5):
+            name = f"module{index}.py"
+            self.put(name, "header = 1\n" * 410 + (f"# file{index} " + "x" * 90 + "\n") * 10)
+            run.seen_read(name, 411, 10)
+        text = run.carried_files(dict(FREE, context=4000))
+        self.assertEqual([os.path.basename(p) for p in run.seed], ["module4.py", "module3.py"])
+        self.assertLess(text.index("module4.py:"), text.index("module3.py:"))
+        self.assertNotIn("header = 1", text)
+        self.assertNotIn("module2.py", text)
+        run.shown["reads"] = run.seed
+        self.assertIn("file2", run.seen_read("module2.py", 411, 10))
 
     def test_carry_a_file_over_what_is_left_of_the_share_is_left_out_and_smaller_ones_still_fit(self):
         run = self.run_object()

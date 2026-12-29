@@ -194,6 +194,39 @@ class CardOffers(Base):
         picked = callcards.pick("uppercase or lowercase one text file", root=self.repo)
         self.assertEqual([x["name"] for x in picked["cards"]], ["upper"], picked)
 
+    def test_zero_slots_do_not_file_a_miss_or_touch_the_offer_state(self):
+        with mock.patch.object(callcards, "_held_back", side_effect=AssertionError("unneeded scan")):
+            picked = callcards.pick("uppercase or lowercase one text file", 0, root=self.repo)
+        self.assertEqual(picked["cards"], [])
+        self.assertFalse(os.path.exists(callcards.requests_path()))
+
+    def test_held_front_runner_cannot_consume_the_only_offer_slot(self):
+        query = "uppercase or lowercase one text file"
+        first, second = [cd["name"] for _, cd in callcards.rank(query, k=2, root=self.repo)]
+        self.reach(**{first: 0.0, second: 1.0})
+        for file_miss in (True, False):
+            result = callcards.pick(query, 1, root=self.repo, file_miss=file_miss)
+            self.assertEqual([cd["name"] for cd in result["cards"]], [second], result)
+        self.assertFalse(os.path.exists(callcards.requests_path()))
+
+    def test_an_entire_held_shortlist_still_finds_the_next_five(self):
+        for i in range(8):
+            self.card(f"extra-{i}")
+        query = "uppercase or lowercase one text file"
+        names = [cd["name"] for s, cd in callcards.rank(query, k=None, root=self.repo)
+                 if s >= callcards.LEXICAL_FLOOR]
+        self.assertEqual(len(names), 10)
+        self.reach(**{name: float(i >= 5) for i, name in enumerate(names)})
+        with mock.patch.object(callcards, "example_call", return_value="{}") as example:
+            picked = callcards.pick(query, root=self.repo, with_examples=True)
+        self.assertEqual([cd["name"] for cd in picked["cards"]], names[5:])
+        self.assertEqual(example.call_count, 5)
+        self.reach(**{name: 0.0 for name in names})
+        held = callcards.pick(query, root=self.repo)
+        self.assertEqual(held["cards"], [])
+        self.assertIn("held back", held["error"])
+        self.assertFalse(os.path.exists(callcards.requests_path()))
+
     def test_a_lane_start_offers_under_its_own_task(self):
         p = types.SimpleNamespace(root=self.repo, lane=f"{self.tmp}/lane-y", dir=self.tmp)
         with mock.patch.object(core, "active_brief_fast", return_value=types.SimpleNamespace(id="T-9999")), \

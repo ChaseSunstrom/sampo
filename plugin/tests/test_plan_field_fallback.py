@@ -174,10 +174,80 @@ class ChangeCoverage(Scripted):
                 self.assertIs(old, got)
                 self.assertEqual(ask.call_count, 1)
 
+    def test_keep_distinct_extra_checks_without_dropping_a_failed_one(self):
+        first = "product handles zero :: python3 test_product.py"
+        extra = "reject bad input :: python3 test_invalid.py"
+        old, got, ask = self.attempt(first + "\n" + extra)
+        self.assertEqual(got["criteria"], old["criteria"] + smith._criteria(first + "\n" + extra))
+        self.assertEqual(ask.call_count, 1)
+        for invalid in ("skip :: true", "duplicate :: python3 test_sum.py", "missing ::",
+                        "product handles ZERO :: python3 other.py"):
+            with self.subTest(invalid=invalid):
+                old, got, _ = self.attempt(first + "\n" + invalid)
+                self.assertIs(old, got)
+        old, got, _ = self.attempt("\n".join(f"check {i} :: python3 test_{i}.py" for i in range(8)))
+        self.assertIs(old, got)
+
     def test_do_not_ask_for_more_than_the_plan_can_hold(self):
         old, got, ask = self.attempt("product handles zero :: python3 test_product.py", count=9)
         self.assertIs(old, got)
         ask.assert_not_called()
+
+
+class NameMissingFiles(Scripted):
+    def attempt(self, reply, *, steps=None, names=("calc.py", "test_calc.py"), own=False):
+        plan = dict(test_code.M_PLAN, steps=steps or ["Edit both callers (AC 1)"])
+        before = json.dumps(plan)
+        run = mock.Mock(root=self.repo, own_plan=own)
+        with mock.patch.object(smith, "_names", return_value=names), \
+                mock.patch.object(smith, "_ask_alone", return_value=reply) as ask:
+            result = smith._name_step_files(run, {}, [], plan, smith.check_plan(plan))
+        self.assertEqual(json.dumps(plan), before)
+        return plan, result, ask
+
+    def test_titled_readings_starting_with_code_reach_the_gate_once(self):
+        readings = ["Reading 1: `calc.add` should sum strings with `+`",
+                    "Reading 2: Every caller must reject invalid argument types"]
+        plan = dict(test_code.M_PLAN, readings=readings)
+        text, _ = smith.plan_sections(plan)
+        self.assertIn("Reading 1: calc.add should sum strings with `+`", text)
+        self.assertEqual(text.count("Reading "), 2)
+        self.assertIsNone(smith.check_plan(plan))
+        duplicate = dict(plan, readings=[readings[0], readings[0].replace("Reading 1", "Reading 2")])
+        self.assertIn("distinct reading", smith.check_plan(duplicate))
+
+    def test_field_ladder_asks_for_the_single_missing_file_then_checks_the_full_plan(self):
+        plan = test_code.M_PLAN
+        options = "\n".join(" | ".join(o[k] for k in ("kind", "text", "fails_if")) for o in plan["options"])
+        replies = NOPE + ["FIX", "M", plan["title"], "calc.add adds :: python3 test_calc.py",
+                          "Fix the addition", "\n".join(plan["readings"]), options, "1", "85", plan["why"], "calc.py"]
+        with mock.patch.object(smith, "_names", return_value=["calc.py"]):
+            _, result = self.go(replies)
+        self.assertIsInstance(result, dict, result)
+        self.assertIn("existing project paths for step 1", self.asked[-1])
+        self.assertEqual(result, dict(plan, steps=["Fix the addition (in calc.py)"]))
+        self.assertEqual(self.left, [])
+
+    def test_only_paths_are_added_to_the_existing_change_step(self):
+        plan, result, ask = self.attempt("`calc.py` test_calc.py")
+        self.assertEqual(ask.call_count, 1)
+        self.assertEqual(result, dict(plan, steps=["Edit both callers (in calc.py, test_calc.py) (AC 1)"]))
+        self.assertIsNone(smith.check_plan(result))
+
+    def test_invented_files_prose_or_commands_do_not_change_the_plan(self):
+        for reply in ("", None, "calc.py\ntest_calc.py", "calc.py unknown.py", "../calc.py", "calc.py; touch x",
+                      "edit calc.py", "calc.py calc.py", "calc.py && false"):
+            with self.subTest(reply=reply):
+                plan, result, _ = self.attempt(reply)
+                self.assertIs(plan, result)
+
+    def test_asks_nothing_on_own_plans_or_other_refusals(self):
+        for opts in (dict(own=True), dict(steps=["fix calc.py"]), dict(names=None),
+                     dict(steps=["Edit both callers", "Rewrite everything"])):
+            with self.subTest(options=opts):
+                plan, result, ask = self.attempt("calc.py", **opts)
+                self.assertIs(plan, result)
+                ask.assert_not_called()
 
 
 class Runs(CodeCase):

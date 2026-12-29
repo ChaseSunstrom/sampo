@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase  # noqa: F401  (puts plugin/lib on sys.path)
 
@@ -129,6 +130,47 @@ class Usage(unittest.TestCase):
         us.record_report(self.store, " acme ", "m1", [row("s1", "web", "anthropic", 2.0)])
         self.assertEqual(us.rollup(self.store, by=("org",), org="acme")[0]["cost_usd"], 2.0)
         self.assertEqual(us.rollup(self.store, by=("org",), org=" acme ")[0]["cost_usd"], 2.0)
+
+    def test_costs_can_request_reported_models_without_changing_the_default_rollup(self):
+        machines.Machines(self.store)
+        ctx = mock.Mock(store=self.store)
+        data = [row("1", "web", "cloud", 2, model="mix"), row("2", "web", "cloud", 0, model="mix"),
+                row("3", "web", "cloud", 0, model="", tin=0, tout=19), row("4", "web", "cloud", 1, model="other")]
+        us.record_report(self.store, "acme", "m1", data)
+        us.record_report(self.store, "acme", "m1", data)
+        us.record_report(self.store, "elsewhere", "m1", [row("1", "web", "cloud", 10, model="not shared")])
+
+        def read(value):
+            code, body = us._get_usage(ctx, {"org": "acme", "query": {"models": value}}, None)
+            self.assertEqual(code, 200)
+            return body["usage"]
+
+        with mock.patch.object(us, "SHARED_FROM", 0):
+            plain = read("0")
+            by_model = read("1")
+            self.assertEqual(read("unexpected"), plain)
+            self.assertEqual(read("1"), by_model)
+        self.assertEqual(len(plain), 1)
+        self.assertNotIn("model", plain[0])
+        self.assertEqual([(r["model"], r["rows"]) for r in by_model], [(None, 1), ("mix", 2), ("other", 1)])
+        self.assertEqual(by_model[0]["tokens_out"], 19)
+        self.assertEqual({r["account"] for r in by_model}, {None})
+        for key in ("tokens_in", "tokens_out", "cost_usd", "rows"):
+            self.assertEqual(sum(r[key] for r in by_model), plain[0][key])
+
+    def test_model_rollup_limits_and_cleans_labels_and_keeps_folded_groups_distinct(self):
+        machines.Machines(self.store)
+        ctx = mock.Mock(store=self.store)
+        us.record_report(self.store, "acme", "m1", [row(str(i), "web", "api", i, model="m" + str(i)) for i in range(4)])
+        with self.store.tx() as db:
+            db.execute("UPDATE usage_rows SET model = ? WHERE id = '3'", ("one\u202e" + "m" * 90,))
+        with mock.patch.object(us, "GROUPS_MAX", 1):
+            _, data = us._get_usage(ctx, {"org": "acme", "query": {"models": "1"}}, None)
+        items = data["usage"]
+        self.assertEqual(len(items), 2)
+        rest = next(r for r in items if r.get("groups"))
+        self.assertEqual((rest["groups"], rest["rows"], rest["cost_usd"]), (3, 3, 3))
+        self.assertEqual(next(r["model"] for r in items if not r.get("groups")), "one" + "m" * (us.NAME_MAX - 3))
 
     def test_usage_route_is_declared(self):
         machines.Machines(self.store)  # its tables, which every hub has: the answer names the revoked machines too

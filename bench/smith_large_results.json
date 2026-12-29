@@ -1,0 +1,2916 @@
+{
+  "prior": {
+    "repair": [
+      {
+        "index": 1,
+        "task": "alignment",
+        "probe": false,
+        "held_out": false
+      },
+      {
+        "index": 2,
+        "task": "alignment",
+        "probe": false,
+        "held_out": false
+      },
+      {
+        "index": 3,
+        "task": "alignment",
+        "probe": true,
+        "held_out": true
+      }
+    ],
+    "qwen": [
+      {
+        "index": 2,
+        "task": "numbering",
+        "probe": false,
+        "held_out": false
+      },
+      {
+        "index": 4,
+        "task": "names",
+        "probe": null,
+        "held_out": true
+      },
+      {
+        "index": 6,
+        "task": "ini",
+        "probe": false,
+        "held_out": false
+      },
+      {
+        "index": 7,
+        "task": "taxround",
+        "probe": true,
+        "held_out": true
+      }
+    ],
+    "mimo": [
+      {
+        "index": 2,
+        "task": "numbering",
+        "probe": true,
+        "held_out": true
+      },
+      {
+        "index": 4,
+        "task": "names",
+        "probe": null,
+        "held_out": true
+      }
+    ],
+    "single": [
+      {
+        "index": 2,
+        "task": "numbering",
+        "probe": false,
+        "held_out": false
+      },
+      {
+        "index": 4,
+        "task": "names",
+        "probe": null,
+        "held_out": true
+      },
+      {
+        "index": 8,
+        "task": "lexer",
+        "probe": false,
+        "held_out": false
+      }
+    ],
+    "original": [
+      {
+        "index": 9,
+        "task": "filenames",
+        "probe": true,
+        "held_out": true
+      },
+      {
+        "index": 10,
+        "task": "names",
+        "probe": null,
+        "held_out": true
+      },
+      {
+        "index": 12,
+        "task": "ini",
+        "probe": true,
+        "held_out": true
+      },
+      {
+        "index": 13,
+        "task": "taxround",
+        "probe": true,
+        "held_out": true
+      },
+      {
+        "index": 14,
+        "task": "lexer",
+        "probe": false,
+        "held_out": false
+      }
+    ]
+  },
+  "date": "2026-12-27",
+  "context": 16384,
+  "output": 4096,
+  "seconds": 360,
+  "seed": 42,
+  "temperature": 0,
+  "resample_temperature": 0.35,
+  "models": {
+    "gpt-oss:20b": {
+      "local_id": "f38aa0c53da5",
+      "think": "low",
+      "six": {
+        "summary": {
+          "attempts": 6,
+          "passed": 0,
+          "calls": 12,
+          "input_tokens": 39843,
+          "output_tokens": 16728,
+          "tokens": 56571,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": 166.18
+        },
+        "attempts": [
+          {
+            "task": "alignment",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 50.97,
+            "input_tokens": 6373,
+            "output_tokens": 1998,
+            "format_errors": 0,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "alignment",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 14.149,
+            "input_tokens": 6134,
+            "output_tokens": 1691,
+            "format_errors": 1,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "alignment",
+            "mode": "example",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 23.809,
+            "input_tokens": 6360,
+            "output_tokens": 3205,
+            "format_errors": 1,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "interval",
+            "mode": "example",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 47.076,
+            "input_tokens": 7554,
+            "output_tokens": 6026,
+            "format_errors": 1,
+            "regressions": true,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "wrap",
+            "mode": "example",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 17.174,
+            "input_tokens": 7288,
+            "output_tokens": 2133,
+            "format_errors": 2,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "alignment",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 12.997,
+            "input_tokens": 6134,
+            "output_tokens": 1675,
+            "format_errors": 1,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          }
+        ],
+        "first_reply_summary": {
+          "attempts": 6,
+          "passed": 0,
+          "calls": 6,
+          "input_tokens": 19433,
+          "output_tokens": 8299,
+          "tokens": 27732,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": null
+        },
+        "first_reply_audit": [
+          {
+            "calls": 1,
+            "input_tokens": 3003,
+            "output_tokens": 994,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false,
+            "patch": false,
+            "terminal": "failed"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3003,
+            "output_tokens": 673,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3116,
+            "output_tokens": 886,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3719,
+            "output_tokens": 4096,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3589,
+            "output_tokens": 977,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3003,
+            "output_tokens": 673,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          }
+        ],
+        "patch_summary": {
+          "attempts": 6,
+          "passed": 0,
+          "calls": 6,
+          "input_tokens": 19433,
+          "output_tokens": 8299,
+          "tokens": 27732,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": null
+        },
+        "patch_audit": [
+          {
+            "calls": 1,
+            "input_tokens": 3003,
+            "output_tokens": 994,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3003,
+            "output_tokens": 673,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3116,
+            "output_tokens": 886,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3719,
+            "output_tokens": 4096,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3589,
+            "output_tokens": 977,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3003,
+            "output_tokens": 673,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          }
+        ]
+      },
+      "eight": {
+        "summary": {
+          "attempts": 8,
+          "passed": 1,
+          "calls": 16,
+          "input_tokens": 52877,
+          "output_tokens": 15188,
+          "tokens": 68065,
+          "possibly_unmetered": 0,
+          "visible_only": 1,
+          "tokens_per_pass": 68065,
+          "seconds": 170.24
+        },
+        "attempts": [
+          {
+            "task": "grouping",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 61.457,
+            "input_tokens": 6256,
+            "output_tokens": 1706,
+            "format_errors": 2,
+            "regressions": false,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "numbering",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 6.213,
+            "input_tokens": 6416,
+            "output_tokens": 668,
+            "format_errors": 0,
+            "regressions": false,
+            "held_out": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "filenames",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 5.817,
+            "input_tokens": 6378,
+            "output_tokens": 678,
+            "format_errors": 2,
+            "regressions": false,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "names",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 4.297,
+            "input_tokens": 5826,
+            "output_tokens": 461,
+            "format_errors": 2,
+            "regressions": true,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "prices",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 11.112,
+            "input_tokens": 6482,
+            "output_tokens": 1353,
+            "format_errors": 2,
+            "regressions": false,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "ini",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "verified",
+            "elapsed_seconds": 38.877,
+            "input_tokens": 7684,
+            "output_tokens": 4917,
+            "format_errors": 1,
+            "regressions": true,
+            "held_out": true,
+            "changed": true,
+            "passed": true
+          },
+          {
+            "task": "taxround",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 5.557,
+            "input_tokens": 6176,
+            "output_tokens": 612,
+            "format_errors": 2,
+            "regressions": false,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "lexer",
+            "mode": "request",
+            "model": "gpt-oss:20b",
+            "local_id": "f38aa0c53da5",
+            "calls": 2,
+            "terminal": "verified",
+            "elapsed_seconds": 36.906,
+            "input_tokens": 7659,
+            "output_tokens": 4793,
+            "format_errors": 0,
+            "regressions": true,
+            "held_out": false,
+            "changed": true,
+            "passed": false
+          }
+        ],
+        "first_reply_summary": {
+          "attempts": 8,
+          "passed": 1,
+          "calls": 8,
+          "input_tokens": 25142,
+          "output_tokens": 4863,
+          "tokens": 30005,
+          "possibly_unmetered": 0,
+          "visible_only": 1,
+          "tokens_per_pass": 30005,
+          "seconds": null
+        },
+        "first_reply_audit": [
+          {
+            "calls": 1,
+            "input_tokens": 3064,
+            "output_tokens": 1494,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3012,
+            "output_tokens": 218,
+            "regressions": false,
+            "held_out": false,
+            "changed": true,
+            "passed": false,
+            "patch": false,
+            "terminal": "failed"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3137,
+            "output_tokens": 341,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 2861,
+            "output_tokens": 146,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3189,
+            "output_tokens": 509,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3417,
+            "output_tokens": 821,
+            "regressions": true,
+            "held_out": true,
+            "changed": true,
+            "passed": true,
+            "patch": false,
+            "terminal": "verified"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3036,
+            "output_tokens": 251,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3426,
+            "output_tokens": 1083,
+            "regressions": true,
+            "held_out": false,
+            "changed": true,
+            "passed": false,
+            "patch": false,
+            "terminal": "verified"
+          }
+        ],
+        "patch_summary": {
+          "attempts": 8,
+          "passed": 4,
+          "calls": 8,
+          "input_tokens": 25142,
+          "output_tokens": 4863,
+          "tokens": 30005,
+          "possibly_unmetered": 0,
+          "visible_only": 1,
+          "tokens_per_pass": 7501,
+          "seconds": null
+        },
+        "patch_audit": [
+          {
+            "calls": 1,
+            "input_tokens": 3064,
+            "output_tokens": 1494,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3012,
+            "output_tokens": 218,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3137,
+            "output_tokens": 341,
+            "regressions": true,
+            "held_out": true,
+            "changed": true,
+            "passed": true,
+            "patch": true,
+            "terminal": "verified"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 2861,
+            "output_tokens": 146,
+            "regressions": true,
+            "held_out": true,
+            "changed": true,
+            "passed": true,
+            "patch": true,
+            "terminal": "verified"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3189,
+            "output_tokens": 509,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3417,
+            "output_tokens": 821,
+            "regressions": true,
+            "held_out": true,
+            "changed": true,
+            "passed": true,
+            "patch": false,
+            "terminal": "verified"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3036,
+            "output_tokens": 251,
+            "regressions": true,
+            "held_out": true,
+            "changed": true,
+            "passed": true,
+            "patch": true,
+            "terminal": "verified"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3426,
+            "output_tokens": 1083,
+            "regressions": true,
+            "held_out": false,
+            "changed": true,
+            "passed": false,
+            "patch": false,
+            "terminal": "verified"
+          }
+        ]
+      }
+    },
+    "gemma4:12b": {
+      "local_id": "6114515d63c1",
+      "think": false,
+      "six": {
+        "summary": {
+          "attempts": 6,
+          "passed": 0,
+          "calls": 12,
+          "input_tokens": 47919,
+          "output_tokens": 30613,
+          "tokens": 78532,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": 272.28
+        },
+        "attempts": [
+          {
+            "task": "alignment",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 62.666,
+            "input_tokens": 6930,
+            "output_tokens": 6177,
+            "format_errors": 2,
+            "regressions": true,
+            "held_out": false,
+            "example": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "alignment",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 20.918,
+            "input_tokens": 7551,
+            "output_tokens": 2966,
+            "format_errors": 1,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "alignment",
+            "mode": "example",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 58.566,
+            "input_tokens": 7198,
+            "output_tokens": 5740,
+            "format_errors": 1,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "interval",
+            "mode": "example",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 43.433,
+            "input_tokens": 11126,
+            "output_tokens": 4194,
+            "format_errors": 0,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "wrap",
+            "mode": "example",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 48.552,
+            "input_tokens": 8184,
+            "output_tokens": 5359,
+            "format_errors": 1,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "alignment",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 38.142,
+            "input_tokens": 6930,
+            "output_tokens": 6177,
+            "format_errors": 2,
+            "regressions": true,
+            "held_out": false,
+            "example": false,
+            "changed": false,
+            "passed": false
+          }
+        ],
+        "first_reply_summary": {
+          "attempts": 6,
+          "passed": 0,
+          "calls": 6,
+          "input_tokens": 21967,
+          "output_tokens": 15107,
+          "tokens": 37074,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": null
+        },
+        "first_reply_audit": [
+          {
+            "calls": 1,
+            "input_tokens": 3409,
+            "output_tokens": 2081,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3409,
+            "output_tokens": 1176,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false,
+            "patch": false,
+            "terminal": "failed"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3540,
+            "output_tokens": 4096,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 4167,
+            "output_tokens": 1577,
+            "regressions": false,
+            "held_out": false,
+            "example": false,
+            "changed": true,
+            "passed": false,
+            "patch": false,
+            "terminal": "failed"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 4033,
+            "output_tokens": 4096,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3409,
+            "output_tokens": 2081,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          }
+        ],
+        "patch_summary": {
+          "attempts": 6,
+          "passed": 0,
+          "calls": 6,
+          "input_tokens": 21967,
+          "output_tokens": 15107,
+          "tokens": 37074,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": null
+        },
+        "patch_audit": [
+          {
+            "calls": 1,
+            "input_tokens": 3409,
+            "output_tokens": 2081,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3409,
+            "output_tokens": 1176,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3540,
+            "output_tokens": 4096,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 4167,
+            "output_tokens": 1577,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 4033,
+            "output_tokens": 4096,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3409,
+            "output_tokens": 2081,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          }
+        ]
+      },
+      "eight": {
+        "summary": {
+          "attempts": 8,
+          "passed": 0,
+          "calls": 16,
+          "input_tokens": 58684,
+          "output_tokens": 14398,
+          "tokens": 73082,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": 109.25
+        },
+        "attempts": [
+          {
+            "task": "grouping",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 10.87,
+            "input_tokens": 7433,
+            "output_tokens": 1296,
+            "format_errors": 0,
+            "regressions": false,
+            "held_out": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "numbering",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 4.59,
+            "input_tokens": 6974,
+            "output_tokens": 351,
+            "format_errors": 2,
+            "regressions": true,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "filenames",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 6.172,
+            "input_tokens": 7252,
+            "output_tokens": 599,
+            "format_errors": 2,
+            "regressions": false,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "names",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 3.662,
+            "input_tokens": 6620,
+            "output_tokens": 239,
+            "format_errors": 2,
+            "regressions": true,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "prices",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 24.72,
+            "input_tokens": 7398,
+            "output_tokens": 3287,
+            "format_errors": 2,
+            "regressions": false,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "ini",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 33.643,
+            "input_tokens": 7781,
+            "output_tokens": 5303,
+            "format_errors": 2,
+            "regressions": true,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          },
+          {
+            "task": "taxround",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 12.685,
+            "input_tokens": 7383,
+            "output_tokens": 1633,
+            "format_errors": 0,
+            "regressions": false,
+            "held_out": false,
+            "changed": true,
+            "passed": false
+          },
+          {
+            "task": "lexer",
+            "mode": "request",
+            "model": "gemma4:12b",
+            "local_id": "6114515d63c1",
+            "calls": 2,
+            "terminal": "exhausted",
+            "elapsed_seconds": 12.909,
+            "input_tokens": 7843,
+            "output_tokens": 1690,
+            "format_errors": 2,
+            "regressions": true,
+            "held_out": false,
+            "changed": false,
+            "passed": false
+          }
+        ],
+        "first_reply_summary": {
+          "attempts": 8,
+          "passed": 0,
+          "calls": 8,
+          "input_tokens": 28576,
+          "output_tokens": 5866,
+          "tokens": 34442,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": null
+        },
+        "first_reply_audit": [
+          {
+            "calls": 1,
+            "input_tokens": 3498,
+            "output_tokens": 649,
+            "regressions": false,
+            "held_out": false,
+            "changed": true,
+            "passed": false,
+            "patch": false,
+            "terminal": "failed"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3434,
+            "output_tokens": 239,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3573,
+            "output_tokens": 294,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3257,
+            "output_tokens": 113,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3646,
+            "output_tokens": 1936,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3836,
+            "output_tokens": 1207,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3465,
+            "output_tokens": 615,
+            "regressions": false,
+            "held_out": false,
+            "changed": true,
+            "passed": false,
+            "patch": false,
+            "terminal": "failed"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3867,
+            "output_tokens": 813,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          }
+        ],
+        "patch_summary": {
+          "attempts": 8,
+          "passed": 0,
+          "calls": 8,
+          "input_tokens": 28576,
+          "output_tokens": 5866,
+          "tokens": 34442,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": null,
+          "seconds": null
+        },
+        "patch_audit": [
+          {
+            "calls": 1,
+            "input_tokens": 3498,
+            "output_tokens": 649,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3434,
+            "output_tokens": 239,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3573,
+            "output_tokens": 294,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3257,
+            "output_tokens": 113,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3646,
+            "output_tokens": 1936,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3836,
+            "output_tokens": 1207,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3465,
+            "output_tokens": 615,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          },
+          {
+            "calls": 1,
+            "input_tokens": 3867,
+            "output_tokens": 813,
+            "patch": false,
+            "passed": false,
+            "terminal": "format"
+          }
+        ]
+      }
+    }
+  },
+  "resample": {
+    "six": {
+      "summary": {
+        "attempts": 6,
+        "passed": 0,
+        "calls": 6,
+        "input_tokens": 19433,
+        "output_tokens": 7825,
+        "tokens": 27258,
+        "possibly_unmetered": 0,
+        "visible_only": 0,
+        "tokens_per_pass": null,
+        "seconds": 90.98
+      },
+      "attempts": [
+        {
+          "task": "alignment",
+          "mode": "request",
+          "elapsed_seconds": 39.225,
+          "calls": 1,
+          "input_tokens": 3003,
+          "output_tokens": 718,
+          "patch": false,
+          "passed": false,
+          "terminal": "format"
+        },
+        {
+          "task": "alignment",
+          "mode": "request",
+          "elapsed_seconds": 8.657,
+          "calls": 1,
+          "input_tokens": 3003,
+          "output_tokens": 1170,
+          "patch": false,
+          "passed": false,
+          "terminal": "format"
+        },
+        {
+          "task": "alignment",
+          "mode": "example",
+          "elapsed_seconds": 7.125,
+          "calls": 1,
+          "input_tokens": 3116,
+          "output_tokens": 980,
+          "patch": false,
+          "passed": false,
+          "terminal": "format"
+        },
+        {
+          "task": "interval",
+          "mode": "example",
+          "elapsed_seconds": 11.368,
+          "calls": 1,
+          "input_tokens": 3719,
+          "output_tokens": 1567,
+          "patch": false,
+          "passed": false,
+          "terminal": "format"
+        },
+        {
+          "task": "wrap",
+          "mode": "example",
+          "elapsed_seconds": 8.314,
+          "calls": 1,
+          "input_tokens": 3589,
+          "output_tokens": 1104,
+          "patch": false,
+          "passed": false,
+          "terminal": "format"
+        },
+        {
+          "task": "alignment",
+          "mode": "request",
+          "elapsed_seconds": 16.286,
+          "calls": 1,
+          "input_tokens": 3003,
+          "output_tokens": 2286,
+          "patch": false,
+          "passed": false,
+          "terminal": "format"
+        }
+      ],
+      "pair_summary": {
+        "attempts": 6,
+        "passed": 0,
+        "calls": 12,
+        "input_tokens": 38866,
+        "output_tokens": 16124,
+        "tokens": 54990,
+        "possibly_unmetered": 0,
+        "visible_only": 0,
+        "tokens_per_pass": null,
+        "seconds": null
+      },
+      "pairs": [
+        {
+          "calls": 2,
+          "input_tokens": 6006,
+          "output_tokens": 1712,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "format",
+          "passed": false
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6006,
+          "output_tokens": 1843,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "format",
+          "passed": false
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6232,
+          "output_tokens": 1866,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "format",
+          "passed": false
+        },
+        {
+          "calls": 2,
+          "input_tokens": 7438,
+          "output_tokens": 5663,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "format",
+          "passed": false
+        },
+        {
+          "calls": 2,
+          "input_tokens": 7178,
+          "output_tokens": 2081,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "format",
+          "passed": false
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6006,
+          "output_tokens": 2959,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "format",
+          "passed": false
+        }
+      ]
+    },
+    "eight": {
+      "summary": {
+        "attempts": 8,
+        "passed": 4,
+        "calls": 8,
+        "input_tokens": 25142,
+        "output_tokens": 3949,
+        "tokens": 29091,
+        "possibly_unmetered": 0,
+        "visible_only": 1,
+        "tokens_per_pass": 7273,
+        "seconds": 31.55
+      },
+      "attempts": [
+        {
+          "task": "grouping",
+          "mode": "request",
+          "elapsed_seconds": 3.097,
+          "calls": 1,
+          "input_tokens": 3064,
+          "output_tokens": 380,
+          "regressions": false,
+          "held_out": false,
+          "changed": true,
+          "passed": false,
+          "patch": true,
+          "terminal": "failed"
+        },
+        {
+          "task": "numbering",
+          "mode": "request",
+          "elapsed_seconds": 2.009,
+          "calls": 1,
+          "input_tokens": 3012,
+          "output_tokens": 232,
+          "patch": false,
+          "passed": false,
+          "terminal": "format"
+        },
+        {
+          "task": "filenames",
+          "mode": "request",
+          "elapsed_seconds": 2.864,
+          "calls": 1,
+          "input_tokens": 3137,
+          "output_tokens": 327,
+          "regressions": true,
+          "held_out": true,
+          "changed": true,
+          "passed": true,
+          "patch": true,
+          "terminal": "verified"
+        },
+        {
+          "task": "names",
+          "mode": "request",
+          "elapsed_seconds": 1.448,
+          "calls": 1,
+          "input_tokens": 2861,
+          "output_tokens": 147,
+          "regressions": true,
+          "held_out": true,
+          "changed": true,
+          "passed": true,
+          "patch": true,
+          "terminal": "verified"
+        },
+        {
+          "task": "prices",
+          "mode": "request",
+          "elapsed_seconds": 6.643,
+          "calls": 1,
+          "input_tokens": 3189,
+          "output_tokens": 888,
+          "regressions": false,
+          "held_out": true,
+          "changed": true,
+          "passed": false,
+          "patch": true,
+          "terminal": "failed"
+        },
+        {
+          "task": "ini",
+          "mode": "request",
+          "elapsed_seconds": 6.792,
+          "calls": 1,
+          "input_tokens": 3417,
+          "output_tokens": 873,
+          "regressions": true,
+          "held_out": true,
+          "changed": true,
+          "passed": true,
+          "patch": false,
+          "terminal": "verified"
+        },
+        {
+          "task": "taxround",
+          "mode": "request",
+          "elapsed_seconds": 2.905,
+          "calls": 1,
+          "input_tokens": 3036,
+          "output_tokens": 361,
+          "regressions": true,
+          "held_out": true,
+          "changed": true,
+          "passed": true,
+          "patch": true,
+          "terminal": "verified"
+        },
+        {
+          "task": "lexer",
+          "mode": "request",
+          "elapsed_seconds": 5.789,
+          "calls": 1,
+          "input_tokens": 3426,
+          "output_tokens": 741,
+          "regressions": true,
+          "held_out": false,
+          "changed": true,
+          "passed": false,
+          "patch": false,
+          "terminal": "verified"
+        }
+      ],
+      "pair_summary": {
+        "attempts": 8,
+        "passed": 4,
+        "calls": 16,
+        "input_tokens": 50284,
+        "output_tokens": 8812,
+        "tokens": 59096,
+        "possibly_unmetered": 0,
+        "visible_only": 1,
+        "tokens_per_pass": 14774,
+        "seconds": null
+      },
+      "pairs": [
+        {
+          "calls": 2,
+          "input_tokens": 6128,
+          "output_tokens": 1874,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "failed",
+          "passed": false
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6024,
+          "output_tokens": 450,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "format",
+          "passed": false
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6274,
+          "output_tokens": 668,
+          "selected": 1,
+          "unmetered": false,
+          "terminal": "verified",
+          "passed": true
+        },
+        {
+          "calls": 2,
+          "input_tokens": 5722,
+          "output_tokens": 293,
+          "selected": 1,
+          "unmetered": false,
+          "terminal": "verified",
+          "passed": true
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6378,
+          "output_tokens": 1397,
+          "selected": 2,
+          "unmetered": false,
+          "terminal": "failed",
+          "passed": false
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6834,
+          "output_tokens": 1694,
+          "selected": 1,
+          "unmetered": false,
+          "terminal": "verified",
+          "passed": true
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6072,
+          "output_tokens": 612,
+          "selected": 1,
+          "unmetered": false,
+          "terminal": "verified",
+          "passed": true
+        },
+        {
+          "calls": 2,
+          "input_tokens": 6852,
+          "output_tokens": 1824,
+          "selected": 1,
+          "unmetered": false,
+          "terminal": "verified",
+          "passed": false
+        }
+      ]
+    }
+  },
+  "probes": {
+    "six": {
+      "summary": {
+        "attempts": 6,
+        "passed": 0,
+        "calls": 12,
+        "input_tokens": 38866,
+        "output_tokens": 16124,
+        "tokens": 54990,
+        "possibly_unmetered": 0,
+        "visible_only": 0,
+        "tokens_per_pass": null,
+        "seconds": null
+      },
+      "attempts": [
+        {
+          "task": "alignment",
+          "mode": "request",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 6006,
+          "output_tokens": 1712,
+          "terminal": "abstain",
+          "passed": false
+        },
+        {
+          "task": "alignment",
+          "mode": "request",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 6006,
+          "output_tokens": 1843,
+          "terminal": "abstain",
+          "passed": false
+        },
+        {
+          "task": "alignment",
+          "mode": "example",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 6232,
+          "output_tokens": 1866,
+          "terminal": "abstain",
+          "passed": false
+        },
+        {
+          "task": "interval",
+          "mode": "example",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 7438,
+          "output_tokens": 5663,
+          "terminal": "abstain",
+          "passed": false
+        },
+        {
+          "task": "wrap",
+          "mode": "example",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 7178,
+          "output_tokens": 2081,
+          "terminal": "abstain",
+          "passed": false
+        },
+        {
+          "task": "alignment",
+          "mode": "request",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 6006,
+          "output_tokens": 2959,
+          "terminal": "abstain",
+          "passed": false
+        }
+      ]
+    },
+    "eight": {
+      "summary": {
+        "attempts": 8,
+        "passed": 4,
+        "calls": 16,
+        "input_tokens": 50284,
+        "output_tokens": 8812,
+        "tokens": 59096,
+        "possibly_unmetered": 0,
+        "visible_only": 0,
+        "tokens_per_pass": 14774,
+        "seconds": null
+      },
+      "attempts": [
+        {
+          "task": "grouping",
+          "mode": "request",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 6128,
+          "output_tokens": 1874,
+          "terminal": "abstain",
+          "passed": false
+        },
+        {
+          "task": "numbering",
+          "mode": "request",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 6024,
+          "output_tokens": 450,
+          "terminal": "abstain",
+          "passed": false
+        },
+        {
+          "task": "filenames",
+          "mode": "request",
+          "selected": 1,
+          "calls": 2,
+          "input_tokens": 6274,
+          "output_tokens": 668,
+          "terminal": "verified",
+          "passed": true
+        },
+        {
+          "task": "names",
+          "mode": "request",
+          "selected": 1,
+          "calls": 2,
+          "input_tokens": 5722,
+          "output_tokens": 293,
+          "terminal": "verified",
+          "passed": true
+        },
+        {
+          "task": "prices",
+          "mode": "request",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 6378,
+          "output_tokens": 1397,
+          "terminal": "abstain",
+          "passed": false
+        },
+        {
+          "task": "ini",
+          "mode": "request",
+          "selected": 1,
+          "calls": 2,
+          "input_tokens": 6834,
+          "output_tokens": 1694,
+          "terminal": "verified",
+          "passed": true
+        },
+        {
+          "task": "taxround",
+          "mode": "request",
+          "selected": 1,
+          "calls": 2,
+          "input_tokens": 6072,
+          "output_tokens": 612,
+          "terminal": "verified",
+          "passed": true
+        },
+        {
+          "task": "lexer",
+          "mode": "request",
+          "selected": 0,
+          "calls": 2,
+          "input_tokens": 6852,
+          "output_tokens": 1824,
+          "terminal": "abstain",
+          "passed": false
+        }
+      ]
+    }
+  },
+  "fallback": {
+    "strict": {
+      "six": [
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 994
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 673
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3116,
+          "output_tokens": 886
+        },
+        {
+          "task": "interval",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3719,
+          "output_tokens": 4096
+        },
+        {
+          "task": "wrap",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3589,
+          "output_tokens": 977
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 673
+        }
+      ],
+      "reader_sha256": "20e57a711aa5aca77bdd084bde46bf7b91d6ed46814a1e5df51e04f318a12ba4",
+      "candidates": {
+        "original": [
+          {
+            "task": "grouping",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3064,
+            "output_tokens": 1494
+          },
+          {
+            "task": "numbering",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3012,
+            "output_tokens": 218
+          },
+          {
+            "task": "filenames",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3137,
+            "output_tokens": 341
+          },
+          {
+            "task": "names",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 2861,
+            "output_tokens": 146
+          },
+          {
+            "task": "prices",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3189,
+            "output_tokens": 509
+          },
+          {
+            "task": "ini",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3417,
+            "output_tokens": 821
+          },
+          {
+            "task": "taxround",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3036,
+            "output_tokens": 251
+          },
+          {
+            "task": "lexer",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3426,
+            "output_tokens": 1083
+          }
+        ],
+        "mimo": [
+          {
+            "task": "grouping",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3241,
+            "output_tokens": 718
+          },
+          {
+            "task": "numbering",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3160,
+            "output_tokens": 233
+          },
+          {
+            "task": "filenames",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3292,
+            "output_tokens": 557
+          },
+          {
+            "task": "names",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 2997,
+            "output_tokens": 2861
+          },
+          {
+            "task": "prices",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3373,
+            "output_tokens": 1636
+          },
+          {
+            "task": "ini",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3561,
+            "output_tokens": 3514
+          },
+          {
+            "task": "taxround",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3194,
+            "output_tokens": 1459
+          },
+          {
+            "task": "lexer",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3591,
+            "output_tokens": 3471
+          }
+        ],
+        "qwen": [
+          {
+            "task": "grouping",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3241,
+            "output_tokens": 443
+          },
+          {
+            "task": "numbering",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3160,
+            "output_tokens": 73
+          },
+          {
+            "task": "filenames",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3292,
+            "output_tokens": 505
+          },
+          {
+            "task": "names",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 2997,
+            "output_tokens": 320
+          },
+          {
+            "task": "prices",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3373,
+            "output_tokens": 1856
+          },
+          {
+            "task": "ini",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3561,
+            "output_tokens": 1546
+          },
+          {
+            "task": "taxround",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3194,
+            "output_tokens": 1545
+          },
+          {
+            "task": "lexer",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3591,
+            "output_tokens": 1223
+          }
+        ],
+        "single": [
+          {
+            "task": "grouping",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3241,
+            "output_tokens": 1685
+          },
+          {
+            "task": "numbering",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3160,
+            "output_tokens": 70
+          },
+          {
+            "task": "filenames",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3292,
+            "output_tokens": 439
+          },
+          {
+            "task": "names",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 2997,
+            "output_tokens": 327
+          },
+          {
+            "task": "prices",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3373,
+            "output_tokens": 4096
+          },
+          {
+            "task": "ini",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3561,
+            "output_tokens": 1330
+          },
+          {
+            "task": "taxround",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3194,
+            "output_tokens": 415
+          },
+          {
+            "task": "lexer",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3591,
+            "output_tokens": 1077
+          }
+        ]
+      },
+      "orders": {
+        "original_mimo": {
+          "attempts": 8,
+          "passed": 5,
+          "calls": 12,
+          "input_tokens": 38507,
+          "output_tokens": 10921,
+          "tokens": 49428,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 9886,
+          "seconds": null
+        },
+        "mimo_original": {
+          "attempts": 8,
+          "passed": 5,
+          "calls": 14,
+          "input_tokens": 45678,
+          "output_tokens": 18948,
+          "tokens": 64626,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 12925,
+          "seconds": null
+        },
+        "original_qwen": {
+          "attempts": 8,
+          "passed": 4,
+          "calls": 12,
+          "input_tokens": 38507,
+          "output_tokens": 8458,
+          "tokens": 46965,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 11741,
+          "seconds": null
+        },
+        "qwen_original": {
+          "attempts": 8,
+          "passed": 4,
+          "calls": 14,
+          "input_tokens": 45654,
+          "output_tokens": 11977,
+          "tokens": 57631,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 14408,
+          "seconds": null
+        },
+        "original_single": {
+          "attempts": 8,
+          "passed": 4,
+          "calls": 12,
+          "input_tokens": 38507,
+          "output_tokens": 11791,
+          "tokens": 50298,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 12574,
+          "seconds": null
+        },
+        "single_original": {
+          "attempts": 8,
+          "passed": 4,
+          "calls": 15,
+          "input_tokens": 48690,
+          "output_tokens": 14156,
+          "tokens": 62846,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 15712,
+          "seconds": null
+        }
+      },
+      "fresh": [
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 718
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 1170
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3116,
+          "output_tokens": 980
+        },
+        {
+          "task": "interval",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3719,
+          "output_tokens": 1567
+        },
+        {
+          "task": "wrap",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3589,
+          "output_tokens": 1104
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 2286
+        },
+        {
+          "task": "grouping",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3064,
+          "output_tokens": 380
+        },
+        {
+          "task": "numbering",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3012,
+          "output_tokens": 232
+        },
+        {
+          "task": "filenames",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 3137,
+          "output_tokens": 327
+        },
+        {
+          "task": "names",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 2861,
+          "output_tokens": 147
+        },
+        {
+          "task": "prices",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3189,
+          "output_tokens": 888
+        },
+        {
+          "task": "ini",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 3417,
+          "output_tokens": 873
+        },
+        {
+          "task": "taxround",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 3036,
+          "output_tokens": 361
+        },
+        {
+          "task": "lexer",
+          "visible": true,
+          "public": false,
+          "held_out": false,
+          "passed": false,
+          "input_tokens": 3426,
+          "output_tokens": 741
+        }
+      ]
+    },
+    "native": {
+      "six": [
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 994
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 673
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3116,
+          "output_tokens": 886
+        },
+        {
+          "task": "interval",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3719,
+          "output_tokens": 4096
+        },
+        {
+          "task": "wrap",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3589,
+          "output_tokens": 977
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 673
+        }
+      ],
+      "reader_sha256": "ba26677fedc194b38d490d16cbc6932b25a112bae085f9d430fc696e1e7ac136",
+      "candidates": {
+        "original": [
+          {
+            "task": "grouping",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3064,
+            "output_tokens": 1494
+          },
+          {
+            "task": "numbering",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3012,
+            "output_tokens": 218
+          },
+          {
+            "task": "filenames",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3137,
+            "output_tokens": 341
+          },
+          {
+            "task": "names",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 2861,
+            "output_tokens": 146
+          },
+          {
+            "task": "prices",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3189,
+            "output_tokens": 509
+          },
+          {
+            "task": "ini",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3417,
+            "output_tokens": 821
+          },
+          {
+            "task": "taxround",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3036,
+            "output_tokens": 251
+          },
+          {
+            "task": "lexer",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3426,
+            "output_tokens": 1083
+          }
+        ],
+        "mimo": [
+          {
+            "task": "grouping",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3241,
+            "output_tokens": 718
+          },
+          {
+            "task": "numbering",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3160,
+            "output_tokens": 233
+          },
+          {
+            "task": "filenames",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3292,
+            "output_tokens": 557
+          },
+          {
+            "task": "names",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 2997,
+            "output_tokens": 2861
+          },
+          {
+            "task": "prices",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3373,
+            "output_tokens": 1636
+          },
+          {
+            "task": "ini",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3561,
+            "output_tokens": 3514
+          },
+          {
+            "task": "taxround",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3194,
+            "output_tokens": 1459
+          },
+          {
+            "task": "lexer",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3591,
+            "output_tokens": 3471
+          }
+        ],
+        "qwen": [
+          {
+            "task": "grouping",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3241,
+            "output_tokens": 443
+          },
+          {
+            "task": "numbering",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3160,
+            "output_tokens": 73
+          },
+          {
+            "task": "filenames",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3292,
+            "output_tokens": 505
+          },
+          {
+            "task": "names",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 2997,
+            "output_tokens": 320
+          },
+          {
+            "task": "prices",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3373,
+            "output_tokens": 1856
+          },
+          {
+            "task": "ini",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3561,
+            "output_tokens": 1546
+          },
+          {
+            "task": "taxround",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 3194,
+            "output_tokens": 1545
+          },
+          {
+            "task": "lexer",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3591,
+            "output_tokens": 1223
+          }
+        ],
+        "single": [
+          {
+            "task": "grouping",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3241,
+            "output_tokens": 1685
+          },
+          {
+            "task": "numbering",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3160,
+            "output_tokens": 70
+          },
+          {
+            "task": "filenames",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3292,
+            "output_tokens": 439
+          },
+          {
+            "task": "names",
+            "visible": true,
+            "public": true,
+            "held_out": true,
+            "passed": true,
+            "input_tokens": 2997,
+            "output_tokens": 327
+          },
+          {
+            "task": "prices",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3373,
+            "output_tokens": 4096
+          },
+          {
+            "task": "ini",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3561,
+            "output_tokens": 1330
+          },
+          {
+            "task": "taxround",
+            "visible": false,
+            "public": false,
+            "held_out": null,
+            "passed": false,
+            "input_tokens": 3194,
+            "output_tokens": 415
+          },
+          {
+            "task": "lexer",
+            "visible": true,
+            "public": false,
+            "held_out": false,
+            "passed": false,
+            "input_tokens": 3591,
+            "output_tokens": 1077
+          }
+        ]
+      },
+      "orders": {
+        "original_mimo": {
+          "attempts": 8,
+          "passed": 7,
+          "calls": 9,
+          "input_tokens": 28733,
+          "output_tokens": 8334,
+          "tokens": 37067,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 5295,
+          "seconds": null
+        },
+        "mimo_original": {
+          "attempts": 8,
+          "passed": 7,
+          "calls": 14,
+          "input_tokens": 45678,
+          "output_tokens": 18948,
+          "tokens": 64626,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 9232,
+          "seconds": null
+        },
+        "original_qwen": {
+          "attempts": 8,
+          "passed": 7,
+          "calls": 9,
+          "input_tokens": 28733,
+          "output_tokens": 6086,
+          "tokens": 34819,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 4974,
+          "seconds": null
+        },
+        "qwen_original": {
+          "attempts": 8,
+          "passed": 7,
+          "calls": 14,
+          "input_tokens": 45654,
+          "output_tokens": 11977,
+          "tokens": 57631,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 8233,
+          "seconds": null
+        },
+        "original_single": {
+          "attempts": 8,
+          "passed": 7,
+          "calls": 9,
+          "input_tokens": 28733,
+          "output_tokens": 5940,
+          "tokens": 34673,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 4953,
+          "seconds": null
+        },
+        "single_original": {
+          "attempts": 8,
+          "passed": 7,
+          "calls": 15,
+          "input_tokens": 48690,
+          "output_tokens": 14156,
+          "tokens": 62846,
+          "possibly_unmetered": 0,
+          "visible_only": 0,
+          "tokens_per_pass": 8978,
+          "seconds": null
+        }
+      },
+      "fresh": [
+        {
+          "task": "alignment",
+          "visible": true,
+          "public": false,
+          "held_out": false,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 718
+        },
+        {
+          "task": "alignment",
+          "visible": true,
+          "public": false,
+          "held_out": false,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 1170
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3116,
+          "output_tokens": 980
+        },
+        {
+          "task": "interval",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3719,
+          "output_tokens": 1567
+        },
+        {
+          "task": "wrap",
+          "visible": true,
+          "public": false,
+          "held_out": false,
+          "passed": false,
+          "input_tokens": 3589,
+          "output_tokens": 1104
+        },
+        {
+          "task": "alignment",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3003,
+          "output_tokens": 2286
+        },
+        {
+          "task": "grouping",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3064,
+          "output_tokens": 380
+        },
+        {
+          "task": "numbering",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 3012,
+          "output_tokens": 232
+        },
+        {
+          "task": "filenames",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 3137,
+          "output_tokens": 327
+        },
+        {
+          "task": "names",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 2861,
+          "output_tokens": 147
+        },
+        {
+          "task": "prices",
+          "visible": false,
+          "public": false,
+          "held_out": null,
+          "passed": false,
+          "input_tokens": 3189,
+          "output_tokens": 888
+        },
+        {
+          "task": "ini",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 3417,
+          "output_tokens": 873
+        },
+        {
+          "task": "taxround",
+          "visible": true,
+          "public": true,
+          "held_out": true,
+          "passed": true,
+          "input_tokens": 3036,
+          "output_tokens": 361
+        },
+        {
+          "task": "lexer",
+          "visible": true,
+          "public": false,
+          "held_out": false,
+          "passed": false,
+          "input_tokens": 3426,
+          "output_tokens": 741
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "controller": "0a5bbacea4e92e27c210005f414fdb8421eb1baf1a852c21d7239124567d6a3c",
+  "model": {
+    "context": 32768,
+    "local_id": "56671c2ab938",
+    "model": "qwen3.5:9b",
+    "seed": 42,
+    "think": false
+  },
+  "parent": "0218dbcc7d8ab97f4f89d0d3129d9275898d99836ca1cd47b2554155c58781b7",
+  "temperatures": [
+    0,
+    0.2,
+    0.35,
+    0.5
+  ]
+}

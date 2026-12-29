@@ -661,11 +661,14 @@ footer .brand { font-size: 1.3rem; }
 .verdicts th, .verdicts td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
 .verdicts th { font: 600 .95rem var(--sans); color: var(--ink-2); }
 .verdicts td small { color: var(--ink-2); }
+.coding th[scope="row"] { color: var(--ink); }
+.coding small { color: var(--ink-2); font-weight: 400; }
 .verdicts code { font-size: .8rem; }
 .verdicts .stamp { transform: rotate(-3deg); }
 @media (max-width: 600px) {
   .verdicts table { min-width: 0; }
   .verdicts th, .verdicts td { padding: 8px 10px; }
+  .coding th, .coding td { padding-inline: clamp(4px, 7vw - 18px, 10px); }
   .verdicts code { overflow-wrap: anywhere; }
   .verdicts .stamp { font-size: .62rem; padding: 2px 5px; }
 }

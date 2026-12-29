@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Session promise ledger: a reply's closing Next line is recorded and the next turn that does not start it is told 'you said X next' (T-4131 part 1) (T-10498).
+- Catch it earlier: brief guard passes a lane's .fm-scratch/ before focus; six earlier members pinned by tests (T-6652).
+- General visual-variety layer: every visual Sampo makes (pages, decks, icons,… (T-6518).
 ## 1.2.52 — 2026-12-26
 
 ### Factory and everyday use

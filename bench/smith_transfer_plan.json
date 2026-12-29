@@ -1,0 +1,78 @@
+{
+  "files": {
+    "smith_blind.py": "87194210b547e4206a8fac0b422ce79f810a250f3edff50afb64304198d2b974",
+    "smith_blind_reader.py": "068684f33e5cef747a939e8a963c4c8f430f786cd1651c21e382043b90d07a93",
+    "smith_large.py": "254729f3b0fa79b8ca731b245f4db2fd4d9133448c47e1212f33fb295dc600cd",
+    "smith_tasks.py": "1867d18e361d2b633376c2e637875d64757a3a43ef1614afe2bbae8c9cd4a03f",
+    "smith_transfer.py": "092cde76370f6eb31e0897bd249b9f99f2c159ae05864165b16d7919792d20db",
+    "smith_transfer_run.py": "611e55bab8bd23b3a1c3e3622ca77a478baf42cdc9ad240c5c39bccaf4f2d01d",
+    "transfer/manifest.json": "36650672831da28b70fe92a19f84182adb56a0fcb2bf962326a41544b760863d"
+  },
+  "inputs": [
+    {
+      "digest": "ce9e2665ca9badc3423e406999a51868e03e6a8064c057595e4132c5f010ca62",
+      "name": "expiry"
+    },
+    {
+      "digest": "8c6137c401f47a517e71c3546fae013cc08aba30fc161eb8fb715a97721af35e",
+      "name": "journals"
+    },
+    {
+      "digest": "86184a264e2bdeea427c47cdb8c84614cacdf1e29684f8d9b2888c9caef2cad6",
+      "name": "sealed"
+    },
+    {
+      "digest": "ec498479b89c29cc1611f43d5f4eb33fccacd9246db018cc902fff89f7a40517",
+      "name": "inventory"
+    },
+    {
+      "digest": "77282f0f2bcbcf5f6b0cb7c5abb42fbecda5e7d613334622dd0368c34b1153ee",
+      "name": "backfill"
+    },
+    {
+      "digest": "9b91e657a367d6a46cec6e7bea6ed895b504e41f14c48452d040afcebaf0c5e4",
+      "name": "singlepass"
+    },
+    {
+      "digest": "10aa378fb507cb4f461151de10ed76149a6601c01d746555f2f579d156ba6871",
+      "name": "grid"
+    },
+    {
+      "digest": "90ba8164c2deff62f5dff194cc7f262c4b0eacd69df7eed0c51335c183bd9d21",
+      "name": "episodes"
+    },
+    {
+      "digest": "1c572ecaac1c6340f1627c0be08793102797112abf35f378422fdb70fde543d4",
+      "name": "masks"
+    },
+    {
+      "digest": "7fcf2581551717dc93e700f6717b684812af82e94b57c7891a594765122873ba",
+      "name": "symbols"
+    },
+    {
+      "digest": "44f2a48cee60b5deede6f2161e0599c4a325d6c75f91b091e127c1eeec36a392",
+      "name": "frames"
+    },
+    {
+      "digest": "813842490bfda03346015260f3de20f1f6a6eae92ed312db2bdb769ce15a8f77",
+      "name": "activity"
+    }
+  ],
+  "model": {
+    "context": 24576,
+    "local_id": "f38aa0c53da5",
+    "model": "gpt-oss:20b",
+    "seed": 42,
+    "temperature": 0,
+    "think": "low"
+  },
+  "output": {
+    "code": 6144,
+    "repair": 6144,
+    "select": 512,
+    "tests": 4096
+  },
+  "read_bytes": 34000,
+  "seconds": 360,
+  "turns": 3
+}

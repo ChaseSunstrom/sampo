@@ -1,6 +1,6 @@
 # Factory security review (T-10509)
 
-Code id: eea2eb32912a4f8ea2217195dbef06e13e45cb3f65bbbd88a582226a0dec32f6
+Code id: 649ee93e57d625495c0e52a69a658a98e0bbc56113fb304134894a2235d8592c
 
 What the hub exposes, what protects it and what does not. File names are under `plugin/lib/sampo/factory/` unless a path is
 given. A sentence here that the code no longer bears out is a fault: correct it with the change that made it false.
@@ -120,8 +120,10 @@ given. A sentence here that the code no longer bears out is a fault: correct it 
   row that carries one is taken as of now. A usage row's time is stored as UTC in one format, and the daily round puts right
   what an older build stored otherwise (store.py `usage_time`).
 - Usage rows go their own way (usage.py): at most 1,000 in a report, each checked when it comes in, and one that is wrong refuses the
-  report. They are kept as rows, so names that an older build stored are cleaned and cut each time they are read. An answer
-  tells the 1,000 dearest groups of project, provider and account apart and sums the others into one called `other`; the map
+  report. They are kept as rows, so names that an older build stored are cleaned and cut each time they are read. The usage
+  answer groups by project, provider and account. With `?models=1`, it also groups by the reported model label.
+  Both forms require the same org read access and have separate cache entries. Each keeps the 1,000 most expensive
+  groups separate and sums the rest under `other`. The map
   tells the 1,000 dearest pairs of machine and project of the last day apart, and gives each machine that has more one `other`.
   Both are read on a connection of their own, so no other request waits, and an answer that took 0.05 s of work
   or more (some 20,000 rows) serves an org for 30 s (`usage.shared`). Removing a machine's usage ends that answer once the removal
@@ -541,3 +543,79 @@ given. A sentence here that the code no longer bears out is a fault: correct it 
   * Examples for invalid read-card inputs use fixed sample paths and values for bundled cards.
     They do not apply changes, infer targets, or cause retries. Factory handlers, access controls
     and network listeners are unchanged. Existing limits and the separate owner review still apply.
+- 2026-12-27 (T-6090): Author review of Smith worker limits and test selection for 490f1101aa42 against eea2eb32912a.
+  * A shell job has at most the remaining run time. Workspace waits count toward the deadline.
+    A suggested project test can give feedback when only the recorder can access a generated check.
+    The original criteria still require evidence. Worker filesystem permissions are unchanged.
+- 2026-12-27 (T-4282): Author review of Smith plan repairs for 117b3cf21e32 against 490f1101aa42.
+  * Extra criteria stay within the eight-check limit and pass through the ordinary plan checks.
+    The worker still needs to verify them. The path question can only supply tracked names to
+    a single incomplete step. Its answer cannot replace the step or issue a command.
+  * Removing redundant headings and initial inline code formatting leaves the interpretation
+    checks in place. No changes to Factory handlers, authentication, permissions or network
+    listeners. The separate owner review still applies.
+- 2026-12-27 (T-2878): Author review of Smith file arguments and local patch handling for c80b93d10f41 against 117b3cf21e32.
+  * The local reader accepts a bounded single-file proposal only on an eligible turn. It checks
+    project paths, links, hidden files and planned scope before loading text. A malformed patch
+    cannot supply a nested command. Native tools take precedence.
+  * Existing files need ordered, unique anchors and unchanged source at application. Additions
+    use exclusive creation. Both actions still pass through the normal guards. Search checks
+    the same file constraints and repeat notices omit the source loaded by the reader.
+  * Missing write arguments stop before file access. Factory endpoints, authentication,
+    network listeners and model routing are unchanged. The separate owner review still applies.
+- 2026-12-27 (T-11373): Author review of calling-card selection for c35d1923271f against c80b93d10f41.
+  * The picker applies the result limit after eligibility checks. Smith can retain additional
+    read cards for a read-only phase. Each phase still shows at most five matches. Write cards
+    stay out of read-only prompts. The extra choices use the same reach and backoff checks.
+  * Selection runs no card code. Execution permissions, confinement, model routing and Factory
+    endpoints are unchanged. The separate owner review still applies.
+- 2026-12-27 (T-14520): Author review of calling-card input checks for b57d4dab9305 against c35d1923271f.
+  * Read cards check nested inputs against the declared schema before generation. Missing paths
+    in lists use the existing path hint policy and one listing per call. No hint is applied as input.
+  * The MCP description and read-card examples use fixed sample values. The change grants no
+    new tool access or retry permission. Write checks, confinement, Factory routes and listeners
+    are unchanged. The separate owner review still applies.
+- 2026-12-27 (T-10518): Author review of the Tasks view for a5da61246cce against b57d4dab9305.
+  * The view uses the same machine reports. Each column reads one known counter and uses only
+    nonnegative safe integers to size its bars. Machine names stay in text nodes, titles and
+    accessibility labels. Pagination uses the existing read path. The four screenshots show
+    the fixture fleet. No route, permission, listener or model setting changed.
+  * The separate owner review still applies.
+- 2026-12-27 (T-12452): Author review of Queue and Pipeline for a8d022b32964 against a5da61246cce.
+  * Both views combine the existing machine count and preview locally. The total uses
+    nonnegative safe integers and row counts. Missing counters leave partial totals
+    labeled. Selection and pagination still use the same machine reports. Names and
+    titles stay in text nodes. The views add no request, order or permission.
+  * The eight screenshots use the served fixture fleet. The separate owner review still applies.
+- 2026-12-27 (T-2939): Author review of Smith's file selection for 29bcf477d386 against a8d022b32964.
+  * Smith orders tracked paths for the existing fenced planner and closing prompts.
+    One optional local Git log reads names only. Removed paths cannot enter the list.
+    Search parses literal paths before checking visibility, ranks visible matches
+    and counts overflow after filtering. No model choice, tool permission, endpoint
+    or access to the Factory changed.
+  * The separate owner review still applies.
+- 2026-12-27 (T-2974): Author review of lake identity lookup for 4d5ebbc92569 against 29bcf477d386.
+  * The lake and isolated Jeff intake evaluation use one local Git config read per
+    distinct project root to find names to strip. The command uses fixed arguments,
+    the existing Git runner and a five-second timeout. It no longer queues behind
+    verification commands. Exclusion rules, exports and Factory routes are unchanged.
+  * The separate owner review still applies.
+- 2026-12-27 (T-4493): Author review of Smith's step handoff for d9344920aada against 4d5ebbc92569.
+  * Smith keeps the requested line range in the run. It reads that range again through
+    the normal path and visibility checks and includes it in the existing data envelope
+    if it fits. Only the reader's own final continuation line can mark the end of a range.
+    No change to Factory routes, permissions, model routing or prompt budgets.
+  * The separate owner review still applies.
+- 2026-12-27 (T-1398): Author review of Smith whitespace matching for d1812a1952d6 against d9344920aada.
+  * Smith locates a unique normalized span in the supplied text. It preserves indentation
+    preceding the selected text and consumes the requested boundary newlines only when
+    present. Both the preview and editor still check the resulting edit with the guard.
+    No change to routes, permissions, file access or model selection.
+  * The separate owner review still applies.
+- 2026-12-27 (T-10514): Author review of the Costs model breakdown for 649ee93e57d6 against d1812a1952d6.
+  * The optional usage query returns model labels already in the selected org's usage rows. It uses
+    fixed grouping columns and the existing group limit. Labels go through the same cleaning and
+    64-character limit as other names. The browser displays them as text and filters in memory.
+  * Checked the report through the hub, denial across organizations, separate cached answers,
+    totals, missing labels, long names and rendering in Chromium. No new collection or write scope.
+    The separate owner review still applies.

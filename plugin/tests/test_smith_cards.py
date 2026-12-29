@@ -468,6 +468,7 @@ class FirstOffer(unittest.TestCase):
         self.write = dict(name="repair", read=False, purpose="fix a file", inputs={})
         self.enterContext(mock.patch.object(callcards.c, "state_dir", return_value=tmp.name))
         self.enabled = self.enterContext(mock.patch.object(callcards, "enabled", return_value=True))
+        self.real_pick = callcards.pick
         self.pick = self.enterContext(mock.patch.object(callcards, "pick", return_value={"cards": [self.read, self.write]}))
         self.path = callcards.offers_path()
         for target, methods in ((smith, ("selfstate_block", "variant_note", "user_note")),
@@ -514,6 +515,31 @@ class FirstOffer(unittest.TestCase):
         self.assertNotIn("outline (reads)", self.prompt("step:1"))
         self.pick.assert_called_once()
         self.assertFalse(self.rows())
+
+    def test_writes_cannot_crowd_all_reads_out_of_measurement(self):
+        from sampo import callcards
+        run = self.run_
+        run.read_only = run.measuring = True
+        writes = [dict(self.write, name=f"repair-{i}") for i in range(5)]
+        reads = [dict(self.read, name=f"outline-{i}") for i in range(6)]
+        # One ranked deck for both phases. The measurement must never offer a write.
+        def ranked(text, k=5, root=None):
+            return [(0.8, c) for c in (writes + reads)[:k]]
+        with mock.patch.object(callcards, "rank", side_effect=ranked) as rank, \
+                mock.patch.object(callcards, "_held_back", return_value=set()), \
+                mock.patch.object(callcards, "cards", return_value=({}, {})), \
+                mock.patch.object(callcards, "example_call", return_value="") as example:
+            self.pick.side_effect = self.real_pick
+            self.assertEqual([c["name"] for c in run.offered()], [c["name"] for c in reads[:5]])
+            self.prompt("measure")
+            self.assertEqual(self.rows(), [("smith", c["name"]) for c in reads[:5]])
+            run.read_only = run.measuring = False
+            run.plan = {"title": "repair the calculation"}
+            self.assertEqual([c["name"] for c in run.offered()], [c["name"] for c in writes])
+            self.prompt("step:1")
+            rank.assert_called_once()
+            self.assertEqual(example.call_count, 10)
+        self.assertEqual(len(self.rows()), 10)
 
     def test_only_shown_cards_are_counted_once_when_the_read_only_phase_ends(self):
         run = self.run_

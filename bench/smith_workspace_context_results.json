@@ -1,0 +1,67 @@
+{
+  "public": "353d0e280d06769962d64cf13c305cc787196be97982a046d707892f88f081a8",
+  "grader": "d6dd520779e2e884853e7b18016b0a10444df4065d6b1cc2ef88af16c7fb7928",
+  "script": "4d9d513bbbf595415c8d90180d038d8f0ffa9611a4a10498838de4bd4de18264",
+  "selection": "1a6ec1c8e11942d642f6dcac16d618b5a07f58005749c9f2a3efcc8348cd3bdc",
+  "limit": 35000,
+  "tasks": 6,
+  "both": 6,
+  "complete": 6,
+  "applicable": 6,
+  "rows": [
+    {
+      "language": "python",
+      "read_bytes": 34992,
+      "files_read": 2,
+      "both": true,
+      "lines": 2,
+      "covered": 2,
+      "applicable": true
+    },
+    {
+      "language": "python",
+      "read_bytes": 34976,
+      "files_read": 2,
+      "both": true,
+      "lines": 2,
+      "covered": 2,
+      "applicable": true
+    },
+    {
+      "language": "python",
+      "read_bytes": 25027,
+      "files_read": 2,
+      "both": true,
+      "lines": 8,
+      "covered": 8,
+      "applicable": true
+    },
+    {
+      "language": "javascript",
+      "read_bytes": 20525,
+      "files_read": 2,
+      "both": true,
+      "lines": 9,
+      "covered": 9,
+      "applicable": true
+    },
+    {
+      "language": "javascript",
+      "read_bytes": 20525,
+      "files_read": 2,
+      "both": true,
+      "lines": 2,
+      "covered": 2,
+      "applicable": true
+    },
+    {
+      "language": "javascript",
+      "read_bytes": 20525,
+      "files_read": 2,
+      "both": true,
+      "lines": 2,
+      "covered": 2,
+      "applicable": true
+    }
+  ]
+}

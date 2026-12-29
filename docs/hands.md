@@ -14,9 +14,17 @@ The MCP integration offers three read tools. Use `card_find` to rank read cards,
 
 When cards are enabled, Sampo suggests matching calls during task creation. For example, `sampo task new "Find callers of saved_path" --type ANALYSIS --tier S --step "List saved_path callers" --ac "Report each call site :: sampo card call py-callers name=saved_path"` creates an analysis task with a check. A miss records a short pattern in the project. Smith can show a checked example from an earlier card test when the definition and cases still match. To request a reusable operation after a proven close, use `sampo task finish ID --card "rename a symbol across files"` with the real task ID. Omit paths and private data. If verification is still pending, retry just this request after the checks finish. Sensitive projects skip shared requests.
 
-An invalid read-card call can return example JSON in `next`. Replace the sample values with real
-worktree-relative paths. For example, `read-ranges` takes two arrays such as
-`{"files":["app.py"],"ranges":["app.py:1-3"]}`. An input error leaves the working tree alone.
+Smith shows up to five eligible calling cards at a time. Cards held back after repeated unused offers or poor retrieval no longer occupy those slots. During a read-only measurement Smith can show the next matching read cards when write cards rank higher. Once editing begins, Smith uses the original ranking across both kinds of card. Only cards shown in the prompt count as offers.
+
+An invalid read-card call can return example JSON or a suggested file in `next`. Check the path before trying again. The file must exist in the current worktree. A call with invalid inputs leaves the working tree alone.
+
+| Card | Example `inputs` for `card_call` |
+|---|---|
+| `read-ranges` reads several files | `{"files":["app.py"],"ranges":["app.py:1-3"]}` |
+| `code-slice` reads ranges in one file | `{"path":"app.py","ranges":[{"start":1,"end":2}]}` |
+| `md-section` reads one Markdown section | `{"path":"README.md","heading":"Install"}` |
+
+Both range formats use one-based line numbers and include the last line. `code-slice` checks each range for integer `start` and `end` values before running. Omit `heading` in `md-section` to see the heading tree.
 
 Use a short chain when you need both an outline and its callers. This example reads the Sampo checkout.
 
@@ -50,6 +58,8 @@ A purpose is a preference. An avoid entry excludes the job and also excludes cal
 ## Measure the result
 
 Use `sampo card reach` to measure retrieval on held-out examples. Use `sampo card gap` to see which task kinds the calling cards serve and which they leave uncovered. Use `sampo card bench` to summarize recorded comparisons with and without cards. The `--by model` view groups comparable pairs by the model that answered. Fewer than ten pairs are insufficient for a verdict. For a saved run, use `sampo card bench --held RUN` with its run ID to restrict the benchmark to holdouts graded by Sonnet or Opus. Use `sampo exam gap` to review saved comparisons against the reference arm. A new paid reference run requires separate authorization. Keep task IDs, checks and model configurations aligned when comparing cost per verified result.
+
+On December 27, the 78 bundled cards included 27 read cards. With each example removed from its own card before ranking, the intended card ranked first on 264 of 355 examples (74.4%) and in the top three on 295 (83.1%). These figures measure how often the search finds the intended card. The outcome of a task still depends on the operation, its inputs and the checks that follow.
 
 Use `sampo card verify NAME --model PROFILE` to have one named local code model write the card a second time in a scratch copy and compare the results. It takes one profile, not a list, and the profile must be a local code profile. The card is marked proven only when both writers agree; a disagreement, or any failure to run, leaves it provisional, and the command exits 1. `pick` then ranks the proven card first. `--json` prints the status record.
 

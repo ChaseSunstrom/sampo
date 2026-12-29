@@ -1,0 +1,258 @@
+{
+  "batches": {
+    "control": {
+      "bounded_targets": 2,
+      "edit": 9,
+      "failed": 4,
+      "matched_keys": 2,
+      "missing_content": 4,
+      "multiline_targets": 3,
+      "traces": 3,
+      "write": 11
+    },
+    "original": {
+      "edit": 29,
+      "failed": 4,
+      "matched_keys": 2,
+      "missing_anchor": 2,
+      "missing_content": 2,
+      "multiline_targets": 0,
+      "traces": 3,
+      "write": 21
+    },
+    "planner": {
+      "bounded_targets": 3,
+      "edit": 34,
+      "failed": 7,
+      "matched_keys": 2,
+      "missing_anchor": 2,
+      "missing_content": 5,
+      "multiline_targets": 3,
+      "traces": 6,
+      "write": 39
+    }
+  },
+  "first_replies": {
+    "oss": {
+      "attempts": [
+        {
+          "file_sections": 3,
+          "mode": "request",
+          "result": "refused",
+          "task": "alignment"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "refused",
+          "task": "alignment"
+        },
+        {
+          "file_sections": 1,
+          "mode": "example",
+          "result": "failed",
+          "task": "alignment"
+        },
+        {
+          "file_sections": 1,
+          "mode": "example",
+          "result": "cut",
+          "task": "interval"
+        },
+        {
+          "file_sections": 3,
+          "mode": "example",
+          "result": "refused",
+          "task": "wrap"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "refused",
+          "task": "alignment"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "grouping"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "numbering"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "filenames"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "names"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "prices"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "ini"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "taxround"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "visible_only",
+          "task": "lexer"
+        }
+      ],
+      "eight": {
+        "attempts": 8,
+        "cut": 0,
+        "parsed": 8,
+        "passed": 7,
+        "refused": 0,
+        "visible": 8
+      },
+      "six": {
+        "attempts": 6,
+        "cut": 1,
+        "parsed": 1,
+        "passed": 0,
+        "refused": 4,
+        "visible": 0
+      },
+      "temperature": 0
+    },
+    "resample": {
+      "attempts": [
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "visible_only",
+          "task": "alignment"
+        },
+        {
+          "file_sections": 3,
+          "mode": "request",
+          "result": "refused",
+          "task": "alignment"
+        },
+        {
+          "file_sections": 3,
+          "mode": "example",
+          "result": "refused",
+          "task": "alignment"
+        },
+        {
+          "file_sections": 1,
+          "mode": "example",
+          "result": "failed",
+          "task": "interval"
+        },
+        {
+          "file_sections": 2,
+          "mode": "example",
+          "result": "refused",
+          "task": "wrap"
+        },
+        {
+          "file_sections": 3,
+          "mode": "request",
+          "result": "refused",
+          "task": "alignment"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "failed",
+          "task": "grouping"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "numbering"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "filenames"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "names"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "failed",
+          "task": "prices"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "ini"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "passed",
+          "task": "taxround"
+        },
+        {
+          "file_sections": 1,
+          "mode": "request",
+          "result": "visible_only",
+          "task": "lexer"
+        }
+      ],
+      "eight": {
+        "attempts": 8,
+        "cut": 0,
+        "parsed": 8,
+        "passed": 5,
+        "refused": 0,
+        "visible": 6
+      },
+      "six": {
+        "attempts": 6,
+        "cut": 0,
+        "parsed": 2,
+        "passed": 0,
+        "refused": 4,
+        "visible": 1
+      },
+      "temperature": 0.35
+    }
+  },
+  "smith": {
+    "bounded_targets": 5,
+    "edit": 72,
+    "failed": 15,
+    "matched_keys": 6,
+    "missing_anchor": 4,
+    "missing_content": 11,
+    "multiline_targets": 6,
+    "traces": 12,
+    "write": 71
+  }
+}

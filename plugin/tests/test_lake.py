@@ -4,6 +4,7 @@ import getpass
 import json
 import os
 import subprocess
+from unittest import mock
 
 from helpers import SampoTestCase
 
@@ -79,6 +80,14 @@ class Lake(SampoTestCase):
         r = self.fm("exam", "models", "--export", self.out, "--json", *flags)
         with open(os.path.join(self.out, "rows.jsonl")) as f:
             return json.loads(r.stdout), [json.loads(x) for x in f]
+
+    def test_author_redaction_uses_local_git_when_the_test_pool_is_full(self):
+        with mock.patch.object(c, "run_command", side_effect=AssertionError("verification queue")):
+            names = lake.identity_names([self.repo, self.repo, self.other])
+        self.assertIn("OwnerZed", names)
+        self.assertIn("Zed Person", names)
+        self.assertNotIn("", names)
+        self.assertNotIn("Zed Person", lake.clean("by Zed Person", set(), names, set()))
 
     def test_rows_labels_exclusions_and_stripping(self):
         man, rows = self.export()

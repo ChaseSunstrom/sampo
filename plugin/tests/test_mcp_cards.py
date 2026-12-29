@@ -37,6 +37,9 @@ class McpCardsByName(_Mcp):
         self.assertEqual([n for n, t in tools.items() if "_meta" in t], ["card_call"], "only card_call loads upfront")
         desc = tools["card_call"]["description"]
         self.assertLessEqual(len(desc), 4096)
+        self.assertIn("worktree-relative", desc)
+        self.assertIn('{"files":["app.py"],"ranges":["app.py:1-3"]}', desc)
+        self.assertIn('{"path":"app.py","ranges":[{"start":1,"end":2}]}', desc)
         here = os.path.dirname(os.path.abspath(__file__))
         named = {"tests-for": ("files", "symbols"), "def-body": ("path", "name"), "py-callers": ("name",),
                  "py-outline": ("path",), "read-ranges": ("files", "ranges")}  # each card's keys as the text names them

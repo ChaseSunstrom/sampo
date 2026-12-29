@@ -9324,6 +9324,37 @@ class FunnelDirect(Base):  # T-14521: a call on a card never offered is a direct
 
 
 class InputExamples(Base):
+    def test_missing_array_paths_keep_the_first_hint_and_reuse_one_listing(self):
+        self.write("billing.py", "pass\n")
+        for name in ("read-ranges", "tests-for"):
+            with self.subTest(name=name), mock.patch.object(callcards, "repo_files", return_value=["billing.py"]) as scan:
+                result = callcards.call(name, {"files": ["billin.py", "billin2.py"]}, self.repo, record=False)
+                self.assertEqual(result["status"], "bad_input")
+                self.assertIn("'billing.py'", result["next"])
+                self.assertIn("'files'[1]", result["error"])
+                self.assertFalse(result["retry_safe"])
+                scan.assert_called_once()
+        with mock.patch.object(callcards, "repo_files", return_value=["billing.py"]):
+            os.remove(os.path.join(self.repo, "billing.py"))
+            result = callcards.call("read-ranges", {"files": ["billin.py"]}, self.repo, record=False)
+            self.assertIn("Read or Grep", result["next"])
+
+    def test_read_ranges_of_objects_are_checked_before_running_the_generator(self):
+        self.write("app.py", "pass\n")
+        for bad, reason in (({"from": 1, "to": 2}, "lacks"), ({"start": 0, "end": 2}, "minimum"),
+                            ({"start": 1, "end": True}, "integer"), ({"start": 1, "end": 2, "extra": 3}, "extra")):
+            with self.subTest(bad=bad), mock.patch.object(callcards, "_run_in", side_effect=AssertionError("ran")):
+                result = callcards.call("code-slice", {"path": "app.py", "ranges": [bad]}, self.repo, record=False)
+                self.assertEqual(result["status"], "bad_input")
+                self.assertIn("'ranges'[0]", result["error"])
+                self.assertIn(reason, result["error"])
+                self.assertIn('"start"', result["next"])
+
+    def test_card_specific_examples_distinguish_range_shapes(self):
+        self.assertEqual(callcards._READ_EXAMPLES["code-slice"]["ranges"], [{"start": 1, "end": 2}])
+        self.assertEqual(callcards._READ_EXAMPLES["read-ranges"]["ranges"], ["app.py:1-3"])
+        self.assertEqual(callcards._READ_EXAMPLES["md-section"]["heading"], "Install")
+
     def test_bad_keys_suggest_valid_inputs_without_guessing_targets_or_fuzzy_matches(self):
         for name in callcards._READ_EXAMPLES:
             with self.subTest(name=name):
@@ -9341,6 +9372,7 @@ class InputExamples(Base):
 
     @confined
     def test_shipped_examples_run_with_the_named_files(self):
+        self.write("README.md", "# Install\n\nRun the installer.\n")
         with open(os.path.join(self.repo, "app.py"), "w") as f:
             f.write("def parse():\n    return 42\n\n")
         with open(os.path.join(self.repo, "events.jsonl"), "w") as f:

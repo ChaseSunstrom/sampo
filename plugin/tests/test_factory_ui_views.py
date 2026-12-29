@@ -1032,6 +1032,105 @@ class Page(unittest.TestCase):
         self.assertGreaterEqual(got, 1, "the reports were read")
         self.assertLessEqual(got, 2, "ten reports over 3 s are read at most twice, not ten times")
 
+    def test_costs_show_output_only_activity_without_guessing_which_models_are_local(self):
+        self.srv.data["acme"]["usage"] = [
+            dict(project="web", provider="openai", model="shared", account=None, tokens_in=0, tokens_out=81, cost_usd=0, rows=2),
+            dict(project="api", provider="ollama", model="shared", account="team", tokens_in=5, tokens_out=0, cost_usd=0, rows=1),
+            dict(project="api", provider="unknown", model=None, account=None, tokens_in=2, tokens_out=0, cost_usd=0, rows=2)]
+        for size in SIZES:
+            with self.subTest(size=size):
+                self.open(size)
+                got = self.go("costs")
+                self.assertEqual(got["state"], "ready")
+                self.assertNotIn("local", got["text"].lower())
+                self.assertNotIn("Free tokens", got["text"])
+                self.assertIn("3 of 5 entries", got["text"])
+                self.assertIn("Unreported", got["text"])
+                self.assertEqual(got["charts"][0]["bars"], 3)
+                self.assertIn("Tokens by project", got["charts"][0]["label"])
+                self.assertIn("web 81", got["charts"][0]["label"])
+                self.assertIn("api 7", got["charts"][0]["label"])
+                self.assertEqual(self.eval("document.querySelectorAll('[data-usage-model]').length"), 3)
+                self.assertLessEqual(got["wide"], size[0])
+                self.clean(got, "unpriced")
+
+    def test_costs_switch_metrics_and_filter_model_breakdown_locally(self):
+        rows = self.srv.data["acme"]["usage"]
+        for r, name in zip(rows, ["sonnet", "unspecified", "sonnet", "qwen", "sonnet"]):
+            r.update(model=name, rows=1)
+        self.open(SIZES[0])
+        got = self.go("costs")
+        self.assertEqual(got["total"], "$63.40")
+        self.assertIn("Cost by project", got["charts"][0]["label"])
+        self.assertNotIn("no bill", got["text"])
+        self.assertTrue(self.eval("performance.getEntriesByType('resource').some(r => r.name.endsWith('/usage?models=1'))"))
+        reads = lambda: sum(m == "GET" and path.endswith("/usage") for m, path, *_ in self.srv.log)
+        before = reads()
+        self.eval("document.querySelector('[data-usage-metric=tokens]').click()")
+        got = self.eval(PROBE)
+        self.assertIn("Tokens by project", got["charts"][0]["label"])
+        self.assertEqual(got["charts"][0]["bars"], 5)
+        self.assertEqual(self.eval("document.querySelector('[data-usage-metric=tokens]').getAttribute('aria-pressed')"), "true")
+        choose = """(() => { const s = document.querySelector('[data-model-project]'); s.value = 'api';
+          s.dispatchEvent(new Event('change')); return s.value; })()"""
+        self.assertEqual(self.eval(choose), "api")
+        models = "Array.from(document.querySelectorAll('[data-usage-model]'), r => r.innerText).join(' ')"
+        text = self.eval(models)
+        self.assertIn("qwen", text)
+        self.assertIn("$6.05", text)
+        self.assertNotIn("unspecified", text)
+        self.assertEqual(reads(), before)
+        rows[2]["cost_usd"] = 7
+        self.eval("document.querySelector('.fv-head button').click()")
+        got = self.until(lambda g: g.get("total") == "$64.35")
+        self.assertEqual(got["total"], "$64.35")
+        self.assertEqual(self.eval("document.querySelector('[data-model-project]').value"), "api")
+        self.assertIn("$7.00", self.eval(models))
+        self.assertIn("Tokens by project", got["charts"][0]["label"])
+        self.clean(got, "model filter")
+
+    def test_model_table_pages_locally_and_distinguishes_folded_usage_from_a_real_other(self):
+        label = "<b>Model</b>" + "x" * 52
+        data = [dict(project="other", provider="other", account="other", model="other", cost_usd=0.003, tokens_out=6, rows=1),
+                dict(project="p" * 64, provider="a" * 64, model=label, tokens_in=8, rows=1),
+                dict(project="other", provider="other", account="other", model="other", cost_usd=0, rows=5, groups=4)]
+        data.extend(dict(project="other", provider="api", model="model-" + str(i), tokens_in=1, rows=1) for i in range(100))
+        self.srv.data["acme"]["usage"] = data
+        self.open((320, 700))
+        got = self.go("costs")
+        self.assertEqual(got["total"], "<$0.01")
+        self.assertIn("4 smaller groups counted as other", got["text"])
+        self.assertIn("Visible groups only", got["text"])
+        self.assertIn("other <$0.01", got["charts"][0]["label"])
+        self.assertIn("Other projects", got["charts"][0]["label"])
+        self.assertIn("Other accounts", got["text"])
+        self.assertIn(label, got["text"])
+        self.assertFalse(self.eval("!!document.querySelector('[data-usage-model] b')"))
+        self.assertLessEqual(got["wide"], 320)
+        self.assertGreater(self.eval("new Set([...document.querySelectorAll('.ch-tick')].map(n => n.textContent)).size"), 1)
+        models = "document.querySelectorAll('[data-usage-model]').length"
+        self.assertEqual(self.eval(models), 100)
+        reads = lambda: sum(m == "GET" and path.endswith("/usage") for m, path, *_ in self.srv.log)
+        before = reads()
+        self.eval("document.querySelector('.fv-usage-models [data-more]').click()")
+        self.assertEqual(self.eval(models), 103)
+        self.assertIn("Other groups", self.eval(PROBE)["text"])
+        self.assertEqual(reads(), before)
+        self.clean(self.eval(PROBE), "paged model table")
+
+    def test_old_hub_and_rows_with_no_amounts_are_not_silently_empty(self):
+        self.srv.data["acme"]["usage"] = [
+            dict(project="web", provider="unknown", tokens_in=0, tokens_out=0, cost_usd=0, rows=7)]
+        self.open(SIZES[1])
+        got = self.go("costs")
+        self.assertEqual(got["state"], "ready")
+        self.assertIn("No model names", got["text"])
+        self.assertIn("Unreported", got["text"])
+        self.assertIn("Usage entries by project", got["charts"][0]["label"])
+        self.assertIn("web 7", got["charts"][0]["label"])
+        self.assertNotIn("none local", got["text"])
+        self.clean(got, "entries only")
+
     def test_usage_without_a_provider_or_account_still_draws_its_cost(self):  # edge: a null provider, a null project
         self.srv.data["odd"] = {"machines": [], "environments": [], "deployments": [], "providers": [], "usage": [
             {"project": "web", "provider": None, "account": None, "cost_usd": 2.0, "tokens_in": 10, "tokens_out": 5},
@@ -1098,6 +1197,115 @@ class Page(unittest.TestCase):
         self.assertLessEqual({f"/api/v1/orgs/acme/tree/{i}" for i in range(1, len(TREE_EVENTS) + 1)} - asked(), set(),
                              "the replay asked for each cut in turn")
         self.clean(got, "work tree")
+
+    def test_task_statuses_compare_machines_without_counting_missing_reports_as_zero(self):
+        self.open(SIZES[1], "light")
+        got = self.go("tasks")
+        self.assertEqual(got["counts"], {"active": "3", "queued": "19", "blocked": "1", "done_today": "13"})
+        self.assertIn("2/3 reporting", got["text"])
+        self.assertIn("A dash means no report", got["text"])
+        self.assertEqual(len(got["charts"]), 10)  # 12 possible readings, two missing
+        self.assertIn("build-4 · Blocked · 0", [c["label"] for c in got["charts"]])
+        self.assertNotIn("build-3 · Blocked · 0", [c["label"] for c in got["charts"]])
+        missing = """[...document.querySelectorAll('[data-machine="m2n8b5v3k6tz"] [data-task-count]')]
+          .filter(e => !e.querySelector("svg")).map(e => [e.dataset.taskCount, e.innerText.trim()])"""
+        self.assertEqual(self.eval(missing), [["blocked", "—"], ["done_today", "—"]])
+        with self.srv.lock:
+            self.srv.data["acme"]["machines"][2]["tasks"].update(blocked=3, done_today=0)
+        self.eval("window.__emit('machine.report', {})")
+        got = self.until(lambda g: g["counts"].get("blocked") == "4")
+        self.assertEqual(got["counts"]["blocked"], "4")
+        self.assertNotIn("2/3 reporting", got["text"])
+        self.assertEqual(self.eval(missing), [])
+        self.assertEqual(len(got["charts"]), 12)
+        self.assertLessEqual(got["wide"], SIZES[1][0])
+        self.clean(got, "task reports")
+
+    def test_queue_and_pipeline_do_not_drop_work_on_machines_without_previews(self):
+        ms = self.srv.data["acme"]["machines"]
+        ms[0]["tasks"]["queued"] = 14
+        ms[0]["queue"] = None
+        ms[1]["tasks"].pop("queued")  # preview of two, no total
+        ms[2]["tasks"]["queued"] = 0
+        self.open(SIZES[1], "light")
+        for view in ("queue", "pipeline"):
+            got = self.go(view)
+            self.assertIn("At least 16 queued", got["text"])
+            self.assertIn("2 in the machine preview", got["text"])
+            self.assertIn("14 more tasks outside the preview", got["text"])
+            self.assertEqual(self.eval("document.querySelector('.fv-queue-note a').hash"), "#/orgs/acme/tasks")
+            self.assertIn("T-241", got["text"])
+            self.assertNotIn("nothing queued", got["text"].lower())
+            self.assertLessEqual(got["wide"], SIZES[1][0])
+            self.clean(got, view)
+        with self.srv.lock:
+            ms[1]["tasks"]["queued"] = 5
+            ms[1]["queue"] = []
+        self.eval("window.__emit('machine.report', {})")
+        got = self.until(lambda g: "19 queued" in g["text"])
+        self.assertNotIn("nothing queued", got["text"].lower())
+        for view in ("queue", "pipeline"):
+            got = self.go(view)
+            self.assertIn("19 queued", got["text"])
+            self.assertIn("No task details", got["text"])
+            self.assertIn("See counts by machine", got["text"])
+            self.assertNotIn("nothing queued", got["text"].lower())
+            self.assertNotIn("T-241", got["text"])
+            self.clean(got, view)
+
+    def test_queue_and_pipeline_distinguish_missing_and_empty_reports(self):
+        ms = self.srv.data["acme"]["machines"]
+        for m, value in zip(ms, [None, "0", -1]):
+            m["queue"] = None
+            m["tasks"] = {"queued": value}
+        self.open(SIZES[0])
+        for view in ("queue", "pipeline"):
+            got = self.go(view)
+            self.assertIn("Queue data unavailable", got["text"])
+            self.assertNotIn("nothing queued", got["text"].lower())
+        with self.srv.lock:
+            ms[0].update(queue=[], tasks={"queued": 0})
+        for view in ("queue", "pipeline"):
+            got = self.go(view)
+            self.assertIn("Queue total unavailable", got["text"])
+            self.assertNotIn("nothing queued", got["text"].lower())
+        with self.srv.lock:
+            for m in ms:
+                m["tasks"]["queued"] = 0
+        for view in ("queue", "pipeline"):
+            got = self.go(view)
+            self.assertIn("Nothing queued", got["text"])
+            self.assertNotIn("unavailable", got["text"].lower())
+            self.clean(got, view)
+
+    def test_tasks_keep_projects_when_machine_counters_are_missing(self):
+        for m in self.srv.data["acme"]["machines"]:
+            m["tasks"] = {"queued": None, "active": -1, "blocked": "0", "done": False}
+        self.open(SIZES[0])
+        got = self.go("tasks")
+        self.assertFalse(got["counts"])
+        self.assertIn("Reported projects", got["text"])
+        self.assertIn("shop", got["text"])
+        self.assertIn("without task counts", got["text"])
+        self.assertFalse(got["empty"])
+        self.clean(got, "projects without counters")
+
+    def test_machine_comparisons_page_rows_but_keep_every_reading_in_the_scale(self):
+        fleet = [{"id": f"build-{i:03}", "state": "online", "tasks": {"active": 1}} for i in range(100)]
+        fleet.append({"id": "last", "state": "offline", "tasks": {"active": 10, "done": 5}})
+        self.srv.data["acme"]["machines"] = fleet
+        self.open(SIZES[0])
+        got = self.go("tasks")
+        self.assertEqual(got["rows"]["machine"], 100)
+        self.assertIn("100 of 101", got["text"])
+        self.assertEqual(got["counts"], {"active": "110", "done": "5"})
+        self.assertEqual(self.eval("""document.querySelector('[data-task-count="active"] rect').getAttribute('width')"""), "10%")
+        self.eval("document.querySelector('#view [data-more]').click()")
+        got = self.until(lambda g: g["rows"]["machine"] == 101)
+        self.assertEqual(got["rows"]["machine"], 101)
+        self.assertEqual(got["counts"]["active"], "110")
+        self.assertIn("last · Active · 10", [c["label"] for c in got["charts"]])
+        self.clean(got, "paged tasks")
 
     def test_the_lanes_list_draws_a_page_of_rows_not_all_of_them_and_shows_more_on_request(self):
         # audit B15 (sibling of T-11214): 627 lanes (here 250 and the other machines' fixture lanes) were 15,046 DOM nodes at once; the table draws 100 and asks for more

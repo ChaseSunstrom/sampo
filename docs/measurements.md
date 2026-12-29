@@ -68,6 +68,22 @@ commands. The retry still failed. Runs used a 32,768-token profile, 32 initial s
 progress extensions and a 360-second outer timeout. The local duty limit can stop a run sooner. Token
 totals count repeated context. The models can produce different results on another run.
 
+### December 27 follow-up
+
+A separate worker that returns whole Python modules passed **0/6** on the same cases. Starting with its
+first answers and giving Qwen 9B up to two repairs raised that to **1/6**. Two other repairs passed visible
+tests but failed independent grading. The normal Smith workflow still uses its own planner and tools.
+[Read the failure analysis, token counts and eight additional tasks](local-capability.md).
+
+### Larger changes across files
+
+[Six larger tasks](local-transfer.md#six-larger-changes-in-python-and-javascript) use Sampo’s terminal
+panels and dashboard charts. Each reference solution changes two modules. The existing tests pass all six
+deliberately incomplete solutions. Independent tests catch all six and also catch each case where
+one of the two reference changes is reverted. A submission has to pass the existing tests.
+A complete result must also pass the independent suite and a worker-written test that exposed
+a failure on the original code.
+
 ### Reproduce the coding tasks
 
 Use a disposable Linux environment with Landlock, Git and Python. The grader self-test checks that every

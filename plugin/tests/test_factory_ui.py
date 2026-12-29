@@ -320,7 +320,7 @@ def fixture_views(org):
     """The org's usage, deployments, environments and providers, as the views read them."""
     now = time.time()
     usage = [{"at": _ago(now % 997 + i * 3600 * (1 + i % 5)), "project": p, "provider": pr, "account": a, "model": m,
-              "cost_usd": c, "tokens_in": ti, "tokens_out": to}
+              "cost_usd": c, "tokens_in": ti, "tokens_out": to, "rows": 1}
              for i, (p, pr, a, m, c, ti, to) in enumerate([
                  ("sampo", "anthropic", "work", "claude-opus-5-5", 18.42, 1_240_000, 96_000),
                  ("sampo", "anthropic", "work", "claude-sonnet-5", 6.05, 2_900_000, 180_000),
@@ -1365,6 +1365,28 @@ class Page(unittest.TestCase):
         if outcome != expected:
             seen = self.ev(b, "(function(){var v=document.getElementById('view');return document.documentElement.dataset.view+'|'+((v.querySelector('.fv')||{dataset:{}}).dataset.state)+'|'+(v.querySelector('.skel,[aria-busy=true],.fv-loading')||{outerHTML:'-'}).outerHTML.slice(0,160)+'|'+v.innerHTML.slice(0,200)})()")
             self.fail(f"the {view} view expected {expected}, observed {outcome}: {seen}")
+
+    def test_task_comparison_bars_fit_the_served_shell(self):
+        # The shell gives ordinary SVG icons an 18px square. The chart track must match the fill.
+        for size in (WIDE, PHONE):
+            with self.subTest(size=size):
+                b, srv, errors = self.open(size, "light")
+                srv.fixtures = srv.showcase = True
+                srv.machines[NW] = fixture_machines()
+                self.sign_in(b)
+                self.until(b, lambda g: len(g.get("tree") or []) >= 12)
+                self.visit(b, "tasks")
+                bars = self.ev(b, """Array.from(document.querySelectorAll("#view [data-task-count] svg"), s => {
+                  const r = s.getBoundingClientRect();
+                  return [r.width, r.height, s.querySelector("rect").getBoundingClientRect().height, r.right];
+                })""")
+                self.assertTrue(bars)
+                for width, track, fill, right in bars:
+                    self.assertGreater(width, 50)
+                    self.assertAlmostEqual(track, fill, delta=0.5)
+                    self.assertLessEqual(right, size[0])
+                self.assertEqual(errors, [])
+                self.doCleanups()
 
     def test_every_view_screens_for_review(self):
         """FACTORY_SHOTS=dir saves each view (overview, machines, sessions, tasks, lanes, trains, costs, deployments,

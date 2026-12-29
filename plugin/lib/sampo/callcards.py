@@ -821,7 +821,7 @@ def _new_ok(root, rel):
     return None
 
 
-def _check(value, schema, where, root, errors, path_hints=None):
+def _check(value, schema, where, root, errors, path_hints=None, paths=None):
     t = schema.get("type")
     if t in _TYPES and (not isinstance(value, _TYPES[t]) or (t in ("integer", "number") and isinstance(value, bool))):
         errors.append(f"{where} must be {'an' if t[0] in 'aeiou' else 'a'} {t}, not {type(value).__name__} "
@@ -848,7 +848,7 @@ def _check(value, schema, where, root, errors, path_hints=None):
                 if os.path.lexists(os.path.join(root, rel)):
                     why = "is a symlink, a folder or reached through a symlink; cards take regular files only"
                 else:
-                    near = _near(value, repo_files(root)[:20_000], 0.6)
+                    near = _near(value, paths() if paths else repo_files(root)[:20_000], 0.6)
                     why = "doesn't exist" + (f": did you mean {near!r}?" if near else "")
                     if path_hints is not None:
                         hint = f"use the existing file {near!r} if it is the intended input"
@@ -870,21 +870,21 @@ def _check(value, schema, where, root, errors, path_hints=None):
             errors.append(f"{where} has {len(value)} items; {schema.get('minItems', 0)}-{schema.get('maxItems', 100)}")
             return
         for i, v in enumerate(value):
-            _check(v, schema.get("items", {}), f"{where}[{i}]", root, errors)
+            _check(v, schema.get("items", {}), f"{where}[{i}]", root, errors, path_hints, paths)
 
 
-def _validate(value, schema, where, root, errors):
+def _validate(value, schema, where, root, errors, path_hints=None, paths=None):
     """_check, plus what it leaves to its callers: an object's required fields, each field by its own schema and, when the
     schema lists properties, no field it doesn't name (unless additionalProperties is true or a schema); array items by
-    the items schema. A model's answer goes through this."""
+    the items schema. Model outputs and read-card inputs go through this."""
     n = len(errors)
     _check(value, {k: v for k, v in schema.items() if k != "items"} if isinstance(value, list) else schema, where, root,
-           errors)
+           errors, path_hints, paths)
     if len(errors) > n:
         return
     if isinstance(value, list):
         for i, v in enumerate(value):
-            _validate(v, schema.get("items", {}), f"{where}[{i}]", root, errors)
+            _validate(v, schema.get("items", {}), f"{where}[{i}]", root, errors, path_hints, paths)
     elif isinstance(value, dict) and isinstance(schema.get("properties"), dict):
         props, extra = schema["properties"], schema.get("additionalProperties")
         for k in schema.get("required", []):
@@ -892,9 +892,9 @@ def _validate(value, schema, where, root, errors):
                 errors.append(f"{where} lacks the field {k!r}")
         for k, v in value.items():
             if isinstance(props.get(k), dict):
-                _validate(v, props[k], f"{where}.{k}", root, errors)
+                _validate(v, props[k], f"{where}.{k}", root, errors, path_hints, paths)
             elif isinstance(extra, dict):
-                _validate(v, extra, f"{where}.{k}", root, errors)
+                _validate(v, extra, f"{where}.{k}", root, errors, path_hints, paths)
             elif extra is not True:
                 near = _near(k, props)
                 errors.append(f"{where} has a field {k!r} the schema doesn't name" + (f": did you mean {near!r}?" if near
@@ -912,6 +912,8 @@ def _with_input_defaults(card, inputs):
 # Copyable input examples for common read cards. No guessed targets, untrusted filenames or automatic retries.
 _READ_EXAMPLES = {
     "read-ranges": {"files": ["app.py"], "ranges": ["app.py:1-3"]},
+    "code-slice": {"path": "app.py", "ranges": [{"start": 1, "end": 2}]},
+    "md-section": {"path": "README.md", "heading": "Install"},
     "tests-for": {"files": ["app.py"], "symbols": ["parse"]},
     "def-body": {"path": "app.py", "name": "parse"},
     "py-outline": {"path": "app.py"},
@@ -940,9 +942,17 @@ def check_inputs(card, inputs, root, *, path_hints=None):
     for k in card["inputs"].get("required", []):
         if k not in inputs:
             errors.append(f"{k!r} is required")
+
+    @functools.cache
+    def paths():
+        # A batch can name many missing files. List this checkout at most once per validation.
+        return repo_files(root)[:20_000]
+
+    # Write cards retain their existing validation and generator-specific checks on edit objects.
+    validate = _validate if card.get("read") else _check
     for k, v in inputs.items():
         if k in props:
-            _check(v, props[k], repr(k), root, errors, path_hints)
+            validate(v, props[k], repr(k), root, errors, path_hints, paths)
     return _with_input_defaults(card, inputs), errors
 
 
@@ -4682,34 +4692,41 @@ def requests_path():
     return os.path.join(c.state_dir(), "callcards", "requests.jsonl")
 
 
-def pick(text, k=5, root=None, *, file_miss=True, with_examples=False):
-    """The cards that fit a task, best first, or no_card: then the task is filed as a card request (every miss). T-11373:
-    a held-back card (_held_back) is not offered; a fitting card held back is no miss, so it files no request.
-    T-5637: task planning handles its own misses locally. Only a true miss has miss=True in that mode."""
-    marks = _offer_state("provisional.json", {})
-    ranked = rank(text, None if marks else k, root)
+def pick(text, k=5, root=None, *, file_miss=True, with_examples=False, read_fallbacks=False):
+    """Offer up to k eligible matches. A held match is not a miss (T-11373). Planning files its own misses.
+    Smith can request additional read cards to fill the same limit during a read-only phase without reranking."""
+    if k is not None and k <= 0:
+        return {"status": "no_card", "error": "no offer slots", "cards": []}
+    ranked = rank(text, None, root)
+    fitting = [(s, cd) for s, cd in ranked if s >= LEXICAL_FLOOR]
     # A planning miss needs no offer lock, reach probes or second walk of the deck.
-    held = _held_back(cards(root)[0]) if file_miss or any(s >= LEXICAL_FLOOR for s, _ in ranked) else set()
+    held = _held_back(cards(root)[0]) if file_miss or fitting else set()
+    eligible = [(s, cd) for s, cd in fitting if cd["name"] not in held]
+    marks = _offer_state("provisional.json", {}) if eligible else {}
     if marks:
         def priority(pair):
-            score, cd = pair
+            cd = pair[1]
             mark = marks.get(cd["name"])
-            if score < LEXICAL_FLOOR or cd["name"] in held:
-                return 3
             if not isinstance(mark, dict) or mark.get("digest") != cd.get("digest"):
                 return 1
             return {"proven": 0, "provisional": 2}.get(str(mark.get("status")), 1)
-        ranked = sorted(ranked, key=priority)[:k]
-    fitting = [(s, cd) for s, cd in ranked if s >= LEXICAL_FLOOR]
-    fit = []
-    for s, cd in fitting:
-        if cd["name"] not in held:
+        eligible.sort(key=priority)
+    if eligible:
+        selected = eligible[:k]
+        if read_fallbacks and k is not None:
+            need = k - sum(cd["read"] for _, cd in selected)
+            if need:
+                selected.extend([(s, cd) for s, cd in eligible[k:] if cd["read"]][:need])
+        fit = []
+        for s, cd in selected:
             item = summary(cd, s)
             if with_examples and (example := example_call(cd)):
                 item["example"] = example
             fit.append(item)
-    if fit:
-        return {"status": "cards", "cards": fit}
+        result = {"status": "cards", "cards": fit[:k]}
+        if read_fallbacks:
+            result["read_fallbacks"] = fit[k:] if k is not None else []
+        return result
     if fitting:
         return {"status": "no_card", "error": "the cards that fit are held back (offered again and again with no call): "
                                               "carry on with plain tools", "cards": []}
@@ -4717,7 +4734,7 @@ def pick(text, k=5, root=None, *, file_miss=True, with_examples=False):
         return {"status": "no_card", "error": "no card fits", "cards": [], "miss": True}
     os.makedirs(os.path.dirname(requests_path()), exist_ok=True)
     c.append_line(requests_path(), json.dumps({"at": c.now(), "text": c.redact(str(text))[:2000],
-                                               "top": [[cd["name"], round(s, 3)] for s, cd in ranked[:3]]}))
+                                               "top": [[cd["name"], round(s, 3)] for s, cd in ranked[:k][:3]]}))
     return {"status": "no_card", "error": "no card fits: carry on with plain tools (the task is filed as a card "
                                           "request)", "cards": []}
 

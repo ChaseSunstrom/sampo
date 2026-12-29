@@ -1641,6 +1641,12 @@ class SnapshotReachesTheViews(HubCase):
         self.assertEqual([(r["project"], r["provider"], r["account"], r["tokens_in"], r["tokens_out"], r["cost_usd"],
                            r["rows"]) for r in rows],
                          [("sampo", "anthropic", "work", 1200, 340, 0.42, 1)], "the costs view reads the usage rows")
+        self.assertNotIn("model", rows[0])
+        status, _, raw = self.call("GET", "/api/v1/orgs/%s/usage?models=1" % self.acme, token=self.acme_token)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(self.json_of(raw)["usage"], [dict(rows[0], model="opus")])
+        status, _, _ = self.call("GET", "/api/v1/orgs/%s/usage?models=1" % self.beta, token=self.acme_token)
+        self.assertEqual(status, 403)
 
     def box(self, name):
         status, _, raw = self.call("GET", "/api/v1/orgs/%s/machines" % self.acme, token=self.acme_token)
@@ -1916,7 +1922,7 @@ class ViewsReadTheReport(ForemanTestCase):
     def test_the_views_read_the_sessions_tasks_lanes_trains_and_usage_of_the_report(self):
         with open(os.path.join(REPO, "plugin", "web", "factory", "views.js"), encoding="utf-8") as f:
             views = f.read()
-        for read in ('rowsOf(m, "sessions")', "(m.tasks || {})", 'rowsOf(m, "lanes")', "l.train.id", 'list(j, "usage")'):
+        for read in ('rowsOf(m, "sessions")', "m.tasks?.[key]", 'rowsOf(m, "lanes")', "l.train.id", 'list(j, "usage")', 'norm(r.model)'):
             self.assertIn(read, views, "the Factory's views do not read %s" % read)
 
 

@@ -160,6 +160,8 @@ def rollup(store, by=("org", "project", "provider", "account"), org=None, most=N
     out = []
     for row in (store.query if most is None else store.query_apart)(sql, params):
         d = dict(zip(by, map(shown_name, row[:len(by)])))
+        if "model" in by and not row[by.index("model")]:
+            d["model"] = None  # the empty label means the machine did not name a model
         d.update(tokens_in=int(row[len(by)]), tokens_out=int(row[len(by) + 1]), cost_usd=row[len(by) + 2],
                  rows=row[len(by) + 3])
         if row[len(by) + 4]:
@@ -233,9 +235,13 @@ def forget(store, org, machine):
 
 def _get_usage(ctx, params, body):
     """GET /api/v1/orgs/{org}/usage: the rollup by project, provider and account, and under `revoked` the machines that were cut
-    off and whose rows still count in it, with how many (_delete_usage removes them)."""
+    off and whose rows still count in it, with how many (_delete_usage removes them). Costs requests models=1
+    to split the same totals by the reported model label. Keep one bounded query and separate cache entries."""
     org = params["org"]
-    found = shared(ctx.store, org, "usage", lambda: rollup(ctx.store, by=("project", "provider", "account"), org=org, most=GROUPS_MAX))
+    models = params.get("query", {}).get("models") == "1"
+    by = ("project", "provider", "account") + (("model",) if models else ())
+    found = shared(ctx.store, org, "usage_models" if models else "usage",
+                   lambda: rollup(ctx.store, by=by, org=org, most=GROUPS_MAX))
     gone = shared(ctx.store, org, "revoked", lambda: ctx.store.query_apart(
         "SELECT m.id, m.name, COUNT(*) FROM machines m JOIN usage_rows u ON u.org = m.org_id AND u.machine = m.id "
         "WHERE m.org_id = ? AND m.presence = 'revoked' GROUP BY m.id ORDER BY m.name, m.id", (org,)))

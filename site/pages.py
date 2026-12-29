@@ -6,7 +6,7 @@ import re
 
 import os
 
-from build import GROUPS, TYPES, columns, dials, esc, figure, hbars, line, pairs, table, tiles, verdicts
+from build import GROUPS, ROOT, TYPES, columns, dials, esc, figure, hbars, line, pairs, read_json, table, tiles, verdicts
 
 LIBRARY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin", "skills", "playbooks",
                        "references")
@@ -608,6 +608,45 @@ def _safety(s):
     n, m = len(x["dangerous"]), len(x["everyday"])
     return tiles([("Dangerous commands stopped", f"{x['stopped']} of {n}"), ("Allowed after saving your work", x["saved"]),
                   ("Everyday commands stopped", f"{x['false_stops']} of {m}")]) + verdicts(x["dangerous"])
+
+
+def _workspace_trials(s):
+    """Only aggregate, independently graded runs belong on the public page."""
+    rows = []
+    trials = [("", "Text patches", "GPT-OSS 20B"), ("_tools", "Tool calls", "GPT-OSS 20B"),
+              ("_paired", "Paired read", "GPT-OSS 20B"), ("_edits", "Edits by line", "Qwen 3.5 9B")]
+    for suffix, method, model in trials:
+        path = os.path.join(ROOT, "bench", f"smith_workspace{suffix}_results.json")
+        label = f'<th scope="row">{method}<br><small>{model}</small></th>'
+        if not os.path.isfile(path):
+            rows.append(f'<tr>{label}<td colspan="3">No report available</td></tr>')
+            continue
+        report = read_json(path)
+        attempts, totals = report["attempts"], report["totals"]
+        count = len(attempts)
+        if not count or totals["cases"] != count:
+            raise ValueError(f"{path}: incomplete task count")
+        if any(((row["independent"] or row["accepted"]) and not row["submitted"]) or
+               row["passed"] != (row["independent"] and row["accepted"]) for row in attempts):
+            raise ValueError(f"{path}: inconsistent grades")
+        cells = []
+        for key in ("submitted", "independent", "passed"):
+            statuses = [row[key] for row in attempts]
+            if not all(type(v) is bool for v in statuses) or sum(statuses) != totals[key]:
+                raise ValueError(f"{path}: inconsistent {key} count")
+            cells.append(f"<td>{sum(statuses)}/{count}</td>")
+        rows.append(f'<tr>{label}{"".join(cells)}</tr>')
+    return ('<p>The workers took on the same changes to Sampo’s Python terminal panels and JavaScript '
+            'dashboard charts. Each task requires edits in two files.</p>'
+            '<div class="verdicts coding"><table aria-label="Local coding results on two-file tasks"><thead><tr>'
+            '<th scope="col">Worker</th><th scope="col">Tests</th><th scope="col">Grader</th>'
+            '<th scope="col">Done</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>'
+            '<p>Changes must pass the existing tests before an independent grader checks the new behavior. '
+            'To count as <strong>done</strong>, the change must pass both stages and a test the worker wrote '
+            'that fails on the original code.</p>'
+            '<p>Later runs used lessons from earlier failures. The model and editing method changed together '
+            'in the last run. <a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/local-transfer.md'
+            '#six-larger-changes-in-python-and-javascript">See the grading rules, failures and token counts</a>.</p>')
 
 
 def _duel(s, name):
@@ -1612,9 +1651,10 @@ PAGES = [
           "afterwards.</li></ul>"),
          ("chart", lambda s: tiles([("Model client tests", (s.get("code") or {}).get("model_tests", "?")),
                                     ("Endpoints it finds", (s.get("code") or {}).get("endpoints", "?")), ("Status", "Shipped, still growing")]))]},
-    {"slug": "benchmarks", "nav": "Benchmarks", "title": "Measured against Claude Code",
-     "desc": "Historical comparisons of Sampo and Claude Code on coding tasks, long sessions and command checks.",
-     "lede": "The recorded comparisons cover two sets of eight tasks and a longer session. "
+    {"slug": "benchmarks", "nav": "Benchmarks", "title": "How Sampo performs on coding tasks",
+     "desc": "Local coding results and historical comparisons with Claude Code on tasks, long sessions and command checks.",
+     "lede": "Local workers tried changes across Python and JavaScript files. Separate comparisons with Claude Code "
+             "cover two sets of eight tasks and a longer session. "
              "These results describe the versions and models tested then. "
              '<a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/measurements.md">Read the measurement notes</a>.',
      "blocks": [
@@ -1624,6 +1664,7 @@ PAGES = [
           'every check. One run closed after passing the visible tests, then failed the independent suite. '
           '<a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/measurements.md#completing-a-coding-task">'
           'Inspect the tasks, attempts and grading rules</a>.</p>'),
+         ("text", "Can a worker finish a change across two files?", _workspace_trials),
          ("text", "Local models reading build logs", '<p>Can a small model locate a failure after progress messages '
           'push it out of view? Three local models used fewer prompt tokens with Smith’s new error summaries. '
           'They identified more locations and took longer on this sample. '

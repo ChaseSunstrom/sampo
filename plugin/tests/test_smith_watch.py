@@ -230,6 +230,97 @@ class WatchReview(WatchBase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+class WorkerCheckSelection(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="smith checks ")
+        self.addCleanup(self.temp.cleanup)
+        self.worker = run = smith.Run.__new__(smith.Run)
+        run.jdir, run.green, run.explored = self.temp.name, set(), 8
+        run.keep_cmd = "python3 -m unittest discover -s tests"
+        run.plan, _ = smith.fit_verifies(run, {"criteria": [{"text": "a check", "verify": "echo one\necho two"}]})
+        self.cmd = run.plan["criteria"][0]["verify"]
+
+    def test_force_project_tests_without_granting_criterion_credit(self):
+        run = self.worker
+        self.assertEqual(smith.script_body(self.cmd), "echo one\necho two")
+        self.assertEqual(run.next_verify(), run.keep_cmd)
+        self.assertTrue(run.is_test(run.keep_cmd))
+        self.assertNotIn(self.cmd, run.forced_note(False, "test"))
+        self.assertEqual([cr["verify"] for cr in run.verifies()], [self.cmd])
+        self.assertEqual(run.green, set())
+        run.keep_cmd = None
+        self.assertEqual(run.next_verify(), "")
+        run.stale, run.red = True, False
+        self.assertNotEqual(run.due(), "test")
+
+    def test_visible_checks_win_and_quoted_command_round_trips(self):
+        run = self.worker
+        cmd = 'python3 -c "print(42)"'
+        run.plan["criteria"].extend([{"verify": "make test"}, {"verify": cmd}])
+        run.green.add("make test")
+        run.keep_cmd = "pytest tests/"
+        self.assertEqual(run.next_verify(), cmd)
+        self.assertFalse(run.is_test(run.keep_cmd))
+        message = run.forced_note(True, "test")
+        self.assertEqual(json.loads(message.split("Reply with ")[1][:-1])["cmd"], cmd)
+        self.assertFalse(run.recorder_check("bash ./checks/123456789abc.sh"))
+        self.assertFalse(run.recorder_check(self.cmd + " && echo ok"))
+
+    def test_stored_check_refusal_is_preserved_and_explained_without_retry(self):
+        run = self.worker
+        run.watching = None
+        run.guard, run.failed, run.tool_gone = (mock.Mock(return_value="") for _ in range(3))
+        run.note_fail = mock.Mock()
+        run.run_job = mock.Mock(return_value=(126, "permission denied"))
+        result = run.run_cmd(self.cmd)
+        self.assertTrue(result.startswith("exit 126"))
+        self.assertIn("Do not retry", result)
+        self.assertIn(run.keep_cmd, result)
+        run.run_job.assert_called_once_with(self.cmd, reap=False)
+        self.assertEqual(run.code, 126)
+
+
+class CommandDeadline(unittest.TestCase):
+    def job(self, times, deadline):
+        from sampo import sandbox
+        run = smith.Run.__new__(smith.Run)
+        run.ends, run.root, run.cap = deadline, self.temp.name, 100
+        run.env, run.job_writes, run.job_allow = lambda: {}, lambda _: [], lambda: []
+        with mock.patch.object(sandbox, "available", return_value=(True, "ok")), \
+                mock.patch.object(smith, "worker_confinement", return_value=([run.root], "ok")), \
+                mock.patch.object(smith, "_shared_git", return_value=None), \
+                mock.patch.object(sandbox, "git_view"), mock.patch.object(sandbox, "shell_job") as shell, \
+                mock.patch.object(smith, "run_bounded", return_value=(0, "ok")) as bounded, \
+                mock.patch.object(smith.time, "monotonic", side_effect=times):
+            shell.return_value.__enter__.return_value.net = []
+            result = run.run_job("make test")
+        return result, shell, bounded
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def test_time_spent_entering_the_workspace_counts_against_the_deadline(self):
+        result, shell, bounded = self.job([100, 103], 108)
+        self.assertEqual(result, (0, "ok"))
+        self.assertEqual(shell.call_args.kwargs["wait"], 8)
+        self.assertEqual(bounded.call_args.args[2], 5)
+
+    def test_no_command_launch_when_the_clock_has_run_out(self):
+        for times in ([101], [99, 101]):
+            result, shell, bounded = self.job(times, 100)
+            self.assertIsNone(result[0])
+            self.assertIn("deadline", result[1])
+            bounded.assert_not_called()
+            self.assertEqual(shell.called, len(times) == 2)
+
+    def test_normal_timeout_is_preserved_without_a_deadline_or_when_time_is_plentiful(self):
+        for times, deadline in [([], None), ([1, 2], smith.RUN_TIMEOUT + 100)]:
+            _, shell, bounded = self.job(times, deadline)
+            self.assertEqual(shell.call_args.kwargs["wait"], smith.RUN_TIMEOUT)
+            self.assertEqual(bounded.call_args.args[2], smith.RUN_TIMEOUT)
+
+
 class WatchedReap(unittest.TestCase):  # T-13868: a watched step reaps its detached children, and only when none else is live
     def run_with(self, watching, procs):
         run = smith.Run.__new__(smith.Run)

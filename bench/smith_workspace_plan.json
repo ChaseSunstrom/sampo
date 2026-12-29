@@ -1,0 +1,37 @@
+{
+  "code_attempts": 4,
+  "effort": {
+    "code": "medium",
+    "repair": "medium",
+    "select": "low",
+    "tests": "low"
+  },
+  "files": {
+    "smith_blind.py": "87194210b547e4206a8fac0b422ce79f810a250f3edff50afb64304198d2b974",
+    "smith_blind_reader.py": "068684f33e5cef747a939e8a963c4c8f430f786cd1651c21e382043b90d07a93",
+    "smith_large.py": "254729f3b0fa79b8ca731b245f4db2fd4d9133448c47e1212f33fb295dc600cd",
+    "smith_tasks.py": "1867d18e361d2b633376c2e637875d64757a3a43ef1614afe2bbae8c9cd4a03f",
+    "smith_transfer_run.py": "611e55bab8bd23b3a1c3e3622ca77a478baf42cdc9ad240c5c39bccaf4f2d01d",
+    "smith_workspace.py": "93bd8c03d20481fab2ec8d79e6a54c370b7dfc486aae59f8fa2f4551fee656b7",
+    "smith_workspace_run.py": "d0db638b20d1a4af192dc9547eef858e5f40162861c23f8061a5ec7da497c0d6"
+  },
+  "grader": "d6dd520779e2e884853e7b18016b0a10444df4065d6b1cc2ef88af16c7fb7928",
+  "model": {
+    "context": 24576,
+    "local_id": "f38aa0c53da5",
+    "model": "gpt-oss:20b",
+    "seed": 42,
+    "temperature": 0
+  },
+  "output": {
+    "code": 8192,
+    "repair": 8192,
+    "select": 1024,
+    "tests": 4608
+  },
+  "public": "353d0e280d06769962d64cf13c305cc787196be97982a046d707892f88f081a8",
+  "read_bytes": 35000,
+  "reads": 2,
+  "seconds": 420,
+  "test_attempts": 2
+}

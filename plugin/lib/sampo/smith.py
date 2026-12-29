@@ -74,6 +74,7 @@ from sampo import core
 from sampo import killsafe
 from sampo.base.text import SHELL_NAMES
 from sampo import models as m
+from sampo import smith_context
 from sampo import toolcompress
 from sampo import vsearch
 
@@ -88,6 +89,7 @@ OWN_ROOM = 16000  # T-6090: tokens of conversation sent to an own endpoint: 3k g
 FINISH_FIX_ROUNDS, FINISH_CHARS = 2, 1000  # T-4597: fix rounds on fm task finish's refusal; the refusal's head and tail each
 EARLY_DONE_REFUSALS = 2  # T-3180: dones refused while no edit is made and a verify fails
 CAP = 3000            # characters of a run's head, and of its tail, the model sees
+_GREP_ROW = re.compile(rb"([^\0]+)\0(\d+)\0([^\n]*)\n?")
 READ_LINES, READ_MAX, LINE_MAX, READ_BYTES = 200, 400, 500, 16 << 20
 RUN_TIMEOUT, VERIFY_TIMEOUT, FM_TIMEOUT = 120, 600, 900
 # T-4425: the survey before a change is planned (turns; the extra round that names unopened documents; chars of its
@@ -246,7 +248,8 @@ def _search_key(candidate):
 def _search_part(candidate, copy, saved):
     """An exact edit of implementation text from the checked copy. Never transplant a write or a test."""
     reply, edits = candidate
-    if len(edits) != 1 or edits[0][0] != "edit" or len(saved) != 1 or len(reply.get("tool_calls") or []) > 1:
+    if ("_patch_text" in reply or len(edits) != 1 or edits[0][0] != "edit"
+            or len(saved) != 1 or len(reply.get("tool_calls") or []) > 1):
         return None
     dest, original = next(iter(saved.items()))
     rel = os.path.relpath(dest, copy)
@@ -488,6 +491,174 @@ def asks_change(request):
     return hit and hit[0].lower()
 
 
+# A local model can answer with a single complete patch instead of one JSON action.
+# Convert it to an ordinary guarded edit. Never interpret JSON inside a proposed file.
+PATCH_BYTES = 64 << 10
+_PATCH_HEADER = re.compile(r"(?m)^[ \t]*(?:@@ file |[*]{3} (?:Begin Patch|(?:Update|Add) File:))")
+_PATCH_FILE = re.compile(r"(?:@@ file |\*\*\* (Update|Add) File: )([\w.-]+(?:/[\w.-]+)*)(?: \*\*\*)?")
+_PATCH_END = {"@@ end", "*** End Patch", "*** End Patch ***", "*** End of File", "*** End of File ***",
+              "*** End of file ***"}
+
+
+def _module_spacing(original, expected):
+    """Allow surplus blank separators only after a top-level Python statement, in a whole-module hunk."""
+    actual = original.strip("\n")
+    have = re.split(r"(\n{2,})", actual)
+    want = re.split(r"(\n{2,})", expected)
+    if have[::2] != want[::2] or len(have) == 1:
+        return False
+    try:
+        ends = {stmt.end_lineno for stmt in ast.parse(original).body}
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return False
+    line = 1 + len(original) - len(original.lstrip("\n"))
+    for i, (a, b) in enumerate(zip(have, want)):
+        if i % 2 and a != b and (line not in ends or len(a) > len(b)):
+            return False
+        line += a.count("\n")
+    return True
+
+
+def patch_hunks(original, body, *, python=False):
+    """Match ordered hunks once against the original. Keep untouched lines and the final newline."""
+    text = "\n" + original.removesuffix("\n") + "\n"
+    source = original.removesuffix("\n").split("\n")
+    output, cursor = [], 0
+    if body[:1] == ["@@"]:
+        body = body[1:]
+    if body.count("@@") >= 64:
+        raise ValueError("split the patch into fewer hunks")
+    hunk = []
+    for line in body + ["@@"]:
+        if line != "@@":
+            if not line or line[0] not in " +-":
+                raise ValueError("prefix every context, removed or added line with a space, - or +")
+            hunk.append(line)
+            continue
+        # The single space often sent after the last line denotes empty context, never a deletion.
+        # Leave that context at either edge in the file. Never strip actual + or - lines.
+        while hunk and hunk[-1] == " ":
+            hunk.pop()
+        first = next((i for i, item in enumerate(hunk) if item != " "), len(hunk))
+        hunk = hunk[first:]
+        before = [x[1:] for x in hunk if x[0] != "+"]
+        after = [x[1:] for x in hunk if x[0] != "-"]
+        if not any(x.strip() for x in before):
+            raise ValueError("each hunk needs nonblank original lines to locate it")
+        old = "\n" + "\n".join(before) + "\n"
+        # Some writers put one separator space after every +/- in a replacement. Accept that
+        # convention only with no context lines and a complete exact anchor after removing it.
+        if old not in text and all(x.startswith(("+ ", "- ")) or x == "+" for x in hunk):
+            before = [x[1:] for x in before]
+            after = [x[1:] for x in after]
+            old = "\n" + "\n".join(before) + "\n"
+        if (old not in text and python and "@@" not in body and "-" not in hunk
+                and _module_spacing(original, "\n".join(before))):
+            before = original.strip("\n").split("\n")
+            old = "\n" + "\n".join(before) + "\n"
+        start = text.find(old)
+        if start < 0 or text.find(old, start + 1) >= 0:
+            raise ValueError("read the current file and include enough exact context to locate each change once")
+        index = text.count("\n", 0, start)
+        if index < cursor:
+            raise ValueError("overlapping or out-of-order hunks")
+        output.extend(source[cursor:index])
+        output.extend(after)
+        cursor = index + len(before)
+        hunk = []
+    output.extend(source[cursor:])
+    return "\n".join(output) + ("\n" if original.endswith("\n") and output else "")
+
+
+def patch_action(text, load):
+    """A single path, complete boundaries, and one normal edit or create-only write."""
+    if len(text.encode()) > PATCH_BYTES or "\0" in text:
+        raise ValueError("send a smaller text change")
+    lines = text.replace("\r\n", "\n").strip("\n").split("\n")
+    if any("\r" in line for line in lines):
+        raise ValueError("use LF or CRLF line endings")
+    if lines[0] == "*** Begin Patch":
+        if lines[-1] != "*** End Patch" or not lines[1].startswith("*** "):
+            raise ValueError("missing complete patch header or end marker")
+        lines = lines[1:]
+    if len(lines) < 3 or lines[-1] not in _PATCH_END:
+        raise ValueError("missing complete patch header or end marker")
+    header = _PATCH_FILE.fullmatch(lines[0])
+    if not header:
+        raise ValueError("name one project-relative file")
+    kind, path = header.groups()
+    if path.startswith("-") or any(part in (".", "..", ".git") for part in path.split("/")):
+        raise ValueError("use one project-relative file")
+    body = lines[1:-1]
+    if any(line.startswith(("*** ", "@@ file ", "@@ end", "```", "--- ", "+++ ")) for line in body):
+        raise ValueError("send one file per patch, without nested markers")
+    original = load(path)
+    if original is None:
+        if kind == "Update":
+            raise ValueError("file does not exist, use Add File")
+        if all(line.startswith("+") for line in body):
+            updated = "\n".join(line[1:] for line in body) + "\n"
+        elif kind is None and path.endswith(".py") and not any(line.startswith(("@@", "+", "-")) for line in body):
+            updated = "\n".join(body) + "\n"
+        else:
+            raise ValueError("prefix each line of a new file with +")
+        action = dict(action="write", file=path, content=updated, _patch=True)
+    else:
+        if kind == "Add":
+            raise ValueError("file already exists, read it and send an update")
+        updated = patch_hunks(original, body, python=path.endswith(".py"))
+        action = dict(action="edit", file=path, old=original, new=updated, _patch=True)
+    if not updated.strip() or updated == original or len(updated.encode()) > PATCH_BYTES:
+        raise ValueError("send a nonempty, changed file within the patch size limit")
+    if path.endswith(".py"):
+        try:
+            compile(updated, path, "exec", dont_inherit=True)
+        except (SyntaxError, ValueError, RecursionError, OverflowError) as exc:
+            raise ValueError(f"patched module does not parse at line {getattr(exc, 'lineno', '?')}") from None
+    return action
+
+
+def patch_reply(run, reply, profile, tools, *, allowed=True):
+    """A patch is a local edit proposal. Leave ordinary tools and their original conversation alone."""
+    text = reply.get("text") or ""
+    if reply.get("tool_calls") or not _PATCH_HEADER.search(text):
+        return reply
+    offered = None if tools is None else {tool["name"] for tool in tools}
+
+    def load(path):
+        if getattr(run, "planned_source", None) is not None and path != run.planned_module:
+            raise ValueError("only the planned implementation file can change")
+        full = run.path(path)
+        if full != os.path.join(run.root, path) or run.hidden(full):
+            raise ValueError("file unavailable for patching")
+        exists = os.path.exists(full)
+        if offered is not None and ("edit" if exists else "write") not in offered:
+            raise ValueError("that action is unavailable this turn")
+        if not exists:
+            return None
+        if not os.path.isfile(full) or os.path.getsize(full) > PATCH_BYTES:
+            raise ValueError("patches require a small regular text file")
+        with open(full, encoding="utf-8", newline="") as stream:
+            original = stream.read(PATCH_BYTES + 1)
+        if "\0" in original or len(original.encode()) > PATCH_BYTES:
+            raise ValueError("patches require a small text file")
+        normalized = original.replace("\r\n", "\n")
+        if "\r" in normalized or ("\r" in original and normalized.replace("\n", "\r\n") != original):
+            raise ValueError("mixed line endings, send an exact edit")
+        return normalized
+
+    try:
+        if (not allowed or run.read_only or run.only_done or not m.profile_local(profile)
+                or _cut_action(reply)):
+            raise ValueError("use one of the available actions")
+        action = patch_action(text, load)
+    except (OSError, ValueError) as exc:
+        why = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, UnicodeError) else "cannot read the target"
+        return dict(reply, text="{}", _patch_text=text, _patch_error=f"Patch not applied: {why}. ")
+    # Search and voting see the actual change. Only the raw proposal returns to the conversation.
+    return dict(reply, text=json.dumps(action), _patch_text=text)
+
+
 def canon_args(name, a):
     """T-2878: an action's arguments as Smith names them: one nested object (args, arguments, parameters, input) is
     unwrapped when none of the action's own keys is at the top, then a missing key takes its alias sent (several only
@@ -676,9 +847,10 @@ TOOLS = [
     {"name": "edit", "description": "Replace the exact text old, which must occur once in file, with new.",
      "parameters": {"type": "object", "required": ["file", "old", "new"], "properties": {
          "file": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}}},
-    {"name": "write", "description": "Create a file, or replace all of it, with content.",
+    {"name": "write", "description": "Create or replace one file. Supply both file and content, each exactly once.",
      "parameters": {"type": "object", "required": ["file", "content"], "properties": {
-         "file": {"type": "string"}, "content": {"type": "string"}}}},
+         "file": {"type": "string", "description": "Project-relative path only."},
+         "content": {"type": "string", "description": "Entire file contents, including newlines."}}}},
     {"name": "run", "description": f"Run a shell command at the project root ({RUN_TIMEOUT} s limit).",
      "parameters": {"type": "object", "required": ["cmd"], "properties": {"cmd": {"type": "string"}}}},
     {"name": "unprovable", "description": "Say that criterion N's own command cannot run in this sandbox (its tool fails "
@@ -1629,7 +1801,13 @@ def _plan_line(x):
 
 def plan_sections(v):
     """T-2344: an M plan's Interpretation and Approach, in the words the plan gate reads."""
-    rd = [f"Reading {i}: {r.strip()}" for i, r in enumerate(v["readings"], 1)]
+    rd = []
+    for i, reading in enumerate(v["readings"], 1):
+        # The gate expects one heading followed by a word. A planner may include the heading
+        # itself and open with a backticked symbol. Preserve its wording and all later code spans.
+        text = re.sub(rf"^Reading\s+{i}:\s*", "", reading.strip(), flags=re.I)
+        text = re.sub(r"^`(\w[^`\n]*)`", r"\1", text)
+        rd.append(f"Reading {i}: {text}")
     if len(rd) == 1:
         rd.append(f"Ruled out: {v['ruled_out'].strip()}")
     ops = [f"{i}) {_KIND[o.get('kind') or 'build']}{o['text'].strip()}; fails if: {o['fails_if'].strip()}"
@@ -1992,11 +2170,29 @@ def _room(profile):
 
 def _shown(digest, start, out):
     """The record of one read's result: what the file held, the lines shown and the definitions among them."""
-    more = re.search(r"… \(more after line (\d+);", out)
+    # Only the reader's unnumbered final line is a continuation. Source comments can quote the same text.
+    more = re.search(r"\n… \(more after line (\d+); read on with start=\d+\)\Z", out)
     outline = ", ".join(f"L{n} {_one_line(t, 60)}" for n, t in re.findall(
         r"^\s*(\d+)  (\s*(?:async\s+def|def|class|function|func|fn|struct|enum|impl|interface|trait)\b.*)$",
         out, re.M)[:10]) or "no definitions"
     return {"digest": digest, "start": start, "end": int(more.group(1)) if more else 1 << 60, "outline": outline}
+
+
+def _listing_in_prompt(run, messages):
+    """Find the planner's fenced list or the closing look's copy, including older journals in Git order."""
+    candidates = [i for i, msg in enumerate(messages) if isinstance(msg.get("content"), str)
+                  and (msg.get("role") == "system" or
+                       (msg.get("role") == "user" and "The tree's files:\n" in msg["content"]))]
+    if candidates:
+        names = _names(run.root)
+        if names:
+            for request in ("", getattr(run, "request", "")):
+                ordered = smith_context.ordered(names, request, vars(run).get("_recent_paths", ()))
+                block = run.fence(_file_list(ordered))
+                positions = [i for i in candidates if block in messages[i]["content"]]
+                if positions:
+                    return ordered, block, positions
+    return [], "", []
 
 
 def fit(run, profile, messages, tools=None):
@@ -2008,10 +2204,7 @@ def fit(run, profile, messages, tools=None):
     if not ctx or _tokens(messages) <= room:
         return messages
     out, files, results = messages, 0, 0
-    names = _names(run.root)
-    block = run.fence(_file_list(names)) if names else ""
-    positions = [i for i, msg in enumerate(messages) if block and isinstance(msg.get("content"), str)
-                 and block in msg["content"]]
+    names, block, positions = _listing_in_prompt(run, messages)
     if positions:
         for n in (100, 50, 20, 0):
             small = run.fence(_file_list(names, n))
@@ -2120,6 +2313,8 @@ def slot(run, profile, messages, check, what, fields=(), given=None):
         why = check(v)
         if why and what == "plan":
             amended = _complete_criteria(run, profile, messages, v, why)
+            if amended is v:
+                amended = _name_step_files(run, profile, messages, v, why)
             if amended is not v:
                 v, why = amended, check(amended)
         if why and what == "plan" and _form_only(v, check):  # T-4282
@@ -2169,13 +2364,53 @@ def _complete_criteria(run, profile, messages, v, why):
                        "what behavior is correct :: a shell command that fails now and exits 0 when correct")
     added = _criteria(reply or "")
     combined = criteria + added
-    if len(added) != need or len({cr["text"].strip().casefold() for cr in combined}) != len(combined):
+    if (len(added) < need or len(combined) > 8
+            or len({cr["text"].strip().casefold() for cr in combined}) != len(combined)):
         return v
+    # Coverage is a minimum. Keep extra checks together only when each adds a distinct command.
+    # Never pick a subset of the reply to get past a failed check.
+    if len(added) > need:
+        commands = {cr["verify"].strip() for cr in criteria}
+        if len(commands | {cr["verify"].strip() for cr in added}) != len(commands) + len(added):
+            return v
     candidate = dict(v, criteria=combined)
     # The M form has its own repair. Require every other normal check, including coverage, before keeping this reply.
     if check_plan(candidate) and not _form_only(candidate, check_plan):
         return v
     return candidate
+
+
+def _name_step_files(run, profile, messages, v, why):
+    """Ask once for the paths missing from one change step. Keep the step and every check intact."""
+    if not isinstance(v, dict) or v.get("tier") != "M" or getattr(run, "own_plan", False):
+        return v
+    steps = v.get("steps")
+    if not isinstance(steps, list) or not all(_plan_line(s) for s in steps):
+        return v
+    gaps = core.step_file_gaps(enumerate(steps, 1))
+    missing = [i for i, s in enumerate(steps) if core.change_step(s) and not core.step_files(s)]
+    if len(missing) != 1 or len(gaps) != 1 or why != gaps[0]:
+        return v
+    i = missing[0]
+    names = set(_names(run.root) or ())
+    if not names:
+        return v
+    reply = _ask_alone(run, profile, messages,
+                       f"the existing project paths for step {i + 1} ({_one_line(steps[i], 300)}). "
+                       "Use the tracked file list. Give only the paths separated by spaces on one line")
+    if not reply or not _plan_line(reply.strip()):
+        return v
+    paths = [word.strip("`") for word in reply.split()]
+    if (not 1 <= len(paths) <= 8 or len(set(paths)) != len(paths)
+            or any(p not in names or not re.fullmatch(r"[\w./-]+", p) or core.step_files(p) != [p] for p in paths)):
+        return v
+    # Keep a trailing (AC 2) binding at the end, where change_coverage_gap can still see it.
+    step = steps[i]
+    tail = re.search(r"\s*\((?:AC|criterion)\s*\d+\)\s*$", step, re.I)
+    at = tail.start() if tail else len(step)
+    revised = steps.copy()
+    revised[i] = f"{step[:at]} (in {', '.join(paths)}){step[at:]}"
+    return dict(v, steps=revised)
 
 
 def _judged_type(run):
@@ -2906,7 +3141,7 @@ class Run:
         # T-4177: what this step's model was shown (reads by file, searches), the phase it is in, the entry awaiting its
         # result message, the result texts the last send cut, and the run's counts (stats())
         self.shown, self.cur, self.pending, self.cut = {"reads": {}, "searches": []}, None, None, set()
-        self.read_at, self.seed = {}, {}  # T-4493: file -> the count at its last read; the next step's carried files
+        self.read_at, self.seed = {}, {}  # T-4493: file -> (last read number, first line, requested count), next step excerpts
         self.gone, self.roomy = {}, False  # T-4490: phase -> the results cut for good; whether the last send went by room
         self.facts = []  # the notes of earlier steps (a resume starts them again: the model re-reads what it needs)
         self.count = {"cut_replies": 0, "reads": 0, "rereads": 0, "searches": 0, "notes": 0, "forced": 0, "first_edit": None,
@@ -3233,7 +3468,7 @@ class Run:
         self.spend(usd, sum(got), what, assumed=assumed, booked=bool(r.get("booked")))
         self.emit("tokens", "", quiet=True, call_in=got[0], call_out=got[1], total_in=self.tokens[0],
                   total_out=self.tokens[1])
-        if (r.get("text") or "").strip():  # the model's own words beside its actions (T-1283)
+        if (r.get("text") or "").strip() and not _PATCH_HEADER.search(r["text"]):  # no patch body in the feed
             self.emit("say", _cut(self.redact(r["text"].strip()), 1000), quiet=True)
 
     # -- fm and the hook
@@ -3319,12 +3554,21 @@ class Run:
         if not ok or writable is None:
             return 126, f"refused: this command needs the job sandbox, which isn't here ({why if not ok else note}). " \
                         "It did not run."
+        # A slow command near --deadline must leave the harness able to record a timeout.
+        # The workspace may also be busy, so account for the time spent waiting for it.
+        ends = getattr(self, "ends", None)
+        wait = RUN_TIMEOUT if ends is None else min(RUN_TIMEOUT, ends - time.monotonic())
+        if wait <= 0:
+            return None, "The run deadline expired before the command could start."
         out = None
         try:
             with sb.git_view(_shared_git(self.root)) as git, \
                     sb.shell_job(cmd, self.root, writes=self.job_writes(writable), allow=self.job_allow(), env=self.env(),
-                                 confine=writable, git=git, wait=RUN_TIMEOUT) as job:
-                code, out = run_bounded(job.line, self.root, RUN_TIMEOUT, job.env, self.cap, reap=reap, keep_fds=job.fds)
+                                 confine=writable, git=git, wait=wait) as job:
+                limit = RUN_TIMEOUT if ends is None else min(RUN_TIMEOUT, ends - time.monotonic())
+                if limit <= 0:
+                    return None, "The run deadline expired while waiting for the workspace."
+                code, out = run_bounded(job.line, self.root, limit, job.env, self.cap, reap=reap, keep_fds=job.fds)
         except (sb.PathRefused, sb.Busy) as e:  # EDGES3: an earlier command left a link where the job's walls stand, or an image job runs
             return 126, f"refused: {e}. " + ("It did not run." if out is None else f"It ran:\n{out}")
         refused = "".join(f"sampo sandbox: refused {h}:{port} ({reason})\n" for h, port, good, reason in job.net if not good)
@@ -3440,9 +3684,22 @@ class Run:
             if name == "search":
                 return self.seen_search(arg("pattern"), a.get("glob") if isinstance(a.get("glob"), str) else None), False
             if name in ("edit", "write"):
-                pre = self.touch(a.get("file"))  # T-4426: what the file held and whether it parsed, before the action
-                res = self.edit(arg("file"), arg("old"), arg("new")) if name == "edit" else \
-                    self.write(arg("file"), arg("content"))
+                file = arg("file")
+                if any(c in file for c in "\r\n\0"):
+                    fields = "content" if name == "write" else "old and new"
+                    return (f"error: file must be a single path. Send the path once as file and source as "
+                            f"{fields} in the same {name} call. Nothing was written."), False
+                if name == "write" and a.get("content") is None:
+                    sent = ", ".join(sorted(k for k in a if k != "state"))
+                    return (f"error: write needs content as str (you sent: {sent}). Send file once and content once "
+                            'in the same call: {"action":"write","file":"path","content":"complete source"}. '
+                            "For a small change, read the file and use edit with old and new."), False
+                fields = [arg(k) for k in NEEDS[name][1:]]
+                pre = self.touch(file)  # T-4426: what the file held and whether it parsed, before the action
+                if name == "edit":
+                    res = self.edit(file, *fields, exact=bool(a.get("_patch")))
+                else:
+                    res = self.write(file, *fields, fresh=bool(a.get("_patch")))
                 ok = not res.startswith(("error", "refused"))
                 if ok:
                     res += self.parse_after(pre)
@@ -3911,7 +4168,7 @@ class Run:
         digest = self.digest(full)
         self.count["reads"] += 1
         if digest and str(self.cur).startswith(("step:", "fix:")):  # T-4493: the work's reads, not the survey's sweep
-            self.read_at[full] = self.count["reads"]
+            self.read_at[full] = (self.count["reads"], start, lines)
         old = self.shown["reads"].get(full, [])
         covered = False
         for e in old:
@@ -4020,14 +4277,32 @@ class Run:
         return [cr for cr in (self.plan or {}).get("criteria") or []
                 if isinstance(cr, dict) and isinstance(cr.get("verify"), str) and cr["verify"].strip()]
 
+    def recorder_check(self, cmd):
+        """Only the recorder sees generated checks under the run journal. Never send a worker there."""
+        folder = getattr(self, "jdir", None)
+        if not folder or not cmd.startswith("bash "):
+            return False
+        try:
+            words = shlex.split(cmd)
+        except ValueError:
+            return False
+        return (len(words) == 2 and os.path.dirname(words[1]) == os.path.join(os.path.abspath(folder), CHECKS_DIR)
+                and bool(re.fullmatch(r"[0-9a-f]{12}\.sh", os.path.basename(words[1]))))
+
     def next_verify(self):
-        """The verify command to run next: the first that has not passed yet, else the first."""
+        """Prefer an unpassed worker-visible criterion. A project test can give feedback, never criterion credit."""
         crit = [cr["verify"].strip() for cr in self.verifies()]
-        return next((c for c in crit if c not in self.green), crit[0] if crit else "")
+        visible = [cmd for cmd in crit if not self.recorder_check(cmd)]
+        if visible:
+            return next((cmd for cmd in visible if cmd not in self.green), visible[0])
+        keep = getattr(self, "keep_cmd", None)
+        return keep if crit and keep and not self.recorder_check(keep) else ""
 
     def is_test(self, cmd):
         """Whether the command runs one of the plan's verify commands: its words up to the first option are a run of
         the command's words (so `python3 t.py -v` and `cd x && python3 t.py` are runs of `python3 t.py`)."""
+        if cmd.strip() and cmd.strip() == getattr(self, "keep_cmd", None) and self.next_verify() == cmd.strip():
+            return True
         words = cmd.split()
         for cr in self.verifies():
             head = []
@@ -4074,7 +4349,9 @@ class Run:
 
     def target(self, name, a):
         """T-4291: the file an edit or write names, as (its full path, what it holds now); None for any other action."""
-        if name not in ("edit", "write") or not isinstance(a, dict) or not isinstance(a.get("file"), str):
+        if (name not in ("edit", "write") or not isinstance(a, dict)
+                or not all(isinstance(a.get(k), str) for k in NEEDS[name])
+                or any(c in a["file"] for c in "\r\n\0")):
             return None
         try:
             full = self.path(a["file"])
@@ -4208,11 +4485,9 @@ class Run:
         return "\n".join(self.newest(self.facts + [n for n in self.lines() if n not in self.facts]))
 
     def carried_files(self, profile):
-        """T-4493: the files earlier steps read (a step or its fix phase, not the survey), as they are now, for the next step's first message: an unpriced
-        profile with a known context only (_room), the newest read first, each as read() gives it from line 1, while
-        it fits what is left of CARRY_SHARE of the room (one that doesn't is passed over, a smaller one may still
-        fit). Not the specification's documents (spec_note sends those). self.seed holds what phase() then counts as
-        shown, so a read of an unchanged one is answered with the you-have-this note."""
+        """T-4493: refresh each file's last requested range, newest file first. A long file's opening
+        lines may neither fit nor include the code the earlier step needed. Only seed the ranges actually
+        carried. Priced profiles, unknown context sizes and documents sent by spec_note stay excluded."""
         self.seed = {}
         room = _room(profile) if profile else 0
         if not room or not self.read_at:
@@ -4224,19 +4499,19 @@ class Run:
             except (ValueError, OSError):
                 pass
         left, parts = int(room * CARRY_SHARE) * 4, []
-        for full in sorted(self.read_at, key=self.read_at.get, reverse=True):
+        for full, (_, start, lines) in sorted(self.read_at.items(), key=lambda item: item[1][0], reverse=True):
             digest = self.digest(full)
             if not digest or full in spec:
                 continue
             rel = os.path.relpath(full, self.root).replace(os.sep, "/")
             try:
-                out = self.read(rel, 1, READ_MAX)
+                out = self.read(rel, start, lines)
             except (ValueError, OSError):
                 continue
-            if out.startswith(("refused", "error")) or len(out) > left:
+            if out.startswith(("refused", "error", "(empty, or no lines there)")) or len(out) > left:
                 continue
             left -= len(out)
-            self.seed[full] = [dict(_shown(digest, 1, out), carried=True)]
+            self.seed[full] = [dict(_shown(digest, start, out), carried=True)]
             parts.append(f"{rel}:\n{self.fence(out)}")
         if not parts:
             return ""
@@ -4261,7 +4536,7 @@ class Run:
             cmd = self.next_verify()
             return (f"You have looked {self.explored} times since your last edit without running the test. This turn "
                     f"is the test run: run `{cmd}` and read what it says; nothing else is offered. Reply with "
-                    + ('{"action": "run", "cmd": "' + cmd + '"}.' if text_mode else "run."))
+                    + (json.dumps({"action": "run", "cmd": cmd}) + "." if text_mode else "run."))
         if kind == "source":
             return (f"The test fails and you have looked {self.explored} times since without editing the source. This "
                     f"turn is the edit of the source (edit, or write to add a file), made from what you were shown; "
@@ -4401,28 +4676,48 @@ class Run:
 
     def search(self, pattern, glob):
         try:  # untracked pipes and devices are left out: git grep would wait on them forever
-            files = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--exclude-standard"], cwd=self.root,
-                                   capture_output=True, text=True, timeout=30, errors="replace").stdout.split("\0")
-            odd = [f":(exclude,literal){f}" for f in files if f and not os.path.isfile(os.path.join(self.root, f))]
-            p = subprocess.run(["git", "-c", "core.fsmonitor=false", "grep", "-n", "-z", "-I", "--untracked", "-E", "-e", pattern, "--",
-                                glob or "."] + odd[:500], cwd=self.root, capture_output=True, text=True, timeout=30,
-                               errors="replace")
+            files = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--exclude-standard"],
+                                   cwd=self.root, capture_output=True, timeout=30)
+            paths = core.git_paths(files.stdout.decode("utf-8")) if not files.returncode else None
+            if paths is None:
+                return "error: could not list untracked paths for search"
+            odd = [f":(exclude,literal){f}" for f in paths if not os.path.isfile(os.path.join(self.root, f))]
+            p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "grep.column=false", "grep", "--no-color",
+                                "-n", "-z", "-I", "--untracked", "-E", "-e", pattern, "--", glob or "."] + odd[:500],
+                               cwd=self.root, capture_output=True, timeout=30)
+        except UnicodeDecodeError:
+            return "error: could not read an untracked path as UTF-8"
         except subprocess.TimeoutExpired:
             return "error: the search took over 30 s; narrow it"
         if p.returncode == 1:
             return "no match"
         if p.returncode:
-            return f"error: {p.stderr.strip()[:300]}"
-        hits, seen = [], {}
-        for h in p.stdout.splitlines():
-            path, _, rest = h.partition("\0")
-            if path not in seen:
-                seen[path] = self.hidden(os.path.realpath(os.path.join(self.root, path)))
-            if not seen[path]:
-                hits.append(f"{path}:{rest.replace(chr(0), ':', 1)}"[:LINE_MAX])
+            return "error: " + p.stderr.decode("utf-8", "replace").strip()[:300]
+        seen = {}
+
+        def visible():
+            # git grep -n -z writes path NUL line-number NUL text LF. A path can contain LF.
+            pos = 0
+            while pos < len(p.stdout):
+                match = _GREP_ROW.match(p.stdout, pos)
+                if not match:
+                    raise ValueError("could not read git grep output")
+                pos = match.end()
+                path = match[1].decode("utf-8")
+                if path not in seen:
+                    seen[path] = self.hidden(os.path.realpath(os.path.join(self.root, path)))
+                if not seen[path]:
+                    shown = repr(path) if "\n" in path or "\r" in path else path
+                    text = match[3][:4 * LINE_MAX].decode("utf-8", "replace").rstrip("\r")
+                    yield path, f"{shown}:{int(match[2])}:{text}"[:LINE_MAX]
+
+        try:
+            hits, omitted = smith_context.search_hits(visible(), getattr(self, "request", ""))
+        except ValueError:
+            return "error: could not read git grep paths exactly"
         if not hits:
             return "no match" + (" (matches in credential files are never shown)" if seen else "")
-        return "\n".join(hits[:80]) + (f"\n… {len(hits) - 80} more matches" if len(hits) > 80 else "")
+        return "\n".join(hits) + (f"\n… {omitted} more matches" if omitted else "")
 
     @staticmethod
     def existing(full, rel):
@@ -4450,7 +4745,7 @@ class Run:
         text = text.replace("\r\n", "\n")
         return text.replace("\n", "\r\n") if crlf else text
 
-    def edit(self, rel, old, new):
+    def edit(self, rel, old, new, *, exact=False):
         full = self.path(rel)
         crlf, why = self.existing(full, rel)
         if why:
@@ -4466,6 +4761,8 @@ class Run:
                 text = fh.read()
         except (OSError, UnicodeDecodeError):
             text = None
+        if exact and (old != text or full != os.path.join(self.root, rel)):
+            return "refused: the patch target changed, read the current file before retrying"
         if text is not None and old not in text:  # T-1398: a near miss (whitespace only) applies where it's unique
             at = near_anchor(text, old)
             if at == "ambiguous":
@@ -4479,6 +4776,9 @@ class Run:
             return f"refused by Smith's guard: {why}"
         code, out = self.fm("edit", stdin=json.dumps([{"file": full, "old": old, "new": new}]))
         if code:
+            if text is not None and old not in text and "old text not found" in out:
+                hint = " The new text occurs in the file." if new.strip() and new in text else ""
+                return f"error: {out}\nOld text did not match.{hint} Read the current file before editing again."
             return f"error: {out}"
         self.after("Edit", ti, {"filePath": full})
         return (out or "edited") + near
@@ -4516,8 +4816,8 @@ class Run:
 
     def write(self, rel, content, *, fresh=False):
         full = self.path(rel)
-        if fresh and full != os.path.join(self.root, rel):
-            return "refused: planned tests need a new regular file"
+        if fresh and (full != os.path.join(self.root, rel) or os.path.lexists(full)):
+            return "refused: expected a new regular file"
         crlf, why = self.existing(full, rel)
         if why:
             return why
@@ -4570,6 +4870,9 @@ class Run:
         if self.watching is not None:  # T-4301: a command of a reworded step: a file it lost stops the run, now
             self.watching.check()
         note = ""
+        timeout_note = f"timed out after {RUN_TIMEOUT} s"
+        if code is None and getattr(self, "ends", None) is not None and self.ends <= time.monotonic():
+            timeout_note = "timed out at the run deadline"
         if code == 0:
             self.after("Bash", {"command": cmd}, {"stdout": out, "stderr": "", "interrupted": False})
             # A truncated test log can begin with "exit 0" even when every test failed.
@@ -4581,9 +4884,13 @@ class Run:
                                   for cr in (self.plan or {}).get("criteria") or ()):
                     note = "A filter can hide the check's exit status. Run the criterion without the pipe to verify it."
         else:  # T-2378: a failure is Claude Code's failure event, as it would be in a session
-            note = self.failed("Bash", {"command": cmd}, out if code is not None else f"timed out after {RUN_TIMEOUT} s\n{out}")
+            note = self.failed("Bash", {"command": cmd}, out if code is not None else f"{timeout_note}\n{out}")
             note = " ".join(x for x in (self.tool_gone(out if code is not None else ""), note) if x)
-        return (f"timed out after {RUN_TIMEOUT} s" if code is None else f"exit {code}") + (f"\n{out}" if out else "") \
+            if code == 126 and self.recorder_check(cmd.strip()):
+                note += " Smith runs that stored check during verification. Do not retry it from the worker."
+                if self.keep_cmd and not self.recorder_check(self.keep_cmd):
+                    note += f" Run the project's test command `{self.keep_cmd}` for feedback."
+        return (timeout_note if code is None else f"exit {code}") + (f"\n{out}" if out else "") \
             + (f"\n{note}" if note else "")
 
     def macro(self, a):
@@ -5128,6 +5435,7 @@ class Run:
         if self.before_plan():
             # Picking now caches request-only matches for the entire run and counts unseen offers.
             return []
+        limit = 5
         title = (self.plan or {}).get("title") or ""
         if self.cards_offer is None or (title and self.cards_offer is self._measurement_miss):
             self._measurement_miss = None
@@ -5136,15 +5444,16 @@ class Run:
                 from sampo import callcards
                 if callcards.enabled():
                     early = self.measuring and not title
-                    self.cards_offer = callcards.pick(f"{self.request or ''}\n{title}", root=self.root,
-                                                      file_miss=not early, with_examples=True)["cards"]
+                    picked = callcards.pick(f"{self.request or ''}\n{title}", k=limit, root=self.root, file_miss=not early,
+                                            with_examples=True, read_fallbacks=self.read_only)
+                    self.cards_offer = picked["cards"] + picked.get("read_fallbacks", [])
                     if early and not self.cards_offer:
                         self._measurement_miss = self.cards_offer
                     elif not self.cards_offer:
                         self.emit("note", "calling cards offered: none fits", quiet=True, cards=[])
             except (ImportError, OSError, ValueError) as e:  # an offer, never a reason for the run to stop
                 self.emit("note", f"no calling cards offered: {_one_line(str(e), 120)}", quiet=True)
-        return [cd for cd in self.cards_offer if cd["read"] or not self.read_only]
+        return [cd for cd in self.cards_offer if cd["read"] or not self.read_only][:limit]
 
     def _record_cards(self):
         # A read-only measurement cannot offer write cards. Count those only if a later work prompt shows them.
@@ -5599,11 +5908,13 @@ class Run:
                 self.emit("cut_reply", "  incomplete action dropped", quiet=True, n=cuts)
                 continue
             cuts = 0
+            allow_patch = mode != "look" and due != "test"
+            r = patch_reply(self, r, profile, use, allowed=allow_patch)
             if self.vote and self.reason_why == "low confidence" and r["stop"] != "length":  # T-3005
-                r = self.vote_turn(name, profile, sent, use, kw, r)
+                r = self.vote_turn(name, profile, sent, use, kw, r, allow_patch=allow_patch)
             if r["stop"] != "length" and (self.search_n is not None or name.startswith("fix:")
                                           or getattr(self, "search_stalls", None)):
-                r = self.search_turn(name, profile, sent, use, kw, cap, r)
+                r = self.search_turn(name, profile, sent, use, kw, cap, r, allow_patch=allow_patch)
                 if r is None:
                     self.broke = True
                     self.add(name, {"role": "user", "content": "Inspect a failing case and change the approach. "
@@ -5628,11 +5939,12 @@ class Run:
                 if not ran:  # a named missing fact ran nothing: it is no action for the loop breaker
                     continue
             else:
-                self.add(name, {"role": "assistant", "content": r["text"]})
+                self.add(name, {"role": "assistant", "content": r.get("_patch_text", r["text"])})
                 v = m.extract_json(r["text"])
                 if not isinstance(v, dict) or not isinstance(v.get("action"), str):
                     hint = TEXT_ACTIONS if not self.read_only else TEXT_ACTIONS_READ_ONLY  # T-9206
-                    self.add(name, {"role": "user", "content": "No action found." + ("" if mode == "forced" else hint)})
+                    why = r.get("_patch_error", "No action found.")
+                    self.add(name, {"role": "user", "content": why + ("" if mode == "forced" else hint)})
                     continue
                 act = v.pop("action")
                 self.pending = None
@@ -5671,7 +5983,7 @@ class Run:
         self.log(kind="phase_done", phase=name)
 
     # -- self-consistency vote (T-3005)
-    def vote_turn(self, name, profile, sent, use, kw, r):
+    def vote_turn(self, name, profile, sent, use, kw, r, *, allow_patch=True):
         """T-3005: --reason state --vote N. The turn's state confidence is low and r is its deliberate reply (thinking on):
         N-1 more samples are drawn cheap (thinking off, at most MAX_TOKENS, warmer temperatures: vsearch.temperature), the
         action each holds is compared by its tool and target (vote_key), and the majority's sample is returned in place of
@@ -5694,6 +6006,7 @@ class Run:
             except m.ModelError:
                 continue  # an extra draw that fails is no vote, never a failed run
             self.usage(got, warm, name)
+            got = patch_reply(self, got, warm, use, allowed=allow_patch)
             samples.append(got)
             keys.append(vote_key(got) if got["stop"] != "length" else None)
         at, agreed, counts = vote_pick(keys)
@@ -5701,7 +6014,7 @@ class Run:
         return samples[at]
 
     # -- verifier-guided search (T-3010)
-    def search_turn(self, name, profile, sent, use, kw, cap, r):
+    def search_turn(self, name, profile, sent, use, kw, cap, r, *, allow_patch=True):
         """T-3010: --search. The model's reply r holds an edit or a write at a step selected by search_due:
         up to N candidates (r, then draws at warmer temperatures, each with its own nudge) are each applied in a throwaway
         copy of the tree and checked by the plan's own verify commands there; the first green one, else the one that
@@ -5888,6 +6201,7 @@ class Run:
                 except m.ModelError:
                     return None  # an extra draw that fails is an unusable candidate, never a failed run
                 self.usage(got, warm, name)
+                got = patch_reply(self, got, warm, use, allowed=allow_patch)
                 es = _edits(got) if got["stop"] != "length" else []
                 return (got, es) if es else None
 
@@ -5963,6 +6277,8 @@ class Run:
                     return "an edit of a file that is not there, or with no text"
                 if crlf:
                     old, new = self.endings(old, True), self.endings(new, True)
+                if a.get("_patch") and old != have:
+                    return "patch target changed"
                 if elided(new, old):
                     return "the new text elides code"
                 if old not in have:
@@ -5975,6 +6291,8 @@ class Run:
                 data = have.replace(old, new, 1)
                 ti = {"file_path": full, "old_string": old, "new_string": new}
             else:
+                if a.get("_patch") and have is not None:
+                    return "a new file must not exist"
                 content = a.get("content")
                 if not isinstance(content, str):
                     return "a write with no content"
@@ -6655,6 +6973,8 @@ class Run:
         result = self.redact(result)
         target = next((str(a.get(k)) for k in ("file", "path", "cmd", "pattern", "summary", "name") if isinstance(a, dict)
                        and a.get(k) is not None), "")
+        if name in ("edit", "write") and any(c in target for c in "\r\n\0"):
+            target = "(invalid path)"
         if name == "card" and isinstance(a, dict):  # T-3160: a card call's key is its name and inputs, not one path
             target = f"{a.get('name')} {json.dumps(a.get('inputs'), sort_keys=True, default=str)}"
         state = "refused" if result.startswith("refused") else "error" if result.startswith("error") else "ok"
@@ -6702,8 +7022,10 @@ class Run:
         a = a if isinstance(a, dict) else {}
 
         def rel(v):
+            if not isinstance(v, str) or any(c in v for c in "\r\n\0"):
+                return v
             try:
-                return os.path.relpath(self.path(v), self.root) if isinstance(v, str) else v
+                return os.path.relpath(self.path(v), self.root)
             except ValueError:
                 return v
         if name == "read":
@@ -6729,6 +7051,12 @@ class Run:
         with the same code as before (the output carries noise, the code and the tree do not). The third send of one key
         goes on self.third, for loop_break. louhi.failure_classes counts the same key and fresh, so one rule serves both."""
         canon = self.canon_repeat(name, a)
+        # Repeat notices go to the activity feed and may be sent to a different planner.
+        if name in ("edit", "write") and isinstance(a, dict):
+            if any(c in str(a.get("file")) for c in "\r\n\0"):
+                canon = {"file": "(invalid path)"}
+            elif a.get("_patch"):
+                canon = {"file": canon["file"]}
         key = self.repeat_key(name, a)
         if changed:
             self.sent = {}
@@ -6780,6 +7108,7 @@ class Run:
         if _cut_action(r):
             self.add(name, {"role": "user", "content": note})
             return False
+        r = patch_reply(self, r, other, use)
         if r["tool_calls"]:
             act, args = r["tool_calls"][0]["name"], r["tool_calls"][0]["args"]
         else:
@@ -9770,14 +10099,18 @@ def _strict(root):
 def _names(root):
     """The tracked files of root, for prompts and hints only: None when git can't list them (callers show it as unknown)."""
     try:
-        r = subprocess.run([*core.LS_FILES_Z], cwd=root, capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run([*core.LS_FILES_Z], cwd=root, capture_output=True, timeout=30)
+        return core.git_paths(r.stdout.decode("utf-8")) if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         return None
-    return core.git_paths(r.stdout) if r.returncode == 0 else None
 
 
-def _files(root, n=200):
-    return _file_list(_names(root), n)
+def _files(run, names, n=200):
+    """One optional local log per run. Planning still works on a new branch or a slow checkout."""
+    if names and len(names) > 200 and run.request and "_recent_paths" not in vars(run):
+        raw = core._git(run.root, *smith_context.history_args(), timeout=0.75, fail=None)
+        run._recent_paths = (core.git_paths(raw) or [])[:smith_context.HISTORY_PATHS]
+    return _file_list(smith_context.ordered(names, run.request, vars(run).get("_recent_paths", ())), n)
 
 
 def _file_list(names, n=200):
@@ -9803,22 +10136,36 @@ def elided(new, have=""):
 
 
 def near_anchor(text, old):
-    """T-1398: where old meets text once whitespace is evened out (each line's ends stripped, inner runs one space),
-    line for line: (start, end) of the one such span, "ambiguous" for more than one, None for none."""
-    even = lambda s: " ".join(s.split())  # noqa: E731
-    want = [even(x) for x in old.strip("\r\n").split("\n")]
-    if not any(want):
+    """T-1398: one whitespace-normalized line match, "ambiguous" for several, None for none.
+    Keep indentation outside a mid-line edit and include the line breaks the caller will replace."""
+    if not old.strip():
         return None
-    lines, starts, at = text.split("\n"), [], 0
-    for line in lines:
-        starts.append(at)
-        at += len(line) + 1
-    hits = [i for i in range(len(lines) - len(want) + 1)
-            if all(even(lines[i + j]) == w for j, w in enumerate(want))]
-    if len(hits) != 1:
-        return "ambiguous" if hits else None
-    last = hits[0] + len(want) - 1
-    return starts[hits[0]], starts[last] + len(lines[last].rstrip("\r"))
+
+    def normalized(lines):
+        return "\n" + "\n".join(" ".join(line.split()) for line in lines) + "\n"
+
+    # Find whole lines, including overlapping matches. Normalize each source line only once.
+    lines = text.split("\n")
+    body = old.strip("\r\n")
+    haystack, needle = normalized(lines), normalized(body.split("\n"))
+    hit = haystack.find(needle)
+    if hit < 0:
+        return None
+    if haystack.find(needle, hit + 1) >= 0:
+        return "ambiguous"
+    first = haystack.count("\n", 0, hit)
+    last = first + body.count("\n")
+    start = first + sum(map(len, lines[:first]))
+    end = start + last - first + sum(map(len, lines[first:last]))
+    end += len(lines[last].rstrip("\r") if old[-1].isspace() else lines[last].rstrip())
+
+    # Matching ignores outer newlines. Never invent them or leave copies behind on replacement.
+    prefix, _, suffix = old.partition(body)
+    if not text.endswith(prefix, 0, start) or not text.startswith(suffix, end):
+        return None
+    if not old[0].isspace():
+        start += len(lines[first]) - len(lines[first].lstrip())
+    return start - len(prefix), end + len(suffix)
 
 
 _PLACES = (re.compile(r'File "([^"]+)", line (\d+)'), re.compile(r"(?m)^\s*([\w./\\-]+\.\w+):(\d+)\b"),
@@ -10258,7 +10605,9 @@ def _unasked_list(run):
 def _lookback_ask(run, profile):
     """One read-only model call: (the valid gaps, at most LOOKBACK_GAPS, and the reasons the others were dropped). Raises
     ModelError or CodeError when the call or its reply fails: the loop ends and the run closes as it was."""
-    names = _names(run.root) or []
+    tracked = _names(run.root)
+    names = tracked or []
+    listing = _files(run, tracked)
     promises = _readme_promises(run.root, names)
     untested = _untested_list(run.root, names, getattr(run, "wrote", ()))  # T-4392: the run's own files first
     unasked = _unasked_list(run)
@@ -10267,7 +10616,7 @@ def _lookback_ask(run, profile):
     said = run.redact(_printable("\n".join(x for x in run.closing_review if isinstance(x, str))))[:LOOKBACK_DID]
     messages = [{"role": "system", "content": LOOKBACK_PROMPT + user_note()},
                 {"role": "user", "content": (
-                    f"{run.request}\n\nThe tree's files:\n{run.fence(_files(run.root))}\n\n"
+                    f"{run.request}\n\nThe tree's files:\n{run.fence(listing)}\n\n"
                     f"The README's promises:\n{run.fence(promises or '(no README promises)')}\n\n"
                     f"Functions no test names:\n{run.fence(untested or '(none found)')}\n\n"
                     + (f"Functions this run changed that no criterion names (advice, not a finding):\n{run.fence(unasked)}\n\n"
@@ -11206,7 +11555,7 @@ def _plan(run, profile, dry=False):
         return _verify_plan(run, dry)
     record, tokens = on_record(run)  # T-4294: a bare 'continue' is planned from what is unfinished on record
     msgs = [{"role": "system", "content": (f"{variant_note()}\n" if variant_note() else "") + PLAN_PROMPT
-             + run.fence(_files(run.root)) + run.lib_note(how="the model that does each step can open one")  # T-4443
+             + run.fence(_files(run, _names(run.root))) + run.lib_note(how="the model that does each step can open one")
              + user_note()},
             {"role": "user", "content": run.request + _context_note(run)
              + (f"\n\n{RECORD_HEAD}:\n{run.fence(record)}\n{RECORD_RULE}" if record else "")}]
