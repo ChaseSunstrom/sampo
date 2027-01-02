@@ -13,8 +13,10 @@ the suite plus the kind inside it ("swe:django/django"), so two suites never sha
   arm      from the model's profile: a local endpoint (loopback, a private LAN address, a .local or one-label host) is
            local, an anthropic-kind profile or a Claude Code alias (sonnet, opus, claude-*, none given) is claude, a
            Haiku model is "smoke" (rune.smoke: a smoke signal, never a decision), anything else is "other"; smoke and
-           other sit on neither side of the gap (they are counted, not dropped). A replay line's arm: smith is local on
-           a local profile; foreman and plain are claude when stamped "default" or a Claude name.
+           other sit on neither side of the gap (they are counted, not dropped). A bare-harness row with no model
+           name is "bare" (T-15723): the control with no model stored, counted with the other on neither side.
+           A replay line's arm: smith is local on a local profile; foreman and plain are claude when stamped
+           "default" or a Claude name.
   harness  what ran the model: sampo, bare, or the stored setup when it isn't plain (ablate:X, extra:<rival plugin>,
            head:<sha> of a version duel, marathon:N, compact:N), so a duel's run never replaces plain Sampo's row.
   excluded "infra" when the run died of the harness, not the model (a SWE pull/docker failure or "harness error", a
@@ -65,11 +67,14 @@ def _local_host(host):
     return ip.is_link_local or any(ip in n for n in (_LAN4 if ip.version == 4 else (_LAN6,)))
 
 
-def arm_of(name, profiles=None):
-    """"local", "claude" or "other" for a stored model name: its profile when `profiles` ({name: profile}) has one
-    (a local host = local, kind anthropic = claude), else by the name as the bench stored it."""
+def arm_of(name, profiles=None, harness=None):
+    """"local", "claude", "other" or "smoke" for a stored model name: its profile when `profiles` ({name: profile}) has
+    one (a local host = local, kind anthropic = claude), else by the name as the bench stored it. No name at all is
+    claude (Claude Code's default model), except under the plain bare harness: "bare", on neither side (T-15723)."""
     if name is None or name == "":
-        return "claude"  # bench cases run Claude Code's own default model when no --model is given
+        # bench cases run Claude Code's own default model when no --model is given; under the bare harness that
+        # control row is labelled bare instead (T-15723)
+        return "bare" if harness == "bare" else "claude"
     if not isinstance(name, str):
         return "other"
     if "haiku" in name.lower():  # rune.smoke's rule: a Haiku line is a smoke signal, on neither side
@@ -118,7 +123,7 @@ def _row(suite, run, project, id_, kind, model, harness, passed, at, profiles, e
     if type(passed) is not bool:
         excluded = excluded or "infra"  # a missing verdict or a string like "false" is no score
     return {"suite": suite, "run": run, "project": project, "id": id_, "kind": _kind(suite, kind),
-            "arm": arm or arm_of(model, profiles), "model": model, "harness": harness,
+            "arm": arm or arm_of(model, profiles, harness), "model": model, "harness": harness,
             "passed": bool(passed) and not excluded, "excluded": excluded, "at": at}
 
 
@@ -347,9 +352,10 @@ def gap(rs, harness=None):
     """{kind: {claude, local (pass rates over the paired tasks, None with none), claude_n, claude_pass, local_n,
     local_pass, paired, gap, claude_only, local_only, other, excluded_claude, excluded_local}}. gap is claude's pass
     rate minus local's over the tasks both arms ran (same suite, project, id, harness); claude_only/local_only count
-    tasks one arm ran, other the rows of models on neither side, excluded_* the infrastructure failures (a task with
-    one is left out of the pairing). "all" pools the paired tasks of every kind. `harness` keeps only that harness's
-    rows; None keeps the plain ones (sampo, bare), so an ablation or a duel is read by naming it."""
+    tasks one arm ran, other the rows on neither side (a model on neither side, or a bare row with no model),
+    excluded_* the infrastructure failures (a task with one is left out of the pairing). "all" pools the paired
+    tasks of every kind. `harness` keeps only that harness's rows; None keeps the plain ones (sampo, bare), so an
+    ablation or a duel is read by naming it."""
     rs = [r for r in rs if (r["harness"] == harness if harness is not None else r["harness"] in PLAIN_HARNESSES)]
     by = {}
     for r in rs:
@@ -358,8 +364,8 @@ def gap(rs, harness=None):
     for kind, group in sorted(by.items()):
         tasks, counts = {}, dict.fromkeys(COUNTS, 0)
         for r in group:
-            if r["arm"] in ("other", "smoke"):
-                counts[r["arm"]] += 1
+            if r["arm"] in ("other", "smoke", "bare"):  # bare: a plain run with no model stored, on neither side
+                counts["smoke" if r["arm"] == "smoke" else "other"] += 1
             else:
                 tasks.setdefault((r["suite"], r["project"], r["id"], r["harness"]), {})[r["arm"]] = r
         paired = []

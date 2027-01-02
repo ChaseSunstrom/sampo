@@ -1,0 +1,37 @@
+{
+  "name": "deprecated-api-find",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Find the calls of old APIs that a rules file names, across the source files of a folder or glob, listing each hit with its file, line and the replacement the rule gives, and counting hits per rule.",
+  "examples": [
+    "where do we still call the old client API from the migration rules",
+    "find every use of the deprecated functions listed in rules.txt",
+    "which files still use the old names from our upgrade notes",
+    "list each legacy call with the replacement our rules give for it",
+    "check the source for the APIs we are retiring and what to use instead",
+    "how many places still need the new function names from the rules file"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["rules", "root"],
+    "properties": {
+      "rules": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "the rules file, relative to the worktree: one pattern=replacement per line, the pattern a regular expression up to its first = (write \\x3d for a literal =), the replacement what it becomes (\\1 for a group); blank lines and lines starting with # are skipped; the rules file itself is never searched"
+      },
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the source files to search, relative to the worktree: a folder such as src (its files, nested ones too), a glob such as src/*.py, or * for the whole tree; a glob of . is refused, so name * for the whole tree"
+      }
+    }
+  },
+  "files": ["$rules", "$root", "$root/*"]
+}

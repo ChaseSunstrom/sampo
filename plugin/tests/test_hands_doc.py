@@ -48,6 +48,11 @@ class Names(unittest.TestCase):
         for need in ("sampo card call", "sampo card gap", "exam gap", HELD, "sampo models tag"):
             self.assertIn(need, doc, need)
 
+    def test_the_skills_are_named_with_their_folder_and_file(self):  # T-5146: a skill is a SKILL.md folder, named in the page
+        doc = text()
+        for need in ("## Skills", "plugin/skills", "SKILL.md", "think_words", "references/"):
+            self.assertIn(need, doc, need)
+
     def test_every_purpose_is_named(self):
         doc = text()
         for p in models.PURPOSES:

@@ -50,7 +50,7 @@ class ComputedVerb(GuardCase):
             ("sampo $(cat serve)", "system"),
             ("sampo `echo serve`", "system"),
             ("sampo `cat serve`", "system"),
-            ("sampo {{serve,}}", "system"),
+            ("sampo {{serve,}}", "remote"),  # T-16044: a list is read as the words bash makes of it: sampo serve
             ("sampo -$X x serve", "system"),  # an option word may take the next as its value
             ("sampo -p $P", "system"),  # P='x serve' splits into the verb
             ("sampo $FLAGS next", "system"),
@@ -74,7 +74,7 @@ class ComputedVerb(GuardCase):
     def test_a_gated_word_or_allow_value_it_cannot_read_is_refused(self):
         self.run_table([
             ("sampo pause $X", "system"),
-            ("sampo pause {{off,}}", "system"),
+            ("sampo pause {{off,}}", "self-authorize"),  # T-16044: sampo pause off
             ("sampo rule $X 3", "system"),
             ("sampo plugins $X foo", "system"),
             ("sampo agents $X", "system"),

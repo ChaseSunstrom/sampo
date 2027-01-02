@@ -228,6 +228,21 @@ class Climb(_Tower):
                             extra="- Kill: no slow store yet → not-yet: needs M-06\n- Needs: M-06\n"))
         self.assertEqual([(x["id"], x["next"]) for x in moons.order(self.p)], [("M-07", "kill")])  # re-check
 
+    def test_t15593_the_check_names_no_switched_off_verb(self):
+        from unittest import mock
+
+        from sampo import moons
+        from sampo import rune
+        self.catalogue(moon("M-02", "Swarm repair of flaky tests", "reviewer extreme"))
+        tower_file(self.tower, "gen-4/seed.md", SEED)
+        for off in (False, True):
+            with mock.patch.object(rune, "retired_off", return_value=off):
+                said = "\n".join(moons.check(self.p))
+            self.assertIn("counts for nothing", said)
+            self.assertIn("carry the campaign", said)
+            for verb in ("genesis moonshot rate", "genesis seed 4"):
+                self.assertEqual(verb in said, not off, said)
+
     def test_a_generation_that_advanced_no_big_moonshot_is_red_once_a_later_one_exists(self):
         from sampo import moons
         self.catalogue(moon("M-02", "Swarm repair of flaky tests", "extreme", stage="slice",

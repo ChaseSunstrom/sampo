@@ -64,6 +64,33 @@ def _git(root, *a, ok=False):
     return r.stdout
 
 
+def stale_review(root):
+    """T-15897: why an exposed Factory hub would refuse to start on HEAD, "" when it would not or this is not Sampo's own repo.
+    The `Code id:` of HEAD's security record is compared with the id of HEAD's own files, as the hub's start does
+    (security.gate), on an export: the checkout holds bytecode, which that id refuses. A release refuses on it and a ship
+    says it; the suite does not, since most merges change a file it covers."""
+    import tarfile
+    from sampo.factory import security as sec
+    record =sec.RECORD.replace(os.sep, "/")
+    if not os.path.isfile(os.path.join(root, sec.RECORD)) or not os.path.isdir(os.path.join(root, sec.SOURCE)):
+        return ""
+    with tempfile.TemporaryDirectory(prefix="fm-review-") as tmp:
+        tar, out = os.path.join(tmp, "head.tar"), os.path.join(tmp, "head")
+        _git(root, "archive", "--format=tar", "-o", tar, "HEAD", "--", record, *sec.SERVE_DIRS, *sec.SERVE_FILES,
+             ":(glob)" + sec.SERVE_LIB)
+        try:
+            with tarfile.open(tar) as tf:
+                tf.extractall(out, filter="data")
+            have, named = sec.tree_id(out), sec._recorded_code_id(out)
+        except (OSError, ValueError, tarfile.TarError) as e:  # a link out of the tree: the id refuses one too
+            return f"the Factory's security review can't be compared with this code: {str(e).replace(out, 'HEAD')}"
+    if named == have:
+        return ""
+    return (f"the Factory's security review in {record} is not of this code: it names {(named or 'no code id')[:12]}, and the code "
+            f"is {have}. A hub that other machines can reach refuses to start on it. Have the changes since that review "
+            "reviewed, then renew the `Code id:` there with a dated entry")
+
+
 def _json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
@@ -254,6 +281,8 @@ def _commit(ctx):
             _git(root, "add", "--", "plugin/defaults.json")  # the first snapshot is a new file: commit -- needs it known
         # only these files: whatever else was staged between a stop and the resume stays out of the release
         with _trunk_turn(ctx["p"]):
+            if stale := stale_review(root):  # T-15897: under the lock: a merge during the check step moved HEAD
+                _err(stale)
             _git(root, "commit", "-qm", f"Foreman {v}", *(["--trailer", f"{c.TRAILER}: {b.id}"] if b else []), "--", *files)
     ctx["state"]["sha"] = _git(root, "rev-parse", "HEAD").strip()  # what a later --push merges, not a moved HEAD
 
@@ -3034,6 +3063,9 @@ def _cmd_ship(args):
     paused = c.ship_pause(p)
     if paused and not getattr(args, "check", False):
         _err("sampo ship is paused (sampo ship pause off resumes): " + str(paused.get("why") or "")[:200] + "; nothing was pushed")
+    with contextlib.suppress(cli.UsageError):  # T-15897: a note; a push puts no hub up, and an exposed one refuses by itself
+        if stale := stale_review(c.main_worktree(p.root) or p.root):
+            print("note: " + stale, file=sys.stderr)
     if background:
         _scan_hold(p)
         return _ship_bg(p, args)
@@ -3331,6 +3363,8 @@ def run(p, args):
     if not todo:
         print(f"Sampo {v} is already released: every step is done")
         return 0
+    if "commit" in {STEPS[i][0] for i in todo} and (stale := stale_review(root)):  # T-15897: on a resume too: a fix moves HEAD
+        _err(stale)
     if resume:
         print(f"resuming at step {todo[0] + 1} ({STEPS[todo[0]][0]})")
     for i in range(len(STEPS)):

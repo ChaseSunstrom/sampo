@@ -532,12 +532,13 @@ class OverrunProgress(Base):
         self.assertAlmostEqual(stop["elapsed"], 700 + 1860 + 1100, delta=65)
         self.assertRegex(self.rows("job_overrun")[-1]["data"]["why"], r"^3\.\dx .*(29|30|31) min of waiting not counted")
 
-    def test_a_wait_that_never_ends_is_stopped_after_stall_s(self):
+    def test_a_wait_is_no_hang_and_stops_only_past_its_own_bound_saying_what_it_waits_for(self):  # T-15144
         e = self.job("check", ran=2400)
         self.waiting.return_value = {e["pid"]}
-        self.assertEqual(self.run_on(self.t0, overrun.STALL_S), [])
-        (stop,) = self.run_on(self.t0 + overrun.STALL_S, 120)
+        self.assertEqual(self.run_on(self.t0, overrun.WAIT_S - 600), [], "past STALL_S and under its bound: a wait, not a hang")
+        (stop,) = self.run_on(self.t0 + overrun.WAIT_S - 600, 1200)
         self.assertEqual((stop["pid"], stop["stopped"]), (e["pid"], True))
+        self.assertRegex(self.rows("job_overrun")[-1]["data"]["why"], r"waited \d.* for a file lock or a queue slot, past its bound")
 
     def test_a_process_blocked_in_flock_and_a_slot_queue_marker_are_seen_as_waits(self):
         import fcntl
@@ -892,6 +893,45 @@ class OverrunVerifyQueue(Base):
         (row,) = self.rows("job_overrun")
         self.assertEqual(row["data"]["kind"], "verify queue")
         self.assertRegex(row["data"]["why"], r"2 .*pending|2 record")
+
+    def test_verify_runner_that_works_is_not_stalled_while_its_record_stands_still(self):  # T-16041: a full suite took over 3 h
+        self.record("a" * 40)
+        pid, real, spent = self.runner(), overrun._procs, [0]
+
+        def working():
+            table = real()
+            spent[0] += 60 * os.sysconf("SC_CLK_TCK")  # a minute of CPU since the last look
+            if pid in table:
+                table[pid] = (*table[pid][:5], table[pid][5] + spent[0])
+            return table
+        t0 = time.time()
+        with mock.patch.object(overrun, "_procs", working):
+            overrun.tick(self.p, now=t0)
+            self.assertFalse([s for o in self.span(t0, 3 * overrun.STALL_S) for s in o])
+        self.assertEqual(self.terms(), [])
+        stops = [s for o in self.span(t0 + 3 * overrun.STALL_S, overrun.STALL_S + 1) for s in o]
+        self.assertEqual([s["pid"] for s in stops], [pid], "one that uses no CPU for STALL_S is stopped as before")
+
+    def test_looks_seconds_apart_add_up_the_runners_work_and_an_entry_of_the_old_code_starts_over(self):  # T-16041
+        pm, run = {"sha": "a", "pid": 7, "settled": 1, "yielded": 0}, (7, 70)
+        tick, old = os.sysconf("SC_CLK_TCK"), {"key": [7, 70, "a", 7, 1, 0], "last": 0.0, "stall": overrun.STALL_S - 5}
+        for share, still in ((0.05, False), (0.005, True)):  # of a CPU: a slow worker, a loop that only polls
+            st = {"queue_seen": dict(old)}
+            with self.subTest(share=share), mock.patch.object(overrun, "_procs") as procs:
+                for n in range(1, overrun.STALL_S // 10 + 3):
+                    procs.return_value = {7: (1, 7, 7, 70, b"S", int(share * 10 * n * tick))}
+                    got = overrun._stalled(st, pm, 10.0 * n, run)
+                    self.assertFalse(got and n < overrun.STALL_S // 10 - 6, "the old entry's stall is not taken over")
+                self.assertEqual(got, still)
+                self.assertLess(procs.call_count, overrun.STALL_S // overrun.QUEUE_SCAN_S + 3, "one pass over /proc a minute")
+
+    def test_an_idle_stretch_raises_no_bar_for_the_work_after_it(self):  # T-16041: three hours behind a lock, then slow work
+        pm, run, tick = {"sha": "a", "pid": 7, "settled": 1, "yielded": 0}, (7, 70), os.sysconf("SC_CLK_TCK")
+        st, idle = {}, 3 * H
+        with mock.patch.object(overrun, "_procs") as procs:
+            for t in range(0, int(idle + 3 * H), 60):
+                procs.return_value = {7: (1, 7, 7, 70, b"S", int(0.05 * max(0, t - idle) * tick))}
+                self.assertFalse(overrun._stalled(st, pm, 1000.0 + t, run), t)
 
     def test_backlog_age_is_neither_worker_runtime_nor_time_stalled(self):
         self.record("a" * 40)

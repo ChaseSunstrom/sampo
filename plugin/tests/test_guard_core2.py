@@ -202,6 +202,13 @@ class Core2(GuardCase):
             "sed -n 1,60p site/build.py | cut -c1-200", "grep -n x site/build.py | head -5", "cat site/build.py | wc -l", "ls -la site", "tail -n 3 /tmp/o.log")),
             "cd FAR && nice -n 15 timeout 90 python3 -m pytest -q plugin/tests/test_x.py -k A 2>&1 | grep -E 'passed|failed' | cut -c1-240 | head -12")
 
+    def test_a_repo_run_behind_a_text_of_env_is_read_with_what_the_text_sets(self):  # T-16043: the text is one word typed and many read
+        self.drafts(*(f"cd FAR; {x}" for x in (
+            "env -S 'HOME=/tmp python3 site/build.py x'", "env -S 'X=1 python3 site/build.py x'", "env -S 'X=1 python3 site/build.py a b c d'", "env X=1 python3 site/build.py x",
+            "env -S 'PYTHONPATH=HOM python3 site/build.py'", "env -S 'PYTHONPATH=HOM python3 site/build.py x'", "env -S 'PYTHONPATH=HOM python3 site/build.py a b c'",
+            "env -S 'PYTHONPATH=HOM python3 -m compileall'; python3 site/build.py", "env PYTHONPATH=HOM python3 site/build.py x")))
+        self.passes("cd FAR; nice -n 5 python3 site/build.py x", "cd FAR; nice -n 5 python3 -m compileall -q site; python3 site/build.py")
+
     def test_many_assignments_cost_no_more_than_the_line(self):
         many = "".join(f"A{i}=/HOM/plain.py; " for i in range(4000))
         began = time.process_time()

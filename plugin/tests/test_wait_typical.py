@@ -21,6 +21,8 @@ class TypicalWait(ForemanTestCase):
         self.now = int(time.time())
         self.gate = Path(self.p.dir, "gate.json")
         self.sid = "fixture"
+        # T-14058: a builder's limit follows the machine's load, whose own test is test_hooks'; these measure the deadline on a quiet one
+        self.enterContext(mock.patch.object(h, "_load_scale", return_value=1.0))
 
     def test_measure_only_jobs_being_waited_on_and_store_no_command(self):
         for n in (25, 50, 75):

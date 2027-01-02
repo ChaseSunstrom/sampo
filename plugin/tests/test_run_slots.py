@@ -783,6 +783,21 @@ class SmallRunWait(unittest.TestCase):  # T-3913: worker and CPU admission share
         self.assertEqual(self.run.split_failures([got]), ([], [got]))
         self.assertEqual(self.run.timed_results([got], {"T"}, {}), {})
 
+    def test_a_small_run_with_time_left_waits_longer_than_small_wait_for_a_place(self):  # T-15752: 5 of 18 tests never started
+        self.free = 3  # past SMALL_WAIT (0.2 here), within its share of 1,170 s: 0.2 * 1170 / 60 = 3.9
+        self.assertEqual(self.run.run_one("T", [], deadline=1170, small=True), self.local.return_value)
+        self.assertAlmostEqual(self.now, 3)
+        self.gate.release.assert_called_once()
+        for deadline in (60, None):  # a minute's run, and one with no deadline to take a share of
+            with self.subTest(deadline=deadline):
+                self.now = 0.0
+                self.assertIn("admission", self.run.run_one("T", [], deadline=deadline, small=True)[2])
+                self.assertAlmostEqual(self.now, 0.2)
+
+    def test_a_small_run_with_time_left_still_ends_its_wait(self):  # T-15752: a share of the run, never all of it
+        self.assertIn("admission", self.run.run_one("T", [], deadline=1170, small=True)[2])
+        self.assertAlmostEqual(self.now, 3.9)
+
     def test_local_lead_keeps_the_cpu_and_worker_gate_without_starting_a_remote_request(self):
         self.free = 0
         self.assertEqual(self.run.run_one("T", [], deadline=30, local_lead=True), self.local.return_value)

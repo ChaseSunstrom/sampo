@@ -1,0 +1,38 @@
+{
+  "name": "search-multi-pattern",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Count, for several regular expressions at once, the lines each one matches in the scanned files, per file, with the first matching line of each, so one call replaces a grep per pattern.",
+  "examples": ["count the lines that match each of several patterns, per file", "how many lines match each regex, file by file", "count TODO and FIXME lines per file in one go", "for several words at once, how many lines in each file hold them", 
+    "how many TODO, FIXME and HACK comments are in src and in which files",
+    "count the lines matching each of these regexes across the Python files",
+    "where does deprecated first show up and how many files use it",
+    "tally three patterns over the repo, per file, in one go",
+    "for each of these words, how many lines in the Python files contain it",
+    "give me the first hit for each regex and the count per file",
+    "how often do these markers appear, file by file"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["patterns"],
+    "properties": {
+      "patterns": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 12,
+        "items": {"type": "string", "minLength": 1, "maxLength": 200},
+        "description": "regular expressions in Python's re syntax, each counted on its own; a line counts once per pattern"
+      },
+      "path": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "**/*",
+        "description": "the files to search, relative to the worktree: one file, or a glob over files (src/*.py); default every file"
+      }
+    }
+  },
+  "files": ["$path"]
+}

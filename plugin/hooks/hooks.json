@@ -101,7 +101,7 @@
         ]
       },
       {
-        "matcher": "PushNotification|Artifact|ArtifactData|ArtifactComments|SendMessage|RemoteTrigger|CronCreate|ScheduleWakeup|mcp__claude_ai_Claude_Docs__.*|mcp__plugin_sampo_sampo__(?:task_(?:new|log|set|ac|evidence|finish)|capture|intake|lane|connector_call|do|decide)",
+        "matcher": "PushNotification|Artifact|ArtifactData|ArtifactComments|SendMessage|RemoteTrigger|CronCreate|ScheduleWakeup|mcp__claude_ai_Claude_Docs__.*|mcp__plugin_sampo_sampo__(?:task_(?:new|log|set|ac|evidence|finish)|capture|intake|lane|connector_call|do|decide|tree)",
         "hooks": [
           {
             "type": "command",

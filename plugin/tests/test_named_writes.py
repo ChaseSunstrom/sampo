@@ -23,7 +23,7 @@ OTHERS = {
         decide.file design.paths design.tokens differential.paths docs.path doctor.cwd edit.file edit.from_diff edit.from_file
         edit.from_tree exam.from_ exam.from_repo exam.replay extras.events factory.root fail.file find.path flow.file fold.from_file
         genesis.file guard.cwd guard.path hazards.words hotfn.path img.paths impact.path inbox.file intake.file jobs.log lane.audits lane.patch
-        lane.land_reviewed lib.root localruns.path logs.file logs.since_good looks.words models.cards motion.path motion.samples
+        lane.land_reviewed lib.drafts lib.root lib.topics localruns.path logs.file logs.since_good looks.words models.cards motion.path motion.samples
         outline.path page.picks panels.target picture.view prove.at prove.db prove.files prove.path readme.target replay.candidate
         replay.cwd research.file research.from_agent rules.paths scan.ingest scene.path seams.file settings.events settings.goals
         shape.file shot.targets sym.target task.file task.files task.from_review task.run_file task.verify_file task.with_ trace.file
@@ -32,8 +32,9 @@ OTHERS = {
         gatemap.files lease.target visuals.into""",
     "a folder the guard judges in the command": "sandbox.root sandbox.write",
     "where a session or a card works, or the checkout an update moves": "card.root serve.args update.repo",
+    "a machine, and the project folder on it that the verb works for: nothing is written under that path (T-15274)": "tree.host",
     "no path": """at.target batch.drop check.words code.output_format codemod.check drill.restore factory.org fold.evidence gate.task guard.action lane.oversize profile.shot
-        looks.correction orders.kind plan4.log playbooks.model plugins.words readme.brief readme.fixture recover.release rollback.snapshot
+        lib.model looks.correction orders.kind plan4.log playbooks.model plugins.words readme.brief readme.fixture recover.release rollback.snapshot
         settings.pairs ship.chance smaller.report_base task.ac task.changelog task.harness_plan task.log task.withdraw_check why.target""",
 }
 

@@ -299,7 +299,8 @@ class Negative(unittest.TestCase):
 
     def test_a_new_unregistered_feature_fails(self):
         for kind, name in (("verbs", "brandnewverb"), ("skills", "newskill"), ("hook_events", "NewEvent"),
-                           ("agents", "fm-newagent"), ("providers", "newprovider"), ("factory_modules", "brandnewmodule")):
+                           ("agents", "fm-newagent"), ("providers", "newprovider"), ("factory_modules", "brandnewmodule"),
+                           ("cards", "brandnewcard")):
             with self.subTest(kind):
                 found = {**self.found, kind: self.found[kind] | {name}}
                 self.assertTrue(any(repr(name) in p and "no row" in p for p in problems(self.reg, found)))

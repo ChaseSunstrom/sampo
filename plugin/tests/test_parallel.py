@@ -5,9 +5,10 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
-from helpers import AS_LEAD, FM, ForemanTestCase, read_text
+from helpers import AS_LEAD, FM, ForemanTestCase, after, busy_factor, read_text
 
 
 class Parallel(ForemanTestCase):
@@ -598,13 +599,13 @@ done""")
         from sampo import serve
         self.task("one", "work-T-0001.txt")
         self.task("two", "work-T-0002.txt")
-        real = serve._new_lane
+        real, slow = serve._new_lane, busy_factor()  # T-16034: the second lane's own start passed a fixed second under load
 
         def new_lane(p, tid):
             if tid == "T-0001":
-                time.sleep(1.5)
+                time.sleep(1.5 * slow)
             return real(p, tid)
-        with mock.patch.object(serve, "LANE_START_HANG_S", 1), mock.patch.object(serve, "CODE_CHECK_S", 0.1), \
+        with mock.patch.object(serve, "LANE_START_HANG_S", slow), mock.patch.object(serve, "CODE_CHECK_S", 0.1), \
                 mock.patch.object(serve, "START_WORKERS", 1), mock.patch.object(serve, "_start_in_lane", lambda *a: ("", "")):
             done, out = self.run_pool(self.slow_merge(0), n=2, left=2, new_lane=new_lane)
         self.assertEqual(done, 2, out)
@@ -1439,6 +1440,21 @@ class HeldReadmit(ForemanTestCase):
         self.move_trunk()
         self.assertEqual(serve._readmit_held(p, skip, now=serve.HELD_RETRY_S + 1), [])
         self.assertIn("T-0002", skip)
+
+    def test_an_unblock_after_the_hold_lets_a_blocked_task_back_in_once(self):  # T-11403
+        from sampo import core as c
+        from sampo import serve
+        p, tid, skip = c.find_project(self.repo), "T-0002", serve.Skip()
+        self.fm("task", "block", tid, "needs the user")
+        self.fm("task", "unblock", tid)
+        serve._hold_out(p, skip, tid, serve.HOLD_BLOCKED, now=after(60))
+        self.assertEqual(serve._readmit_held(p, skip, now=after(60)), [], "that unblock is older than the hold")
+        skip.holds[tid] = (time.time() - 3600, *skip.holds[tid][1:])
+        self.assertEqual(serve._readmit_held(p, skip), [tid])
+        self.assertNotIn(tid, skip)
+        self.assertNotIn(tid, skip.holds, "its counts start anew")
+        serve._hold_out(p, skip, tid, serve.HOLD_BLOCKED, now=after(60))
+        self.assertEqual(serve._readmit_held(p, skip, now=after(60)), [], "held again: the old unblock is used up")
 
     def test_three_failures_stop_readmission_even_after_another_hold(self):
         from sampo import core as c

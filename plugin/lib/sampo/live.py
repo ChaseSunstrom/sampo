@@ -2514,6 +2514,8 @@ def cmd_live(args):
             return 0
         except OSError:
             raise cli.UsageError("sampo watch --web isn't running here (sampo watch --web starts it)") from None
+    from sampo import procs
+    procs.record("live")  # T-10429: the code this page runs, so sampo procs --stale can name it once trunk moves past it
     server, _ = make(p, args.port or 0)
     write_url(p, _url(server))
     print(f"Sampo live: {_url(server)}\n(read-only, 127.0.0.1 only; the link works once, `sampo watch --web --url` prints a fresh one; "

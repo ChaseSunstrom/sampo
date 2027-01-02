@@ -1,0 +1,30 @@
+{
+  "name": "patch-stats",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Summarize a unified diff file without applying it: each file it changes with its status (modified, added, deleted, renamed or binary), its hunks and the lines it adds and removes, then the totals.",
+  "examples": [
+    "how big is fix.patch, which files does it touch",
+    "summarise this diff file: files, hunks and line counts",
+    "how many lines does the patch add and remove, per file",
+    "what would applying changes/feature.patch touch, without applying it",
+    "count the hunks in each file of the patch",
+    "give me the diffstat of release.diff",
+    "which files are new in this patch and how many lines do they add"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["patch"],
+    "properties": {
+      "patch": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "one unified diff file relative to the worktree (git diff output, or diff -u output)"
+      }
+    }
+  },
+  "files": ["$patch"]
+}

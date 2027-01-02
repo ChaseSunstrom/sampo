@@ -185,11 +185,29 @@ class Scorecard(ForemanTestCase):
     def test_cpu_share_is_read_from_the_samples_against_the_projects_goal(self):
         with unittest.mock.patch("sampo.cpu.series", return_value=None):
             self.assertIsNone(self.rows()["cpu"]["ok"], "no samples: not measured")
-        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 4.0, "goal": 10.0}):
+        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 4.0, "avg": 4.0, "goal": 10.0}), \
+                unittest.mock.patch("sampo.scorecard.cpu_wait", return_value=None):
             r = self.rows()["cpu"]
         self.assertEqual((r["value"], r["ok"], r["bar"]), (4.0, True, 10.0))
-        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 31.5, "goal": 10.0}):
+        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 31.5, "avg": 31.5, "goal": 10.0}), \
+                unittest.mock.patch("sampo.scorecard.cpu_wait", return_value=40.0):
             self.assertFalse(self.rows()["cpu"]["ok"])
+
+    def test_cpu_value_is_the_average_over_the_kept_samples_and_past_only_while_others_wait(self):  # T-15258
+        def read(avg, wait):
+            with unittest.mock.patch("sampo.cpu.series", return_value={"now": 80.5, "avg": avg, "goal": 10.0}), \
+                    unittest.mock.patch("sampo.scorecard.cpu_wait", return_value=wait):
+                return self.rows()["cpu"]
+        r = read(12.0, 5.0)
+        self.assertEqual(r["value"], 12.0, "the average over the kept samples, not the newest reading")
+        self.assertTrue(r["ok"], "over the bar with no program waiting for the CPU is not past it")
+        self.assertIn("12% of the machine's", r["detail"])
+        self.assertIn("some avg300 5", r["detail"])
+        self.assertFalse(read(31.5, 35.0)["ok"], "past the bar while other programs wait for the CPU")
+        self.assertTrue(read(31.5, 20.0)["ok"], "a wait of exactly 20 is not over 20")
+        r = read(31.5, None)
+        self.assertTrue(r["ok"], "no pressure file: never past")
+        self.assertIn("never past its bar", r["detail"])
 
     def test_tokens_per_closed_task_is_the_windows_spend_over_the_tasks_closed(self):
         t = self.ask("a task that closes", 3)
@@ -225,10 +243,11 @@ class Scorecard(ForemanTestCase):
             self.assertFalse(self.rows()["lanes"]["ok"], "one past the bar waits")
 
     def test_agent_cpu_share_within_bar(self):  # T-5507: the sessions' share at or under the goal passes, over it fails
-        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 10.0, "goal": 10.0}):
+        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 10.0, "avg": 10.0, "goal": 10.0}):
             self.assertTrue(self.rows()["cpu"]["ok"], "at the goal is within it")
-        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 10.5, "goal": 10.0}):
-            self.assertFalse(self.rows()["cpu"]["ok"], "over the goal fails")
+        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 10.5, "avg": 10.5, "goal": 10.0}), \
+                unittest.mock.patch("sampo.scorecard.cpu_wait", return_value=40.0):
+            self.assertFalse(self.rows()["cpu"]["ok"], "over the goal fails while other programs wait")
 
     def test_steers_per_day_within_bar(self):  # T-5550: 3 avoidable steers a day pass, 4 a day fail
         with unittest.mock.patch("sampo.steermeter.rate", return_value=(7 * 3, 40)):

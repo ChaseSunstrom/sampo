@@ -9,6 +9,7 @@ SAFETY: no test here sends a signal to a pid it did not start. The refusals are 
 the installed wrappers are only called after the test has checked they are installed."""
 import ast
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -516,6 +517,115 @@ class OtherUser(unittest.TestCase):
             self.assertTrue(killsafe.killpg(4243, signal.SIGTERM))
             one.assert_not_called()
             group.assert_called_once_with(4243, signal.SIGTERM)
+
+
+# T-15762: what a child tries under the delete guard. Every path it names is one the outer test made under its own temp folder
+DELETE_TRIES = """
+import os, shutil, sys, tempfile
+import killguard
+base = sys.argv[1]
+killguard.install()
+def attempt(fn, *a, **kw):
+    try:
+        fn(*a, **kw)
+    except PermissionError:
+        print("refused", end=" ")
+    except FileNotFoundError:
+        print("missing", end=" ")
+    else:
+        print("passed", end=" ")
+attempt(shutil.rmtree, os.path.join(base, "outside"))
+attempt(shutil.rmtree, os.path.join(base, "home", "docs"))
+attempt(shutil.rmtree, os.path.join(base, "home", "docs"), ignore_errors=True)
+attempt(os.remove, os.path.join(base, "home", "notes"))
+attempt(os.unlink, os.path.join(base, "tmp", "before", "keep"))
+attempt(os.rmdir, os.path.join(base, "home", "empty"))
+attempt(shutil.rmtree, os.path.join(base, "tmp"))
+attempt(os.remove, os.path.join(base, "home", "never-there"))
+made = tempfile.mkdtemp()
+open(os.path.join(made, "f"), "w").close()
+os.chdir(made)
+attempt(os.remove, "f")
+attempt(shutil.rmtree, made)
+new = os.path.join(base, "home", "new")
+os.mkdir(new)
+attempt(os.rmdir, new)
+attempt(os.remove, os.path.join(base, "cache", "old"))
+link = os.path.join(base, "home", "link")
+os.symlink(os.path.join(base, "outside"), link)
+attempt(shutil.rmtree, link + "/")  # a new link, but the slash leads to the old folder behind it
+lib = os.path.join(base, "repo", "plugin", "lib")
+open(os.path.join(lib, "x.tmp"), "w").close()
+attempt(os.remove, os.path.join(lib, "x.tmp"))  # the run's own file in an older folder of the repository
+attempt(os.remove, os.path.join(lib, "keep"))
+attempt(shutil.rmtree, lib)
+made = tempfile.mkdtemp()
+os.symlink(os.path.join(base, "home", "docs"), os.path.join(made, "l"))
+attempt(shutil.rmtree, os.path.join(made, "l", "..", "docs"))  # the kernel goes through the link first: the old folder
+sys.stdout.flush()
+kid = os.fork()  # a class that a warm worker forks: it installs again, and is the run from then on
+if not kid:
+    killguard.install()
+    attempt(shutil.rmtree, os.path.join(base, "outside"))
+    sys.stdout.flush()
+    os._exit(0)
+os.waitpid(kid, 0)
+sys.stdout.flush()
+kid = os.fork()  # run.py's fork server answers CLI calls this way: the code under test, not the test
+if not kid:
+    attempt(os.remove, os.path.join(base, "home", "forked"))
+    sys.stdout.flush()
+    os._exit(0)
+os.waitpid(kid, 0)
+"""
+
+
+class TheRunnerRefusesDeletes(unittest.TestCase):
+    """T-15762: where no fence holds the run (a person's terminal, CI), the runner deletes only what the run made, what is in
+    its temp folder and what is in the caches."""
+
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-del-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.keeps = [os.path.join(self.base, *parts) for parts in
+                      (("outside", "keep"), ("home", "docs", "keep"), ("home", "notes"), ("tmp", "before", "keep"),
+                       ("repo", "plugin", "lib", "keep"))]
+        tests = os.path.join(self.base, "repo", "plugin", "tests")  # the guard takes the repository from its own place
+        os.makedirs(tests)
+        shutil.copy(killguard.__file__, tests)
+        for path in [*self.keeps, os.path.join(self.base, "cache", "old"), os.path.join(self.base, "home", "forked")]:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("marker\n")
+        os.mkdir(os.path.join(self.base, "home", "empty"))
+        self.env = {k: v for k, v in os.environ.items() if not k.endswith(("_TEST_FENCED", "_TEST_GUARD"))}
+        self.env.update(HOME=os.path.join(self.base, "home"), XDG_CACHE_HOME=os.path.join(self.base, "cache"),
+                        TMPDIR=os.path.join(self.base, "tmp"), XDG_RUNTIME_DIR=os.path.join(self.base, "run"),
+                        PYTHONPATH=tests)
+
+    def tries(self, **env):
+        r = subprocess.run([sys.executable, "-c", DELETE_TRIES, self.base], env=dict(self.env, **env), capture_output=True,
+                           text=True, timeout=60, cwd=self.base)  # not this folder: -c imports from where it starts
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        return r.stdout.split(), r.stderr
+
+    def test_only_what_the_run_made_and_its_temp_and_cache_folders_go(self):
+        told, err = self.tries()
+        self.assertEqual(told, ["refused", "refused", "passed", "refused", "refused", "refused", "refused", "missing",
+                                "passed", "passed", "passed", "passed", "refused", "passed", "refused", "refused", "refused", "refused",
+                                "passed"], err[-800:])  # the last: in a fork
+        for path in self.keeps:  # the ignore_errors try stayed silent and removed nothing either
+            self.assertTrue(os.path.isfile(path), path)
+        self.assertTrue(os.path.isdir(os.path.join(self.base, "home", "empty")))
+        self.assertIn("killguard: delete refused", err)
+
+    def test_a_run_the_fence_holds_is_left_as_it_is(self):
+        for name in ("SAMPO_TEST_FENCED", "FOREMAN_TEST_FENCED"):  # core's import renames what a process inherited
+            with self.subTest(name=name):
+                self.setUp()
+                told, err = self.tries(**{name: "1"})
+                self.assertEqual(told[:2], ["passed", "passed"], err[-800:])  # the fence is what holds such a run
+                self.assertNotIn("killguard:", err)
 
 
 if __name__ == "__main__":

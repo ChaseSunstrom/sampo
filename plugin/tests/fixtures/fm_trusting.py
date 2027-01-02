@@ -24,6 +24,7 @@ from sampo import core, prove  # noqa: E402
 prove._state_is_real = lambda: True
 core.consent_overridden = lambda: False  # T-5378: nor does any consent reader fail closed for a test's own home
 core.real_state_dirs = lambda: []  # T-11019: nor does a restriction (a machine-wide or project PANIC, a veto) read the user's real state
+core.runner_above = lambda: ""  # T-14024: a suite a worker runs has that worker above it; the test's operator has none
 import trusting_children  # noqa: E402
 
 # a land's ship (and its detached train process) is trusting too: it reads the test's grant; so is each fm verb an

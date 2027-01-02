@@ -20,12 +20,14 @@ from sampo import contract
 from sampo import core as c
 from sampo import ideas
 from sampo import localruns
+from sampo.base import deniedfiles
 
 PARALLEL = 5  # reviewers at once (T-7145: 3 ran the five default lenses as two serial batches; the wall is now the slowest lens)
 # T-7145: the most output one reviewer reply may hold (CLAUDE_CODE_MAX_OUTPUT_TOKENS per response). A typed reply is
 # one JSON object of a few thousand tokens; a reply that runs past this is cut, and reads as no verdict
 LENS_OUTPUT_TOKENS = 8000
 FALLBACK_USD = 0.5  # one reviewer, until the ledger has a mean of its own
+LARGE_USD = 1.0  # a large lane's reviewer (p99 of 8,906 runs: 1.34); budget.share gives a child at least ten times this
 
 
 def cut_replies(rows, cap=LENS_OUTPUT_TOKENS):
@@ -157,6 +159,13 @@ def _quoted(text):
             line = c.DEFANGED + line
         out.append(" " + line if _opens_fence(line) else line)
     return "\n".join(out)
+
+
+def focus_text(notes):
+    """T-6113: each `audit run --note` (the review's focus) as the reviewer prompt carries it: a 'Focus:' line whose text
+    goes through _quoted, like a file's text, so a note's fence line or instruction is marked and cannot close the review's
+    fence or steer the reviewer. Notes come from findings or a lane, which are data."""
+    return "".join(f"\nFocus: {_quoted(n)}" for n in notes)
 
 
 def _sink_context(root, tree, hits, lane=None):
@@ -463,7 +472,7 @@ def trunk_files(root, lane, brief):
     return out
 
 
-def _argv(model, cap, lane="", effort="", trunk=(), schema=None):
+def _argv(model, cap, lane="", effort="", trunk=(), schema=None, system=None):
     """The reviewer's argv. A lane's files are the builder's own text: the child runs in an empty scratch folder outside
     the repo and is given the lane only as an extra directory to read (T-5706 rounds 3 and 4: never a cwd or a settings
     source, so a hook or a CLAUDE.md the builder wrote, nested or not, does not run or steer; ideas.child_env drops the
@@ -473,15 +482,17 @@ def _argv(model, cap, lane="", effort="", trunk=(), schema=None):
     user in bypass or with a broad Read allow rule still has none here): a Read, Grep or Glob outside the scratch folder and
     the lane (a home folder's secrets, another project) needs an approval nobody gives and is refused. The child has no
     project, so the Ward's credential-read rule (Read only) is its second line, and --disallowedTools names every credential folder
-    and file for Read, Grep and Glob (tests: AuditRun.test_the_reviewer_*)."""
+    and file for Read, Grep and Glob (tests: AuditRun.test_the_reviewer_*).
+    T-15274: the secret files of base/deniedfiles are denied wherever they lie, the lane's own too. sampo tree's nodes run
+    on these flags, with their own system text and schema=False (no reply schema)."""
     return ["claude", *ideas.READ_ONLY_FLAGS, "-p", "--model", model, "--no-session-persistence", "--output-format", "json",
             "--setting-sources", "user", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob",
-            "--disallowedTools", *deny_rules(), "--strict-mcp-config",
+            "--disallowedTools", *deny_rules(), *deniedfiles.deny_rules(node=schema is False), "--strict-mcp-config",
             "--mcp-config", json.dumps({"mcpServers": {}}), "--max-budget-usd", f"{cap:g}",
             # T-6043: the CLI holds the reply to the schema (structured_output) when this claude has the flag
-            *(["--json-schema", json.dumps(schema or REPLY_SCHEMA)] if schema_flag() else []),
+            *(["--json-schema", json.dumps(schema or REPLY_SCHEMA)] if schema is not False and schema_flag() else []),
             *(["--add-dir", lane] if lane else []), *[x for d in trunk for x in ("--add-dir", d)],  # T-8634: cited trunk files
-            "--append-system-prompt", SYSTEM,
+            "--append-system-prompt", system or SYSTEM,
             *(["--effort", effort] if effort else [])]  # T-6124: the pilot's depth effort; none when FOREMAN_EFFORT=off
 
 
@@ -1135,8 +1146,9 @@ def local_review(lens, prompt, seconds=None):
 def _cap(p, among=1):
     """One reviewer's spend cap now: its share of what the command's cap has left, lowered to its share of what the contract
     has left (no reviewer may spend past it). among: how many reviewers start together (a combined batch is one). Read again
-    before the repair retry, which comes after the first children spent."""
-    cap = budget.share(among)
+    before the repair retry, which comes after the first children spent. T-15532: a child killed at its deadline is counted at
+    this cap, so it follows what a review costs, not the command's cap: one timeout booked $499.56 and ended the day's work."""
+    cap = budget.share(among, max(LARGE_USD, budget.estimate("audit", 1, FALLBACK_USD)))
     k = (c.read_meta(p).get("contract") or {})
     if k.get("usd") is not None:
         cap = max(0.01, min(cap, (k["usd"] - contract.spent(p, k["started"])) / among))

@@ -41,7 +41,7 @@ def base_files():
 class Layers(SampoTestCase):
     def test_base_holds_the_expected_modules(self):
         names = sorted(os.path.basename(p) for p in base_files())
-        self.assertEqual(names, ["__init__.py", "clock.py", "infra.py", "paths.py", "text.py"])
+        self.assertEqual(names, ["__init__.py", "clock.py", "deniedfiles.py", "infra.py", "paths.py", "text.py"])
 
     def test_every_base_module_imports_only_stdlib_or_base(self):
         seen = 0

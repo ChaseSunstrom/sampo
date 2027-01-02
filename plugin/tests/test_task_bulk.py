@@ -322,6 +322,16 @@ class UnblockWithDecision(ForemanTestCase):
         self.assertIn("review passed: go on", self.decisions())
         self.assertIn("checked by hand", self.decisions())
 
+    def test_unblock_with_a_part_missing_takes_open_tasks_only_and_needs_the_words(self):  # T-15430
+        r = self.fm("task", "unblock", "T-0001", "--missing", " ", check=False)
+        self.assertIn("needs the words", r.stderr)
+        self.assertEqual(c.find_brief(self.p, "T-0001").status, "blocked")
+        for _ in range(2):  # blocked first, then planned already
+            self.fm("task", "unblock", "T-0001", "--missing", "the test")
+            self.assertEqual(c.find_brief(self.p, "T-0001").status, "planned")
+        self.fm("task", "drop", "T-0001", "--reason", "duplicate")
+        self.assertIn("is dropped: only an open task", self.fm("task", "unblock", "T-0001", "--missing", "x", check=False).stderr)
+
     def test_drop_records_the_decision_and_drops_the_task(self):
         r = self.fm("task", "drop", "T-0001", "--reason", "duplicate", "--decide", "folded: keep one copy")
         self.assertEqual(c.find_brief(self.p, "T-0001").status, "dropped", r.stdout)

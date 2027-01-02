@@ -26,6 +26,11 @@ from sampo import moonscale
 from sampo import rune
 
 FIXED = ("problem solving", "memory", "efficiency")  # the aspects every project gets, open coverage or not
+# T-15275: TREE is Sampo's one engine for improving. Kalevala's towers, exams and lineage are switched off: their records stay
+# where they are, and sampo kalevala status still reads them. The verbs that start or change a tower refuse; night starts none.
+RETIRED = ("TREE is Sampo's one engine for improving (T-15275): Kalevala and Genesis are switched off; their towers, exams "
+           "and records stay where they are")
+SWITCHED_OFF_VERBS = ("start", "step", "gen", "select", "undo", "pause", "resume")  # T-15593: + pause, resume (they change tower state)
 
 
 def home(p):
@@ -1581,6 +1586,8 @@ def cmd_kalevala(args):
     from sampo import cli as scli
     p = scli.resolve(args)
     action = args.action or "status"
+    if action in SWITCHED_OFF_VERBS and rune.retired_off():  # T-15275: the record is read by status; nothing here starts or changes a tower
+        raise scli.UsageError(f"kalevala {action}: switched off. {RETIRED}. Its records: sampo kalevala status")
     if action == "start":
         try:
             r = start(p, depth=args.depth)
@@ -1593,8 +1600,10 @@ def cmd_kalevala(args):
     if action == "status":
         m = load(p)
         shown = acts(p)[-ACTS_SHOWN:]
-        r = {"halted": m.get("halted"), "depth": m.get("depth"), "towers": tower_rows(p), "acts": shown}
-        lines = [f"halted: {m['halted']} (fm kalevala resume)"] if m.get("halted") else []
+        r = {"halted": m.get("halted"), "depth": m.get("depth"), "towers": tower_rows(p), "acts": shown, "retired": RETIRED}
+        lines = [f"switched off: {RETIRED}"]  # T-15275
+        off = rune.retired_off()  # T-15593: then no verb that refuses is named
+        lines += [f"halted: {m['halted']}" + ("" if off else " (fm kalevala resume)")] if m.get("halted") else []
         if m.get("depth"):
             lines.append(f"depth {m['depth']}")
             levels, counts = _depth_status(p, m)
@@ -1610,7 +1619,7 @@ def cmd_kalevala(args):
             lines.append(f"across {counts['sessions']} sessions and {counts['compactions']} compactions")
         last = {s.get("tower"): s for s in m.get("steps") or ()}  # T-3841: each tower's newest step, and why it failed
         lines += tower_lines(r["towers"], shutil.get_terminal_size((100, 30)).columns, last)
-        lines += [f"{a['act']} {a['tower'] or ''}: {a['reason']}\n    undo: {a['undo']}" for a in shown]
+        lines += [f"{a['act']} {a['tower'] or ''}: {a['reason']}" + ("" if off else f"\n    undo: {a['undo']}") for a in shown]
         return scli.out(args, r, "\n".join(lines) or "no towers yet: sampo kalevala start")
     if action == "pause":
         name = args.tower

@@ -351,6 +351,18 @@ class FactoryOrgs(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(self.store.query("SELECT COUNT(*) FROM teams WHERE org_id = ?", (beta["id"],))[0][0], 0)
 
+    def test_url_ok_refuses_a_signed_port_that_an_older_urlsplit_casts(self):  # T-11310: "-0" and "+1" cast to ints there
+        real = orgs.urllib.parse.urlsplit
+
+        def casting(url):  # the parse of an interpreter whose port cast takes a sign: the netloc keeps the port text
+            parsed = real(url.replace(":-", ":").replace(":+", ":"))
+            return types.SimpleNamespace(scheme=parsed.scheme, path=parsed.path, hostname=parsed.hostname, port=parsed.port,
+                                         netloc=url.partition("//")[2].partition("/")[0])
+        with mock.patch.object(orgs.urllib.parse, "urlsplit", casting):
+            for url in ["ssh://git@example.invalid:-0/acme/web.git", "ssh://git@example.invalid:+1/acme/web.git"]:
+                self.assertFalse(orgs._url_ok(url), url)
+            self.assertTrue(orgs._url_ok("ssh://git@example.invalid:2222/acme/web.git"))
+
     def test_repo_url_must_be_a_web_or_ssh_url(self):
         status, body = self.h.call("POST", "/api/v1/orgs/%s/projects" % self.org, {"name": "web"}, self.owner)
         project = body["id"]
@@ -362,6 +374,8 @@ class FactoryOrgs(unittest.TestCase):
                     "git@example.invalid:acme::x.git", "https://example.invalid/acme/web.git%0a-x",
                     "https://example.invalid/-acme/web.git",
                     "ssh://git@example.invalid:-p/acme/web.git",  # T-14015: a port that is not a number is an option
+                    "ssh://git@example.invalid:-0/acme/web.git", "ssh://git@example.invalid:+1/acme/web.git",  # T-11310
+                    "ssh://-p@example.invalid/acme/web.git", "ssh://git@-h.example.invalid:22/acme/web.git",  # T-13610
                     "https://ci:hunter2@example.invalid/acme/web.git",  # pragma: allowlist secret
                     "ssh://git:hunter2@example.invalid/acme/web.git"]:  # pragma: allowlist secret
             status, body = self.h.call("POST", "/api/v1/orgs/%s/projects/%s/repos" % (self.org, project),
@@ -372,6 +386,8 @@ class FactoryOrgs(unittest.TestCase):
                                    {"name": "r", "url": "https://example.invalid/acme/web.git\n-x"}, self.owner)
         self.assertEqual(status, 400, body)  # a control character is refused as bad input before the URL check
         self.assertEqual(body["error"]["code"], "bad_input")
+        for url in ["ssh://git@example.invalid:2222/acme/web.git", "https://example.invalid:8443/acme/web.git"]:
+            self.assertTrue(orgs._url_ok(url), url)  # a numeric port is still a URL
         status, body = self.h.call("POST", "/api/v1/orgs/%s/projects/%s/repos" % (self.org, project),
                                    {"name": "r", "url": "git@example.invalid:acme/web.git"}, self.owner)
         self.assertEqual(status, 201, body)

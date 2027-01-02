@@ -1,0 +1,29 @@
+{
+  "name": "md-footnotes-check",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List, for one Markdown file, the footnote references [^label] that have no footnote definition and the footnote definitions that nothing references, each with its line number, matching labels without regard to case and leaving out code blocks and code spans.",
+  "examples": [
+    "are there any footnotes in notes.md that are never defined",
+    "which footnote definitions in the report are not referenced anywhere",
+    "check the footnotes of this document for dangling references",
+    "list the orphan footnotes and the missing ones with line numbers",
+    "any [^1] markers without a matching note at the bottom of the file",
+    "is every footnote in the draft both referenced and defined"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "pattern": ".*\\.md",
+        "description": "the Markdown file, relative to the worktree"
+      }
+    }
+  },
+  "suggest": false,
+  "files": ["$path"]
+}

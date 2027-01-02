@@ -1,0 +1,31 @@
+{
+  "name": "unused-deps",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the dependencies that a manifest in a scope declares (pyproject.toml, requirements*.txt, package.json, go.mod, Gemfile, Cargo.toml) and that no source file in that scope imports or requires, each with its manifest, line, name and section; tool-only packages (linters, test runners, type stubs) are counted, not listed, and a language with no source in scope is not judged.",
+  "examples": [
+    "which packages in package.json does nothing import",
+    "what is declared in pyproject.toml but never imported",
+    "unused gems in the Gemfile",
+    "dependencies in go.mod that no Go file uses",
+    "which crates in Cargo.toml never appear in the Rust code",
+    "list requirements.txt pins that no Python file imports",
+    "are there dead dependencies I can remove from the manifests"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to read, relative to the worktree: * for the whole tree (the manifests sit at the top), a folder with its own manifest, or a glob such as src/*.py; an import outside the scope is not seen, so a dependency used only elsewhere is listed"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

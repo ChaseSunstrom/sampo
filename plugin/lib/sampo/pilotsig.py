@@ -2468,9 +2468,12 @@ def _headless(p, tid, lane, agent, prompt, left, usd=None):
     # Both roles request the configured plugin agent, user settings only and disabled slash commands.
     # LaneConfig checks the launch arguments. Which agents load depends on the installed client.
     added = [] if mode == "bypassPermissions" else ["--add-dir", lane]
+    # T-15700: install-user's setting brings the shell back to the start folder after each command, here the empty scratch one, and
+    # acceptEdits refuses `cd <lane> && git ...`: off for this run, or its git steps have nowhere to work
+    stays = ["--settings", json.dumps({"env": {c.SHELL_RETURNS_ENV: "0"}})]
     sid = str(uuid.uuid4())  # T-6663: the run's own session id, so the leases it takes drop when the run ends (as a fix session's do)
     argv = [*claude_cmd(), "-p", prompt, "--agent", agent, "--plugin-dir", plugin, *added,
-            "--setting-sources", "user", "--disable-slash-commands", "--strict-mcp-config",
+            "--setting-sources", "user", *stays, "--disable-slash-commands", "--strict-mcp-config",
             "--max-turns", str(MAX_TURNS), "--max-budget-usd", MAX_USD, "--session-id", sid, "--output-format", "json",
             "--permission-mode", mode, "--allowedTools", *tools]
     deny = list(_PILOT_DENY)

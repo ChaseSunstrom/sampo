@@ -699,7 +699,7 @@ def stop_hold(p, sid, msg, briefs, stop_active=False, block=True, now=None):
     named = any(_JOB.search(r["text"]) for r in loose)
     return (f"Sampo: the reply promised {said}, and nothing will check it. Bind each one: name the task that does it "
             "(a T-id) and give that task acceptance criteria (sampo task ac ID add \"<done when> :: <verify cmd>\", or "
-            "sampo task new \"<title>\" --ac …); it binds at the next look."
+            "sampo task new \"<title>\" --ac …); it binds at the next look (sampo commitments lists what is open)."
             + (" A job binds once it is registered and running: sampo jobs add NAME --why WHY (exit 0 keeps it)." if named else "")
             + " Then carry on.")
 

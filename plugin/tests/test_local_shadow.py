@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
-from helpers import ForemanTestCase  # noqa: E402
+from helpers import ForemanTestCase, busy_factor  # noqa: E402
 from sampo import core as c  # noqa: E402
 from sampo import shadow  # noqa: E402
 
@@ -1631,7 +1631,16 @@ class Seed(unittest.TestCase):
         self.assertIsNone(reason)
         root = popen.call_args.kwargs["cwd"]
         self.assertEqual(guard.call_args.args[0], root)
-        slug = shadow.c.natural_slug(os.path.realpath(root))
+        for load, deadline, limit in ((1.0, 1800, 60), (4.0, 1800, 240), (4.0, 90, 90)):  # T-16034: never past the build's own deadline
+            with self.subTest(load=load, deadline=deadline), mock.patch("sampo.sandbox.available", return_value=(True, "fixture")), \
+                    mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                    mock.patch.object(shadow, "_git_identity", return_value={}), mock.patch.object(shadow, "_drop"), \
+                    mock.patch.object(shadow, "_seed", return_value=True), mock.patch.object(shadow.c, "load_factor", return_value=load), \
+                    mock.patch.object(shadow, "_check_child", return_value=False) as replayed, \
+                    mock.patch.object(shadow.tempfile, "mkdtemp", return_value=self.home):
+                shadow.run("T-0001", self.root, "S", "python3 plugin/tests/run.py test_local_shadow -k Seed", "idle", deadline=deadline)
+            self.assertAlmostEqual(replayed.call_args.kwargs["timeout"], limit, delta=5)
+        slug =shadow.c.natural_slug(os.path.realpath(root))
         self.assertTrue(os.path.isfile(os.path.join(self.home, ".claude", "foreman", "state", "projects", slug,
                                                     "tasks", "T-0001-first.md")))
         self.assertNotIn("FOREMAN_STATE", popen.call_args.kwargs["env"])
@@ -3054,18 +3063,30 @@ class RealChild(ForemanTestCase):
                                  "X is 2 :: grep -q 'X = 2' a.py", "--step", "set it", "--json").stdout)["id"]
         with open(os.path.join(c.foreman_home(), "models.json"), "w") as fh:
             json.dump({"profiles": {"box": {"kind": "openai", "base_url": url, "model": "box-model", "key_env": "BOX_KEY"}}}, fh)
+        slow = busy_factor()  # the guard replay in the child's home and the child itself are niced
         relay_url, end = shadow.relay(url, "the-key")
         self.addCleanup(end)
         fd, out = tempfile.mkstemp(prefix="shadow-out-")
         self.addCleanup(os.remove, out)
-        with os.fdopen(fd, "w") as fh:
+        # T-16061: every test runs under a calm stand-in of the host (helpers.CALM_HOST), so the replay's own limit, load_scaled(60),
+        # stood at 60 s here on a host at 3 per CPU, where a niced child gets less than its share. What is under test is that the
+        # child asks the box, not how fast this host is
+        start, errors = subprocess.Popen, os.path.join(self.tmp, "child.err")
+
+        def popen(*args, **kw):  # the build's own words on a failure: shadow.run throws its stderr away
+            if kw.get("stdout") is fh:
+                with open(errors, "wb") as err:
+                    return start(*args, **{**kw, "stderr": err})
+            return start(*args, **kw)
+        with os.fdopen(fd, "w") as fh, mock.patch.object(c, "load_scaled", lambda s: 3 * slow * s), \
+                mock.patch.object(subprocess, "Popen", popen):
             proc, why = shadow.run(tid, self.repo, "S", ShadowSkip.VERIFY, "idle", out=fh, who="box", key="BOX_KEY",
-                                   relay=relay_url, deadline=90)
+                                   relay=relay_url, deadline=int(300 * slow))
         self.assertIsNotNone(proc, why)
         self.addCleanup(shadow._drop, self.repo, proc.worktree, proc.home)
-        proc.wait(100)
-        with open(out) as fh:
-            said = fh.read()
+        proc.wait(310 * slow)
+        with open(out) as fh, open(errors, errors="replace") as err:
+            said = f"{fh.read()[-1000:]}\nexit {proc.returncode}: {err.read()[-1000:]}"
         self.assertTrue([s for s in seen if s["method"] == "POST"], f"the child ended without one question: {said[-1500:]}")
         self.assertGreater(shadow.tokens_used(out), 0, said[-1500:])
 

@@ -226,6 +226,12 @@ class Gate(Case):
         self.assertAlmostEqual(budget.share(3), 0.1)
         self.assertEqual(budget.share(3000), 0.01, "never a cap of nothing")
 
+    def test_a_high_command_cap_gives_no_child_more_than_one_child_may_spend(self):  # 2026-12-28: a time-out booked $499.56
+        with mock.patch.object(budget, "effective", return_value=({"run": 1000.0, "day": 260.0}, None)):
+            self.assertEqual([budget.share(n) for n in (1, 2, 5)], [budget.CHILD_USD] * 3)
+            self.assertEqual(budget.share(100), 10.0)
+            self.assertEqual(budget.assume(None, None, 0.5, ["claude", "--max-budget-usd", f"{budget.share(2):g}"]), budget.CHILD_USD)
+
     def test_a_codex_review_quotes_no_dollars_and_counts_none(self):
         folder = os.path.join(self.tmp, "stubs")
         self.claude(PLAIN)

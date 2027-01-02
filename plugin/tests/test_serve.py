@@ -16,7 +16,7 @@ import types
 import unittest
 from unittest import mock
 
-from helpers import AS_LEAD, FM, ForemanTestCase, git_repo, read_text, stub_claude
+from helpers import AS_LEAD, FM, ForemanTestCase, busy_factor, git_repo, read_text, stub_claude
 from test_code import CLOSE, CodeCase, plan
 
 from sampo import cli as scli
@@ -1502,6 +1502,17 @@ class Run(RunCase):
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             sserve._fill_scopes(p, briefs, set(), set())
         self.assertIn("git ls-files failed", err.getvalue())
+
+    def test_the_planning_pass_fills_an_empty_scope_and_never_a_planned_one(self):  # T-14949
+        empty, planned = self.task("one"), self.task("two")
+        p = c.find_project(self.repo)
+        stale = c.load_briefs(p)  # the pass read both briefs before a plan wrote the second one's scope
+        scli.mutate(p, planned, lambda x: x.meta.__setitem__("scope", ["src/plan.py"]), None)
+        with mock.patch.object(c, "derive_scope", return_value=["app.py"]):
+            sserve._fill_scopes(p, stale, set(), set())
+        self.assertEqual(c.find_brief(p, empty).meta["scope"], ["app.py"], "an empty scope is filled")
+        self.assertEqual(c.find_brief(p, planned).meta["scope"], ["src/plan.py"], "a planned task's scope is its plan's: left alone")
+        self.assertNotIn("app.py", c.find_brief(p, planned).section("Log"))
 
 
 class RunRoute(RunCase):
@@ -6237,6 +6248,15 @@ class MergedLane(_OrphanCase):
         self.assertNotEqual(getattr(sserve._next_runnable(p, set(), set()), "id", None), tid, "never a fresh build")
         on, left, _ = train._merged_lanes(p, self.repo)
         self.assertIn(tid, [row[0] for row in on], ("the land's close retry takes it", left))
+
+    def test_a_landed_task_with_a_part_missing_is_built_again_and_never_closed_by_the_sweep(self):  # T-15430
+        from sampo import train
+        p, tid, _ = self.merged(status="blocked", kept=False)
+        self.fm("task", "unblock", tid, "--missing", "the second half")
+        b = c.find_brief(p, tid)
+        self.assertFalse(sserve._on_trunk(p, b))
+        self.assertIn("still missing", train._sweep_status_wait(b))
+        self.assertFalse(sserve._landing_reader(p)[1](b))
 
     def test_a_blocked_task_whose_landing_was_reverted_is_built_again_when_it_is_unblocked(self):  # T-7578 review
         from sampo import blocked, lanes
@@ -11324,7 +11344,8 @@ class ParallelStart(ReexecCase):  # T-12441: the lane starts run on a bounded th
         new_lane, start_in_lane = self.lane_stubs(2, 2, picks)
         seen, t0 = self.run_until(6, 6, 6, new_lane, start_in_lane, 10, 40)
         self.assertIn("at", seen, f"six workers never started: picks {picks}, events {self.events()}")
-        self.assertLess(seen["at"] - t0, 6, f"six workers took {seen['at'] - t0:.1f}s to start, one lane after another")
+        # each start sleeps 4 s, so six at once take 4 s and one after another 24: the 2 s of the pool's own work follow the load (T-16034)
+        self.assertLess(seen["at"] - t0, 4 + 2 * busy_factor(), f"six workers took {seen['at'] - t0:.1f}s to start, one lane after another")
 
     def test_parallel_start_never_picks_two_tasks_on_one_file_or_twice(self):
         from sampo import core as c
@@ -11725,7 +11746,8 @@ class ForgeCssOrphans(unittest.TestCase):  # T-5311: every class a forge.css rul
         markup = read_text(os.path.join(root, "site", "index.html")) + read_text(os.path.join(root, "site", "build.py"))
         self.assertNotRegex(css, r"\.cue\b|@keyframes cue\b|animation:cue\b",
                             "no markup has class cue, so no .cue rule or its keyframes may stay")
-        for cls in ("copy", "also", "acts", "side", "label", "text", "record", "foot"):
+        self.assertNotRegex(css, r"\.(also|acts)\b", "the landing no longer has these two, so no rule for them may stay")
+        for cls in ("copy", "side", "label", "text", "record", "foot"):
             self.assertRegex(markup, r'class="[^"]*\b%s\b' % cls, f"forge.css styles .{cls}, which no markup uses")
 
 
@@ -13928,8 +13950,8 @@ class OverloadReport(unittest.TestCase):
     def test_night_tick_logs_one_line_per_spike(self):  # T-13182: the tick logs a spike once; a recovery re-arms it
         from sampo import cpu
         p = types.SimpleNamespace(dir=None, slug="fixture")
-        loads = [{"over": True, "told": "a"}, {"over": True, "told": "a"}, {"over": False, "told": None},
-                 {"over": True, "told": None}]
+        over = {"over": True, "load": 20, "cpus": 8, "told": "a"}
+        loads = [over, over, {"over": False, "told": None}, over]
         with tempfile.TemporaryDirectory() as d, mock.patch.object(c, "state_dir", return_value=d), \
                 mock.patch.object(cpu, "machine_lanes", return_value={}), mock.patch.object(cpu, "machine_load", side_effect=loads), \
                 mock.patch.object(c, "load_briefs", return_value=[]):
@@ -13940,6 +13962,28 @@ class OverloadReport(unittest.TestCase):
             lines = read_text(os.path.join(d, "logs", "run-fixture.log")).splitlines()
             self.assertEqual(len(lines), 2, lines)  # one per spike: the second tick of the first, and the one after a recovery
             self.assertIn("overload report-only (night tick)", lines[0])
+
+    def test_the_night_ticks_line_carries_the_spikes_numbers(self):  # T-13182: the week's decision needs them
+        from sampo import cpu
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(c, "state_dir", return_value=d), \
+                mock.patch.object(cpu, "machine_lanes", return_value={}), mock.patch.object(c, "load_briefs", return_value=[]), \
+                mock.patch.object(cpu, "nice0_load", return_value=(20, 8)):
+            os.makedirs(os.path.join(d, "logs"))
+            cpu.machine_tick(types.SimpleNamespace(dir=d, slug="fixture"))
+            self.assertIn("overload report-only (night tick) load=20.00 cpus=8 bar=12.00",
+                          read_text(os.path.join(d, "logs", "run-fixture.log")))
+
+    def test_an_unreadable_sample_does_not_end_the_night_ticks_spike(self):  # T-13182: as for a run, one line, one telling
+        from sampo import cpu
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(c, "state_dir", return_value=d), \
+                mock.patch.object(cpu, "machine_lanes", return_value={}), mock.patch.object(c, "load_briefs", return_value=[]), \
+                mock.patch.object(cpu, "nice0_load", side_effect=[(20, 8), None, (20, 8)]):
+            p = types.SimpleNamespace(dir=d, slug="fixture")
+            os.makedirs(os.path.join(d, "logs"))
+            got = [cpu.machine_tick(p) for _ in range(3)]
+            self.assertEqual([bool(g and g["tell"]) for g in got], [True, False, False])
+            lines = read_text(os.path.join(d, "logs", "run-fixture.log")).splitlines()
+            self.assertEqual(len(lines), 1, lines)
 
     def test_serve_skips_a_spike_the_night_tick_logged(self):  # T-13182: no second line for a spike the tick already logged
         from sampo import cpu
@@ -13961,7 +14005,7 @@ class OverloadReport(unittest.TestCase):
         from sampo import cpu
         with tempfile.TemporaryDirectory() as d, mock.patch.object(c, "state_dir", return_value=d), \
                 mock.patch.object(cpu, "machine_lanes", return_value={}), mock.patch.object(c, "load_briefs", return_value=[]), \
-                mock.patch.object(cpu, "machine_load", return_value={"over": True, "told": "a"}), \
+                mock.patch.object(cpu, "machine_load", return_value={"over": True, "load": 20, "cpus": 8, "told": "a"}), \
                 mock.patch.object(cpu, "nice0_load", side_effect=[(20, 8), (4, 8), (20, 8)]):
             p, args = types.SimpleNamespace(dir=d, slug="fixture"), types.SimpleNamespace()
             os.makedirs(os.path.join(d, "logs"))
@@ -13981,7 +14025,7 @@ class OverloadReport(unittest.TestCase):
         from sampo import cpu
         with tempfile.TemporaryDirectory() as d, mock.patch.object(c, "state_dir", return_value=d), \
                 mock.patch.object(cpu, "machine_lanes", return_value={}), mock.patch.object(c, "load_briefs", return_value=[]), \
-                mock.patch.object(cpu, "machine_load", return_value={"over": True, "told": "a"}), \
+                mock.patch.object(cpu, "machine_load", return_value={"over": True, "load": 20, "cpus": 8, "told": "a"}), \
                 mock.patch.object(cpu, "nice0_load", return_value=(20, 8)):
             p, path = types.SimpleNamespace(dir=d, slug="fixture"), os.path.join(d, "machine_load.json")
             os.makedirs(os.path.join(d, "logs"))

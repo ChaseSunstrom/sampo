@@ -1658,6 +1658,23 @@ class Train(TrainCase):
         self.assertIn("T-9", why)
         self.assertIn("could not be run", why)
 
+    def test_the_shape_run_no_gate_repeats_gets_time_for_the_load(self):  # T-15695: cut at 300 s at load 50, a merge was refused
+        walls = []
+
+        def extract(wt, rev, dst, **kw):
+            os.makedirs(os.path.join(dst, "plugin", "tests"))
+            open(os.path.join(dst, "plugin", "tests", "run.py"), "w").close()
+
+        def shape(path, wall, *a, **kw):
+            walls.append(wall)
+            return "green", ""
+        with mock.patch.object(lanes, "_git", return_value=mock.Mock(returncode=0, stdout="mergedtree\n")), \
+                mock.patch.object(lanes, "_extract_archive", side_effect=extract), \
+                mock.patch.object(c, "load_factor", return_value=3), mock.patch.object(train, "_shape_run", side_effect=shape):
+            for strict in (True, False):
+                self.assertEqual(lanes._return_shape("/wt", "lane", "trunksha", "T-9", strict=strict), "")
+        self.assertEqual(walls, [3 * lanes._RETURN_SHAPE_WALL_S, lanes._RETURN_SHAPE_WALL_S], "a cut the land's gate makes good stays short")
+
     def test_live_shape_refuses_a_batch_when_the_base_has_no_shape_verdict_and_parks_no_lane(self):
         # T-5806 review: a base cut says so (no lane is blamed for a class the base may carry), and names no wall it was not cut at
         self.shape_trunk("os.path.exists('RED.txt') or (not os.path.exists('a.txt') and sys.exit(1))")  # the bare base: no class named
@@ -6557,6 +6574,107 @@ class HoldCodes(ForemanTestCase):  # T-7426: every land hold has a stable code, 
             for _ in range(5):
                 train._log_hold_codes(self.p, self.rows(("T-1", "review")))
         capture.assert_not_called()
+
+
+class Reached(Exception):
+    """Raised by a stubbed brief read: a close that got past its held gate."""
+
+
+class ChangelogEditHold(unittest.TestCase):  # T-15767: a close's own changelog write settles inside one wait; a write that stays holds the rest
+    HOLD = ("T-10626 is active in the main checkout with uncommitted changes to CHANGELOG.md (last written 01:29:58), which "
+            "the land writes: finish T-10626 (or sampo task set T-10626 status=planned), then land")
+
+    def setUp(self):
+        patch = mock.patch.multiple(train, HELD_WAIT_S=0.2, HELD_POLL_S=0.01)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def close(self, hold=None):
+        """One lane's close as the pass runs it: its refusal (why, ''), or None when it got past the held gate."""
+        extra = {} if hold is None else {"hold": hold}
+        with mock.patch.object(train, "_gate_refused", side_effect=lambda p, tid, gate, why: (why, "")), \
+                mock.patch.object(cli, "need_brief", side_effect=Reached):
+            try:
+                return train._close("p", "/main", "T-10628", **extra)
+            except Reached:
+                return None
+
+    def test_changelog_edit_that_goes_inside_the_wait_lets_the_close_go_on(self):
+        reads = []
+
+        def held(*a, **k):
+            reads.append(1)
+            return self.HOLD if len(reads) <= 2 else ""
+
+        with mock.patch.object(train, "held_by_active", side_effect=held):
+            got = self.close()
+        self.assertIsNone(got, "the close's own write settled inside the wait: the close goes on, it is not refused")
+        self.assertEqual(len(reads), 3, "read again after each poll until the write is gone")
+
+    def test_a_changelog_edit_that_stays_holds_this_lane_and_the_next_on_one_wait(self):
+        with mock.patch.object(train, "held_by_active", return_value=self.HOLD) as held:
+            hold = train._HeldPass()
+            first = self.close(hold)
+            after_first = held.call_count
+            second = self.close(hold)
+        self.assertIn("CHANGELOG.md", first[0], "a write that stays refuses the lane it was read for")
+        self.assertIn("CHANGELOG.md", second[0], "and the next lane reads the same write, so it holds too")
+        self.assertGreater(after_first, 2, "the first lane waited for the write to settle before it refused")
+        self.assertEqual(held.call_count - after_first, 2, "the next lane reads again, once, with no second wait")
+
+    def test_a_closer_that_closes_task_by_task_waits_out_a_changelog_edit_that_stays_once(self):
+        import tempfile
+        hold = train._HeldPass()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(train, "held_by_active", return_value=self.HOLD), \
+                mock.patch.object(train, "_land_prerun"), mock.patch.object(train, "_real_refusal", return_value=False), \
+                mock.patch.object(train, "_gate_refused", side_effect=lambda p, tid, gate, why: (why, "")), \
+                mock.patch.object(train, "_held_settled", wraps=train._held_settled) as settled:
+            p = types.SimpleNamespace(dir=d, root=d)
+            left = [train.close_landed(p, d, [f"T-{n}"], hold=hold)[1] for n in (1, 2, 3)]
+        self.assertEqual([bool(x) for x in left], [True] * 3, "each lane is left open, named")
+        self.assertEqual(settled.call_count, 1, "one wait over the three calls")
+
+    def test_every_changelog_edit_that_goes_is_waited_for_not_only_the_passs_first(self):
+        """A pass of many lanes meets the open write of a sibling's close again and again: each one goes, so none refuses."""
+        reads = iter([self.HOLD, self.HOLD, "", self.HOLD, self.HOLD, "", ""])
+        hold = train._HeldPass()
+        with mock.patch.object(train, "held_by_active", side_effect=lambda *a, **k: next(reads)):
+            self.assertEqual([self.close(hold) for _ in range(3)], [None, None, None])
+
+    def test_a_changelog_edit_after_one_that_stayed_and_went_is_waited_for_again(self):
+        hold = train._HeldPass()
+        with mock.patch.object(train, "held_by_active", return_value=self.HOLD):
+            self.assertIsNotNone(self.close(hold))
+        later = self.HOLD.replace("01:29:58", "01:31:20")  # no close read the clean file in between: it is another write all the same
+        reads = iter([later, later, later, "", later, ""])
+        with mock.patch.object(train, "held_by_active", side_effect=lambda *a, **k: next(reads)):
+            self.assertEqual([self.close(hold) for _ in range(2)], [None, None])
+
+    def test_a_changelog_edit_that_stays_holds_every_split_parent_on_one_wait(self):
+        """The split parents a pass finishes read the hold the same way: one wait for all of them, not one each."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "closing"))
+            p = types.SimpleNamespace(dir=d, root=d)
+            part = types.SimpleNamespace(id="T-0", status="done")
+            parents = [(types.SimpleNamespace(id=f"T-{n}", title="Parent"), ["T-0"]) for n in (1, 2, 3)]
+            with mock.patch.object(train.c, "main_worktree", return_value=d), \
+                    mock.patch.object(train.c, "load_briefs", return_value=[part]), \
+                    mock.patch.object(train.c, "ready_parents", return_value=parents), \
+                    mock.patch.object(train, "held_by_active", return_value=self.HOLD), \
+                    mock.patch.object(train, "_held_settled", wraps=train._held_settled) as settled:
+                lines, left = train.close_ready_parents(p, ["T-0"])
+        self.assertEqual(lines, [])
+        self.assertEqual(len(left), 3, "each parent stays open, named")
+        self.assertIn("CHANGELOG.md", left[0][1])
+        self.assertEqual(settled.call_count, 1, "the three parents share one wait for the write, not one each")
+
+    def test_a_focus_hold_that_is_not_the_changelog_is_refused_without_a_wait(self):
+        focus = "T-9 is active in the main checkout: finish T-9, then land"
+        with mock.patch.object(train, "held_by_active", return_value=focus) as held:
+            got = self.close(train._HeldPass())
+        self.assertEqual(got[0], "T-9 is active in the main checkout, so land closes nothing more")
+        self.assertEqual(held.call_count, 1, "only a write the land makes is waited for")
 
 
 if __name__ == "__main__":

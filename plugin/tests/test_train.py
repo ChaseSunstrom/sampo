@@ -4229,7 +4229,7 @@ class ExcuseSitesKnownRed(unittest.TestCase):
     SEEDS = {
         "train.py": ["base_split", "base_red", "_base_red_once", "_probe_once", "_fix_open", "_red_waiting", "_live_shape",
                      "_shape_cull"],
-        "lanes.py": ["_pm_judge", "pm_verify", "pm_quarantine"],
+        "lanes.py": ["_pm_judge", "_pm_verify_claimed", "pm_quarantine"],
         "cli.py": ["_close_affected"],
     }
     ALLOW = {  # (file, function): why it needs no own set
@@ -4273,6 +4273,7 @@ class ExcuseSitesKnownRed(unittest.TestCase):
         ("lanes.py", "trunk_red_owner"): "T-8894: names the open task owning a class set so a sighting joins it; it excuses nothing",
         ("lanes.py", "_trunk_red_sighting"): "T-8894: logs a trunk-red sighting on the owning task (the classes are already "
                                              "decided inherited, own excluded); it excuses nothing",
+        ("lanes.py", "trunk_red_key"): "T-14969: builds the title of the trunk-red task from classes already judged; it excuses nothing",
         ("lanes.py", "trunk_red_capture"): "T-8894: files or joins the one trunk-red task for classes the caller already judged "
                                            "inherited (own excluded); it changes no verdict",
         ("lanes.py", "_pm_behind_settle"): "T-5083: checks the first parent for identical failing lines",
@@ -8196,6 +8197,16 @@ class AnnounceOnlyChanges(ForemanTestCase):  # T-10411: a land pass prints a hol
         self.assertIn("1 held, 1 left for a hand close", text)
         self.assertIn("  held T-0001: held: no passing affected check", text)
         self.assertIn("  hand close T-0002: audits predate the lane tip", text)
+
+    def test_land_list_leaves_out_what_was_closed_since_that_pass(self):  # T-15413
+        c.write_atomic(os.path.join(self.p.dir, train.BACKLOG_FILE), json.dumps(
+            {"at": 1767225600, "held": {"T-0001": "held: a", "T-0002": "held: b"}, "hand": {"T-0003": "c"}}), durable=False)
+        rows = [types.SimpleNamespace(id=t, status=s) for t, s in (("T-0001", "active"), ("T-0002", "done"), ("T-0003", "dropped"))]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(c, "load_briefs", return_value=rows):
+            train._land_backlog(self.p, types.SimpleNamespace(json=False))
+        self.assertIn("1 held, 0 left for a hand close\n  held T-0001: held: a", buf.getvalue())
+        self.assertNotIn("T-0002", buf.getvalue())
 
     def test_land_list_on_a_non_dict_backlog_file_reads_as_empty(self):
         # a backlog file that is valid JSON but not an object (truncated write, a stray list) must not crash --list

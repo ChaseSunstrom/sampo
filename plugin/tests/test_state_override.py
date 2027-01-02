@@ -731,5 +731,103 @@ class Overridden(SampoTestCase):
                     smith._load_task(run, "T-1")
 
 
+class OwnRoundtrip(SampoTestCase):
+    """T-15870: the project's own gate check, `python3 plugin/tests/e2e/roundtrip.py`, is read as bench_hooks.py is (_own_bench):
+    its own copy in the checkout that holds this guard passes guard_stored, while a copy that is not that file, a word added to
+    the command, or a copy outside the checkout is judged like any script (its text sets HOME for its sandbox: refused)."""
+
+    CMD = "python3 plugin/tests/e2e/roundtrip.py"
+
+    def setUp(self):
+        super().setUp()
+        import fmguard
+        self.fmguard = fmguard
+        self.checkout = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # plugin/tests/ → the checkout
+
+    def stored(self, cmd, root):
+        from sampo import cli, core as c
+        # the install the lead runs from is this checkout (foreman_home): its own plugin/ files are Sampo's code, not drafts (_sampo_own)
+        # its state stays the test's own: the guard keeps its caches there, and the checkout's may be the real one
+        with mock.patch.object(c, "foreman_home", return_value=self.checkout), \
+                mock.patch.object(c, "state_dir", return_value=os.path.join(self.tmp, "own-state")):
+            cli.guard_stored(None, None, cmd, root=root)
+
+    def test_own_roundtrip_passes_guard_stored_from_the_main_checkout(self):
+        self.assertEqual(list(self.fmguard.state_env_run(self.CMD, self.checkout)), [])
+        self.stored(self.CMD, self.checkout)  # no PolicyError: the project's own gate check runs
+
+    def test_own_bench_hooks_passes_guard_stored_as_the_baseline(self):  # T-15870: the rule roundtrip now shares with it
+        self.stored("python3 plugin/tests/bench_hooks.py --runs 3", self.checkout)
+
+    def test_own_roundtrip_rule_aside_a_runner_with_a_temp_folder_of_its_own_runs(self):  # T-15870: no such project could close
+        root = os.path.join(self.tmp, "proj")
+        os.makedirs(os.path.join(root, "tests"))
+        run = "import os, subprocess\n{}\nsubprocess.run(['sampo', 'status'])\n"
+        for name, line, ok in (("t.py", "os.environ['TMPDIR'] = '/x'", True), ("h.py", "os.environ['HOME'] = '/x'", False),
+                               ("th.py", "os.environ['TMPDIR'] = '/x'\nos.environ['HOME'] = '/x'", False),  # each set is read
+                               ("tx.py", "env = {'TMPDIR': '/x', 'XDG_STATE_HOME': '/x'}", False),
+                               ("s.py", "os.environ['FOREMAN_STATE'] = '/x'", False)):
+            with open(os.path.join(root, "tests", name), "w", encoding="utf-8") as f:
+                f.write(run.format(line))
+            with self.subTest(name=name):
+                self.assertTrue(self.fmguard.state_env_run(f"python3 tests/{name}", root), "the hook still asks about a typed one")
+                if ok:
+                    self.stored(f"python3 tests/{name}", root)
+                else:
+                    self.assertRaises(c.PolicyError, self.stored, f"python3 tests/{name}", root)
+        for name, text in (("both.sh", 'TMPDIR=/x sampo status\nbash "$(dirname "$0")/inner.sh"\n'),  # review: the temp name hid the rest
+                           ("inner.sh", "FOREMAN_STATE=/x sampo status\n"), ("home.sh", "TMPDIR=/x sampo status\nHOME=/x sampo status\n"),
+                           ("temp.sh", "TMPDIR=/x sampo status\n")):
+            with open(os.path.join(root, "tests", name), "w", encoding="utf-8") as f:
+                f.write(text)
+        self.stored("bash tests/temp.sh", root)
+        for cmd in ("bash tests/both.sh", "bash tests/home.sh"):
+            with self.subTest(cmd=cmd), self.assertRaises(c.PolicyError):
+                self.stored(cmd, root)
+        for cmd in ("TMPDIR=/x python3 tests/t.py", "export TMP\\\nDIR=/x; python3 tests/t.py", "export $'TMPD\\x49R=/x'; python3 tests/t.py", "export TM\"PDIR\"=/x; python3 tests/t.py"):  # the command's own text
+            with self.subTest(cmd=cmd), self.assertRaises(c.PolicyError):
+                self.stored(cmd, root)
+
+    def test_own_roundtrip_with_a_word_added_is_refused(self):
+        for cmd in (f"{self.CMD} --original /x", f"FOREMAN_HOME=$HOME/.claude/foreman {self.CMD}", f"{self.CMD} FOREMAN_STATE=/x"):
+            with self.subTest(cmd=cmd), self.assertRaises(c.PolicyError):
+                self.stored(cmd, self.checkout)
+
+    def test_own_roundtrip_edited_copy_is_refused(self):
+        # another folder of the same repository (git's common dir mocked equal): a byte-identical copy is the own file, one word
+        # more is judged by its text, as any script
+        root = os.path.join(self.tmp, "other")
+        copy = os.path.join(root, "plugin", "tests", "e2e", "roundtrip.py")
+        os.makedirs(os.path.dirname(copy))
+        os.makedirs(os.path.join(root, ".git"))
+        with open(os.path.join(self.checkout, "plugin", "tests", "e2e", "roundtrip.py"), encoding="utf-8") as f:
+            text = f.read()
+        with mock.patch.object(self.fmguard, "_git_common", return_value="/one/repo"):
+            with open(copy, "w", encoding="utf-8") as f:
+                f.write(text)
+            self.assertEqual(list(self.fmguard.state_env_run(self.CMD, root)), [], "the byte-identical copy is the own file")
+            link = os.path.join(self.tmp, "x", "plugin", "tests", "e2e", "roundtrip.py")
+            os.makedirs(os.path.dirname(link))
+            os.symlink(copy, link)  # review: the script takes its checkout from the folder it was started by
+            self.assertTrue(self.fmguard.state_env_run(self.CMD, os.path.join(self.tmp, "x")), "a link to the own file is not it")
+            os.makedirs(os.path.join(self.tmp, "deep", "in"))
+            os.symlink(os.path.join(self.tmp, "deep", "in"), os.path.join(root, "ln"))  # ln/.. is deep/, not root
+            for cmd in ("python3 ln/../plugin/tests/e2e/roundtrip.py", "cd ln && python3 ../plugin/tests/e2e/roundtrip.py"):
+                self.assertFalse(self.fmguard._own_bench(cmd, root), cmd)
+            with open(copy, "w", encoding="utf-8") as f:
+                f.write(text + "\n# one word more\n")
+            self.assertTrue(self.fmguard.state_env_run(self.CMD, root), "an edited copy is judged by its text")
+            with self.assertRaises(c.PolicyError):
+                self.stored(self.CMD, root)
+
+    def test_own_roundtrip_copy_outside_the_checkout_is_refused(self):
+        copy = os.path.join(self.tmp, "plugin", "tests", "e2e", "roundtrip.py")
+        os.makedirs(os.path.dirname(copy))
+        with open(os.path.join(self.checkout, "plugin", "tests", "e2e", "roundtrip.py"), "rb") as f:
+            with open(copy, "wb") as g:
+                g.write(f.read())
+        self.assertTrue(self.fmguard.state_env_run(self.CMD, self.tmp), "a byte-identical copy with no git is judged as a script")
+
+
 if __name__ == "__main__":
     unittest.main()

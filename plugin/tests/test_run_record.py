@@ -4,6 +4,7 @@ worktree without running anything or reading the tree (--same-tree: of this cont
 `sampo check` names the failed classes from the record stamped with its gate's own run id when its output lost them,
 and the per-class times are one file for every worktree of the repo."""
 import contextlib
+import glob
 import io
 import json
 import os
@@ -18,13 +19,15 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 import run  # noqa: E402
+from helpers import busy_factor  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 from sampo import core as c  # noqa: E402
+from sampo import ledger  # noqa: E402
 
 NESTED = ("SAMPO_SLOT", "FOREMAN_SLOT", "SAMPO_SLOTS", "FOREMAN_SLOTS", "SAMPO_NO_TEST_CACHE", "FOREMAN_NO_TEST_CACHE",
           "SAMPO_CACHE_FULL", "FOREMAN_CACHE_FULL", "FM_TEST_TIMES", "FM_RUN_DEADLINE", "SAMPO_TEST_RUN_ID",
-          "FOREMAN_TEST_RUN_ID")
+          "FOREMAN_TEST_RUN_ID", "SAMPO_RESUME_TREE", "FOREMAN_RESUME_TREE")
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
 RED = ("import unittest\n\n\nclass Red(unittest.TestCase):\n    def test_bad(self):\n"
        "        with open({count!r}, 'a') as f:\n            f.write('ran\\n')\n"
@@ -544,6 +547,204 @@ class DeadlineRecord(Fixture):  # T-4497: run.py's class counts reach the cli's 
         got = self.go("test_cut", "--deadline", "4", "-j", "2")
         self.assertNotIn("time limit", got.stderr, "the run's deadline is not the class's limit")
         self.assertNotIn("timed_out", self.rec())
+
+
+RESUME = ("import os\nimport time\nimport unittest\n\nLOG = {log!r}\nFLAG = {flag!r}\n\n\n"
+          "def note(name):\n    with open(LOG, 'a') as f:\n        f.write(name + '\\n')\n    return os.path.exists(FLAG)\n\n\n"
+          "class Fast(unittest.TestCase):\n    def test_a(self):\n        note('Fast')\n"
+          "        self.assertNotIn('SAMPO_RESUME_TREE', os.environ)\n\n\n"
+          "class Broken(unittest.TestCase):\n    def test_b(self):\n        self.assertTrue(note('Broken'), 'no flag yet')\n\n\n"
+          "class Slow(unittest.TestCase):\n    def test_c(self):\n        note('Slow')\n        parent = os.getppid()\n"
+          "        while not os.path.exists(FLAG) and os.getppid() == parent:\n            time.sleep(0.05)\n")
+ALL, REST = ["Broken", "Fast", "Slow"], ["Broken", "Slow"]
+
+
+class ResumeCutRun(Fixture):
+    """T-16033: the strict check's run (lanes._pm_first_run names its tree) goes on after a cut where it stopped, and no
+    other run takes anything from the cut one. Without FLAG, Broken fails and Slow never ends."""
+
+    def setUp(self):
+        super().setUp()
+        os.remove(os.path.join(self.tests, "test_red.py"))  # a green suite: its complete run is a receipt
+        self.log, self.flag = os.path.join(self.top, "order.log"), os.path.join(self.top, "flag")
+        self.write("test_resume.py", RESUME.format(log=self.log, flag=self.flag))
+        self.patch_runner("24 * 3600, 60  #", "24 * 3600, 0.2  #")  # the mark's period, for a test's few seconds
+        self.commit()
+        self.seen = 0
+
+    def patch_runner(self, old, new):
+        """The fixture's own run.py with `old` (which it must hold) turned into `new`."""
+        with open(os.path.join(self.tests, "run.py"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(old, text)
+        self.write("run.py", text.replace(old, new, 1))
+
+    def commit(self):
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "more")
+
+    def strict(self):
+        return {"SAMPO_RUN_ORIGIN": "verify", "SAMPO_RESUME_TREE": git(self.repo, "rev-parse", "HEAD^{tree}").strip(),
+                "SAMPO_TEST_RUN_ID": "0123456789abcdef"}  # as core.run_command names the check's receipt
+
+    def marks(self):
+        return glob.glob(os.path.join(self.cache, "sampo", "run-cache", "*.cut"))
+
+    def mark(self):
+        try:
+            with open(self.marks()[0]) as f:
+                return json.load(f)
+        except (IndexError, OSError, ValueError):
+            return {}
+
+    def logged(self):
+        try:
+            with open(self.log) as f:
+                return f.read().split()
+        except FileNotFoundError:
+            return []
+
+    def started(self):
+        """The resume classes started since the last look."""
+        names = self.logged()
+        new, self.seen = sorted(names[self.seen:]), len(names)
+        return new
+
+    def finish(self, *argv, env=None):
+        open(self.flag, "w").close()
+        got = self.go(*argv, "-j", "4", **(self.strict() if env is None else env))
+        return got, self.started()
+
+    def cut(self, **env):
+        """A strict run that its own deadline cuts in Slow, Broken red."""
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.flag)
+        got = self.go("--deadline", "30", "-j", "4", **self.strict(), **env)
+        self.assertEqual(self.rec()["not_run"], ["test_resume.Slow"], got.stderr)
+        return got, self.started()
+
+    def killed(self):
+        """A strict run SIGKILLed with Slow still running, once the mark on disk names the classes that passed."""
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.flag)
+        proc = subprocess.Popen([sys.executable, os.path.join(self.tests, "run.py"), "-j", "4"], cwd=self.repo,
+                                env={**self.env, **self.strict()}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            end = time.monotonic() + 240 * busy_factor()
+            while not ({"test_ok.Ok", "test_resume.Fast"} <= set(self.mark().get("passed", ()))
+                       and {"Broken", "Slow"} <= set(self.logged())):
+                self.assertIsNone(proc.poll(), "the run ended by itself")
+                self.assertLess(time.monotonic(), end, "no mark of the passes while the run goes on")
+                time.sleep(0.05)
+        finally:
+            proc.kill()
+            proc.wait()
+        self.assertEqual(self.started(), ALL)
+
+    def test_a_killed_run_is_gone_on_with_on_the_same_tree_and_its_receipt_is_complete(self):
+        self.killed()
+        got, ran = self.finish()
+        self.assertEqual((ran, got.returncode), (REST, 0), got.stderr)
+        self.assertIn("2 classes taken from the cut run of this tree", got.stderr)
+        rec = self.rec()
+        self.assertEqual((rec["resumed"], rec["classes"], rec["ran"], rec["cached"]), (2, 4, 4, 0), rec)
+        self.assertTrue(ledger._complete_probe(rec), rec)
+        # test_ok ran in the cut run only: its module is proven by that pass, and test_resume's by both parts
+        self.assertEqual(rec.get("verified_modules"), ["test_ok", "test_resume"], rec)
+        self.assertEqual(self.marks(), [], "a complete run removes the mark")
+        got, ran = self.finish()
+        self.assertEqual(ran, ALL, got.stderr)
+        self.assertNotIn("resumed", self.rec())
+
+    def test_a_class_that_failed_in_the_cut_run_runs_again_and_a_second_cut_keeps_the_first_passes(self):
+        got, ran = self.cut()
+        self.assertEqual((ran, got.returncode), (ALL, 1), got.stderr)
+        began = self.mark()["began"]
+        self.assertEqual(sorted(self.mark()["passed"]), ["test_ok.Ok", "test_resume.Fast"])
+        self.assertEqual(self.cut()[1], REST)
+        self.assertEqual((self.mark()["began"], sorted(self.mark()["passed"])), (began, ["test_ok.Ok", "test_resume.Fast"]))
+        got, ran = self.finish()
+        self.assertEqual((ran, got.returncode), (REST, 0), got.stderr)
+
+    def test_no_class_of_the_cut_run_is_drawn_to_run_again(self):
+        self.patch_runner("def sample_rate(full):\n", "def sample_rate(full):\n    return 1.0\n\n\ndef _was(full):\n")
+        self.commit()
+        self.killed()
+        got, ran = self.finish()
+        self.assertEqual((ran, self.rec().get("resumed")), (REST, 2), got.stderr)
+
+    def test_a_class_over_its_cpu_margin_is_not_kept(self):
+        self.patch_runner("def cpu_over(hist, now, budgets=None):\n",
+                          "def cpu_over(hist, now, budgets=None):\n"
+                          "    return [('test_resume.Fast', 9.0, 1.0, 'forced')] if 'test_resume.Fast' in now else []\n\n\n"
+                          "def _was(hist, now, budgets=None):\n")
+        self.commit()
+        got, _ = self.cut(SAMPO_CPU_BASE=os.path.join(self.top, "cpu.json"), SAMPO_CPU_GATE="1")
+        self.assertIn("CPU over its margin", got.stderr, got.stderr)
+        self.assertEqual(sorted(self.mark()["passed"]), ["test_ok.Ok"], got.stderr)  # Fast passed, and was over
+
+    def test_a_mark_that_cannot_be_written_is_said_once(self):
+        cache = os.path.join(self.top, "c.json")
+        os.makedirs(os.path.join(cache + ".cut", "in the way"))  # nothing can be renamed onto it
+        err = io.StringIO()
+        with mock.patch.object(run, "_git"), contextlib.redirect_stderr(err):
+            resume = run.Resume(cache, self.repo, "1" * 40, "2" * 16)
+            resume.keep(dict)
+            resume.keep(dict)
+        self.assertEqual(err.getvalue().count("the cut-run mark was not written"), 1, err.getvalue())
+        self.assertEqual([n for n in os.listdir(self.top) if n.startswith("c.json.cut.")], [], "no temp file is left")
+
+    def test_another_tree_and_a_changed_file_reuse_nothing(self):
+        self.killed()
+        named = self.strict()
+        self.write("test_ok.py", OK + "\n")  # a tracked file is not the named tree's any more
+        got, ran = self.finish(env=named)
+        self.assertEqual(ran, ALL, got.stderr)
+        self.assertIn("the cut-run mark was not written", got.stderr)
+        self.commit()
+        got, ran = self.finish()  # the new commit's tree: the mark is the old tree's
+        self.assertEqual(ran, ALL, got.stderr)
+        self.assertNotIn("resumed", self.rec())
+
+    def test_no_other_run_takes_anything_from_the_mark(self):
+        self.killed()
+        with open(self.marks()[0], "rb") as f:
+            before = f.read()
+        tree = self.strict()["SAMPO_RESUME_TREE"]
+        for env in ({}, {"SAMPO_CACHE_FULL": "1", "SAMPO_RUN_ORIGIN": "verify"}, {"SAMPO_CACHE_FULL": "1", **self.strict()},
+                    {"SAMPO_RUN_ORIGIN": "verify"}, {"SAMPO_RUN_ORIGIN": "ship", "SAMPO_RESUME_TREE": tree}):
+            with self.subTest(env=env):
+                for path in glob.glob(os.path.join(self.cache, "sampo", "run-cache", "*.json")):
+                    os.remove(path)  # the fixture's own cache: only the mark is left to take from
+                got, ran = self.finish(env=env)
+                self.assertEqual(ran, ALL, got.stderr)
+                with open(self.marks()[0], "rb") as f:
+                    self.assertEqual(f.read(), before)
+        got, ran = self.finish("test_resume")  # a selection, with the name set
+        with open(self.marks()[0], "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_an_old_or_broken_mark_reuses_nothing(self):
+        self.killed()
+        good = self.mark()
+        path, now = self.marks()[0], time.time()
+        row = lambda *v: {**good, "passed": {**good["passed"], "test_resume.Fast": list(v)}}  # noqa: E731
+        bad = {"older than a day": {**good, "began": good["began"] - 86401},
+               "begun in the future": {**good, "began": now + 3600},
+               "no began": {k: v for k, v in good.items() if k != "began"},
+               "other files": {**good, "files": "0" * 16}, "a list": [good], "passed a list": {**good, "passed": ["x"]},
+               "a short row": row(1), "a bad count": row("1", None, []), "a bad cpu": row(1, ["s", 1], []),
+               "a bad worker": row(1, None, "box"), "cut off": json.dumps(good)[:-20], "not text": b"\xff\x00"}
+        for name, value in bad.items():
+            with self.subTest(name):
+                with open(path, "wb") as f:
+                    f.write(value if isinstance(value, bytes) else
+                            (value if isinstance(value, str) else json.dumps(value)).encode())
+                got, ran = self.finish()
+                self.assertEqual(ran, ALL, got.stderr)
+        with open(path, "w") as f:
+            json.dump(good, f)
+        self.assertEqual(self.finish()[1], REST, "the control: the unchanged mark is taken")
 
 
 class Entries(unittest.TestCase):

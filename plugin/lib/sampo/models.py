@@ -2417,6 +2417,79 @@ def _note_wait(url, waits):
         pass
 
 
+CIRCLE_CHARS, CIRCLE_RATIO = 4000, 0.18  # the last characters of a thought that are looked at, and how small they pack when it goes round
+
+
+def _circling(thought):
+    """T-15253: whether the end of a thought only repeats itself ("OK. Making the call. Let me do it. OK."). Four such thoughts in
+    one run of Qwen 4 packed to 0.06 to 0.13 of their size and each took a whole answer's room, about six minutes; the most
+    repetitive of 493 useful ones packed to 0.26."""
+    import zlib
+    end = thought[-CIRCLE_CHARS:].encode(errors="replace")
+    return len(thought) >= CIRCLE_CHARS and len(zlib.compress(end)) < CIRCLE_RATIO * len(end)
+
+
+def _whole(r, timeout):
+    """T-15235: the bytes of one whole chat reply from a server that streams it, so a proxy in between sees traffic during a
+    long answer and does not cut it. An unfinished stream is a cut-off transport, a server that answers in one piece is read as
+    it is. A thought that goes round in circles is ended there, without its circles, as one that ran out of room. The time limit is for the whole answer: a stream's reads each start a new one."""
+    end, size, said, thought, calls, last, reason, usage = time.monotonic() + (timeout or 600), 0, [], [], {}, {}, None, {}
+    grown = 0  # characters of thought since it was last looked at
+
+    def lines():
+        """Its lines, by pieces: neither the size nor the time of one endless line goes past the limits."""
+        nonlocal size
+        kept = b""
+        while True:
+            piece = r.read1(65536)
+            size += len(piece)
+            if size > 4 * MAX_BODY:
+                raise ModelError(f"reply over {4 * MAX_BODY >> 20} MB")
+            if time.monotonic() > end:
+                raise TimeoutError("the answer took longer than its time")
+            *whole, kept = (kept + piece).split(b"\n") if b"\n" in piece else [kept + piece]
+            yield from whole
+            if not piece:
+                if kept:
+                    yield kept
+                return
+    source = lines()
+    for line in source:
+        if not line.startswith(b"data:"):
+            if not last and line.strip() and not re.match(rb":|event:|id:|retry:", line):
+                return b"\n".join([line, *source])
+            continue
+        if line[5:].strip() == b"[DONE]":
+            break
+        last = json.loads(line[5:])
+        if not isinstance(last, dict) or last.get("error"):
+            return json.dumps(last).encode()
+        usage = last.get("usage") or usage
+        for choice in _of(last.get("choices"), list)[:1]:
+            delta = _of(choice.get("delta"), dict)
+            said.append(delta.get("content") or "")
+            thought.append(delta.get("reasoning") or delta.get("reasoning_content") or "")
+            for part in _of(delta.get("tool_calls"), list):
+                f = _of(part.get("function"), dict)
+                call = calls.setdefault(part.get("index", 0), {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
+                call["id"] = call["id"] or part.get("id")
+                call["function"]["name"] = call["function"]["name"] or f.get("name") or ""
+                call["function"]["arguments"] += f.get("arguments") or ""
+            reason = choice.get("finish_reason") or reason
+            grown += len(thought[-1])
+        if grown >= CIRCLE_CHARS // 2 and not calls and not "".join(said).strip():
+            grown, whole = 0, "".join(thought)
+            if _circling(whole):
+                # each line of the end once: what it thought before stays, and its circles are said a single time
+                thought = [whole[:-CIRCLE_CHARS], "\n".join(dict.fromkeys(x for x in whole[-CIRCLE_CHARS:].split("\n") if x.strip()))[:CIRCLE_CHARS // 2]]
+                reason = "length"
+                break
+    if reason is None:
+        raise ConnectionError("the answer stopped before its end")
+    return json.dumps({"model": last.get("model"), "usage": usage, "choices": [{"finish_reason": reason, "message": {
+        "content": "".join(said), "reasoning": "".join(thought), "tool_calls": [calls[i] for i in sorted(calls)]}}]}).encode()
+
+
 def _send_retrying(url, body, headers, timeout, key, waits, opener=None, *, pin=None):
     if local_only():
         # Recheck the final URL after native API rewrites. Caller-supplied pins and openers are not trusted.
@@ -2435,13 +2508,19 @@ def _send_retrying(url, body, headers, timeout, key, waits, opener=None, *, pin=
         patience = min(BUSY_WAIT, float(timeout)) if timeout else BUSY_WAIT
     except (TypeError, ValueError):
         patience = BUSY_WAIT
+    try:  # T-15066: the caller's timeout is the room for the whole answer: one deadline over all its tries and waits
+        room = float(timeout) if timeout else 0.0
+    except (TypeError, ValueError):
+        room = 0.0
+    end = time.monotonic() + room if room > 0 else None
     while True:
         attempt += 1
         req = urllib.request.Request(url, data=data, method="POST",
                                      headers=dict(headers, **{"Content-Type": "application/json"}))
         try:
-            with (opener or _OPENER).open(req, timeout=timeout) as r:
-                raw = r.read(MAX_BODY + 1)
+            left = timeout if end is None else max(min(room, end - time.monotonic()), 0.001)
+            with (opener or _OPENER).open(req, timeout=left) as r:
+                raw = _whole(r, left) if body.get("stream") is True else r.read(MAX_BODY + 1)
         except urllib.error.HTTPError as e:
             status, hdrs = e.code, e.headers or {}
             if status == 429:  # T-4251: the server is busier than its learned width: the next use probes again
@@ -2464,9 +2543,10 @@ def _send_retrying(url, body, headers, timeout, key, waits, opener=None, *, pin=
                 if status == 429:  # at least 1 s, so a Retry-After of 0 can't spin on the server; never past patience
                     delay = min(max(delay, 1.0), patience - busy)
                     busy += delay
-                waits.append((status, delay))  # T-10447: _send logs the call's waits
-                _sleep(delay)
-                continue
+                if end is None or time.monotonic() + delay < end:  # T-15066: a try that would begin past the room is not made
+                    waits.append((status, delay))  # T-10447: _send logs the call's waits
+                    _sleep(delay)
+                    continue
             where = f" -> {hdrs.get('Location')}" if 300 <= status < 400 else ""
             raise ModelError(_scrub(f"{url}: HTTP {status}{where}: {' '.join(text.split())[:300]}", key), status)
         except _TRANSPORT as e:  # refused, DNS, timeout, cut off: no retry here, the caller decides (T-4205)
@@ -3243,12 +3323,17 @@ def est_tokens(text):
     return wide + (len(text) - wide) // 4
 
 
+PICTURE_TOKENS = 2000  # T-15254: what a model reads for one picture of a screen, whatever its bytes
+
+
 def prompt_tokens(messages):
     """Estimate conversation size, including calls stored outside assistant text.
     Count each call once in the same form for native and OpenAI-shaped history."""
     total = 0
     for msg in messages:
-        total += est_tokens(str(msg.get("content") or ""))
+        said = msg.get("content") or ""
+        parts = said if isinstance(said, list) else [said]
+        total += sum(PICTURE_TOKENS if isinstance(x, dict) and x.get("type") == "image_url" else est_tokens(str(x)) for x in parts)
         for call in msg.get("tool_calls") or ():
             cid, name, args = _call_parts(call)
             total += est_tokens(json.dumps({"id": cid, "name": name, "args": args}, ensure_ascii=False))
@@ -3577,7 +3662,7 @@ def _wire_complete(profile, messages, tools, max_tokens, timeout, think, base, k
                          thought=thought if isinstance(thought, str) else "")
     return {"text": text, "tool_calls": calls,
             "usage": {"in": usage.get("prompt_tokens", 0), "out": usage.get("completion_tokens", 0)},
-            "stop": stop}
+            "stop": stop, **({"thought": thought} if think is True and thought and isinstance(thought, str) else {})}  # T-15235: a tool loop sends it back
 
 
 # ---------------------------------------------------------------- JSON from free text

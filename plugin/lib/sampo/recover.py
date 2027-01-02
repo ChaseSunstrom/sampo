@@ -1856,6 +1856,19 @@ def sweep_done(p, main, apply=True):
     return rows
 
 
+def pilot_split(p, briefs, left, causes):
+    """T-15594: (pilots, yours, unhanded, relaunch) out of the lanes `left` to offer. A no_report stop is the lane pilot's only
+    once its return is stamped (lanes._builder_returned) and the pilot takes it (_pilot_takes_return); with the pilot off, in
+    lead mode or once it gave the lane up, the return is the lead's to review. A stopped builder with no return stamp is named
+    apart, neither left to the pilot nor offered as a relaunch (`lane recover --all` launches nothing for a no_report lane)."""
+    from sampo import lanes
+    by = {b.id: b for b in briefs}
+    no_rep = [t for t in left if causes.get(t, ("",))[0] == "no_report"]
+    back = [t for t in no_rep if t in by and lanes._builder_returned(by[t])]
+    pilots = [t for t in back if lanes._pilot_takes_return(p, by[t])]
+    return pilots, [t for t in back if t not in pilots], [t for t in no_rep if t not in back], [t for t in left if t not in no_rep]
+
+
 def cmd_recover(args):
     from sampo import cli
     if getattr(args, "dry", False) and not getattr(args, "done", False):  # review (T-9679): --dry is --done's, never a live recover
@@ -1900,6 +1913,25 @@ def cmd_recover(args):
     done = dict(acts)
     lines += [f"{t}: {what}" for t, what in acts]
     left = [t for t in rep["relaunch"] if t not in done]
+    # T-15447: stopped() counts a returned builder, but one that committed and sent no report is the lane pilot's:
+    # `lane recover --all` launches nothing for it, so it is named apart, never offered as a relaunch
+    causes = lanes.stop_causes(p, fresh=True) if left and not rep.get("damaged") else {}
+    briefs = c.load_briefs(p) if causes else []
+    asked = [b.id for b in briefs if b.id in left and causes.get(b.id, ("",))[0] == "no_report" and lanes._asked_here(p, b)]
+    if asked:  # T-15594: no review of that tip is to come, and a merge of it would be refused
+        lines.append(f"lanes with no commit since the lane pilot asked for changes, they need a fix: {', '.join(asked)} "
+                     f"(sampo lane fixes {asked[0]})")
+    pilots, yours, unhanded, left = pilot_split(p, briefs, [t for t in left if t not in asked], causes)
+    if pilots:
+        lines.append(f"builders that returned, left to the lane pilot: {', '.join(pilots)} (sampo lane list)")
+    if yours:
+        lines.append(f"builders that returned with a commit and no report, and no lane pilot takes them: {', '.join(yours)} "
+                     f"(review the branch, then sampo lane merge {yours[0]})")
+    # a stop with a commit and no return stamp is nobody's yet. `lane recover` skips it, with --all too; only this verb hands it
+    # over (lanes.recover_apply), and the run that says so here did not: another one was applying, or a builder called it
+    if unhanded:
+        lines.append(f"builders that stopped with a commit and no report, not yet handed over: {', '.join(unhanded)} "
+                     "(sampo recover, from the main checkout, hands them over)")
     if left:
         lines.append(f"builders to relaunch: {', '.join(left)} (sampo lane recover --all)")
     todo = todo or bool(acts)

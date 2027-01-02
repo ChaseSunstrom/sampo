@@ -876,11 +876,15 @@ class Load(unittest.TestCase):
         case.tmp = tempfile.mkdtemp(prefix="fmtest-t3914-")  # T-3914: the case's own XDG_STATE_HOME is under it, never the real one
         self.addCleanup(shutil.rmtree, case.tmp, True)
         import forkcli  # T-3297: fm() runs through the fork server; T-3572: hooks too
-        with mock.patch.object(helpers, "busy_factor", return_value=3.0), \
-                mock.patch.object(helpers.subprocess, "run") as run_, mock.patch.object(forkcli, "run") as fork_:
-            case.hook("Stop", {})
-            case.fm("status", check=False)
-        self.assertEqual([c.kwargs["timeout"] for c in run_.call_args_list + fork_.call_args_list], [30.0, 90.0])
+        # T-15213: a hook's own limit is 30 s, and each call's guard is that times the load factor (3.0 here; 1.0 on a quiet box)
+        for factor in (3.0, 1.0):
+            with mock.patch.object(helpers, "busy_factor", return_value=factor), \
+                    mock.patch.object(helpers.subprocess, "run") as run_, mock.patch.object(forkcli, "run") as fork_:
+                case.hook("Stop", {})
+                case.fm("status", check=False)
+            want = 30.0 * factor
+            self.assertEqual([c.kwargs["timeout"] for c in run_.call_args_list + fork_.call_args_list], [want, want],
+                             f"busy factor {factor}")
 
     def test_frames_are_judged_by_animation_time_and_rest_not_by_wall_windows(self):
         # T-1728: a loaded machine's slow frames (a 2 s gap) count as one capped step, as the pages count them
@@ -934,6 +938,38 @@ class Load(unittest.TestCase):
         self.assertEqual(run.load_room(32, cpus=16, load=90.0, spinners=0), 0)
         self.assertEqual(run.load_room(4, cpus=16, load=1.0, spinners=0), 4)
         self.assertGreaterEqual(run.load_room(0), 0)
+
+
+class BranchOut(unittest.TestCase):
+    """T-14042, T-5981: concerns._branch_out reads git's exit codes by value. 0 from --is-ancestor is an ancestor (False),
+    1 is not one (True), and any other code is git's own fault, which fails closed (True), never an ancestor by accident."""
+
+    def answers(self, br, *codes):
+        from types import SimpleNamespace
+        import helpers  # puts plugin/lib on sys.path, as the other classes here do
+        from sampo import concerns
+        calls =[SimpleNamespace(returncode=code) for code in codes]
+        with mock.patch.object(concerns.c, "_git", side_effect=calls) as git:
+            return concerns._branch_out("/tree", br), git.call_count
+
+    def test_a_lane_branch_reads_by_its_exit_code(self):
+        cases = [
+            ((1,), False),        # no such branch: the lane is gone
+            ((0, 0), False),      # the branch exists and is an ancestor of HEAD
+            ((0, 1), True),       # the branch exists and is not merged into HEAD
+            ((0, 124), True),     # git timed out placing it: a fault, which fails closed
+            ((0, 128), True),     # an unknown object: a fault, which fails closed
+            ((128,), True),       # rev-parse itself faulted: git can't say
+        ]
+        for codes, want in cases:
+            with self.subTest(codes=codes):
+                got, _ = self.answers("lane", *codes)
+                self.assertIs(got, want)
+
+    def test_no_branch_name_asks_git_nothing(self):
+        got, calls = self.answers("", 0)
+        self.assertIs(got, False)
+        self.assertEqual(calls, 0)
 
 
 class DiscoveryFailure(unittest.TestCase):
@@ -1148,7 +1184,8 @@ class DiskAdmission(unittest.TestCase):
                 self.assertNotIn("Ran ", err.getvalue())
 
     def test_temp_and_cache_must_both_fit_even_when_cache_is_new(self):
-        with tempfile.TemporaryDirectory() as base, in_process(XDG_CACHE_HOME=os.path.join(base, "new", "cache")):
+        with tempfile.TemporaryDirectory() as base, in_process(XDG_CACHE_HOME=os.path.join(base, "new", "cache")), \
+                mock.patch.dict(os.environ, {"SAMPO_TEST_FENCED": "", "FOREMAN_TEST_FENCED": ""}):
             for low in [base, tempfile.gettempdir(), run.HERE, None]:
                 def usage(path):
                     if not os.path.exists(path):
@@ -1158,6 +1195,15 @@ class DiskAdmission(unittest.TestCase):
                 with self.subTest(low=low), mock.patch.object(run.shutil, "disk_usage", side_effect=usage):
                     self.assertEqual(bool(run.disk_refusal()), low is not None)
             self.assertFalse(os.path.exists(os.path.join(base, "new")))
+
+    def test_the_fences_private_tmp_in_memory_is_no_full_disk(self):  # T-15762: half of 16 GB is under the disk floor
+        def usage(path):
+            return mock.Mock(free=8_000_000_000 if path == "/tmp" else 90_000_000_000)
+        with mock.patch.object(run.tempfile, "gettempdir", return_value="/tmp"), \
+                mock.patch.object(run.shutil, "disk_usage", side_effect=usage):
+            for fenced in ("", "1"):
+                with self.subTest(fenced=fenced), mock.patch.dict(os.environ, {"SAMPO_TEST_FENCED": fenced, "FOREMAN_TEST_FENCED": ""}):
+                    self.assertEqual(bool(run.disk_refusal()), not fenced)
 
     def test_readers_do_not_require_free_space(self):
         with in_process(), mock.patch.object(sys, "argv", ["run.py", "--last"]), \
@@ -1601,7 +1647,8 @@ class DeadlineIsNotFailure(unittest.TestCase):
             with isolated_runner(d), in_process(SAMPO_SLOT="", FOREMAN_SLOT="", FOREMAN_NO_TEST_CACHE="1",
                                                FM_TEST_TIMES=os.path.join(d, "times.json")), \
                     mock.patch.object(run, "WORKER_POOL", []), mock.patch.object(run, "WORKER_GATE", []), \
-                    mock.patch.object(run, "sampo_helper", return_value=helper), mock.patch.object(run, "SMALL_WAIT", 0.02), \
+                    mock.patch.object(run, "sampo_helper", return_value=helper), \
+                    mock.patch.object(run, "SMALL_WAIT", 0.002), \
                     mock.patch.object(run, "load_times", return_value={name + ".A": run.SPLIT_S + 1}), \
                     mock.patch.object(run, "cpu_slot", return_value=contextlib.nullcontext()), \
                     mock.patch.object(run, "_run_one", side_effect=local), contextlib.redirect_stderr(err):
@@ -3128,7 +3175,7 @@ class ClosureReuse(unittest.TestCase):
 
 LISTED_GIVEN = (
     ("ambient.py", "run"), ("bench.py", "_grade"), ("bench.py", "stranger"), ("big.py", "_in_scratch"), ("change.py", "cmd_spec"),
-    ("eco.py", "adopt"), ("hooks.py", "_onwrite"), ("incident.py", "_open"), ("lake.py", "collect"), ("long.py", "_passed"),
+    ("eco.py", "adopt"), ("hooks.py", "_onwrite"), ("incident.py", "_open"), ("long.py", "_passed"),
     ("mandate.py", "drift"), ("pr.py", "_retest"), ("rune.py", "export"), ("smoke.py", "_other_checks"), ("stack.py", "_red"),
     ("debug.py", "cmd_whyred"), ("debug.py", "cmd_record"),
     ("prove.py", "_pick"), ("prove.py", "_untested"), ("prove.py", "_parses"), ("prove.py", "_flaky"), ("prove.py", "_recheck"),

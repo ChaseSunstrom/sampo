@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # Rune: Genesis
 
+**Switched off:** use `sampo tree run "<words>"` instead. Steps that make a generation refuse; `status` and site publishing (`genesis live`) still work. No setting turns it back on (`rune.retired_off` is code).
+
 A tower of generations toward one goal the user wrote (gen-0). Tower files change only through `sampo rune put`, every choice goes through `sampo decide`, and anything that leaves the machine needs its grant. Read `references/procedure.md` before starting. To resume after a compaction, re-read only the `##` section that holds your step (`grep -n '^## '`).
 
 ## Start (no gen-0 yet)

@@ -84,6 +84,33 @@ class Bisect(Base):
         self.assertIn("break the ok file", r.stdout)
         self.assertTrue([b for b in c.load_briefs(self.p) if b.title.startswith("Regression")])
 
+    def test_a_closed_tasks_grant_does_not_cover_an_older_script(self):
+        # T-15737 (SECURITY): the sentinel's own run has no grant, so its bisect has none either. A refusal there leaves the report
+        marker, keep = os.path.join(self.tmp, "old-ran"), os.path.join(self.home, "keep")
+        os.makedirs(keep)
+        self.write("probe.sh", "grep -qx ok ok.txt\n")
+        self.commit("the script")
+        self.fm("task", "new", "Ok file", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: sh probe.sh",
+                "--step", "Create ok.txt", "--focus")
+        self.write("ok.txt", "ok\n")
+        self.fm("task", "finish", "T-0001", "--audit", "self check", "--run", "true", "--commit", "Add ok")
+        with c.lock(self.p.dir):
+            b = c.find_brief(self.p, "T-0001")
+            b.meta["allow"] = ["rm-outside"]
+            c.save_brief(self.p, b)
+        self.write("probe.sh", f"touch {marker}\nrm -rf ~/keep\n")  # ~ is this test's own home
+        self.commit("the script as it was for a while")
+        self.write("probe.sh", "grep -qx ok ok.txt\n")
+        self.write("ok.txt", "broken\n")
+        self.commit("break the ok file")
+        r = self.fm("sentinel", "--bisect", check=False)
+        self.assertFalse(os.path.exists(marker), "the older script ran with the closed task's grant")
+        self.assertTrue(os.path.isdir(keep))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("1 failing now", r.stdout)
+        self.assertIn("no bisect of", r.stderr)
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain").count("worktree "), 1, "the scratch worktree is gone")
+
 
 class Repeat(Base):
     def test_each_gate_reports_its_pass_rate(self):

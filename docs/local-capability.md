@@ -1,6 +1,74 @@
 # Measuring local coding and classification
 
-## December 27, 2026 results
+## Real issues in public projects: close to the published cloud models
+
+**Qwen 4 35B on a server its user owns solved 41 of 68 real issues, 60.3%.** The best published result on the same 68 tasks is 64.7%, for Claude Opus 4.8 in Claude Code; Claude Opus 5 with a simple worker reaches 63.5%. The tasks are the [SWE-rebench leaderboard](https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard)'s Python issues of spring 2026 that were set aside for this and never used to build the worker, which was frozen before it saw the first of them.
+
+| On the same 68 tasks | Worker | Solved | Runs a task |
+|---|---|---:|---:|
+| Claude Opus 4.8, extra-high effort | Claude Code | 64.7% | 2 |
+| GPT-5.5, extra-high effort | simple | 64.1% | 5 |
+| Claude Opus 5 | simple | 63.5% | 5 |
+| GPT-5.5, medium effort | simple | 60.6% | 5 |
+| **Qwen 4 35B** | **Sampo's** | **60.3%** | 1 |
+| GPT-5.4, medium effort | simple | 56.2% | 5 |
+| Claude Opus 4.8 | simple | 55.4% | 10 |
+| Claude Sonnet 4.6 | simple | 51.5% | 5 |
+
+A task counts when the project's hidden tests for the issue pass and none of its other tests breaks. One attempt had 50 minutes, no network and no cloud model. The middle run took 41 minutes, 5.2 million tokens read and 69,000 written. [Every task's result](../bench/smith_swe_results.json) and [the runner](../bench/smith_swe.py) are in the repository.
+
+What to keep in mind:
+
+- With one run of 68 tasks the score could be 12 points higher or lower by chance. It says "about as good", not "as good" or "better".
+- The worker matters as much as the model: Claude Opus 4.8 goes from 55.4% to 64.7% in Claude Code. Ours has a fresh context try each change before it is handed in; most rows above have a simple one with the same few tools.
+- The model may have seen these public repositories, and perhaps the fixes, in training. So may the others.
+- Newer models than the ones above, Claude Opus 5.6 among them, have no published result on these tasks.
+- Eight of the 76 tasks are left out. The project's own fix fails their tests here, for several of them because they need the internet. One of the 68 was run three times: the first run was cut when memory ran out, the second one's answer was lost by a fault in the runner, and the third counts. It failed.
+
+Of the 27 misses, 12 ran out of time, 2 lost the server and 1 used up its turns. Six runs never wrote a change: five looked for 50 minutes, and one ran out of turns after 14 minutes. Three runs made one call 78 to 414 times. The next worker takes a model out of such a circle and tells it when nothing is written yet. We ran five of those misses again with it: all five wrote a change this time and two were solved. That shows the fault is gone, not a better score, because only misses were tried again; tasks nobody has run yet will measure it. All five used up their 50 minutes. One also showed a new fault: the project's subject is tool calls, and each time the model wrote such a tag into a file, the model server cut its text there. The worker now explains that and lets it write the tag.
+
+### February's issues: 36 of 53, with more time
+
+**The repaired worker solved 36 of 53 issues from February 2026, 67.9%.** Nobody had run them here before, and each run was one attempt of 90 minutes instead of 50. The middle run took 38 minutes, 6.8 million tokens read and 69,900 written. [Every task's result](../bench/smith_swe_february_results.json).
+
+- The data set lists one of these issues twice, under the project's old owner and its new one. Both runs solved it. It is counted once here, and the results file keeps both rows.
+- This is no gain of eight points over spring's 60.3%. The tasks, the worker and the time all changed. Nine of the 36 were solved after more than 50 minutes, so spring's limit would have cut them.
+- We found no published result of another model for these tasks, so there is none beside it. By chance alone the score could be 13 points higher or lower.
+- The two repairs held: every run wrote a change, and only 2 of 53 ran out of time, one of them with its issue solved. Of the 17 misses, 10 fixed none of the hidden tests and 5 fixed some. One fixed 41 of 44. One fixed all 3 and broke four tests that had passed.
+- Three more tasks are left out, because the project's own fix fails their tests here. One attempt was cut by a machine stop and started again from nothing. Eight others began without access to the model server and made no call; those tasks were then run once.
+
+## A local model that solved every unseen task
+
+**A 35B model on a server its user owns completed 12 of 12 coding tasks it had never seen**, in one run each, with no example and no cloud model. Inside a run the worker may try again: the twelve took 17 code replies. The tasks were [frozen beforehand](local-transfer.md), the worker was frozen before it saw them, and all twelve answers were saved before any was graded.
+
+| Run | Tasks | Passed | Wrong answers accepted | Output tokens | Typical time |
+|---|---|---:|---:|---:|---:|
+| Development, first worker | 14 cases of 11 tasks | 14/14 | 0 | 513,913 | 12 min |
+| Development, frozen worker | the same 14 | 14/14 | 0 | 269,869 | 6.3 min |
+| **Unseen, frozen worker** | 12 tasks in 3 packages | **12/12** | 0 | 315,835 | 7.9 min |
+
+Passing means the old tests, the held-out tests and any example all pass. The per-case scores are in [the results file](../bench/smith_native_results.json).
+
+### What this does and does not show
+
+- These are small packages, three to five modules of Python and at most 83 KB, with one change each. Large projects, other languages and long tasks are not measured yet.
+- Twelve tasks and one attempt each is a small sample. It cannot tell a worker that always succeeds from one that fails one time in five.
+- The 11 development tasks shaped the worker, so only the twelve unseen ones test it. They are spent now: a later version needs new ones.
+- [A second agent's audit](local-transfer.md) rebuilt all twelve answers from the saved replies and graded them again: 12 of 12, with no sign of a leaked test. It also found what the held-out tests had missed: two of the answers refuse a rarely used kind of Python iterable that the reference solutions accept.
+- The model's own tests are the weak part. On the unseen tasks, 6 of the 12 test files also refuse the reference solution somewhere, so the step that weighs a failing test against the request is needed. Tests and that step used 62% of all tokens.
+- It is a separate [worker script](../bench/smith_native.py). Smith does not use it yet, and local routing stays off.
+
+### What made the difference
+
+1. **Reading what the model writes.** Local models put changes in several patch styles and misplace blank lines. The reader accepts each as meant and refuses a change it cannot place, with the reason. On the same saved replies this took GPT-OSS 20B from 4 to 6 of 8 tasks, and later to 7.
+2. **Tests written from the request.** Before it accepts an answer, the worker has the model write tests from the request alone, in a conversation that never saw the answer. A failing test is weighed against the request's words before it may ask for a repair.
+3. **Another try with the reason in view.** A refused patch does not hide the test that still fails, two refusals ask for whole files, and a start that leads nowhere is begun again.
+
+The model's tests are worth their cost. We broke 11 accepted answers in 171 places: 59 of the broken copies still passed the visible tests, and the model's own tests refused 58 of them. One test file did as well as two, so the frozen worker writes one ([the experiment](../bench/smith_gate.py)).
+
+A 20B model on one consumer graphics card, with an earlier version of the same worker, passed the four development cases it reached before its time was up, two different tasks.
+
+## Earlier results from the same day
 
 **One attempt out of six passed every check with a local repair model.** It migrated the alignment API and its callers with a visible example. All three request-only attempts at that migration failed. The example tested the difference between the new constants and old string arguments. Neither interval arithmetic nor wrapping passed.
 

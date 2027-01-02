@@ -5,6 +5,8 @@ area: lang
 tags: [python, pytest, ruff, typing, packaging, venv]
 detect: [ext:.py, file:pyproject.toml, file:requirements.txt, file:setup.py, file:Pipfile]
 related: [pytest, ruff, uv, fastapi, django]
+verified: 2026-12-28
+verified_version: python 3.13.16
 ---
 Python baseline: isolated env, ruff for lint and format, pytest, type hints checked in CI, pyproject.toml as the single manifest.
 
@@ -18,6 +20,7 @@ Python baseline: isolated env, ruff for lint and format, pytest, type hints chec
 pytest, tests in `tests/` (or beside the package), files `test_*.py`. Parametrize edge cases.
 ```python
 import pytest
+
 from pkg.parse import parse_port
 
 @pytest.mark.parametrize("raw", ["", "0", "70000", "abc"])

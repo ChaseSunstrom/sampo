@@ -776,6 +776,8 @@ class TrackedTree(unittest.TestCase):
 
     def test_no_tracked_file_holds_a_machine_name(self):  # T-12259: derived at run time, so a new box is covered too
         names, gaps = profile.machine_names()
+        if os.environ.get("GITHUB_ACTIONS") == "true":  # as T-4100 above: a hosted runner's 10.x network holds the made-up addresses here; its names are looked for
+            names["subnet"], names["login"] = [], [x for x in names["login"] if x != "runner"]  # (fixtures quote traces of such a runner)
         if gaps:  # a box without ip (macOS, a slim container) cannot be scanned for its routes: said, as the other sources are
             self.skipTest("these sources could not be read here, so the scan is incomplete: " + ", ".join(gaps))
         hits = tracked_machine_hits(os.path.dirname(c.PLUGIN_ROOT), names)

@@ -19,14 +19,57 @@ import types
 import unittest
 from unittest import mock
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, busy_factor
 from test_lane_land import LandCase, OLD
 
 from sampo import cli
+from sampo import concerns
 from sampo import core as c
+from sampo import lanes
 from sampo import train
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class CriterionOfALaneScript(unittest.TestCase):
+    """T-15853: accept refused T-5454's checks as 'the draft statusline, which names Sampo's modules': the lane's own file."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.main, self.lane = os.path.join(self.tmp, "app"), os.path.join(self.tmp, "app.lanes", "T-1")
+        self.shape = [("plugin/lib/sampo/core.py", "X = 1\n"), ("plugin/tests/run.py", "X = 1\n")]
+        self.make([("plugin/lib/fmguard.py", "X = 1\n"), ("plugin/hooks/line", "from sampo import core\nprint(core)\n"), *self.shape])
+        no_scratch = mock.patch("fmguard._draft_folders", return_value=[])  # a real lane is in no scratch folder
+        no_scratch.start()
+        self.addCleanup(no_scratch.stop)
+
+    def make(self, files):
+        for rel, text in files:
+            os.makedirs(os.path.dirname(os.path.join(self.main, rel)), exist_ok=True)
+            with open(os.path.join(self.main, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        git = ["git", "-C", self.main, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for a in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"], ["worktree", "add", "-q", "-b", "l", self.lane]):
+            subprocess.run([*git, *a], check=True, capture_output=True, timeout=60)
+
+    def test_lane_script_of_its_own_plugin_passes_the_guard(self):
+        for cmd in ("python3 plugin/hooks/line | grep -q x", f"cd {self.main} && python3 plugin/hooks/line | grep -q x"):
+            cli.guard_criterion(None, self.lane, cmd)
+            lanes.guard_criteria(None, None, [cmd], self.lane)  # the merge and the land judge it alike
+
+    def test_lane_script_of_another_project_is_still_judged(self):  # failure case: a plugin folder the lane adds makes it no Sampo
+        for rel, _ in self.shape:
+            os.unlink(os.path.join(self.main, rel))  # the main checkout is not Sampo's; the lane still holds the shape
+        with self.assertRaises(c.PolicyError):
+            cli.guard_criterion(None, self.lane, "python3 plugin/hooks/line | grep -q x")
+
+    def test_lane_script_elsewhere_and_a_write_outside_the_lane_are_refused(self):  # failure cases
+        other = os.path.join(self.tmp, "line")
+        shutil.copy(os.path.join(self.lane, "plugin/hooks/line"), other)
+        for cmd in (f"python3 {other}", f"echo x > {self.main}/plugin/hooks/line"):
+            with self.assertRaises(c.PolicyError, msg=cmd):
+                cli.guard_criterion(None, self.lane, cmd)
 
 
 class T6707DirtyLaneCountsIgnoredOutput(unittest.TestCase):
@@ -709,6 +752,63 @@ class LiveLauncher(AcceptCase):
         self.record_clean_run(tid, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 120)))  # after the commit
         self.assertNotIn("not queued", self.accept(tid, no_check=True), "the next accept reviews the new tip")
         self.assertIn(tid, c.finished_lanes(self.p, c.load_briefs(self.p), 0, fresh=True))
+
+    def test_t15594_the_pilot_takes_a_return_only_when_its_sweep_runs(self):  # T-15594: lead mode, pilot off, escalated
+        from sampo import lanedrive, lanes, pilotsig
+        tid = self.launched()
+        b = self.brief(tid)
+        with mock.patch.object(pilotsig, "_off", return_value=False):
+            self.assertTrue(lanes._pilot_takes_return(self.p, b), "the pilot on, not lead, not escalated: its sweep takes it")
+            b.meta["pilot_escalated"] = "why"
+            self.assertFalse(lanes._pilot_takes_return(self.p, b), "an escalated lane is the lead's")
+            b.meta.pop("pilot_escalated")
+            lanedrive.set_mode(self.p, "lead")
+            self.assertFalse(lanes._pilot_takes_return(self.p, b), "lead mode: lanepilot._awaiting lists no lane")
+            lanedrive.set_mode(self.p, "pilot")
+        with mock.patch.object(pilotsig, "_off", return_value=True):
+            self.assertFalse(lanes._pilot_takes_return(self.p, b), "the pilot off: no sweep takes the return")
+
+    def test_t15594_a_stop_with_no_return_stamp_is_named_apart_not_the_pilots(self):  # T-15594: no stamp, not "returned"
+        from sampo import pilotsig, recover
+        tid = self.launched()
+        causes = {tid: ("no_report", ""), "T-99999": ("uncommitted", "")}
+        with mock.patch.object(pilotsig, "_off", return_value=False):
+            self.assertEqual(recover.pilot_split(self.p, [self.brief(tid)], [tid, "T-99999"], causes),
+                             ([], [], [tid], ["T-99999"]), "no return stamp: named apart; the uncommitted one still relaunches")
+            b = self.brief(tid)
+            b.meta["builder_returned"] = c.iso(time.time())
+            c.save_brief(self.p, b)
+            self.assertEqual(recover.pilot_split(self.p, [self.brief(tid)], [tid], {tid: ("no_report", "")}), ([tid], [], [], []),
+                             "a stamped return is the pilot's")
+            b.meta["pilot_escalated"] = "why"
+            self.assertEqual(recover.pilot_split(self.p, [b], [tid], {tid: ("no_report", "")}), ([], [tid], [], []),
+                             "a lane the pilot gave up is the lead's")
+        with mock.patch.object(pilotsig, "_off", return_value=True):
+            self.assertEqual(recover.pilot_split(self.p, [self.brief(tid)], [tid], {tid: ("no_report", "")}), ([], [tid], [], []),
+                             "the pilot off: the return is the lead's")
+
+    def test_t15388_a_fresh_question_waits_30_seconds_for_git_status_and_a_time_out_stays_not_ready(self):  # T-15388
+        tid = self.launched()
+        self.accept(tid, no_check=True)
+        real, seen = c._git, []
+
+        def timed(root, *args, **k):
+            if "status" in args and "--porcelain" in args:
+                seen.append(k.get("timeout"))
+            return real(root, *args, **k)
+
+        with mock.patch.object(c, "_git", timed):
+            self.assertIn(tid, c.finished_lanes(self.p, c.load_briefs(self.p), 0, fresh=True), "a clean queued lane is ready")
+        self.assertEqual(set(seen), {30}, "a fresh question gives git status 30 s, not the 2 s of a listing")
+
+        def timed_out(root, *args, **k):  # failure case: git status times out; the lane is held, never read as clean
+            if "status" in args and "--porcelain" in args:
+                return subprocess.CompletedProcess(args, 124, "", "timed out")
+            return real(root, *args, **k)
+
+        with mock.patch.object(c, "_git", timed_out):
+            self.assertNotIn(tid, c.finished_lanes(self.p, c.load_briefs(self.p), 0, fresh=True),
+                             "a time-out is not a clean tree")
 
     def test_refused_tip_records_review_but_explains_the_park_before_another_accept(self):
         from sampo import lanes
@@ -1509,11 +1609,12 @@ class T6369AcceptRunsCriteriaAtTip(AcceptCase):
         self.assertEqual(len(self.spawned), 1, out)
 
     def test_a_criterion_background_child_does_not_hold_accept(self):  # T-6707 review: no capture pipes for a criterion
-        tid = self.lane(1, "f1.txt", when=OLD, ac="sleep 3 & true")
+        held = 6 * busy_factor()  # T-16034: an accept under load takes seconds of its own; only the child's whole sleep says it waited
+        tid = self.lane(1, "f1.txt", when=OLD, ac=f"sleep {held:.1f} & true")
         self.green_at_an_older_tip(tid)
         t0 = time.monotonic()
         self.accept(tid)
-        self.assertLess(time.monotonic() - t0, 2.5, "accept waited on a background child's pipes")
+        self.assertLess(time.monotonic() - t0, held, "accept waited on a background child's pipes")
 
     def test_a_lane_checked_off_its_branch_tip_is_refused(self):  # T-6707 review: criteria run at HEAD, the record names the tip
         import subprocess
@@ -1732,6 +1833,26 @@ class CriterionSlots(unittest.TestCase):
         self.assertEqual([index for index, _, _ in red], [1, 2])
         self.assertIn("no tests ran", red[0][2])
         self.assertIn("tests failed", red[1][2])
+
+    def test_a_run_cut_short_starts_again_and_a_red_one_does_not(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(train, "CUT_REST_S", 0):
+            def runs(script):
+                log = os.path.join(d, "log")
+                open(log, "w").close()
+                b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, f"echo x >> {log}; n=$(wc -l < {log}); {script}")])
+                red = train._criteria_red(b, HERE)
+                with open(log) as f:
+                    return len(f.readlines()), [why for _, _, why in red]
+            full = "{ echo 'INCOMPLETE (worker or local admission deadline, suite limit 60s)'; exit 124; }"
+            self.assertEqual(runs(f'[ "$n" = 2 ] || {full}'), (2, []))  # the machine had room the second time
+            self.assertEqual(runs("echo 'INCOMPLETE (stopped at its deadline)'; exit 124"), (1, ["exit 124"]))  # a hang is red
+            self.assertEqual(runs("timeout 0.1 sleep 5"), (1, ["exit 124"]))
+            n, why = runs(full)
+            self.assertEqual(n, train.CUT_TRIES)
+            self.assertIn("no test failed: the machine was too busy", why[0])
+            self.assertEqual(runs("exit 1"), (1, ["exit 1"]))
+            with mock.patch.object(train, "CRITERION_TIMEOUT", 2):  # the time of one full run is spent after the second
+                self.assertLess(runs(f"sleep 1.2; {full}")[0], train.CUT_TRIES)
 
     def test_continuous_output_still_hits_the_deadline(self):
         b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, "while true; do echo noise; done")])
@@ -2110,6 +2231,279 @@ class CriteriaEnvCarriesTheLaneCargoFolder(unittest.TestCase):  # T-7062: accept
             self.assertEqual(find.call_count, 1)
             hooks._lock_builder_lane({"agent_type": "general-purpose", "agent_id": "a2"})
             self.assertEqual(find.call_count, 1, "a non-editing agent is not locked")
+
+
+class CloseShotTargets(AcceptCase):
+    """T-14042 (T-13026, T-13094, T-12385): a merged UI task's close shoots the trunk page that shows its changed file (a
+    stylesheet or script no page is mapped to), or the URL a start command serves (meta visual_map), light and dark, once."""
+
+    def trunk_page(self, name, text):
+        """A page committed on trunk before the lane is made, so the lane's own tree holds it too."""
+        with open(os.path.join(self.repo, name), "w") as f:
+            f.write(text)
+        self.git("add", name)
+        self.git("commit", "-qm", f"trunk {name}")
+
+    def ui_lane(self, name="style.css"):
+        tid = self.lane(1, name, text="body { color: red }\n")
+        return self.p, c.find_brief(self.p, tid)
+
+    def test_a_stylesheet_is_shot_through_the_trunk_page_that_names_it_once(self):  # T-13026
+        self.trunk_page("index.html", '<link rel="stylesheet" href="style.css">\n')
+        p, b = self.ui_lane()
+        shot = mock.Mock(return_value=True)
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot), ["index.html"])
+        shot.assert_called_once()
+        self.assertTrue(shot.call_args.args[0].endswith("index.html"), shot.call_args)
+        self.assertIn("sampo shot index.html --scheme both", " ".join(c.find_brief(p, b.id).evidence()))
+
+    def test_a_stylesheet_no_trunk_page_names_is_not_shot(self):  # T-13026: the refusal stands
+        self.trunk_page("about.html", "<p>nothing here</p>\n")
+        p, b = self.ui_lane()
+        shot = mock.Mock(return_value=True)
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot), [])
+        shot.assert_not_called()
+
+    def test_a_file_reached_only_through_a_start_command_is_shot_at_its_url_light_and_dark(self):  # T-13094
+        self.trunk_page("about.html", "<p>nothing here</p>\n")  # no page names style.css: a page list cannot show it
+        p, b = self.ui_lane()
+        url = "http://127.0.0.1:8765/showcase"
+        meta = c.read_meta(p)
+        meta["visual_map"] = {"*.css": url}
+        c.write_meta(p, meta)
+        shot, said = mock.Mock(return_value=True), []
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot, failed=said), [], "the server there may be the main checkout's")
+        shot.assert_not_called()
+        self.assertIn(f"sampo shot {url} --scheme both", said[0])
+        self.merge_lane(b)  # a close from the main checkout, whose server it is: main serves the change only once merged
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot), [url])
+        self.assertEqual(shot.call_args.args[0], url)
+        self.assertIn(f"sampo shot {url} --scheme both", " ".join(c.find_brief(p, b.id).evidence()))
+
+    def test_a_start_command_url_is_not_shot_when_no_main_checkout_is_found(self):  # T-14042: None means lane, not main
+        self.trunk_page("about.html", "<p>nothing here</p>\n")
+        p, b = self.ui_lane()
+        url = "http://127.0.0.1:8765/showcase"
+        meta = c.read_meta(p)
+        meta["visual_map"] = {"*.css": url}
+        c.write_meta(p, meta)
+        shot, said = mock.Mock(return_value=True), []
+        linked = c.Project(p.slug, b.meta["lane"], p.dir)  # its .git is a file: None from main_worktree is no main checkout
+        with mock.patch.object(c, "main_worktree", return_value=None):
+            self.assertEqual(concerns.visual_proof(linked, b, shoot=shot, failed=said), [], "no main found: fail closed as a lane")
+        shot.assert_not_called()
+        self.assertIn(f"sampo shot {url} --scheme both", said[0])
+
+    def start_command_lane(self):
+        """A lane whose stylesheet no trunk page names, with a start command's URL mapped to it."""
+        self.trunk_page("about.html", "<p>nothing here</p>\n")
+        p, b = self.ui_lane()
+        url = "http://127.0.0.1:8765/showcase"
+        meta = c.read_meta(p)
+        meta["visual_map"] = {"*.css": url}
+        c.write_meta(p, meta)
+        return p, b, url
+
+    def test_a_lane_whose_git_file_is_gone_is_no_main_checkout_when_closed_from_main(self):  # T-14042 MEDIUM: no lane .git, no main
+        p, b, url = self.start_command_lane()
+        os.remove(os.path.join(b.meta["lane"], ".git"))  # task_root falls back to the main checkout: the lane must still count
+        shot, said = mock.Mock(return_value=True), []
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot, failed=said), [], "the main checkout's server is no proof")
+        shot.assert_not_called()
+        self.assertIn(f"sampo shot {url} --scheme both", said[0])
+
+    def merge_lane(self, b):
+        subprocess.run(["git", "-C", self.repo, "merge", "-q", "--no-ff", "-m", "land", b.meta["lane_branch"]],
+                       check=True, capture_output=True, timeout=60)
+
+    def test_an_unmerged_lane_with_no_git_file_is_not_proved_by_mains_old_page(self):  # T-14042 review: main's page lacks the change
+        self.trunk_page("index.html", '<link rel="stylesheet" href="style.css">\n')
+        p, b = self.ui_lane()
+        os.remove(os.path.join(b.meta["lane"], ".git"))
+        shot, said = mock.Mock(return_value=True), []
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot, failed=said), [], "main's page does not hold the change")
+        shot.assert_not_called()
+        self.assertIn("is not merged into", said[0])
+        self.assertNotIn("sampo shot index.html", " ".join(c.find_brief(p, b.id).evidence()))
+
+    def test_an_unmerged_lane_whose_folder_is_gone_is_not_shot_at_the_start_commands_url(self):  # T-14042 review
+        p, b, url = self.start_command_lane()
+        shutil.rmtree(os.path.join(self.tmp, "lane1"))  # this test's own lane folder; its branch stays, out of main
+        shot, said = mock.Mock(return_value=True), []
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot, failed=said), [], "the main checkout's server is no proof")
+        shot.assert_not_called()
+        self.assertIn(f"sampo shot {url} --scheme both", said[0])
+
+    def test_a_project_in_a_subfolder_of_a_checkout_is_shot_at_its_start_commands_url(self):  # T-14042 review: it is no lane
+        sub = os.path.join(self.repo, "web")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "style.css"), "w") as f:
+            f.write("body { color: red }\n")
+        tid = json.loads(self.fm("task", "new", "Colour", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "s", "--scope", "style.css", "--json").stdout)["id"]
+        url = "http://127.0.0.1:8765/showcase"
+        meta = c.read_meta(self.p)
+        meta["visual_map"] = {"*.css": url}
+        c.write_meta(self.p, meta)
+        p, shot, said = c.Project(self.p.slug, sub, self.p.dir), mock.Mock(return_value=True), []
+        self.assertEqual(concerns.visual_proof(p, c.find_brief(p, tid), shoot=shot, failed=said), [url], said)
+
+    def test_a_merged_lane_that_was_removed_is_still_shot_from_main(self):  # T-14042: a merged task's close is as before
+        self.trunk_page("index.html", '<link rel="stylesheet" href="style.css">\n')
+        p, b = self.ui_lane()
+        b.meta["scope"] = ["style.css"]  # with the branch gone too, the task's scope is what names the file
+        c.save_brief(p, b)
+        self.merge_lane(b)
+        self.git("worktree", "remove", "--force", os.path.join(self.tmp, "lane1"))
+        self.git("branch", "-d", b.meta["lane_branch"])
+        shot = mock.Mock(return_value=True)
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot), ["index.html"])
+
+    def test_a_lane_whose_git_file_is_a_folder_is_a_lane_closed_inside_it(self):  # T-14042 LOW: a .git folder is no main checkout
+        p, b, url = self.start_command_lane()
+        lane = os.path.realpath(b.meta["lane"])
+        os.remove(os.path.join(lane, ".git"))
+        os.mkdir(os.path.join(lane, ".git"))
+        lane_p = c.Project(p.slug, lane, p.dir)  # the closer runs inside the lane: its root is the lane
+        shot, said = mock.Mock(return_value=True), []
+        self.assertEqual(concerns.visual_proof(lane_p, b, shoot=shot, failed=said), [], "the lane's .git folder is no main")
+        shot.assert_not_called()
+        self.assertIn(f"sampo shot {url} --scheme both", said[0])
+
+    def test_in_lane_tells_a_main_checkout_and_a_submodule_from_a_lane(self):  # T-14042 LOW: a submodule is no lane
+        brief = types.SimpleNamespace(meta={})  # no lane recorded: the checkout's own git layout decides
+        self.assertFalse(concerns._in_lane(self.p, brief, os.path.realpath(self.p.root)), "the main checkout")
+        sub = os.path.join(self.repo, "sub")
+        os.makedirs(sub)
+        gitdir = os.path.join(self.repo, ".git", "modules", "sub")  # a submodule: .git is a file, its git dir is the common dir
+        os.makedirs(os.path.dirname(gitdir))  # git makes the git dir, not its missing parents
+        subprocess.run(["git", "init", "-q", "--separate-git-dir", gitdir, sub], check=True)
+        self.assertFalse(concerns._in_lane(self.p, brief, os.path.realpath(sub)), "a submodule's own repo is no lane")
+        lane = self.lane(1, "style.css", text="body { color: red }\n")  # a linked worktree: git dir apart from the common dir
+        self.assertTrue(concerns._in_lane(self.p, brief, os.path.realpath(c.find_brief(self.p, lane).meta["lane"])))
+
+    def test_a_start_command_target_that_is_no_web_address_is_not_shot(self):  # T-13094: a file or script is no page
+        self.trunk_page("about.html", "<p>nothing here</p>\n")
+        p, b = self.ui_lane()
+        meta = c.read_meta(p)
+        meta["visual_map"] = {"*.css": "file:///etc/passwd"}
+        c.write_meta(p, meta)
+        shot = mock.Mock(return_value=True)
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot), [])
+        shot.assert_not_called()
+
+    def test_a_page_that_only_names_a_component_does_not_show_it(self):  # T-13026: a page links styles and scripts only
+        self.trunk_page("index.html", "<p>the panel lives in panel.tsx</p>\n")
+        p, b = self.ui_lane("panel.tsx")
+        shot = mock.Mock(return_value=True)
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot), [])
+        shot.assert_not_called()
+
+    def test_a_start_command_url_that_holds_a_password_is_not_shot(self):  # it would be written into the brief
+        self.trunk_page("about.html", "<p>nothing here</p>\n")
+        p, b = self.ui_lane()
+        meta = c.read_meta(p)
+        meta["visual_map"] = {"*.css": "http://" + "user:pw" + "@127.0.0.1:8765/"}
+        c.write_meta(p, meta)
+        shot = mock.Mock(return_value=True)
+        self.assertEqual(concerns.visual_proof(p, b, shoot=shot), [])
+        shot.assert_not_called()
+
+    def test_a_stylesheet_closes_on_the_trunk_page_shot_with_no_gap_left(self):  # T-13026: the real close path (safe_gaps)
+        self.trunk_page("index.html", '<link rel="stylesheet" href="style.css">\n')
+        p, b = self.ui_lane()
+        shot = mock.Mock(return_value=True)
+        with mock.patch.object(concerns, "_shot_both", shot):
+            self.assertEqual(concerns.safe_gaps(p, b, strict=True, auto_shot=True), [])
+        shot.assert_called_once()
+
+    def test_a_stylesheet_no_page_names_is_still_refused_on_the_close_path(self):  # T-13026: no shot, the gap names the file
+        self.trunk_page("about.html", "<p>nothing here</p>\n")
+        p, b = self.ui_lane()
+        shot = mock.Mock(return_value=True)
+        with mock.patch.object(concerns, "_shot_both", shot):
+            gaps = concerns.safe_gaps(p, b, strict=True, auto_shot=True)
+        self.assertIn("style.css", " ".join(gaps))
+        shot.assert_not_called()
+
+    def test_a_second_close_of_the_same_stylesheet_shoots_nothing_more(self):  # T-12354: the first close's run is the surface run
+        self.trunk_page("index.html", '<link rel="stylesheet" href="style.css">\n')
+        p, b = self.ui_lane()
+        shot = mock.Mock(return_value=True)
+        with mock.patch.object(concerns, "_shot_both", shot):
+            self.assertEqual(concerns.safe_gaps(p, b, strict=True, auto_shot=True), [])
+            self.assertEqual(concerns.safe_gaps(p, c.find_brief(p, b.id), strict=True, auto_shot=True), [])
+        shot.assert_called_once()
+
+    def test_a_close_of_a_non_ui_change_takes_no_shot_though_a_page_links_a_stylesheet(self):  # T-13842: no UI file, no look owed
+        self.trunk_page("index.html", '<link rel="stylesheet" href="style.css">\n')
+        tid = self.lane(1, "notes.txt", text="a note\n")
+        p, b = self.p, c.find_brief(self.p, tid)
+        shot = mock.Mock(return_value=True)
+        with mock.patch.object(concerns, "_shot_both", shot):
+            self.assertEqual(concerns.visual_proof(p, b, shoot=shot), [])
+            self.assertEqual(concerns.safe_gaps(p, b, strict=True, auto_shot=True), [])
+        shot.assert_not_called()
+
+    def test_a_close_another_gate_refuses_shoots_nothing(self):  # T-12385: the shot waits for the gap list to be empty
+        tid = self.lane(1, "index.html", text="<p>changed</p>\n")
+        lane = c.find_brief(self.p, tid).meta["lane"]
+        out = io.StringIO()
+        with mock.patch.object(cli, "_check_file_gaps", return_value=["check file refused: the owner's check changed"]), \
+                mock.patch.object(concerns, "_shot_both", return_value=True) as shot, \
+                contextlib.chdir(lane), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:  # the close is refused: the refusal, not a return code, is what this test reads
+                cli.main(["task", "finish", tid, "--run", "true", "--audit", "self: the lane's own change",
+                          "--changelog", "Stylesheet change"])
+            except (SystemExit, c.PolicyError, cli.UsageError):
+                pass
+        self.assertIn("check file refused", out.getvalue())
+        shot.assert_not_called()
+
+    def test_owed_field_drafts_are_cached_per_lane_tip(self):  # T-12385: a second accept at the same tip drafts nothing
+        tid = self.lane(1, "f1.txt")
+        p = self.p
+        calls = []
+
+        class Drafter:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __call__(self, kind):
+                calls.append(kind)
+                return f"drafted {kind}"
+        with mock.patch.object(train, "_Drafter", Drafter):
+            self.assertEqual(cli._close_drafter(p, self.brief(tid))("lesson"), "drafted lesson")
+            self.assertEqual(cli._close_drafter(p, self.brief(tid))("lesson"), "drafted lesson")
+            self.assertEqual(calls, ["lesson"], "the same lane tip reads the first draft")
+            lane = self.brief(tid).meta["lane"]
+            with open(os.path.join(lane, "f2.txt"), "w") as f:
+                f.write("more\n")
+            self.git("add", "f2.txt", cwd=lane)
+            self.git("commit", "-qm", "more", cwd=lane)
+            self.assertEqual(cli._close_drafter(p, self.brief(tid))("lesson"), "drafted lesson")
+        self.assertEqual(calls, ["lesson", "lesson"], "a new tip is drafted again")
+
+    def test_a_kept_draft_names_no_home_folder(self):  # T-15873: a model's reading of the lane is kept redacted
+        tid = self.lane(1, "f1.txt")
+        with mock.patch.object(train, "_Drafter", lambda *a, **k: lambda kind: "read /home/someone/notes first"):
+            cli._close_drafter(self.p, self.brief(tid))("lesson")
+        with open(os.path.join(self.p.dir, "drafts", f"{tid}.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["drafts"], {"lesson": "read ~/notes first"})
+
+    def test_a_draft_that_cannot_be_kept_is_still_given(self):  # T-14042: the store is only a cache
+        tid = self.lane(1, "f1.txt")
+        with open(os.path.join(self.p.dir, "drafts"), "w") as f:  # a file where the folder belongs
+            f.write("in the way\n")
+        with mock.patch.object(train, "_Drafter", lambda *a, **k: lambda kind: f"drafted {kind}"):
+            self.assertEqual(cli._close_drafter(self.p, self.brief(tid))("lesson"), "drafted lesson")
+
+    def test_a_target_no_url_reader_can_split_is_no_web_address(self):  # T-14042: it ended the close with a ValueError
+        self.assertFalse(concerns._web_address("http://[::1"))
+        self.assertTrue(concerns._web_address("http://[::1]:8765/"))
+        for unquoted in ("http://127.0.0.1:8765/p?a=1&b=2", "http://127.0.0.1:8765/;id", "http://127.0.0.1:8765/a b",
+                         "http://127.0.0.1:8765/$(id)"):  # recorded as a command the gate reads back, so a shell reads one word
+            self.assertFalse(concerns._web_address(unquoted), unquoted)
 
 
 if __name__ == "__main__":  # T-4491: last, so every class above is defined when it runs

@@ -2018,7 +2018,8 @@ class BinaryFixtures(ForemanTestCase):
         from types import SimpleNamespace
         tree = self.git("write-tree")
         args = SimpleNamespace(run=command, timeout=60, quiet=True, max=kw.pop("max", 10), **kw)
-        with mock.patch.object(cli, "_hunk_base", return_value=base), mock.patch.object(core, "worktree_tree", return_value=tree):
+        with mock.patch.object(cli, "_hunk_base", return_value=base), mock.patch.object(core, "worktree_tree", return_value=tree), \
+                mock.patch.object(cli, "guard_stored"):  # this project is a stand-in; JudgedWhereItRuns has the guard's part
             code = cli.task_prove_hunks(SimpleNamespace(root=self.repo, lane=False), SimpleNamespace(id="T-1"), args)
         self.assertEqual(code == 0, not cli._ablation_gaps(args.hunks_result) and not args.hunks_result["unproven"])
         return args.hunks_result
@@ -4408,6 +4409,98 @@ class UnreadableDiff(ForemanTestCase):
             self.assertTrue(cli._code_changed(p, b))
             with self.assertRaises(cli.UsageError):
                 cli.task_prove_hunks(p, b, mock.Mock(json=False))
+
+
+class JudgedWhereItRuns(ForemanTestCase):
+    """T-15737 (SECURITY): the guard judges a proof's command in the scratch tree it runs in: there a script it names can be the
+    one of before the change."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.marker, self.keep = os.path.join(self.tmp, "old-ran"), os.path.join(self.home, "keep")
+        os.makedirs(self.keep)
+        self.write("calc.py", BEFORE)
+        self.write("probe.sh", f"touch {self.marker}\nrm -rf ~/keep\n")  # ~ is this test's own home
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "calc"], check=True)
+        self.tid = json.loads(self.fm("task", "new", "Return 2", "--type", "FIX", "--tier", "S", "--ac", "x :: true",
+                                      "--step", "change it", "--json").stdout)["id"]
+        self.fm("focus", self.tid)
+        self.write("calc.py", AFTER)
+        self.write("probe.sh", CHECK + "\n")
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def unharmed(self, res):
+        self.assertFalse(os.path.exists(self.marker), "the older script ran: " + res.stdout + res.stderr)
+        self.assertTrue(os.path.isdir(self.keep))
+
+    def test_a_reversed_script_the_guard_refuses_is_not_run_and_the_other_hunks_are(self):
+        res = self.fm("task", "prove", self.tid, "--hunks", "--run", "sh probe.sh", check=False, timeout=120)
+        self.unharmed(res)
+        self.assertIn("not run (the guard refuses the check with this put back)", res.stdout + res.stderr)
+        self.assertIn("1/2 hunks proven, 1 not tested", res.stdout + res.stderr)  # f is proven, g is not
+
+    def test_the_benchs_start_tree_side_is_judged_there(self):
+        res = self.fm("task", "evidence", self.tid, "--bench", "sh probe.sh", "--repeat", "1", check=False, timeout=120)
+        self.unharmed(res)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("won't run the stored command", res.stdout + res.stderr)
+
+
+class ProveHunksMembers(_Case):  # T-15461 and T-15512: the two members of one batch, each with its failure case
+    def test_hunks_without_run_is_a_usage_error_naming_run(self):  # T-15461: args.run None reached run_command as a TypeError
+        self.write("calc.py", AFTER)
+        res = self.fm("task", "prove", self.tid, "--hunks", check=False)
+        text = res.stdout + res.stderr
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("--run", text)
+        self.assertNotIn("TypeError", text)
+        self.assertNotIn("Traceback", text)
+
+    def test_the_close_hint_names_the_command_with_its_run(self):  # T-15461: the hint must not send the reader into the refusal
+        from types import SimpleNamespace
+        from sampo import cli
+        p = SimpleNamespace(root=self.repo, dir=self.repo, lane=None)
+        b = SimpleNamespace(id=self.tid, meta={}, evidence=list)
+        with unittest.mock.patch("sampo.map.load", return_value={}), unittest.mock.patch("sampo.map.tests_for", return_value=[]), \
+                unittest.mock.patch("sampo.core.read_meta", return_value={}):
+            self.assertIn(f"sampo task prove {self.tid} --hunks --run CMD", cli._not_verified(p, b, ["calc.py"]))
+
+    def test_a_docs_only_change_proves_no_hunks_without_run(self):  # T-15461: the no-code-hunks exit comes before the --run refusal
+        self.write("notes.md", "docs only\n")
+        res = self.fm("task", "prove", self.tid, "--hunks", check=False)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("no code hunks to prove", res.stdout + res.stderr)
+        self.assertNotIn("--run", res.stdout + res.stderr)
+
+    def test_a_failed_task_diff_read_is_refused_not_a_clean_proof(self):  # T-15512: a failed diff proved zero hunks
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import cli, core
+        self.write("calc.py", AFTER)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qam", "after"], check=True)
+        base = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD~1"], text=True).strip()
+        tree = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD^{tree}"], text=True).strip()
+        real = core._git
+
+        for read in ("--name-only", "--full-index"):  # the file list, then the patch
+            def failing(root, *args, _read=read, **kw):
+                if "diff" in args and _read in args:  # git exits non-zero here: _git answers with the caller's fail value
+                    return real(root, "rev-parse", "--verify", "--quiet", "refs/heads/no-such-branch", **kw)
+                return real(root, *args, **kw)
+            with self.subTest(read=read), mock.patch.object(core, "task_base", return_value=base), \
+                    mock.patch.object(core, "worktree_tree", return_value=tree), \
+                    mock.patch.object(core, "_git", side_effect=failing):
+                p = SimpleNamespace(root=self.repo, dir=self.repo, lane=None)
+                b = SimpleNamespace(id=self.tid, meta={"base": base})
+                args = SimpleNamespace(run=CHECK, timeout=30, max=20, json=False)
+                with self.assertRaises(cli.UsageError):
+                    cli.task_prove_hunks(p, b, args)
+                self.assertFalse(hasattr(args, "hunks_result"))  # no proof was recorded
 
 
 class InterruptedBaseline(unittest.TestCase):

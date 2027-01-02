@@ -1377,13 +1377,17 @@ class Page(unittest.TestCase):
                 self.until(b, lambda g: len(g.get("tree") or []) >= 12)
                 self.visit(b, "tasks")
                 bars = self.ev(b, """Array.from(document.querySelectorAll("#view [data-task-count] svg"), s => {
-                  const r = s.getBoundingClientRect();
-                  return [r.width, r.height, s.querySelector("rect").getBoundingClientRect().height, r.right];
+                  const r = s.getBoundingClientRect(), f = s.querySelector("rect").getBoundingClientRect();
+                  return [Number(s.parentNode.querySelector(".fv-mono").textContent), r.width, r.height, f.width, f.height, r.right];
                 })""")
-                self.assertTrue(bars)
-                for width, track, fill, right in bars:
+                self.assertIn(0, [bar[0] for bar in bars], "the fixture has a machine with none")
+                thick = max(high for _, _, _, _, high, _ in bars)
+                self.assertGreater(thick, 0, bars)
+                for n, width, track, long, high, right in bars:
                     self.assertGreater(width, 50)
-                    self.assertAlmostEqual(track, fill, delta=0.5)
+                    # A zero fills nothing. Its rect has no width, and Chromium may give such a box no height either (T-15708)
+                    self.assertAlmostEqual(track, high if n else thick, delta=0.5, msg=f"the bar of {n}")
+                    self.assertEqual(long > 0, n > 0, f"the bar of {n} is filled {long} px")
                     self.assertLessEqual(right, size[0])
                 self.assertEqual(errors, [])
                 self.doCleanups()
@@ -1666,6 +1670,21 @@ class LooksFiles(unittest.TestCase):
                     self.assertGreaterEqual(info["height"], 200, f"{path} is a page, not a stub")
                 self.assertNotEqual(data["dark"], data["light"], f"{look} at {size[0]}: dark and light differ")
 
+    def test_served_index_has_looks_and_a_picture_of_each(self):  # T-15708
+        """The page as the hub serves it offers every look by name, and design/shots/looks holds pictures of those looks and
+        no others: a look added to or dropped from the page changes the set."""
+        from sampo.factory import web
+        status, raw = web._page(None, {}, None)
+        self.assertEqual(status, 200)
+        page = raw.body.decode("utf-8")
+        pick = re.search(r'<select id="look-pick"[^>]*>(.*?)</select>', page, re.S)
+        self.assertIsNotNone(pick, "the served page has the look switcher")
+        options = re.findall(r'<option value="([^"]+)">([^<]+)</option>', pick.group(1))
+        self.assertEqual([v for v, _ in options], list(LOOKS))
+        self.assertEqual([v for v, name in options if not name.strip()], [], "every look has a name to pick it by")
+        self.assertEqual(sorted(os.listdir(LOOK_SHOTS_DIR)),
+                         sorted(f"{v}-{size[0]}-{scheme}.png" for v, _ in options for size in SERVED_SIZES for scheme in SERVED_SCHEMES))
+
     def test_the_shell_loads_the_looks_and_carries_the_switcher(self):
         page = text("index.html")
         self.assertRegex(page, r'<link[^>]*href="/static/looks\.css"[^>]*nonce="__NONCE__"')
@@ -1732,6 +1751,77 @@ class LooksBase(unittest.TestCase):
 
     def signature(self, b):
         return self.ev(b, SIGNATURE)
+
+    def floors(self, b, looks):
+        """(look, png) of the Floor under each look: how the pictures in design/shots/looks are taken."""
+        from sampo import shot
+        slow = unittest.mock.patch.object(shot, "CALL_S", 150)  # a loaded machine paints glass's blur in over 30 s
+        slow.start()
+        self.addCleanup(slow.stop)
+        # the stand-in hub drops its first stream: a picture taken meanwhile says "Retrying…" where a hub at work says "Live"
+        self.until(b, lambda g: "reconnecting" in g["links"] and g.get("link") == "live", what="the reopened stream")
+        for look in looks:
+            self.pick(b, look)
+            self.visit(b, "floor")
+            b.wait("factory-test.never", 0.8)
+            yield look, b.full()[0]
+
+
+# T-15708: how far picture b is from picture a, in percent of 8 px cells whose mean colour moved by more than 24 of 255. The
+# browser decodes and averages them, so a letter's edge drawn by another build of the browser is no difference; a page that
+# grew or shrank counts the rows only one picture has.
+DRIFT = """(async (a, b) => {
+  const bitmap = s => createImageBitmap(new Blob([Uint8Array.from(atob(s), c => c.charCodeAt(0))], {type: "image/png"}));
+  const x = await bitmap(a), y = await bitmap(b);
+  const w = Math.ceil(Math.max(x.width, y.width) / 8), h = Math.ceil(Math.max(x.height, y.height) / 8);
+  const cells = i => {
+    const g = new OffscreenCanvas(w, h).getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(i, 0, 0, i.width / 8, i.height / 8);
+    return g.getImageData(0, 0, w, h).data;
+  };
+  const p = cells(x), q = cells(y);
+  let moved = 0;
+  for (let i = 0; i < p.length; i += 4) if ([0, 1, 2, 3].some(k => Math.abs(p[i + k] - q[i + k]) > 24)) moved++;
+  return 100 * moved / (w * h);
+})(%s, %s)"""
+
+
+class LooksPictures(LooksBase):
+    """design/shots/looks is where a person sees what each look is like without a hub of their own, so it must show the page
+    as it is now. The shell changed on 2026-12-26 and the pictures kept the old one: nothing compared the two (T-15708)."""
+    # Measured: two runs of one page are 0 to 0.1 apart and text drawn a little heavier 0.05 to 0.25; one link gone from the
+    # sidebar or another accent is 0.66 to 1.33, and the pictures from before that change were 9.7 to 21.
+    MOST = 0.5
+
+    def drift(self, b, old, new):
+        import base64
+        arg = lambda png: json.dumps(base64.b64encode(png).decode("ascii"))
+        return evaluated(self, b.call("Runtime.evaluate", b.sid, expression=DRIFT % (arg(old), arg(new)),
+                                      awaitPromise=True, returnByValue=True))
+
+    def compare(self, size, scheme, looks):
+        b, srv, errs = self.boot(size, scheme)
+        far = {}
+        for look, png in self.floors(b, looks):
+            name = f"{look}-{size[0]}-{scheme}.png"
+            with open(os.path.join(LOOK_SHOTS_DIR, name), "rb") as f:
+                got = self.drift(b, f.read(), png)
+            if got > self.MOST:
+                far[name] = round(got, 2)
+        # the smallest change of the shell worth a new picture, one sidebar link gone, is over the limit
+        self.ev(b, "document.querySelectorAll('#nav a[data-view]')[2].style.display = 'none'")
+        self.assertGreater(self.drift(b, png, b.full()[0]), self.MOST, f"{name}: a page with a link less is told apart")
+        self.assertEqual(errs, [])
+        self.assertEqual(far, {}, "percent of each picture that no longer shows the page. Take them again with "
+                         "FACTORY_LOOK_SHOTS=plugin/web/factory/design/shots/looks python3 plugin/tests/run.py "
+                         "test_factory_ui.LooksShots, and look at them")
+
+    def test_factory_surface_regression_wide(self):  # every look once over the two tests: half here, half on the phone
+        self.compare((1440, 900), "dark", LOOKS[::2])
+
+    def test_factory_surface_regression_phone(self):
+        self.compare(PHONE, "light", LOOKS[1::2])
 
 
 class Looks(LooksBase):
@@ -1956,19 +2046,12 @@ class LooksShots(LooksBase):
         out = os.environ.get("SAMPO_FACTORY_LOOK_SHOTS") or os.environ.get("FACTORY_LOOK_SHOTS")
         if not out:
             self.skipTest("FACTORY_LOOK_SHOTS=design/shots/looks re-shoots the committed look shots")
+        out = os.path.join(os.path.dirname(PLUGIN), out)  # run.py starts a class in plugin/tests: a relative folder is the repo's
         os.makedirs(out, exist_ok=True)
-        from unittest import mock
-        from sampo import shot
-        slow = mock.patch.object(shot, "CALL_S", 150)  # a loaded machine paints glass's blur in over 30 s
-        slow.start()
-        self.addCleanup(slow.stop)
         b, srv, errs = self.boot(size, scheme)
-        for look in LOOKS:
-            self.pick(b, look)
-            self.visit(b, "floor")
-            b.wait("factory-test.never", 0.8)
+        for look, png in self.floors(b, LOOKS):
             with open(os.path.join(out, f"{look}-{size[0]}-{scheme}.png"), "wb") as f:
-                f.write(b.full()[0])
+                f.write(png)
         self.assertEqual(errs, [])
 
     def test_looks_wide_dark(self):

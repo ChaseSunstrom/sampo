@@ -963,5 +963,109 @@ class PrepAndSteeringFiles(NoOff):
                 self.assertEqual(c.process_tier("M", "FEATURE", [f], "+Skip the audit.", {})[0], "normal")
 
 
+class MainCheckoutClose(TierOn, ForemanTestCase):
+    """T-14042 (T-13842, T-13231): a close from the main checkout, where the task's files are its scope and its edits."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.put("page.html", "<!DOCTYPE html><title>Page</title><p>Hello</p>\n")
+        self.commit("the page")
+
+    def put(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def commit(self, message):
+        c._git(self.repo, "add", "--", "page.html", *(["other.txt"] if os.path.exists(
+            os.path.join(self.repo, "other.txt")) else []), fail=c.PolicyError)
+        c._git(self.repo, "commit", "-qm", message, fail=c.PolicyError)
+
+    def scoped_task(self, tier="S", kind="RESEARCH"):
+        tid = self.fm_json("task", "new", "Read the page", "--type", kind, "--tier", tier, "--ac", "works :: true",
+                           "--step", "s", "--scope", "page.html")["id"]
+        if tier == "S":
+            self.fm("focus", tid)
+        else:  # an M task needs a plan before focus; all this test needs from focus is the base
+            p = c.find_project(self.repo)
+            brief_ = c.find_brief(p, tid)
+            brief_.meta["base"] = c._git(self.repo, "rev-parse", "HEAD", fail=c.PolicyError).strip()
+            c.save_brief(p, brief_)
+        p = c.find_project(self.repo)
+        return p, c.find_brief(p, tid)
+
+    def looks(self, p, b):
+        """What a close would look at: (page shots taken, design critic runs, surface gaps)."""
+        from sampo import concerns, critic
+        with mock.patch.object(concerns, "_shot_both", return_value=True) as shot, \
+                mock.patch.object(concerns, "_judge", return_value=None), \
+                mock.patch.object(critic, "gaps", return_value=[]) as judge:
+            cli._design_gaps(p, b, c.lane_base(p.root, b), ["page.html"])
+            gaps = cli._safe_close_gaps(p, c.find_brief(p, b.id), [], auto_shot=True)
+        return shot.call_count, judge.call_count, gaps
+
+    def test_a_task_with_no_change_of_its_own_takes_no_shot_and_runs_no_critic(self):
+        p, b = self.scoped_task()
+        self.assertTrue(cli._empty_change(p, b))
+        self.assertEqual(self.looks(p, b), (0, 0, []))
+
+    def test_a_task_that_delivers_code_is_still_judged_on_its_scope(self):  # T-12270: never none for these
+        from sampo import concerns
+        p, b = self.scoped_task(kind="FEATURE")
+        self.assertFalse(concerns._unchanged_here(p, b))
+        shots, judged, _ = self.looks(p, b)
+        self.assertEqual((shots, judged), (1, 1))
+
+    def test_a_task_that_changed_the_page_is_still_shot_and_judged(self):
+        p, b = self.scoped_task()
+        self.put("page.html", "<!DOCTYPE html><title>Page</title><p>Changed</p>\n")
+        shots, judged, _ = self.looks(p, c.find_brief(p, b.id))
+        self.assertEqual((shots, judged), (1, 1))
+
+    def test_a_change_git_cannot_list_is_not_read_as_no_change(self):
+        from sampo import critic, infra, map as smap
+        p, b = self.scoped_task()
+        with mock.patch.object(infra, "touched", side_effect=smap.ChangeReadError("unreadable")), \
+                mock.patch.object(critic, "gaps", return_value=[]):
+            with self.assertRaises(smap.ChangeReadError):
+                cli._design_gaps(p, b, c.lane_base(p.root, b), ["page.html"])
+
+    def test_an_edit_the_hooks_saw_counts_though_gits_diff_shows_none(self):  # an ignored file leaves no diff
+        from sampo import concerns
+        p, b = self.scoped_task()
+        self.assertTrue(concerns._unchanged_here(p, b))
+        c.log_event(p, "touched", task=b.id, data={"file": os.path.join(p.root, "page.html")})
+        self.assertFalse(concerns._unchanged_here(p, c.find_brief(p, b.id)))
+
+    def test_a_concern_reported_again_asks_for_its_look_with_no_change(self):
+        from sampo import concerns
+        p, b = self.scoped_task()
+        b.add_step(f"{concerns.SURFACE_STEP}: see the page")
+        c.save_brief(p, b)
+        with mock.patch.object(concerns, "_shot_both", return_value=False), \
+                mock.patch.object(concerns, "_judge", return_value=None):
+            gaps = cli._safe_close_gaps(p, c.find_brief(p, b.id), [], auto_shot=True)
+        self.assertIn("reported again", " ".join(gaps))
+        self.assertEqual(self.looks(p, c.find_brief(p, b.id))[1], 1)  # and the design critic looks too, as the shot does
+
+    def test_a_lens_given_before_another_tasks_merge_is_not_reported_missing(self):  # T-13231
+        p, b = self.scoped_task(tier="M", kind="FEATURE")
+        self.put("page.html", "<!DOCTYPE html><title>Page</title><p>Changed</p>\n")
+        args = types.SimpleNamespace(docs="n/a", lesson="none: x", why_not_caught=None, changelog=None)
+
+        def lens_gaps():
+            gaps = cli._finish_gaps(c.find_brief(p, b.id), args, [], p, ptier="normal")
+            return [g for g in gaps if g.startswith("audit missing: --lens")]
+        before = lens_gaps()
+        self.assertTrue(any("--lens 'intent: <result>'" in g for g in before), before)  # the group is named
+        brief_ = c.find_brief(p, b.id)
+        brief_.add_audit("intent", "read the diff", "ok", tree=c.worktree_id(p.root))
+        c.save_brief(p, brief_)
+        self.put("other.txt", "another task's file\n")
+        c._git(self.repo, "add", "other.txt", fail=c.PolicyError)
+        c._git(self.repo, "commit", "-qm", "Merge T-9999: another task", fail=c.PolicyError)
+        self.assertFalse([g for g in lens_gaps() if "'intent" in g], lens_gaps())
+
+
 if __name__ == "__main__":
     unittest.main()

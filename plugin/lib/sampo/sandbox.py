@@ -1434,7 +1434,33 @@ def _hidden(hide, empty, rw, homes, git):
     return list(dict.fromkeys(out))
 
 
-def argv(cmd, root, writes=(), net="off", home=None, cwd=None, net_dir=None, nest=False, reads=(), git=None, hide=(), empty=None):
+def root_record_fd():
+    """T-14631: a fresh memfd holding the host's record of the system folders root owns (fence.py's _root_data), or None when
+    there is none. Inside a user namespace the owner of / /home /run /run/user reads as nobody, so a job's safe_root refuses
+    every folder under them: the write fence mounts this record for its own jobs, checked on the host, and so does a job
+    sandbox that is given it (argv's record). The caller passes the fd to bwrap and closes its own copy after the spawn. Fresh
+    each time: bwrap reads the descriptor from its offset, so a shared one is empty after its first reader. No plugin/fence (an
+    incomplete install or a copy) gives None too: the job's safe_root then refuses the system folders, which fails closed."""
+    from sampo import fence
+    try:
+        data = fence.helper()._root_data()
+    except ImportError:  # T-14631: nothing vouches for the folders here; run.py's job sees no record, not a crash
+        return None
+    if not data or not hasattr(os, "memfd_create"):  # some portable builds of Python have none: no record, as without a fence
+        return None
+    fd = os.memfd_create("sampo-root-owners")
+    try:
+        if os.write(fd, data) != len(data):
+            raise OSError("short write of the root record")
+        os.lseek(fd, 0, os.SEEK_SET)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def argv(cmd, root, writes=(), net="off", home=None, cwd=None, net_dir=None, nest=False, reads=(), git=None, hide=(), empty=None,
+         record=None):
     """bwrap's argv for cmd: root and each existing folder in writes writable, everything else read-only, credentials
     masked (a credential folder that holds a writable one is masked first, then the writable one bound back over it),
     PROTECTED read-only in root. net allow: no network but the proxy's socket folder (net_dir), bound at NET_DIR.
@@ -1442,7 +1468,8 @@ def argv(cmd, root, writes=(), net="off", home=None, cwd=None, net_dir=None, nes
     git (git_view): that git folder is replaced by an empty read-only one holding only what the view names, and the
     folders in writes that lie inside it. hide: files that exist and that the job reads as empty: empty, a file run() makes
     where the job can't write, is mounted on each. ValueError for one that is masked or read-only for another reason: that
-    mount would come after, and undo it."""
+    mount would come after, and undo it. record: the descriptor of the host's root-owner record, bound read-only for
+    ideas.safe_root in the job (T-14631; only run.py --sandbox gives one); None binds nothing."""
     if net not in NETS:
         raise ValueError(f"net is one of {', '.join(NETS)}, not {net!r}")
     homes = _homes(home)
@@ -1453,6 +1480,9 @@ def argv(cmd, root, writes=(), net="off", home=None, cwd=None, net_dir=None, nes
          "--unshare-cgroup-try", *([] if nest else ["--disable-userns"]), "--die-with-parent", "--new-session",
          "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
          "--perms", "0700", "--dir", f"/run/user/{os.getuid()}"]  # XDG_RUNTIME_DIR: there, empty, private
+    if record is not None:  # T-14631: the host's root record (root_record_fd), read-only where the write fence reads it
+        from sampo import fence
+        a += ["--ro-bind-data", str(record), fence.helper()._ROOT_FILE]
     if net != "on":
         a.append("--unshare-net")
     if net == "allow":
@@ -2325,6 +2355,7 @@ JOB_SECRETS = (".cache/huggingface", ".gradle/gradle.properties", ".m2/settings.
 JOB_ORDERS = (
     ".gradle/init.d", ".gradle/init.gradle", ".gradle/init.gradle.kts", ".gradle/gradle.properties",
     ".gradle/wrapper/dists/*/*/*/",  # an unpacked Gradle: its program and its own init.d (its lock files beside it stay writable)
+    ".m2/toolchains.xml", ".m2/extensions.xml", ".m2/wrapper/dists/*/*/*/",  # the JDKs Maven runs, what it loads, an unpacked Maven
     ".local/share/pnpm/*", ".local/share/pnpm/.*",  # on the user's PATH; all but the store
     ".cache/ccache/ccache.conf", ".cache/node/corepack",  # a program put before the compiler; the yarn and pnpm that node starts
     ".cache/pre-commit",  # the programs of git hooks (it reads a folder it can't write)
@@ -2357,11 +2388,47 @@ def _orders(homes):
             for real in (os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)), os.path.realpath(p)):
                 if real not in plain:
                     out[real] = True
-    for h in homes:  # a Gradle whose download broke off: a job could put the program in, and a later build would run it
-        for d in glob.glob(os.path.join(glob.escape(h), ".gradle", "wrapper", "dists", "*", "*")):
+    for h in homes:  # a Gradle or Maven whose download broke off: a job could put the program in, and a later build would run it
+        for d in (d for t in (".gradle", ".m2") for d in glob.glob(os.path.join(glob.escape(h), t, "wrapper", "dists", "*", "*"))):
             if not any(os.path.isdir(x) for x in glob.glob(os.path.join(glob.escape(d), "*"))):
                 out[os.path.realpath(d)] = True
     return list(out)
+
+
+def session_denies(writable, kept, home=None):
+    """T-14216: what a worker's own sandbox (serve._sandbox) denies below writable, its cache folders: what a job's grants lose there
+    (JOB_ORDERS, JOB_SECRETS, CREDENTIALS). kept: folders that stay writable though named inside such a place (the worker's tree), so
+    that place is denied entry by entry. A link is denied by its name and by where it leads, and what can't be listed whole: what a
+    deny list leaves out stays writable, so _carve (made for grants) isn't it. ponytail: only what is there, a deny of a missing path
+    isn't relied on and no stand-in goes into the user's home; a worker can still make a missing one, replace a link in a cache, or
+    rename a folder above a denied one (~/.cache/node, for node/corepack) and make both anew (T-15846).
+    Stopping that needs the caches granted entry by entry, as a job's are."""
+    homes = _homes(home)
+    under = [os.path.realpath(w) for w in writable]
+    kept = [os.path.realpath(k) for k in kept if k]
+    out = []
+
+    def deny(p, depth=0):
+        real = os.path.realpath(p)
+        if any(_under(real, k) for k in kept):
+            return
+        names = None
+        if any(_under(k, real) for k in kept):
+            if depth and os.path.islink(p):
+                return  # an entry that leads above a kept folder: not walked (it can lead to the home), and its deny would take the folder
+            with contextlib.suppress(OSError):
+                names = os.listdir(real) if depth < 12 else None
+        if names is None:  # holds no kept folder, or can't be opened: whole
+            out.extend(x for x in (p, real) if os.path.lexists(x))
+            return
+        for n in names:
+            deny(os.path.join(real, n), depth + 1)
+
+    for x in (*_orders(homes), *(os.path.join(os.path.realpath(h), x) for h in homes for x in (*CREDENTIALS, *JOB_SECRETS))):
+        x = os.path.join(os.path.realpath(os.path.dirname(x)), os.path.basename(x))  # ~/.cache itself can be a link
+        if os.path.lexists(x) and any(_under(x, w) or _under(os.path.realpath(x), w) for w in under):
+            deny(x)
+    return list(dict.fromkeys(out))
 
 
 def _carve(paths, secret, homes=(), depth=0):
@@ -2415,13 +2482,67 @@ def _open(p, homes, depth=0):
             for g in _open(os.path.join(rp, e), homes, depth + 1)]
 
 
+def _secrets(homes):
+    return [os.path.realpath(os.path.join(h, x)) for h in homes for x in (*CREDENTIALS, *JOB_SECRETS)]
+
+
+def _make_ccache(home):
+    """ccache's config lies beside its cache, so its folder is opened entry by entry: the entries it makes as it goes along are
+    made first."""
+    if os.path.isdir(cache := os.path.join(home, ".cache", "ccache")) and not os.path.islink(cache):
+        with contextlib.suppress(OSError):
+            for x in CCACHE:
+                os.makedirs(os.path.join(cache, x), exist_ok=True)
+
+
+def _written(paths, secret, orders, homes):
+    """The write grants for paths: each loses the secrets and the places that give orders (_orders) at or below it. One that was
+    named inside such a place (a project in ~/.cache/claude-ops) keeps its own."""
+    return list(dict.fromkeys(g for w in dict.fromkeys(os.path.realpath(x) for x in paths)
+                              for g in _carve([w], [*secret, *(x for x in orders if _under(x, w))], homes)))
+
+
+# T-15846: what tools and sampo make in ~/.cache on first use. A worker can't make an entry there itself
+CACHES_MADE = ("pip", "uv", "go-build", "sampo")
+# T-15846: the caches a build or a test writes. A worker is granted these and no other entry of ~/.cache: each grant is a
+# mount on every Bash call, and all of them sit in the one --settings argument. pre-commit is not here: JOB_ORDERS has it
+TOOL_CACHES = (*CACHES_MADE, "Cypress", "bazel", "black", "ccache", "composer", "coursier", "deno", "electron", "fontconfig",
+               "golangci-lint", "gopls", "matplotlib", "mesa_shader_cache", "mypy", "node", "node-gyp", "pnpm", "prisma",
+               "puppeteer", "pylint", "pypoetry", "ms-playwright", "ruff", "sccache", "turbo", "typescript", "virtualenv",
+               "yarn", "zig")
+
+
+def session_caches(home=None, denied=(), granted=()):
+    """T-15846: what a worker's own sandbox (serve._sandbox) may write of ~/.cache and ~/.npm: of ~/.cache only the
+    TOOL_CACHES that are there (a link among them is not followed), never the folder itself, so none of them can be renamed
+    and made anew. Those in CACHES_MADE and ccache's folders are made here first: a worker can't. Each is carved as a job's
+    grants are (_carve): one that holds a secret, a place in JOB_ORDERS or one of denied (the worker's denyWrite) is granted
+    entry by entry. Nothing of Sampo's scratch roots is granted here: their trees are other processes'; the worker's own
+    folder is in granted (core.scratch_worker_folder). Nothing in granted (the folders the worker has whole) is listed: as a
+    mount of its own, no file could be renamed onto it."""
+    from sampo import core
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    for x in CACHES_MADE:
+        with contextlib.suppress(OSError):
+            os.makedirs(os.path.join(home, ".cache", x), mode=0o700, exist_ok=True)
+    _make_ccache(home)
+    homes = _job_guard(home)
+    roots = (core.scratch_base(), os.path.join(home, ".cache", core.SCRATCH_NAME % os.getuid()))  # the one in use, and the default
+    kept = [*_secrets(homes), *map(os.path.realpath, (*denied, *roots))]
+    caches = [os.path.join(home, ".cache", x) for x in TOOL_CACHES]
+    there = [x for x in caches if os.path.exists(x) and not os.path.islink(x)]
+    got = _written([*there, os.path.join(home, ".npm")], kept, _orders(_homes(home)), homes)
+    whole = [os.path.realpath(x) for x in granted]
+    return [x for x in got if not any(_under(x, w) for w in whole)]
+
+
 def _job_grants(writes, home=None, path=None, git=None):
     """T-3231: (reads, writes) for the job's Landlock: reads are JOB_READS, Sampo's lib, the folders on PATH (and their
     bin folder's parent unless that is a home folder), JOB_HOME_READS beneath the account's own home, and what git
     (git_view) shows of the shared git folder; writes are the given set. Credential folders (CREDENTIALS) are carved out
     of both, and the places that give orders (JOB_ORDERS) out of the writes."""
     homes = _job_guard(home)
-    secret = [os.path.realpath(os.path.join(h, x)) for h in homes for x in (*CREDENTIALS, *JOB_SECRETS)]
+    secret = _secrets(homes)
     reads = [x for j in (*JOB_READS, LIB_DIR, sys.prefix, sys.base_prefix) for x in _open(j, homes)]
     for p in (path or "").split(os.pathsep):
         # a relative entry (., an empty one) is the cwd: never granted. An entry above a home (/, /home) is never granted
@@ -2433,16 +2554,9 @@ def _job_grants(writes, home=None, path=None, git=None):
                 reads.append(os.path.dirname(p))  # a venv's or a tool's bin: its folder, to reach its libraries
     reads += [os.path.join(h, x) for h in _homes(home) for x in JOB_HOME_READS]  # the account's own, never another's
     reads += [dst for _, dst in (git[1] if git else ())]  # entry by entry: the wall holds if the mounts ever did not
-    for h in _homes(home):  # its config lies beside its cache, so its folder is opened entry by entry: the entries it makes as it
-        if os.path.isdir(cache := os.path.join(h, ".cache", "ccache")) and not os.path.islink(cache):  # goes along are made first
-            with contextlib.suppress(OSError):
-                for x in CCACHE:
-                    os.makedirs(os.path.join(cache, x), exist_ok=True)
-    orders = _orders(_homes(home))
-    # each grant loses the places at or below it; one that was named inside such a place (a project in ~/.cache/claude-ops) keeps its own
-    given = [g for w in dict.fromkeys(os.path.realpath(x) for x in writes)
-             for g in _carve([w], [*secret, *(x for x in orders if _under(x, w))], homes)]
-    return _carve(reads, secret, homes), list(dict.fromkeys(given))
+    for h in _homes(home):
+        _make_ccache(h)
+    return _carve(reads, secret, homes), _written(writes, secret, _orders(_homes(home)), homes)
 
 
 def _shown(text):

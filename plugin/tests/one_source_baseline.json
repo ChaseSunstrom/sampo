@@ -392,7 +392,7 @@
    "plugin/lib/sampo/new.py": 1,
    "plugin/tests/test_automations.py": 2,
    "plugin/tests/test_code_worker.py": 1,
-   "plugin/tests/test_workers.py": 5
+   "plugin/tests/test_workers.py": 1
   }
  ],
  [
@@ -1077,8 +1077,6 @@
   ],
   {
    "plugin/lib/sampo/base/infra.py": 1,
-   "plugin/lib/sampo/fastbuild.py": 1,
-   "plugin/lib/sampo/hooks.py": 1,
    "plugin/tests/test_security.py": 1
   }
  ],
@@ -2840,19 +2838,6 @@
   {
    "plugin/lib/sampo/cost.py": 2,
    "plugin/lib/sampo/rune.py": 1
-  }
- ],
- [
-  [
-   "fast",
-   "guard_ms",
-   "load",
-   "ms",
-   "ts"
-  ],
-  {
-   "plugin/lib/sampo/fastbuild.py": 1,
-   "plugin/tests/test_fast_equiv.py": 1
   }
  ],
  [

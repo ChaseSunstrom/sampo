@@ -230,8 +230,17 @@ class Probe(SampoTestCase):
         with mock.patch.object(bm.subprocess, "run", return_value=mock.Mock(returncode=9, stdout="16000\n")):
             self.assertIsNone(bm.probe_vram_gb())
 
+    def test_a_containers_limit_counts_when_it_is_less_than_the_machine(self):  # T-15414
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(bm, "read_meminfo", return_value="MemTotal:       62914560 kB\n"):
+            for said, want in ((str(8 << 30), 8.0), ("max", 60.0), (str(1 << 62), 60.0), ("", 60.0)):
+                with open(os.path.join(d, "memory.max"), "w", encoding="ascii") as f:
+                    f.write(said + "\n")
+                with self.subTest(said=said), mock.patch.object(bm, "CONTAINER_MAX", (os.path.join(d, "none"), f.name)):
+                    self.assertAlmostEqual(bm.probe_ram_gb(), want, places=3)
+
     def test_ram_reads_memtotal(self):
-        with mock.patch.object(bm, "read_meminfo", return_value="MemTotal:       62914560 kB\nMemFree: 1 kB\n"):
+        with mock.patch.object(bm, "read_meminfo", return_value="MemTotal:       62914560 kB\nMemFree: 1 kB\n"), \
+                mock.patch.object(bm, "CONTAINER_MAX", ()):
             self.assertAlmostEqual(bm.probe_ram_gb(), 60.0, places=3)
         with mock.patch.object(bm, "read_meminfo", return_value="garbage"):
             self.assertIsNone(bm.probe_ram_gb())

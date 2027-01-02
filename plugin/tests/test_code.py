@@ -737,7 +737,7 @@ class Resume(CodeCase):
         p = subprocess.Popen([sys.executable, FM, "code", "fix add", "--model", "fake"], cwd=self.repo, env=self.env(),
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            self.assertTrue(first.hung.wait(30), "fm code never reached the hanging request")
+            self.assertTrue(first.hung.wait(30 * busy_factor()), "fm code never reached the hanging request")
             p.kill()
         finally:
             p.communicate(timeout=30)

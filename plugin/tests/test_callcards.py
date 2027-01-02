@@ -2,11 +2,14 @@
 checked against its schema before anything runs, the generator and its checker run confined (no network, no reads
 outside the card and the scratch copy, no writes outside the scratch copy, no credentials) on a scratch copy of the
 files they touch, and the change lands atomically only when the checker passes. A session never loops on a card."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
 import resource
+import runpy
 import shutil
 import socket
 import subprocess
@@ -1944,8 +1947,10 @@ class CompactDeck(Base):
     def test_json_compact_rows_hold_a_name_a_cut_purpose_and_read(self):
         self.card("shout", purpose="x" * 300)
         out = self.fm("card", "list", "--json").stdout
-        self.assertLess(len(out.encode()), 12000, len(out))
         rows = json.loads(out)["cards"]
+        # T-15903: per row, since the whole deck is listed: a total limit broke at some deck size however short each row was
+        for row in rows:
+            self.assertLess(len(json.dumps(row, separators=(",", ":")).encode()), 160, row)
         self.assertGreater(len(rows), 12)
         self.assertTrue(all(set(r) == {"name", "purpose", "read"} and len(r["purpose"]) <= 80 for r in rows), rows[:2])
         self.assertIn("shout", [r["name"] for r in rows], "the whole deck, not twelve")
@@ -6152,7 +6157,10 @@ class Suggest(Base):
     def test_suggest_in_this_repo_lists_a_py_card_in_at_most_ten_lines(self):
         out = self.fm("card", "suggest", cwd=self.here()).stdout.splitlines()
         self.assertLessEqual(len(out), 10, out)
-        self.assertTrue(any(re.match(r"\s*\d+ py-", line) for line in out), out)
+        # T-15903: a card for Python files, whatever its name: many cards tie on this repo's .py count and py- sorts late
+        deck = callcards.cards(self.here())[0]
+        shown = [deck[m[1]] for line in out if (m := re.match(r"\s*\d+ ([a-z][a-z0-9-]*): ", line))]
+        self.assertTrue(any(callcards._fits(cd, ["a.py"]) and not callcards._fits(cd, ["a.md"]) for cd in shown), out)
 
     def test_suggest_json_for_this_repo_is_under_two_kilobytes(self):
         raw = self.fm("card", "suggest", "--json", cwd=self.here()).stdout
@@ -6227,15 +6235,16 @@ class Suggest(Base):
 
     def test_suggest_tracked_only_lists_tracked_files_and_check_inputs_keeps_untracked(self):  # T-7230
         # three .py files stay untracked (not ignored) and two .md files are tracked: on base the untracked card leads the
-        # list (count 3); a family cap or the seed cards' ten lines can't hide it, so the test reads the rule itself
+        # list (count 3); a family cap or the seed cards' ten lines can't hide it, so the test reads the rule itself.
+        # T-15903: both names sort first among equal counts, so no shipped card can push either off the ten lines
         root = self.repo_of("trackrepo", {"a.md": "# x\n", "c.md": "# y\n", "b.py": "x = 1\n", "d.py": "x = 2\n",
                                           "e.py": "x = 3\n"}, tracked=False)
         subprocess.run(["git", "-C", root, "add", "a.md", "c.md"], check=True)
-        self.card("md-tracked", inputs=self.path_schema(r".*\.md$"))
-        self.card("zz-untracked", inputs=self.path_schema(r".*\.py$"))
+        self.card("aa-tracked", inputs=self.path_schema(r".*\.md$"))
+        self.card("ab-untracked", inputs=self.path_schema(r".*\.py$"))
         out = self.fm("card", "suggest", cwd=root).stdout.splitlines()
-        self.assertTrue(any(re.match(r"\s*2 md-tracked:", line) for line in out), out)
-        self.assertFalse(any("zz-untracked" in line for line in out), out)
+        self.assertTrue(any(re.match(r"\s*2 aa-tracked:", line) for line in out), out)
+        self.assertFalse(any("ab-untracked" in line for line in out), out)
         self.assertIn("b.py", callcards.repo_files(root), "check_inputs and the card run keep the untracked list")
 
 
@@ -6814,7 +6823,9 @@ class Funnel(Base):
 
     def test_funnel_a_session_start_offer_is_counted(self):
         self.card("shout", files=["**/*.txt"])
-        callcards.start_line(self.repo, new=True)
+        # T-15903: this test's own deck: a shipped card that fits a text file too would push shout off the Cards line
+        with mock.patch.object(callcards, "card_dirs", return_value=[self.cards_dir]):
+            callcards.start_line(self.repo, new=True)
         got = {x["card"]: x for x in callcards.funnel()}
         self.assertEqual(got["shout"]["offered"], 1, "the Cards line names shout, so the offer is on the ledger")
 
@@ -10078,6 +10089,79 @@ class CardsOnlyDiff(unittest.TestCase):  # T-14780: a diff touching only plugin/
         picked = smap.tests_for({"tests": links}, ["plugin/cards/*"])
         self.assertIn("plugin/tests/test_callcards.py", picked,
                       "a cards-only diff selects ModelStep and RankWords, which copy plugin/cards")
+
+
+class ShippedCardLimits(unittest.TestCase):  # T-15903: what a shipped card may cost on a large or hostile file
+    CARDS = os.path.join(c.PLUGIN_ROOT, "cards")
+
+    def run_script(self, card, script, files, inputs, facts=None, count=lambda frame, event, arg: False):
+        """The card's gen.py or check.py run in this process over `files` in a scratch folder: (its facts, None for a check;
+        how many profile events `count` took; its globals)."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w") as f:
+                f.write(text)
+        payload = {"inputs": inputs, "files": sorted(files), **({} if facts is None else {"facts": facts})}
+        lib, out, hits = os.path.join(self.CARDS, "_lib"), io.StringIO(), [0]
+
+        def seen(frame, event, arg):
+            hits[0] += bool(count(frame, event, arg))
+        sys.path.insert(0, lib)
+        try:
+            with contextlib.chdir(root), mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                    contextlib.redirect_stdout(out):
+                sys.setprofile(seen)
+                try:
+                    found = runpy.run_path(os.path.join(self.CARDS, card, script), run_name="__main__")
+                finally:
+                    sys.setprofile(None)
+        finally:
+            sys.path.remove(lib)
+        return (json.loads(out.getvalue()) if out.getvalue() else None), hits[0], found
+
+    def test_orphan_files_cuts_a_very_long_token_and_still_reads_its_tail(self):
+        facts, _, found = self.run_script("orphan-files", "gen.py", {"src/dead.py": "X = 1\n", "n.md": "p/" * 400 + "src/dead.py\n"},
+                                          {"root": "*"})
+        self.assertEqual(facts["orphans"], [], "the path at the end of a long token still names its file")
+        self.assertLessEqual(max(map(len, found["suffixes"]("a/" * 3000 + "b"))), 512)
+
+    def test_orphan_files_check_reads_each_file_once(self):
+        files = {f"src/m{i}.py": "x = 1\n" for i in range(20)}
+        facts, _, found = self.run_script("orphan-files", "gen.py", files, {"root": "*"})
+        self.assertEqual(len(facts["orphans"]), 20)
+        tokens = found["TOKEN"].pattern
+        _, reads, _ = self.run_script(
+            "orphan-files", "check.py", files, {"root": "*"}, facts,
+            lambda frame, event, arg: event == "c_call" and arg.__name__ == "findall"
+            and getattr(getattr(arg, "__self__", None), "pattern", None) == tokens)
+        self.assertLessEqual(reads, len(files))
+
+    def test_outline_reads_each_line_once_when_braces_never_close(self):
+        files, inputs = {"a.js": "".join(f"function f{i}() {{\n" for i in range(300))}, {"path": "a.js"}
+
+        def code_of(frame, event, arg):
+            return event == "call" and frame.f_code.co_name == "code_of"
+        facts, reads, _ = self.run_script("outline-any-language", "gen.py", files, inputs, count=code_of)
+        self.assertEqual(facts["total"], 300)
+        self.assertGreaterEqual(facts["rows"][0]["end_line"], 300)
+        self.assertLessEqual(reads, 600, "gen.py")
+        _, reads, _ = self.run_script("outline-any-language", "check.py", files, inputs, facts, code_of)
+        self.assertLessEqual(reads, 600, "check.py")
+
+    def test_no_card_regex_walks_back_over_blank_lines(self):
+        for card in ("orphan-files", "undeclared-deps", "unused-deps"):
+            for script in ("gen.py", "check.py"):
+                with open(os.path.join(self.CARDS, card, script), encoding="utf-8") as f:
+                    self.assertNotIn(r"^\s*", f.read(), f"{card}/{script}: ^\\s* with re.M rereads a long blank run")
+
+    def test_replace_preview_refuses_a_text_grown_too_large_before_the_diff(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            self.run_script("replace-preview", "gen.py", {"a.txt": "x" * 30000},
+                            {"pattern": "x", "replacement": "y" * 200, "root": "*"})
+        self.assertIn("grows", err.getvalue())
 
 
 if __name__ == "__main__":

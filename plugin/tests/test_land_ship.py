@@ -1014,6 +1014,23 @@ class ShipPhases(unittest.TestCase):
         self.assertIn("in its hold phase", out)
         self.assertLess(took, 15)
 
+    def test_grace_sigterm_death_still_reads_124(self):  # T-6111
+        # the hold phase runs out: the grace's SIGTERM kills the ship (no handler), and the land reads that as its own
+        # timeout (124, the hold phase named), never the signal's -15
+        rc, out, took = self.run_ship('echo hold >> "$FOREMAN_SHIP_PHASE_FILE"; sleep 40',
+                                      FOREMAN_SHIP_TIMEOUT_S="600", FOREMAN_SHIP_HOLD_TIMEOUT_S="1.5")
+        self.assertEqual(rc, 124, out)
+        self.assertIn("timed out: the ship was ended after 1.5s in its hold phase", out)
+        self.assertNotIn("-15", out)
+        self.assertIn("ship phase hold: at most 1.5s", self.log)
+        self.assertLess(took, 15)
+
+    def test_a_ship_that_kills_itself_before_its_bound_keeps_its_own_signal_code(self):  # T-6111: failure case
+        # no land timeout ran out: the ship's own SIGTERM is no 124, the land reports the code the ship really gave
+        rc, out, _ = self.run_ship('echo hold >> "$FOREMAN_SHIP_PHASE_FILE"; kill -TERM $$', FOREMAN_SHIP_HOLD_TIMEOUT_S="30")
+        self.assertNotIn("timed out", out)
+        self.assertEqual(rc, -15, out)
+
     def test_phase_a_step_past_its_bound_is_named_too(self):
         rc, out, _ = self.run_ship('echo finish >> "$FOREMAN_SHIP_PHASE_FILE"; sleep 40', FOREMAN_SHIP_STEP_TIMEOUT_S="1.5")
         self.assertEqual((rc, "in its finish phase" in out), (124, True), out)

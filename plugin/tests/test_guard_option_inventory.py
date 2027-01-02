@@ -703,6 +703,7 @@ def dest_exempt(key, handlers):
 NOT_RUN = {
     # 2026-12-22: found once the walk was asked as the main session again; each value read in the code
     "run models": "TIER=MODEL pairs (serve._models refuses a model with any character past [\\w.:-]): argument values",
+    "tree host": "USER@HOST:PATH of the machine to work on (treerun.HOST: word characters, dots and dashes, never a leading dash; ssh gets it after --)",
     "run runner": "a configured code worker's name (serve: one not among smith.all_runners() is refused)",
     "run skip": "a task id, only compared with the queue's ids (serve.Skip)",
     "run task": "a task id (cli._RunTask refuses all but T-N, serve one with no brief)",

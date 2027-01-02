@@ -1015,6 +1015,8 @@ def _landing_reader(p):
         return None, lambda b: True  # no fresh work while trunk is unreadable
 
     def held(b):
+        if c.part_left(b):  # T-15430: what trunk holds of it is not all of it
+            return False
         if b.id in history.direct:
             return True
         if b.meta.get("lane") or not history.landed.get(b.id):
@@ -6823,7 +6825,10 @@ def _settings_flag(p, b, args, cwd=None):
             raise c.PolicyError("the sandbox this worker runs under can't run on this host (needs bubblewrap that "
                                 "starts, plus socat, or sandbox-exec): the worker is refused, not run without it. "
                                 + _without_sandbox(p, "`sampo sandbox off` for this project runs its workers without one"))
-        cfg["sandbox"] = _sandbox(p, cwd, getattr(b, "id", None))
+        scratch = c.scratch_worker_folder(p.root)  # T-15846: the one part of the scratch root this worker writes
+        cfg["sandbox"] = _sandbox(p, cwd, getattr(b, "id", None), scratch)
+        if scratch:
+            cfg["env"] = {c.SCRATCH_WORKER_ENV: scratch}  # where its own sampo verbs make their trees (scratch_tree)
     return ["--settings", json.dumps(cfg)] if cfg else []
 
 
@@ -6921,11 +6926,12 @@ def _worker_tree(p, cwd, tid=None):
     return t
 
 
-def _sandbox(p, cwd=None, tid=None):
+def _sandbox(p, cwd=None, tid=None, scratch=""):
     """T-0975: Claude Code's own sandbox for a headless session: Bash writes only the worker's own worktree (cwd: its
-    lane, or the checkout), the cache dirs, fm's state and the git dir (where a lane's commits land), and reaches only
-    the allowed domains. T-12934 review (adversary): the checkout is not writable from a lane, so the lanes beside it
-    are not either. No unsandboxed fallback (fm run refuses first when the host has no working sandbox)."""
+    lane, or the checkout), the cache entries (sandbox.session_caches), its own scratch folder (`scratch`), fm's state and
+    the git dir (where a lane's commits land), and reaches only the allowed domains. T-12934 review (adversary): the
+    checkout is not writable from a lane, so the lanes beside it are not either. No unsandboxed fallback (fm run refuses
+    first when the host has no working sandbox)."""
     from sampo import breaker, sandbox
     git_dir = c._git(p.root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     own = _worker_tree(p, cwd, tid)
@@ -6944,13 +6950,15 @@ def _sandbox(p, cwd=None, tid=None):
     if git_dir and own != os.path.realpath(p.root):
         own_admin = [d for d in (os.path.join(git_dir, "worktrees", n) for n in _admin_names(os.path.join(git_dir, "worktrees")))
                      if _admin_of(d) == own]
+    denied = _sandbox_denied(p, git_dir, own)
+    whole = [own, c.state_dir()] + ([git_dir] if git_dir else []) + own_admin + ([scratch] if scratch else [])
     return {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
             "network": {"allowedDomains": domains},
-            "filesystem": {"allowWrite": [own, c.state_dir(), os.path.join(home, ".cache"), os.path.join(home, ".npm")]
-                           + ([git_dir] if git_dir else []) + own_admin,
+            # T-15846: the caches entry by entry, never ~/.cache whole: a folder above a protected place can't be renamed
+            "filesystem": {"allowWrite": whole + sandbox.session_caches(home, denied, whole),
                            # T-6374: its claude reads the login and its hooks the window's key; no command it starts does
                            "denyRead": [*sandbox.run_hidden(), os.path.join(c.state_dir(), c.FIX_KEY_FILE)],
-                           "denyWrite": _sandbox_denied(p, git_dir, own)}}
+                           "denyWrite": denied}}
 
 
 def _admin_names(folder):
@@ -7112,6 +7120,7 @@ def _sandbox_denied(p, git_dir, tree=None):
             pass
         later.append(cw)
         later += _refs_denied(p, git_dir, wt != root)
+    later += sandbox.session_denies(writable[2:], [wt, c.state_dir(), git_dir])  # T-14216: the caches, less what a job's lose
     return list(dict.fromkeys([c.trust_path()] + own + per + later))
 
 
@@ -8779,14 +8788,14 @@ HOLD_BUSY = "busy start"  # T-11403: lifted BUSY_RECHECK_S after the hold
 HOLD_REFUSED = "lane start refused"  # T-11403: no lane could be made; lifted HELD_RETRY_S after the hold, never sooner
 HOLD_OPEN_DEP = "open dependency"  # T-11403: waits on an open dependency; lifted when none is open (closed or dropped)
 HOLD_PLAN_GAP = "plan gap"  # T-11403: the planning pass left it unscoped; the gapped map frees it (_replan_due), not here
-HOLD_BLOCKED = "blocked"  # T-11403: blocked, dropped or refused by a gate: not runnable, so never picked from its hold
+HOLD_BLOCKED = "blocked"  # T-11403: blocked, dropped, refused by a gate or out of tries; lifted by an unblock after the hold, nothing else
 HOLD_LIVE_WORKER = "live worker"  # T-11403: its queue worker is still alive; lifted BUSY_RECHECK_S after the hold
 HOLD_RUN_WINDOW = "run window"  # T-11403: its run window could not be recorded; lifted BUSY_RECHECK_S after the hold
 HOLD_NO_BATCH = "no batch"  # T-11403: the serial pick found no batch for it; lifted BUSY_RECHECK_S after the hold
 HOLD_BUDGET = "budget"  # T-6504: a refused spend (group, project or period budget) frees with time; lifted BUSY_RECHECK_S after the hold
 _HOLD_CLOCK = {HOLD_UNFINISHED: HELD_RETRY_S, HOLD_BUSY: BUSY_RECHECK_S, HOLD_REFUSED: HELD_RETRY_S, HOLD_OPEN_DEP: 0,
                HOLD_LIVE_WORKER: BUSY_RECHECK_S, HOLD_RUN_WINDOW: BUSY_RECHECK_S, HOLD_NO_BATCH: BUSY_RECHECK_S,
-               HOLD_BUDGET: BUSY_RECHECK_S}
+               HOLD_BUDGET: BUSY_RECHECK_S, HOLD_BLOCKED: 0}
 
 
 def _hold_reason(h):
@@ -8853,7 +8862,7 @@ def _readmit_held(p, skip, now=None, *, pool_briefs=None):
     """T-12250, T-11403: picks held tasks again, each by its own reason's cause: an unfinished session once HELD_RETRY_S
     passed and trunk moved (HELD_READMITS at most a run); a busy start once BUSY_RECHECK_S passed; a refused lane start
     once HELD_RETRY_S passed; an open-dependency hold once no dependency is open. A plan gap is freed by the gapped map
-    (_replan_due), and a blocked or dropped task is never picked again (it is not runnable). Each re-admit is logged as
+    (_replan_due), and a blocked one by an unblock later than its hold, which also starts its counts anew. Each re-admit is logged as
     a run_readmit event and said. Returns the ids re-admitted."""
     holds = getattr(skip, "holds", None)
     if not holds:
@@ -8886,6 +8895,9 @@ def _readmit_held(p, skip, now=None, *, pool_briefs=None):
             continue
         if reason == HOLD_UNFINISHED and not (tip and tip != h[1]):
             continue  # trunk has not moved since the hold: its cause is still there
+        freed = c.parse_ts(b.meta.get("unblocked_at") or "") if reason == HOLD_BLOCKED else None
+        if reason == HOLD_BLOCKED and not (freed and freed.timestamp() + 1 > h[0]):  # stamps are whole seconds
+            continue
         if reason == HOLD_OPEN_DEP:
             still_open = _gate_deps(b, by_id, gate)[0] if gate else _serial_deps(p, b, by_id)
             if still_open:
@@ -8893,7 +8905,10 @@ def _readmit_held(p, skip, now=None, *, pool_briefs=None):
         n = h[2]
         skip.discard(tid)
         repeats = _failure_retries(h) + int(reason in _FAILURE_HOLDS)
-        holds[tid] = _hold_record(h[0], h[1], n + 1, reason, repeats)
+        if reason == HOLD_BLOCKED:
+            del holds[tid]
+        else:
+            holds[tid] = _hold_record(h[0], h[1], n + 1, reason, repeats)
         c.log_event(p, "run_readmit", task=tid, data={"readmits": n + 1, "reason": reason, "trunk": tip[:12]})
         if reason == HOLD_UNFINISHED:
             print(f"{tid}: picked again: held {HELD_RETRY_S // 60} min or longer ago and trunk moved since "

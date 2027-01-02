@@ -163,6 +163,27 @@ class QueueSweep(ForemanTestCase):
         self.assertEqual(len(said), 1, "the refused group is named in a finding")
         self.assertIn("not made", said[0]["detail"])
 
+    def test_the_project_lock_is_free_while_groups_are_worked_out_and_between_two_batches(self):  # T-15386
+        from unittest import mock
+        from sampo import cli
+        for n, (what, scope) in enumerate((("a CSV export to the report", "report/export.py"), ("a PDF export to the invoice", "invoice/pdf.py"))):
+            self.task(70 + 2 * n, f"Add {what}", tier="S", scope=(scope,))
+            self.task(71 + 2 * n, f"Add {what} page", tier="S", scope=(scope,))
+        free, split, make = [], cli._split_batch, cli._make_batch
+
+        def lock_is_free(name, real):
+            def call(p, *a, **kw):
+                with c.lock(self.p.dir, timeout=0.2):  # a LockTimeout when the sweep holds it
+                    free.append(name)
+                return real(p, *a, **kw)
+            return call
+        with mock.patch.object(cli, "_split_batch", side_effect=lock_is_free("split", split)), \
+                mock.patch.object(cli, "_make_batch", side_effect=lock_is_free("make", make)):
+            tidy._sweep_queue(self.p, True, [])
+        self.assertIn("split", free)
+        self.assertIn("make", free)
+        self.assertTrue(all(b.meta.get("batched_in") for t, b in self.briefs().items() if t in ("T-0070", "T-0071", "T-0072", "T-0073")))
+
     def test_a_second_run_changes_nothing_and_the_night_runs_the_step(self):  # T-6921: idempotent_and_night
         from sampo import night as snight
         self.task(21, "Retune the cache eviction", scope=("cache.py",))

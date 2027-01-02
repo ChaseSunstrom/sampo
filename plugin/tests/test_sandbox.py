@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -438,7 +439,7 @@ class SessionTier(ForemanTestCase):
 
     def test_off_refuses_a_backup_nested_past_the_recursion_limit_with_a_policy_error(self):
         # T-13679: a deeply nested backup raises RecursionError in the decoder; it is refused like corrupt JSON
-        exc = self._refused_backup(("[" * 100000 + "]" * 100000).encode())
+        exc = self._refused_backup(("[" * 5_000_000 + "]" * 5_000_000).encode())
         self.assertIn("RecursionError", str(exc))
 
     def test_off_refuses_a_settings_file_that_is_not_utf8_with_a_policy_error_and_no_bytes(self):
@@ -1008,8 +1009,12 @@ class Worker(ForemanTestCase):
         fs = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
         home = os.path.expanduser("~")
         git_dir = c._git(p.root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-        self.assertEqual(sorted(fs["allowWrite"]), sorted({p.root, c.state_dir(), os.path.join(home, ".cache"),
-                                                          os.path.join(home, ".npm"), git_dir}))
+        # T-15846: of the caches only entries: here the ones made for it, and npm's; of the scratch root, its own folder
+        caches = [os.path.join(home, ".cache", x) for x in sb.CACHES_MADE]
+        scratch = json.loads(argv[argv.index("--settings") + 1])["env"][c.SCRATCH_WORKER_ENV]
+        self.assertEqual(os.path.dirname(scratch), c.scratch_base())
+        self.assertEqual(sorted(fs["allowWrite"]), sorted({p.root, c.state_dir(), scratch, *map(os.path.realpath, caches),
+                                                          os.path.realpath(os.path.join(home, ".npm")), git_dir}))
         self.assertNotIn("/", fs["allowWrite"])
 
     def test_a_worker_starts_without_the_parents_secrets_and_with_its_own_marks(self):  # T-8173
@@ -1246,6 +1251,221 @@ def _unattended_worker(case, env=None, sandbox_up=True, cwd=None, **flags):
             mock.patch.object(serve, "_sandbox_available", lambda: sandbox_up):
         argv = serve._claude_cmd(p, types.SimpleNamespace(id="T-1", tier="S"), args, {}, cwd=cwd)
     return p, argv
+
+
+@unittest.skipUnless(OK, f"no bwrap sandbox here: {WHY}")
+class WorkerCacheGrants(ForemanTestCase):  # T-15846: a worker can't rename a folder above a protected cache place
+    KEPT = (".cache/node/corepack/v1/yarn.js", ".cache/ccache/ccache.conf", ".cache/nvim/luac/init.luac")
+    PLAIN = (".cache/node/other/seed", ".cache/ccache/a/seed", ".cache/pip/seed", ".cache/nvim/swap/seed", ".npm/seed")
+
+    def setUp(self):
+        super().setUp()
+        self.user_home = os.path.realpath(os.path.expanduser("~"))
+        self.assertEqual(os.path.commonpath([os.path.realpath(self.tmp), self.user_home]), os.path.realpath(self.tmp))
+
+    def put(self, *names):
+        for x in names:
+            path = os.path.join(self.user_home, x)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("the user's")
+
+    def run_as_worker(self, lines):
+        """The lines in a sandbox made of a worker's own settings: everything read-only, then allowWrite, then denyWrite."""
+        _, argv = _unattended_worker(self)
+        fs = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
+        cmd = ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev"]
+        for w in map(os.path.realpath, fs["allowWrite"]):  # bwrap mounts on no link
+            cmd += ["--bind-try", w, w]
+        for d in map(os.path.realpath, fs["denyWrite"]):
+            cmd += ["--ro-bind-try", d, d]
+        script = "\n".join([f"cd '{self.user_home}' || exit 9", "exec 2>/dev/null", *lines, "echo ran"])
+        r = subprocess.run([*cmd, "sh", "-c", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout), (0, "ran\n"), r.stderr)
+
+    def read(self, x):
+        with open(os.path.join(self.user_home, x)) as f:
+            return f.read()
+
+    def there(self, x):
+        return os.path.lexists(os.path.join(self.user_home, x))
+
+    def test_a_folder_above_a_protected_place_is_not_renamed_and_made_anew(self):
+        self.put(*self.KEPT, *self.PLAIN)
+        lines = []
+        for x in self.KEPT:
+            tool = os.path.join(*x.split("/")[:2])
+            lines += [f"mv {tool} {tool}.old", f"mkdir -p {os.path.dirname(x)}; echo planted > {x}",
+                      f"echo planted > .cache/pip/p; mv -f .cache/pip/p {x}"]
+        lines += ["mv .cache .cache.old", "mkdir -p .cache/node/corepack; echo planted > .cache/node/corepack/new"]
+        self.run_as_worker(lines)
+        for x in self.KEPT:
+            with self.subTest(kept=x):
+                self.assertEqual(self.read(x), "the user's")
+        for x in (".cache/node.old", ".cache/ccache.old", ".cache/nvim.old", ".cache.old", ".cache/node/corepack/new"):
+            self.assertFalse(self.there(x), x)
+
+    def test_ordinary_cache_writes_still_work(self):
+        self.put(*self.KEPT, *self.PLAIN)
+        made = (".cache/ccache/a/obj", ".cache/ccache/0/obj", ".cache/ccache/tmp/obj", ".cache/pip/http/x",
+                ".cache/node/other/x", ".npm/_cacache/x", ".cache/uv/x", ".cache/go-build/x", ".cache/sampo/x")
+        self.run_as_worker([f"mkdir -p {os.path.dirname(x)}; echo cached > {x}" for x in made])
+        for x in made:
+            with self.subTest(made=x):
+                self.assertEqual(self.read(x), "cached\n")
+
+    def test_only_the_named_tool_caches_are_granted_however_full_the_cache_home_is(self):
+        # each grant is a mount on every Bash call, and all of them sit in the one --settings argument (the kernel takes 128 KB)
+        cache = os.path.join(self.user_home, ".cache")
+        self.put(".cache/yarn/seed", ".cache/ms-playwright/seed", "elsewhere/seed")
+        os.symlink(os.path.join(self.user_home, "elsewhere"), os.path.join(cache, "ruff"))  # a link is never followed
+        for n in range(1500):
+            os.mkdir(os.path.join(cache, f"some-desktop-application-{n}"))
+            with open(os.path.join(cache, f"some-thumbnail-index-{n}.db"), "w"):
+                pass
+        _, argv = _unattended_worker(self)
+        settings = argv[argv.index("--settings") + 1]
+        allow = json.loads(settings)["sandbox"]["filesystem"]["allowWrite"]
+        self.assertLess(len(allow), 100)
+        self.assertLess(len(settings.encode()), 64 * 1024)
+        got = {os.path.relpath(w, cache) for w in allow if sb._under(w, cache) and "sampo-scratch" not in w}
+        self.assertEqual(got, {*sb.CACHES_MADE, "yarn", "ms-playwright"}, "those that exist, and those made for it")
+        self.assertFalse([w for w in allow if sb._under(os.path.join(self.user_home, "elsewhere"), w)])
+
+    def test_a_protected_place_that_is_not_there_yet_is_not_made(self):
+        self.put(".cache/node/other/seed")
+        missing = (".cache/node/corepack/v1/yarn.js", ".cache/nvim/luac/init.luac", ".cache/ccache/ccache.conf", ".cache/zsh/rc")
+        self.run_as_worker([f"mkdir -p {os.path.dirname(x)}; echo planted > {x}" for x in missing])
+        for x in missing:
+            with self.subTest(made=x):
+                self.assertFalse(self.there(x))
+
+    def test_a_folder_above_a_worktree_the_worker_is_denied_is_not_renamed(self):  # any deny in the caches
+        self.fm("init")
+        other = os.path.join(self.user_home, ".cache", "pip", "work", "sub", "wt")  # in a cache the worker is granted
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "--detach", other], check=True, capture_output=True)
+        self.run_as_worker(["mv .cache/pip/work/sub .cache/pip/work/sub.old", "mv .cache/pip/work .cache/pip/work.old",
+                            "echo planted > .cache/pip/work/sub/wt/planted"])
+        for x in (".cache/pip/work/sub.old", ".cache/pip/work.old", ".cache/pip/work/sub/wt/planted"):
+            self.assertFalse(self.there(x), x)
+        self.assertTrue(self.there(".cache/pip/work/sub/wt/.git"))
+
+    def test_a_folder_the_worker_has_whole_is_not_granted_again_entry_by_entry(self):  # no file renames onto a mount
+        self.put(".cache/pip/proj/tree/CLAUDE.md", ".cache/pip/proj/tree/src.py")
+        tree = os.path.join(self.user_home, ".cache", "pip", "proj", "tree")
+        got = sb.session_caches(self.user_home, denied=[os.path.join(tree, "CLAUDE.md")], granted=[tree])
+        self.assertEqual([x for x in got if sb._under(x, tree)], [])
+
+    def test_a_linked_cache_folder_is_carved_where_it_leads(self):
+        self.put("disk/cache/node/corepack/v1/yarn.js", "disk/cache/pip/seed")
+        os.symlink(os.path.join(self.user_home, "disk", "cache"), os.path.join(self.user_home, ".cache"))
+        self.run_as_worker(["mv disk/cache/node disk/cache/node.old", "mkdir -p .cache/node/corepack/v1",
+                            "echo planted > .cache/node/corepack/v1/yarn.js", "echo cached > .cache/pip/x"])
+        self.assertEqual(self.read("disk/cache/node/corepack/v1/yarn.js"), "the user's")
+        self.assertFalse(self.there("disk/cache/node.old"))
+        self.assertEqual(self.read("disk/cache/pip/x"), "cached\n")
+
+
+class WorkerScratch(ForemanTestCase):  # T-15846: a worker has one folder of the scratch root, and no other part of it
+    def setUp(self):
+        super().setUp()
+        home = os.path.realpath(os.path.expanduser("~"))
+        self.assertEqual(os.path.commonpath([os.path.realpath(self.tmp), home]), os.path.realpath(self.tmp))
+        self.root = os.path.join(home, ".cache", f"sampo-scratch-{os.getuid()}")  # where the default puts it
+        patch = mock.patch.dict(os.environ, {"FOREMAN_SCRATCH_ROOT": self.root})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def launch(self):
+        """(allowWrite, the worker's scratch folder, its env, denyWrite) of one worker's settings."""
+        from sampo import core as c
+        _, argv = _unattended_worker(self)
+        cfg = json.loads(argv[argv.index("--settings") + 1])
+        fs = cfg["sandbox"]["filesystem"]
+        env = cfg.get("env", {})
+        return [os.path.realpath(w) for w in fs["allowWrite"]], env.get(c.SCRATCH_WORKER_ENV, ""), env, fs["denyWrite"]
+
+    def foreign(self):
+        """A scratch worktree of another process (this one holds its lock), as a running train has."""
+        from sampo import core as c
+        tree = c.scratch_tree("sampo-train-", self.repo)
+        self.addCleanup(c.scratch_release, tree)
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "--detach", tree], check=True, capture_output=True)
+        return tree
+
+    def in_sandbox(self, allow, env, deny, script):
+        """The script as python in a sandbox of those grants: everything read-only, then allowWrite, then denyWrite."""
+        cmd = ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev"]
+        for w in allow:
+            cmd += ["--bind-try", w, w]
+        for d in map(os.path.realpath, deny):
+            cmd += ["--ro-bind-try", d, d]
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+        head = f"import os, shutil, sys\nsys.path.insert(0, {lib!r})\nfrom sampo import core as c\nrepo = {self.repo!r}\n"
+        r = subprocess.run([*cmd, sys.executable, "-B", "-c", head + script], capture_output=True, text=True, timeout=120,
+                           env={**os.environ, **env})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.split()
+
+    def test_a_worker_makes_locks_and_removes_a_tree_beside_another_process_tree(self):
+        self.foreign()
+        allow, folder, env, deny = self.launch()
+        self.assertIn(folder, allow)
+        self.assertEqual(os.path.dirname(folder), self.root)
+        got = self.in_sandbox(allow, env, deny,
+                              "t = c.scratch_tree('fm-check-', repo)\nopen(os.path.join(t, 'f'), 'w').close()\n"
+                              "print(t, c.scratch_held(t))\nshutil.rmtree(t)\nc.scratch_release(t)\n")
+        self.assertEqual((os.path.dirname(got[0]), got[1]), (folder, "True"))
+        self.assertEqual(os.listdir(folder), [], "the tree and its lock are gone")
+
+    def test_no_grant_reaches_another_tree_the_project_folder_or_the_root(self):
+        tree = self.foreign()
+        other = self.launch()[1]  # another worker's folder
+        allow = self.launch()[0]
+        for kept in (tree, os.path.dirname(tree), self.root, other):
+            with self.subTest(kept=kept):
+                self.assertTrue(kept)
+                self.assertFalse([w for w in allow if sb._under(kept, w)])
+
+    def test_a_tree_made_after_the_worker_started_is_not_written(self):  # no tree at the start: still not the root
+        allow, _, env, deny = self.launch()
+        tree = self.foreign()
+        project = os.path.dirname(tree)
+        tries = (f"open({os.path.join(tree, 'planted')!r}, 'w').close()", f"os.rename({tree!r}, {tree + '.old'!r})",
+                 f"os.rename({project!r}, {project + '.old'!r})", f"os.mkdir({os.path.join(self.root, 'planted')!r})",
+                 f"os.rename({self.root!r}, {self.root + '.old'!r})")
+        script = "".join(f"try:\n    {x}\nexcept OSError:\n    pass\nelse:\n    print({n})\n" for n, x in enumerate(tries))
+        self.assertEqual(self.in_sandbox(allow, env, deny, script), [])
+
+    def test_what_is_made_in_the_worker_folder_is_swept(self):
+        from sampo import core as c
+        folder = self.launch()[1]
+        self.assertTrue(os.path.isdir(folder))
+        left, old = (os.path.join(folder, x) for x in ("fm-check-aaaaaaaa", "fm-verify-bbbbbbbb"))
+        gone = 987654321  # no such process
+        for tree, made in ((left, time.time()), (old, time.time() - 7 * 3600)):
+            os.mkdir(tree, 0o700)
+            with open(tree + ".lock", "w") as f:
+                f.write(f"{gone} {made:.0f}\n")
+            os.utime(tree, (made, made))
+        self.assertEqual(c.scratch_hourly(self.repo), 1)
+        self.assertFalse(os.path.lexists(old))
+        self.assertEqual([x["path"] for x in c.scratch_leftovers()], [left])
+        self.assertEqual(c.scratch_sweep(), [left])
+        self.assertTrue(os.path.isdir(folder), "its launcher, this process, lives: the worker may still use it")
+        with open(folder + ".lock", "w") as f:
+            f.write(f"{gone} 1\n")
+        next_folder = self.launch()[1]  # the next launch drops the dead ones
+        self.assertFalse(os.path.lexists(folder))
+        self.assertFalse(os.path.lexists(folder + ".lock"))
+        self.assertTrue(os.path.isdir(next_folder))
+
+    def test_only_a_worker_folder_of_the_scratch_root_is_taken(self):
+        from sampo import core as c
+        for bad in (os.path.join(self.tmp, "x.w-abcdefgh"), os.path.join(self.root, "proj-abc123")):
+            os.makedirs(bad, mode=0o700)
+            with self.subTest(named=bad), mock.patch.dict(os.environ, {c.SCRATCH_WORKER_ENV: bad}):
+                self.assertNotEqual(os.path.dirname(self.foreign()), bad)
 
 
 class ReexecKeepsSandbox(ForemanTestCase):
@@ -1671,6 +1891,28 @@ class JobTierNeverBare(unittest.TestCase):  # T-6630, T-11748: a job tool comman
         bounded.assert_not_called()
         self.assertEqual(code, 126)
         self.assertIn(".envrc is a link", out)
+
+    def test_home_tool_folder_grants_leave_orders_out(self):  # T-14216 (T-11575): no tool folder is granted whole
+        orders = (".gradle/init.d/x.gradle", ".gradle/init.gradle", ".gradle/init.gradle.kts", ".gradle/gradle.properties",
+                  ".m2/settings.xml", ".m2/toolchains.xml", ".m2/extensions.xml",
+                  ".m2/wrapper/dists/apache-maven-3/abc/bin/mvn", ".cache/zsh/zcompdump", ".cache/uv.toml",
+                  ".cache/huggingface/hub", ".claude.json")
+        plain = (".gradle/caches/x.jar", ".m2/repository/a/a.jar", ".cache/pip/x", ".npm/_cacache/x")
+        with tempfile.TemporaryDirectory() as home:
+            home = os.path.realpath(home)
+            for x in (*orders, *plain):
+                os.makedirs(os.path.dirname(os.path.join(home, x)), exist_ok=True)
+                with open(os.path.join(home, x), "w") as f:
+                    f.write("x")
+            os.makedirs(os.path.join(home, ".m2/wrapper/dists/apache-maven-4/def"))  # a download that broke off
+            orders += (".m2/wrapper/dists/apache-maven-4/def/bin",)
+            asked = [os.path.join(home, x) for x in (".gradle", ".m2", ".cache", ".npm", ".claude.json")]
+            _, writes = sb._job_grants(asked, home)
+            fixed = [x.rstrip("/") for x in (*sb.JOB_ORDERS, *sb.JOB_SECRETS) if "*" not in x]  # there or not
+            for x in (*orders, *fixed):
+                self.assertEqual([w for w in writes if sb._under(os.path.join(home, x), w)], [], x)
+            for x in plain:
+                self.assertTrue(any(sb._under(os.path.join(home, x), w) for w in writes), x)
 
     def test_a_jobs_network_is_the_allowlist_and_the_endpoint_of_a_model_on_this_machine_only(self):  # T-3233
         import contextlib

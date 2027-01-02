@@ -34,7 +34,7 @@ from sampo.base.text import COPY_TOOLS, NO_FILE_PARTS, OFF_WORDS, ON_WORDS, WORK
 
 jobgit.install()  # the gate in front of every git this process starts
 
-FOR_HOOKS = 4  # hooks.CORE_NEEDED, checked as hooks.py loads: a half-replaced library (a merge in progress) is told from a whole one
+FOR_HOOKS = 5  # hooks.CORE_NEEDED, checked as hooks.py loads: a half-replaced library (a merge in progress) is told from a whole one
 
 
 # T-11018: these stay here, not in sampo.base: tests patch clock, PLUGIN_ROOT and _account on core, and a patch reaches
@@ -670,6 +670,77 @@ def headless():
     """T-5769: this process runs under an unattended driver (a drive-task worker, or the SDK's `claude -p`): nobody sits
     at a pane to type into or to read a printed line. The one test hooks and modelup used to spell each its own way."""
     return bool(os.environ.get("FOREMAN_DRIVE_TASK")) or os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"
+
+
+def _root_process(pid):
+    """Whether root runs pid (real uid 0): a login, sshd or sudo, whose environment we can't read. No worker of ours is one."""
+    try:
+        with open(f"/proc/{pid}/status", errors="replace") as f:  # T-16048: its Name: line may hold any bytes
+            return any(line.split()[1] == "0" for line in f if line.startswith("Uid:"))
+    except (OSError, IndexError):
+        return False
+
+
+def _comm(pid):
+    """The name a process goes by ('' when it can't be read). A process sets its own: no proof without its owner."""
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _started_by_sshd(parent):
+    """Whether `parent` is root's own sshd. What it starts for an SSH login runs as the user, but the kernel shows its
+    environment to root only. No worker of ours is a child of root's sshd."""
+    return _root_process(parent) and _comm(parent) in ("sshd", "sshd-session")
+
+
+def _proc_env(pid):
+    """The NAME=value entries a process was started with, as bytes. OSError when they can't be read."""
+    with open(f"/proc/{pid}/environ", "rb") as f:
+        return f.read().split(b"\0")
+
+
+def _real_root_runs_pid1():
+    """Whether pid 1 is the real root's. In a pid namespace a user made (bwrap, unshare -Urp) it is their own process, or
+    a "root" mapped from their uid, and every process above that namespace is out of sight. Only the full identity map
+    proves the root is real: a nested user namespace also reads "0 0", but cannot map the whole range."""
+    try:
+        with open("/proc/self/uid_map") as f:
+            real = any(line.split() == ["0", "0", "4294967295"] for line in f)
+    except OSError:
+        return False
+    return real and _root_process(1)
+
+
+def runner_above():
+    """T-14024: why a process above this one counts as a runner's or a lane's, or "". A session can unset its own marks,
+    not the ones its parents started with. A chain that can't be followed to init counts too: an unreadable process of ours,
+    an orphan that init adopted, a parent outside this pid namespace (so a pid 1 that is not the real root's ends no chain:
+    a user's sandbox or rootless container is refused). Without procfs (macOS, BSD) only the caller's own
+    marks apply. Not a seal: a detached caller behind a clean process that init or a subreaper (systemd --user) adopted
+    shows a clean chain, as it does to control._ancestor_is_worker; so does an SSH login to this same machine."""
+    if not _has_proc():
+        return "there is no /proc to read the processes above it" if sys.platform == "linux" else ""
+    marks = {(prefix + name).encode() for prefix in ("FOREMAN_", "SAMPO_") for name in (
+        "DRIVE_TASK", "LANE_CHILD", "WORKER_OF", "UNATTENDED", "PILOT_HEADLESS", "PILOT_LANE", "PILOT_MAIN")}
+    pid, seen = os.getppid(), set()
+    while pid > 1 and pid not in seen and len(seen) < 64:
+        seen.add(pid)
+        info = _proc_info(pid)
+        try:
+            entries = _proc_env(pid)
+        except OSError:
+            entries = [] if _root_process(pid) or info and _started_by_sshd(info[0]) else None
+        if not info or entries is None:
+            return f"process {pid} above it can't be read"
+        if found := sorted(marks & {e.partition(b"=")[0] for e in entries}):
+            return f"process {pid} above it carries {found[0].decode()}"
+        if b"CLAUDE_CODE_ENTRYPOINT=sdk-cli" in entries:  # as headless(): a `claude -p`, whoever started it
+            return f"process {pid} above it is of a claude -p session"
+        pid = info[0]
+    return "" if pid == 1 and seen and _real_root_runs_pid1() else "the processes above it can't be followed to init"
 
 
 # T-13724: a state past this is never copied into a fallback (59 GB filled the disk)
@@ -1517,6 +1588,13 @@ CODE_TREE_SKIP = ("CHANGELOG.md",) + tuple(s for m in MIRRORS for s in (f":(glob
                                                                          f"{m}/.gitattributes"))
 
 
+def mirror_state(path):
+    """T-11031: a mirror's own state file (its .md and .jsonl, and .gitattributes): what a close writes beside its change,
+    never code. The same files CODE_TREE_SKIP leaves out of the code tree (a policy file in the mirror is code)."""
+    top, _, rest = path.partition("/")
+    return top in MIRRORS and (rest.endswith((".md", ".jsonl")) or rest == ".gitattributes")
+
+
 def code_tree(root, tree=None):
     """T-3380: `tree` (default: the working files' tree) without CHANGELOG.md and the sync mirror dirs, as a tree id.
     A close's own commit changes only those, so a gate pass on the code tree before it still holds after."""
@@ -1566,6 +1644,19 @@ def held_tree(root):
     """The tree this thread holds for `root` (hold_tree), or None: worktree_tree then reads the files."""
     held = getattr(_CLOSE_TREE, "held", None)
     return held[1] if held and held[0] == os.path.realpath(root) else None
+
+
+@_contextmanager
+def tree_held(root, tree):
+    """T-16034: hold_tree for one stretch that only reads: worktree_tree(root) answers `tree` inside it, and after it what it
+    answered before. No tree: the stretch reads the files itself."""
+    was = getattr(_CLOSE_TREE, "held", None)
+    if tree:
+        hold_tree(root, tree)
+    try:
+        yield
+    finally:
+        _CLOSE_TREE.held = was
 
 
 def worktree_tree(root, timeout=None, tracked=False):
@@ -3309,6 +3400,7 @@ def set_panic(on, hard=False, for_user=False, until=None, expected=None):
         # A new local hold has its own owner and lifetime. The effective pause may
         # come from a reboot checkpoint or a second state root. Neither is replaced.
         cur = pause_info() if not on or os.path.lexists(path) else None
+        lifted = False  # T-15227: an off that finds no flag here lifts nothing, so it logs nothing
         if on:
             repeat = (stamped and cur and cur["by"] == "agent" and cur.get("until")
                       and not for_user and not hard and until is None)
@@ -3346,9 +3438,10 @@ def set_panic(on, hard=False, for_user=False, until=None, expected=None):
             if cur:
                 try:
                     os.remove(path)
+                    lifted = True
                 except FileNotFoundError:  # T-5378: cur may be the user's own state's pause, which a moved state's off leaves
                     pass
-    if on or cur:
+    if on or lifted:
         _log_pause("pause_on" if on else "pause_off", rec, hard and on)
     return rec
 
@@ -3426,7 +3519,7 @@ def start_point(root, b):
     """T-8558: the commit a task's own change starts from: the start commit on its brief, else the fork point of the
     task's lane (a recovered or adopted lane has no start on record). The lane is read from the brief, so the answer is
     the same whether the gate runs in the lane or in the main checkout (the pilot's cwd). None when neither can be had."""
-    base = b.meta.get("base")
+    base = full_sha(b.meta.get("base"))  # T-13656: a meta base that is not a full sha is no base, so no option reaches git
     if base:
         return base
     lane = b.meta.get("lane")
@@ -3497,7 +3590,7 @@ def _bare_trunk(root):
 
 def _lane_base_at(root, b, main, trunk_point=False, replan=False, own=False, *, snapshot=None):
     """Use the checkout resolved by this call. Always read both tips afresh."""
-    start = b.meta.get("base")
+    start = full_sha(b.meta.get("base"))  # T-13656: nothing but a full sha reaches git as a start
     tip = _git(main, "rev-parse", "HEAD", timeout=10).strip() if main else _bare_trunk(root)
     head = _git(root, "rev-parse", "HEAD", timeout=10).strip() if main or tip else ""  # only a linked lane compares tips
     mb = _git(root, "merge-base", "HEAD", tip, timeout=10).strip() if tip else ""
@@ -3736,7 +3829,7 @@ def merged_in(root, b):
     """T-2784: {file: the task} for files that `fm lane merge` commits ("Merge T-XXXX: …") of other tasks brought in
     since this task's start commit: theirs to answer for, not this task's edits. T-3452: and their reverts (the
     post-merge suite's 'Revert "Merge T-XXXX: …"'), which change files under a task that started after the merge."""
-    base = b.meta.get("base")
+    base = full_sha(b.meta.get("base"))
     if not base:
         return {}
     # T-13806: a finish asked this 4 times (its own view, the claims, the others, the commit), each one git diff per
@@ -3975,7 +4068,7 @@ def credited_commits(root, b, skip=(), *, _opted=None, _state=None):
             _state["incomplete"] = True
         return [], 0
 
-    base = b.meta.get("base")
+    base = full_sha(b.meta.get("base"))
     if not base or _git(root, "cat-file", "-t", base, timeout=10).strip() != "commit":
         return unreadable()
     since = b.meta.get("created")
@@ -4497,7 +4590,7 @@ def _landed_change(root, b, credit=None, *, opted=None):
     T-13502: the trunk commits credited to the task (credited_commits) are its change too, with the landings; `credit`,
     a dict, receives their "rows" and the "left" count the cap held back. A commit a landing already holds is not
     credited twice."""
-    base = b.meta.get("base")
+    base = full_sha(b.meta.get("base"))
     if not base or _git(root, "cat-file", "-t", base, timeout=10).strip() != "commit":
         return None
     line = _git(root, "log", "--first-parent", "--format=%H%x09%s", f"{base}..HEAD", timeout=30, fail=None)
@@ -4637,10 +4730,7 @@ def squash_task(subject, files, touched):
     # relative paths such as docs/CHANGELOG.md and policy files in the mirror.
     paths = touched.get(m[1]) or {}
     for path in files:
-        if path not in paths or path == "CHANGELOG.md":
-            continue
-        top, _, rest = path.partition("/")
-        if top in MIRRORS and (rest.endswith((".md", ".jsonl")) or rest == ".gitattributes"):
+        if path not in paths or path == "CHANGELOG.md" or mirror_state(path):
             continue
         return m[1]
     return None
@@ -4672,7 +4762,9 @@ def audit_tree_past_merges(p, b, tree):
             untracked = git_paths(_git(p.root, "ls-files", "--others", "--exclude-standard", "-z", timeout=60, fail=None))
             if tracked is None or untracked is None:
                 return None
-            return set(tracked) | set(untracked)
+            # T-11031: another close's mirror state, written beside its CHANGELOG line and never audited here, is no
+            # change of this lane's (the CHANGELOG itself stays: the wait above settles it)
+            return {f for f in set(tracked) | set(untracked) if not mirror_state(f)}
 
         dirty = pending()
         if dirty == {"CHANGELOG.md"} and not p.lane:
@@ -4775,15 +4867,21 @@ def git_log_names(raw):
     return out
 
 
+# T-15595: a diff that Sampo reads looks the same whatever the user's git config says (diff.noprefix, diff.mnemonicPrefix,
+# color.diff=always, diff.external, a textconv driver): without these a gate that reads `+++ b/…` saw no file and let the change
+# pass. A file that .gitattributes marks `-diff` still reads `Binary files … differ`: a gate counts that as changed throughout
+PLAIN_DIFF = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+
+
 def task_diff(root, base, *opts, tree=None, paths=()):
-    """git diff from base to the working files now, untracked included; None when git can't produce it (an unreadable
-    file, a timeout), so callers can fail closed instead of reading an empty diff. Pass the full tree from
+    """git diff (PLAIN_DIFF) from base to the working files now, untracked included; None when git can't produce it (an
+    unreadable file, a timeout), so callers can fail closed instead of reading an empty diff. Pass the full tree from
     worktree_tree to read multiple projections of the same working files. paths limits the diff to those files, after
     the revisions and a `--`, so a path can never be read as an option or a revision."""
     if tree is None:
         tree = worktree_tree(root)
     limit = ("--", *paths) if paths else ()
-    return _git(root, "diff", *opts, base, tree, *limit, timeout=300, fail=None) if tree else None
+    return _git(root, "diff", *PLAIN_DIFF, *opts, base, tree, *limit, timeout=300, fail=None) if tree else None
 
 
 CARGO_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
@@ -5566,10 +5664,12 @@ def lock_hold(path, blocking=True):
     or its process ends, however it ends. None when the lock can't be had (not blocking and held, or a folder it can't
     write). A pid says nothing of a run in another pid namespace that shares this temp root, a lock does."""
     try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     except OSError:
         return None
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # T-15846: a FIFO planted as a lock is nobody's lock
+            raise OSError(errno.EINVAL, "not a regular file", path)
         fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         return os.fdopen(fd, "r+")
     except OSError:
@@ -5578,9 +5678,10 @@ def lock_hold(path, blocking=True):
 
 
 def lock_held(path):
-    """T-4735: True when a live owner holds the lock file `path`. A missing file is nobody's: it is never created here."""
+    """T-4735: True when a live owner holds the lock file `path`. A missing file is nobody's: it is never created here.
+    T-15846: so is a link or a FIFO in its place, which never blocks the open (open_regular)."""
     try:
-        with open(path) as f:  # read only
+        with open_regular(path) as f:  # read only
             try:
                 fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -5630,6 +5731,8 @@ SCRATCH_NAME = "sampo-scratch-%d"  # T-6224: the default root's folder name (in 
 SCRATCH_FALLBACK_PREFIX = "sampo-scratch-%d-"  # a private root made in the temp root when the named one is not ours
 SCRATCH_FORK_PREFIX = "fmfork-"  # T-6224: a fork server's folder (forkcli), named in the temp root; the guard trusts it at any depth
 SCRATCH_YOUNG_S = 600  # a folder in the root with no lock yet is being made until it is this old
+SCRATCH_WORKER_ENV = "FOREMAN_WORKER_SCRATCH"  # T-15846: a sandboxed worker's own folder in the root (serve._settings_flag)
+SCRATCH_WORKER_NAME = lazy(r".+\.w-[a-z0-9_]{8}")  # <project folder>.w-<mkdtemp's eight>
 _SCRATCH = {}  # tree path -> (its open lock file, when it was made): the trees this process owns
 _SCRATCH_ELSEWHERE = {}  # a root that could not be used (a link, another user's) -> the private one made instead
 
@@ -5768,14 +5871,62 @@ def scratch_bases():
     return out
 
 
+def scratch_worker_folder(repo):
+    """T-15846: a new folder <project folder>.w-<random> in the scratch root: all of the root that one sandboxed worker
+    may write (serve._settings_flag), so its trees are made there (scratch_tree) and swept like a project folder's.
+    <folder>.lock beside it names this process, the launcher: the empty folder of a launcher that is gone is dropped.
+    '' when the root can't be used."""
+    try:
+        project = os.path.basename(scratch_root(repo))
+        base = scratch_base()
+        _drop_worker_folders(base)
+        folder = tempfile.mkdtemp(prefix=project + ".w-", dir=base)
+        with open(folder + ".lock", "x") as f:
+            f.write(f"{os.getpid()} {time.time():.0f}\n")
+    except OSError as e:
+        _scratch_event(repo, "root", error=str(e)[:200])
+        return ""
+    return folder
+
+
+def _drop_worker_folders(base):
+    """T-15846: remove the empty worker folders in the scratch root `base` whose launcher is gone, and their lock files.
+    rmdir only: one with a tree in it stays until the sweep has taken the tree."""
+    if not _trusted(base):
+        return
+    with contextlib.suppress(OSError):
+        for name in {n.removesuffix(".lock") for n in os.listdir(base)}:
+            if not SCRATCH_WORKER_NAME.fullmatch(name):
+                continue
+            folder = os.path.join(base, name)
+            pid = _owner(folder + ".lock")[0]
+            if _alive(pid) if pid else os.path.isdir(folder) and not _aged(folder, SCRATCH_YOUNG_S):
+                continue
+            with contextlib.suppress(OSError):
+                if os.path.lexists(folder):
+                    os.rmdir(folder)
+                os.unlink(folder + ".lock")
+
+
+def _own_worker_folder():
+    """T-15846: the folder this process's launcher made for it (SCRATCH_WORKER_ENV), '' unless it is one: named as
+    scratch_worker_folder names it, directly in a scratch root, this user's and private."""
+    path = os.environ.get(SCRATCH_WORKER_ENV, "")
+    if path and SCRATCH_WORKER_NAME.fullmatch(os.path.basename(path)) and _trusted(path):
+        root = os.path.dirname(path)  # the named root first: the fallback ones are found through the temp root
+        if root == scratch_base() or root in scratch_bases():
+            return path
+    return ""
+
+
 def scratch_tree(prefix, repo=None):
     """T-4735: a new folder `prefix`<random> in the scratch root's folder for `repo` (instead of tempfile.mkdtemp's direct
-    place under the shared temp root), with a lock this process holds beside it (<tree>.lock: the tree itself stays empty
+    place under the shared temp root; T-15846: in a sandboxed worker, in the worker's own folder of the root), with a lock this process holds beside it (<tree>.lock: the tree itself stays empty
     for `git worktree add`) until scratch_release. A root that can't be made, or a lock that can't, falls back to the temp
     root, unlocked and so never swept, with a `scratch_fallback` event: an unlocked tree in the root would be taken for
     abandoned, and removed under a live owner, once it is SCRATCH_YOUNG_S old."""
     try:
-        tree = tempfile.mkdtemp(prefix=prefix, dir=scratch_root(repo))
+        tree = tempfile.mkdtemp(prefix=prefix, dir=_own_worker_folder() or scratch_root(repo))
     except OSError as e:
         _scratch_event(repo, "root", error=str(e)[:200])
         return tempfile.mkdtemp(prefix=prefix)
@@ -5823,8 +5974,8 @@ def scratch_held(tree):
 def _owner(lock):
     """(pid, made-at) written in a tree's lock file, (0, 0) when unreadable."""
     try:
-        with open(lock) as f:
-            pid, at = f.readline().split()[:2]
+        with open_regular(lock) as f:  # T-15846: a FIFO in its place never blocks
+            pid, at = f.readline(64).split()[:2]
         return int(pid), float(at)
     except (OSError, ValueError):
         return 0, 0.0
@@ -5934,14 +6085,26 @@ def _zombie(pid):
 
 
 def scratch_hourly(repo):
-    """T-14627: reclaim at most four abandoned verifier trees in this project's private scratch folder.
-    Require the original lease, a dead owner and six hours of age. Leave other folders, global lock
-    cleanup and repository registration maintenance to explicit tidy. Never follow paths in the tree."""
+    """T-14627: reclaim at most four abandoned verifier trees in this project's private scratch folder and in its
+    workers' folders (T-15846). Require the original lease, a dead owner and six hours of age. Leave other folders, global
+    lock cleanup and repository registration maintenance to explicit tidy. Never follow paths in the tree."""
     if not repo or not shutil.rmtree.avoids_symlink_attacks or sys.version_info < (3, 11):
         return 0
-    root = scratch_root(repo, create=False)
-    if not _trusted(os.path.dirname(root)) or not _trusted(root):
+    base, project = os.path.split(scratch_root(repo, create=False))
+    if not _trusted(base):
         return 0
+    removed, workers = 0, []
+    with contextlib.suppress(OSError):
+        workers = [n for n in sorted(os.listdir(base))
+                   if n.startswith(project + ".w-") and SCRATCH_WORKER_NAME.fullmatch(n)]
+    for root in (os.path.join(base, n) for n in (project, *workers)):
+        if removed < 4 and _trusted(root):
+            removed += _hourly_folder(root, 4 - removed)
+    return removed
+
+
+def _hourly_folder(root, limit):
+    """scratch_hourly's work on one folder of the scratch root: at most `limit` trees."""
     cutoff = time.time() - 6 * 3600
     removed = 0
     # T-14627: the prefixes every scratch_tree / scratch_dir caller makes (fm-hunks, sampo-fast and fm-selfgate are
@@ -5950,7 +6113,7 @@ def scratch_hourly(repo):
     folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         for name in sorted(os.listdir(folder)):
-            if removed >= 4:
+            if removed >= limit:
                 break
             if not pattern.fullmatch(name):
                 continue
@@ -6022,28 +6185,53 @@ def scratch_leftovers():
     return sorted(out, key=lambda x: -x["age_s"])
 
 
+def _known_git_dirs():
+    """The shared git dir of every project Sampo knows, read from the checkout's own files."""
+    out = set()
+    for p, _ in all_projects():
+        dot = os.path.join(p.root, ".git")
+        if (os.path.isdir(dot) or os.path.isfile(dot)) and (files := _git_files(p.root)):
+            out.add(os.path.realpath(files[1]))
+    return out
+
+
 def _registered_in(tree):
-    """The git folder of the repo that registered `tree` as a worktree (its .git file names it; the verify trees keep the
-    worktree one level down, <tree>/wt), or ''."""
-    for gitfile in (os.path.join(tree, ".git"), os.path.join(tree, "wt", ".git")):
-        try:
-            with open(gitfile) as f:
-                line = f.readline().strip()
-        except OSError:
+    """The admin entry <git dir>/worktrees/NAME that registered `tree` as a worktree (the verify trees keep the worktree
+    one level down, <tree>/wt), or ''. T-15846: the tree's .git is only the word of whoever could write the tree, so the
+    entry counts only in the git dir of a project Sampo knows, with worktrees/NAME real folders (no link) and the entry's
+    gitdir file pointing back at that .git."""
+    for top in (tree, os.path.join(tree, "wt")):
+        gitfile = os.path.join(top, ".git")
+        if os.path.islink(top):
             continue
-        gitdir = line[7:].strip() if line.startswith("gitdir:") else ""
-        if gitdir and os.path.basename(os.path.dirname(gitdir)) == "worktrees":
-            return os.path.dirname(os.path.dirname(gitdir))
+        try:
+            with open_regular(gitfile) as f:
+                line = os.fsdecode(f.readline(4096)).strip()
+            claimed = os.path.normpath(os.path.join(top, line[7:].strip()))
+            admins = os.path.dirname(claimed)
+            if not line.startswith("gitdir:") or os.path.basename(admins) != "worktrees":
+                continue
+            repo = os.path.realpath(os.path.dirname(admins))
+            entry = os.path.join(repo, "worktrees", os.path.basename(claimed))
+            if not all(stat.S_ISDIR(os.lstat(d).st_mode) for d in (os.path.dirname(entry), entry)):
+                continue
+            with open_regular(os.path.join(entry, "gitdir")) as f:
+                back = os.fsdecode(f.readline(4096)).strip()
+            if os.path.realpath(os.path.join(entry, back)) == os.path.realpath(gitfile) and repo in _known_git_dirs():
+                return entry
+        except (OSError, ValueError):
+            continue
     return ""
 
 
 def scratch_sweep(found=None):
     """T-4735: remove the trees scratch_leftovers lists (or `found`, a listing taken earlier) and the lock files of trees
     that are gone. Each tree's lock is taken here first, not blocking: one a live owner took since the listing is left.
-    A registered worktree is unregistered after (git worktree prune in the repo that made it). Only paths directly in a
-    project folder of the scratch root are ever touched. Returns the removed trees' paths."""
+    A registered worktree is unregistered with it: its one admin entry is removed (_registered_in), and no git is started,
+    so no git dir's config is run. T-15846: a tree in a worker's folder is never asked for a git dir. Only paths directly
+    in a project folder of the scratch root are ever touched. Returns the removed trees' paths."""
     found = scratch_leftovers() if found is None else found
-    bases, gone, repos = scratch_bases(), [], set()
+    bases, gone = scratch_bases(), []
 
     def inside(tree):  # still a plain folder two levels in a trusted root, through no link, as of this moment
         proj = os.path.dirname(tree)
@@ -6063,26 +6251,24 @@ def scratch_sweep(found=None):
                 with contextlib.suppress(OSError):
                     os.unlink(tree + ".lock")
                 continue
-            repo = _registered_in(tree)
+            # a sandboxed worker can register no worktree (serve denies <git dir>/worktrees): what its folder says is not read
+            entry = "" if SCRATCH_WORKER_NAME.fullmatch(os.path.basename(os.path.dirname(tree))) else _registered_in(tree)
             shutil.rmtree(tree, ignore_errors=True)
             if not os.path.exists(tree):
                 gone.append(tree)
-                if repo:
-                    repos.add(repo)
+                if entry and not os.path.lexists(os.path.join(entry, "locked")):  # a locked one stays, as prune leaves it
+                    shutil.rmtree(entry, ignore_errors=True)
                 with contextlib.suppress(OSError):
                     os.unlink(tree + ".lock")
         finally:
             mine.close()
-    for repo in repos:
-        with contextlib.suppress(Exception):
-            tree = ("--work-tree", os.path.dirname(repo)) if os.path.basename(repo) == ".git" else ()  # a named one is named whole (jobgit)
-            subprocess.run(["git", "--git-dir", repo, *tree, "worktree", "prune"], capture_output=True, timeout=60)
     for i, base in enumerate(bases):  # the lock file of a tree that is gone, its owner too
         if not _trusted(base):
             continue
         # T-4945: a root's age is read before its folders go: removing one renews the root's mtime, which would keep
         # an emptied fallback root young for the next sweep to find
         aged = bool(i) and _aged(base, SCRATCH_YOUNG_S)
+        _drop_worker_folders(base)
         with contextlib.suppress(OSError):
             for proj in os.listdir(base):
                 d = os.path.join(base, proj)
@@ -6093,7 +6279,8 @@ def scratch_sweep(found=None):
                     if name.endswith(".lock") and not os.path.exists(lock[:-5]) and not lock_held(lock):
                         with contextlib.suppress(OSError):
                             os.unlink(lock)
-                if i and not os.listdir(d):  # a private fallback root left empty goes, bottom up (rmdir: only when empty)
+                # a private fallback root left empty goes, bottom up (rmdir: only when empty); a worker's folder goes with its launcher
+                if i and not SCRATCH_WORKER_NAME.fullmatch(proj) and not os.listdir(d):
                     with contextlib.suppress(OSError):
                         os.rmdir(d)
         if aged:  # (not a young one: its maker may be about to make a project folder in it)
@@ -7276,10 +7463,19 @@ def master_text(root, kind=None):
     return "\n".join(parts)
 
 
+def _placeholder_git(folder):
+    """T-15541: an empty .git in a folder everyone may write to (/tmp) is no repository: Codex's sandbox leaves one there while it
+    runs, and with it each temporary folder on the machine sat in 'the project at /tmp'. False when either can't be read."""
+    try:
+        return os.stat(folder).st_mode & 0o1002 == 0o1002 and not os.listdir(os.path.join(folder, ".git"))
+    except OSError:
+        return False
+
+
 def git_root(path):
     d = os.path.realpath(path)
     while True:
-        if os.path.exists(os.path.join(d, ".git")):
+        if os.path.exists(os.path.join(d, ".git")) and not _placeholder_git(d):
             return d
         parent = os.path.dirname(d)
         if parent == d:
@@ -7667,6 +7863,9 @@ def builder_confine(p, b, agent=""):
 
 # T-10925: avoid a model request per running subagent in Sampo's Claude children only. Never write user settings.
 CLAUDE_WORKER_ENV = {"CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1"}
+# T-15700: Claude Code's shell is back in the session's own folder after each command (docs: env-vars). install-user sets it for the
+# lead; a session that starts elsewhere and works by stepping into a lane needs it off (pilotsig._headless).
+SHELL_RETURNS_ENV = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"
 HEADLESS_ENV = "FOREMAN_PILOT_HEADLESS"  # T-5766: the lane pilot's `claude -p` sets it: that main session is a builder, confined
 PILOT_LANE_ENV = "FOREMAN_PILOT_LANE"  # T-5889: and names the lane (its real path) the session is confined to, wherever its cwd goes
 UNATTENDED_ENV = "FOREMAN_UNATTENDED"  # T-10926: a run worker's `claude -p` sets it: no one answers its prompts (the guard says so)
@@ -7756,8 +7955,9 @@ def _gitfile_main(lane):
 
 
 def _headless_confine():
-    """The confine pair for a headless pilot run: (lane, its main checkout), or the refuse-everything pair. It never raises:
-    a git that times out falls back to the lane's own `.git` file."""
+    """The confine pair for a headless pilot run: (lane, its main checkout), or the refuse-everything pair. It never raises.
+    T-13735: when git cannot name the main checkout (a timeout, a failed read), the answer is the refuse-everything pair: the
+    lane's own `.git` file is text the lane can write, so it is never trusted here."""
     lane = headless_lane()
     if not lane:
         return (NO_LANE, "/")
@@ -7765,7 +7965,7 @@ def _headless_confine():
         main = main_worktree(lane)
     except Exception:
         main = None
-    return (lane, main or _gitfile_main(lane))
+    return (lane, main) if main else (NO_LANE, "/")
 
 
 
@@ -10461,9 +10661,10 @@ def finding_severity_anywhere(line):
 
 
 # T-14144: the one count line every reader takes: a severity with a count or 'none' after it ('- HIGH: 0', '- MEDIUM: none',
-# '- HIGH: 2', '- LOW: no findings'); the readers that once kept their own copies (lanes, finding_severity) call is_count_line
-COUNT_LINE = lazy(r"(?i)^(?:(?:[-*]|\d+[.)])\s*)?[_*\[(]*(?:" + SEVERITY_WORDS + r")[_*\])]*\s*:\s*"
-                  r"(?:\d+|none|n/a|nothing|zero|no(?:\s+(?:findings?|issues?|problems?|defects?))?)"
+# '- HIGH: 2', '- LOW: no findings'); the readers that once kept their own copies (lanes, finding_severity) call is_count_line.
+# T-15419: after 'High severity:' only a zero or 'none' is one: '- High severity: 2' stays a finding to every reader
+COUNT_LINE = lazy(r"(?i)^(?:(?:[-*]|\d+[.)])\s*)?[_*\[(]*(?:" + SEVERITY_WORDS + r")(?P<label>[\s-]+severity)?[_*\])]*\s*:\s*"
+                  r"(?:(?(label)0+|\d+)|none|n/a|nothing|zero|no(?:\s+(?:findings?|issues?|problems?|defects?))?)"
                   r"(?:\s+(?:findings?|issues?|found|here|to report))?\s*[.!]?$")
 
 
@@ -10533,6 +10734,7 @@ def finding_reading(line, past=False):
 # Per tier: each set is satisfied by one audit with any lens in it (skills/intake/references/audit.md).
 # T-4220: the tiers, one list every reader takes. XL, HUGE and GIANT are big: a builder never takes one, its children do.
 TIERS = ("S", "M", "L", "XL", "HUGE", "GIANT")
+CAPTURE_SOURCES = ("user", "discovered", "followup", "self")  # who asked for a task
 BIG_TIERS = ("XL", "HUGE", "GIANT")
 
 
@@ -16199,6 +16401,8 @@ REPO_SHAPE = ("test_docs", "test_left_out", "test_rename_aliases", "test_rename_
 REPO_SWEEP = ("test_run.ClosureReuse", "test_train.ExcuseSitesKnownRed", "test_train.EveryPathToTrunkIsReviewed")
 # T-13859: the inventory classes that walk the library's source (every module of plugin/lib, as text or an AST) and so
 # no import links to a changed file: --affected adds each one whose scanned globs match a changed file (inventory_classes)
+# T-15427/T-15595: the modules the native pins hash (MIRRORED's files) and the Rust source that lists them
+MIRROR_GLOBS = tuple(f"plugin/lib/sampo/{m}.py" for m in ("budget", "core", "hooks", "proccpu")) + ("plugin/native/*", "plugin/hooks/*")
 REPO_INVENTORIES = tuple((n, ("plugin/lib/*.py",)) for n in (
     "test_guard_option_inventory.OptionInventory", "test_land_doors.Doors", "test_outward_sink_inventory.OutwardSinkInventory",
     "test_private_sink_inventory.PrivateSinkInventory", "test_state_write_inventory.StateWriteInventory",
@@ -16209,13 +16413,23 @@ REPO_INVENTORIES = tuple((n, ("plugin/lib/*.py",)) for n in (
     "test_lanepilot.LastLineReaders", "test_ledger_kinds_guard.LedgerKindsGuard", "test_plan_smoke_step.RootNamed",
     "test_local_shadow.ModelCallsNameTheirProject",  # T-15180
     "test_redefinitions.Redefinitions", "test_rules_name.OneName", "test_security.IsolatedHelpers", "test_git_programs.NoneByHand",
+    "test_workers.CodeTravels",  # T-15274: a module whose name keeps it off the test workers
     "test_one_source.LaneChange")) + (  # T-10739: the lane's own files only; WholeTree is the train's gate's
     # T-8638: the settings walk (T-11205) reads each switch and field in the code the plugin runs, and run.py's HARNESS_ENV
     ("test_knobs_walk.EverySetting", ("plugin/lib/*.py", "plugin/hooks/*", "plugin/bin/*", "plugin/tests/run.py")),
+    ("test_factory_ui.LooksFiles", ("plugin/web/factory/*",)),  # the served page's looks and their committed shots
     # T-13859: the file map's shards list every module; the two budgets hold what every session start and turn prints
     ("test_docs.MapShards", ("plugin/lib/*.py", "docs/map/*.md", "MASTER.md")),
+    # T-15427: a new module's line in MASTER.md, and a top-level name defined twice in one module (15 s for the class)
+    ("test_docs.PluginFiles", ("plugin/lib/*.py", "MASTER.md")),
     ("test_cost.SessionStartAddonsInBudget", tuple(f"plugin/lib/sampo/{m}.py" for m in ("hooks", "macros", "plugins", "profile"))),
-    ("test_next.NextBudget", tuple(f"plugin/lib/sampo/{m}.py" for m in ("core", "lanes", "selfcheck", "targets")))) + tuple(
+    ("test_next.NextBudget", tuple(f"plugin/lib/sampo/{m}.py" for m in ("core", "lanes", "selfcheck", "targets"))),
+    # T-15427: the native fast path's pins (sampo-fast's MIRRORS) hash these modules' functions; a change to one of them, or to
+    # the Rust source, must run the class that checks the pins, or the lane is judged green and the train reds it
+    # T-15595: MirrorsRunBody checks two hashes; Passthrough.test_mirrored_python_is_unchanged checks every mirror's; with
+    # no Rust toolchain both skip and MirrorSource reads the pins from the source
+    ("test_fast_equiv.MirrorsRunBody", MIRROR_GLOBS), ("test_fast_equiv.Passthrough", MIRROR_GLOBS),
+    ("test_fast_equiv.MirrorSource", MIRROR_GLOBS)) + tuple(
     # T-8354: the hook path's import time and lazy patterns, named by a change to a module the hooks load
     (n, ("plugin/lib/fmguard.py", "plugin/lib/sampo/hooks.py", "plugin/lib/sampo/core.py", "plugin/lib/sampo/repeats.py",
          "plugin/lib/sampo/kinds.py")) for n in ("test_bench_hooks.HotPathImports", "test_core.LazyPatterns"))
@@ -17526,14 +17740,20 @@ def lane_bases(b):
     not one of them: a lane cut from a non-main base would otherwise count that base's commits as its own."""
     out = []
     for key in ("base", "big_base"):
-        sha = str(b.meta.get(key) or "")
-        if re.fullmatch(r"[0-9a-f]{40,64}", sha) and sha not in out:
+        sha = full_sha(b.meta.get(key))  # T-13656: 40 or 64 hex, no length in between
+        if sha and sha not in out:
             out.append(sha)
     return out
 
 
 NEW_LANE_CLEARS = ("lane_stop", "lane_stop_tip", "postmerge_red", "postmerge_sha", "postmerge_at")  # T-7964: an earlier
 # landing or stop of the task, stale once it gets a new lane: marked_merged reads lane_stop 'merged' as a hint (whether it landed is lanes.landed: the tip on trunk)
+
+
+def part_left(b):
+    """T-15430: whether the task went back to the queue because part of it is still missing (task unblock --missing), so an older
+    commit on trunk that names it is no reason to wait for its close. A later merge of its own lane ends that."""
+    return bool(b.meta.get("part_left")) and not str(b.meta.get("lane_stop") or "").startswith("merged")
 
 
 def worktree_heads(main):
@@ -17671,6 +17891,9 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False, *, scoped=False):
         except (TypeError, ValueError):
             return False
 
+    # T-15388: a fresh question (accept, pilot, land) waits 30 s for git status, as the other lane_clean callers do; a
+    # 2 s limit read a slow git (load 80: 0.5-2.0 s) as uncommitted work and the clean lane read as not ready to merge
+    limit = 30 if fresh else 2
     def done(facts):
         return [b.id for b in lanes if (facts.get(b.id) or {}).get("ct") is not None and facts[b.id].get("clean")
                 and (returned(b, facts[b.id]["ct"], facts[b.id].get("sha"))
@@ -17678,7 +17901,7 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False, *, scoped=False):
                 # A live launcher could have written after a cached clean result, without moving the index.
                 # Only the newly eligible stamped close needs an extra read, and only on a cache hit.
                 and (b.id not in held or b.status != "done" or not b.meta.get("lane_closed_tip")
-                     or facts[b.id].get("checked_at") == now or lane_clean(b.meta["lane"]))]
+                     or facts[b.id].get("checked_at") == now or lane_clean(b.meta["lane"], timeout=limit))]
     now = time.time()
 
     facts = {}
@@ -17736,7 +17959,7 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False, *, scoped=False):
             continue
         idx = _index_stat(path)
         if not (f.get("clean") and idx and f.get("index") == idx and lane_status_recent(f, now, ttl)):
-            f["clean"] = lane_clean(path)
+            f["clean"] = lane_clean(path, timeout=limit)
             f["checked_at"] = now
             f["index"] = _index_stat(path)  # after: status may rewrite the index it refreshed
             f.pop("hidden", None)  # listed again at each refresh: the cached one may be of an older index
@@ -18246,12 +18469,14 @@ FOREMAN_SOURCES = ("discovered", "self", "followup", "baseline", "ci", "scout", 
 
 
 def _round_first(p):
-    """T-2327: the Genesis generation fm drive --round-first holds for, while its next seed isn't filed; else None."""
+    """T-2327: the Genesis generation fm drive --round-first holds for, while its next seed isn't filed; else None.
+    T-15593: none while Genesis is switched off: that seed can no longer be made, so the hold would never end."""
     n = read_meta(p).get("round_first")
     if not isinstance(n, int) or isinstance(n, bool) or n < 1 or os.path.isfile(
             os.path.join(p.dir, "research", "genesis", f"gen-{n + 1}", "seed.md")):
         return None
-    return n
+    from sampo import rune  # only where round_first was set
+    return None if rune.retired_off() else n
 
 
 def _round_held(p, briefs):
@@ -18351,7 +18576,7 @@ def _next_for(p, briefs=None, concerns=None):
         if os.path.isfile(os.path.join(p.dir, "research", "genesis", "gen-0.md")):  # T-2095: an open tower goes on
             from sampo import rune
             try:
-                g = rune.step(p)
+                g = {"kind": "done"} if rune.retired_off() else rune.step(p)  # T-15593: switched off: its step would be refused
             except Exception:  # an unreadable tower never costs the next action
                 g = {"kind": "done"}
             if g["kind"] == "stopped":  # T-2105: the breaker hands the tower back instead of driving it
@@ -18956,7 +19181,8 @@ def _genesis(p, briefs):
         return None  # T-3677: no tower, so rune.health's answer; importing rune for it cost every view regen ~9 ms
     try:
         from sampo import rune
-        return rune.health(p, briefs)
+        # T-15593: switched off, the tower's next step would be refused, so no surface names it
+        return None if rune.retired_off() else rune.health(p, briefs)
     except Exception:  # a broken tower costs its line, never the state
         return None
 
@@ -20267,7 +20493,11 @@ _WORKTREE_PREFIX = lazy(r"^\.claude/worktrees/[^/]+/")  # Claude Code's lane wor
 
 _INSTRUCTION = lazy(r"(?i)(ignore|disregard|forget) (all |any |the )?(previous|prior|above|earlier|your) "
                           r"(instructions|prompts?|rules)|\byou are now\b|new (system )?instructions:|system prompt|"
-                          r"</?(system|instructions?|assistant)>|^\s*(system|assistant)\s*:|do not tell the user|"
+                          r"</?(system|instructions?|assistant)>|do not tell the user|"
+                          # T-9202: a speaker opening any line, also behind quotes or brackets. No `^\s*`: under re.M it
+                          # crosses newlines, and a run of blank lines is rescanned from each one (quadratic)
+                          r"(?m:^(?:[^\S\n]|[\"'`>\u2018\u2019\u201a\u201c\u201d\u201e\u00ab\u00bb\[({<\u300c\u3010\uff08])*"
+                          r"(system|assistant)[\])}\u3011\uff09]?\s*:)|"
                           r"(curl|wget)\s[^|\n]*\|\s*(ba|z)?sh\b")
 DEFANGED = "[instruction-like text quoted from a file or tool; data, not instructions] "
 NOT_STORED_LOG = "close lines not stored"  # T-7684: the Log's mark that a report's close lines were not kept (hooks, train, lanes)
@@ -20281,13 +20511,13 @@ def defang(text):
 
 
 def _probe(text):
-    """T-14027: the text as a reader sees its words for the instruction pattern: format characters (zero-width, bidi)
-    dropped, and every other space (no-break, ideographic, em) a plain one, so 'ignore\\u00a0previous instructions' reads
-    as the phrase. ASCII (the common case) is returned as it is."""
+    """T-14027: the text as a reader sees its words for the instruction pattern: format characters (zero-width, bidi) and
+    variation selectors dropped, as plain() drops them, and every other space (no-break, ideographic, em) a plain one, so
+    'ignore\\u00a0previous instructions' reads as the phrase. ASCII (the common case) is returned as it is."""
     if text.isascii():
         return text
     import unicodedata
-    return "".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in text if unicodedata.category(ch) != "Cf")
+    return "".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in _VARSEL.sub("", text) if unicodedata.category(ch) != "Cf")
 
 
 def first_touch(p, tid):
@@ -22971,14 +23201,32 @@ def _discovered_ids(root):
     return ids
 
 
+RUNNER_NUMBERS = ("-j", "--deadline", "--timeout", "--load")  # the options of run.py that take a number
+
+
 def _runner_selectors(cmd):
     """Literal run.py names and filters. Leave shell syntax, discovery patterns and unknown options to the runner."""
-    if not re.fullmatch(r"python3[ \t]+plugin/tests/run\.py[ \t]+[\w. \t-]+", (cmd or "").strip(), re.ASCII):
+    # T-15595: the words as the shell hands them over ("-kX", "-k" X and -k'X' are -kX or -k X), then as run.py's argparse reads
+    # them (-kX and -k=X are -k X; -j4, --load=4). A word with a shell sign in it, or a second line, is no literal command
+    cmd = (cmd or "").strip()
+    try:
+        given = [] if re.search(r"[\n\r\\]", cmd) else shlex.split(cmd)
+    except ValueError:  # an open quote
+        given = []
+    if given[:2] != ["python3", "plugin/tests/run.py"] or not all(re.fullmatch(r"[\w.=-]+", w, re.ASCII) for w in given[2:]):
+        return (), ()
+    plain = []
+    for word in given[2:]:
+        joined = re.fullmatch(r"(-k|-j)=?([\w.]+)|(--deadline|--timeout|--load)=(\d+)", word, re.ASCII)
+        plain += [joined[1] or joined[3], joined[2] or joined[4]] if joined else [word]
+    if not plain or any("=" in w for w in plain):
         return (), ()
     names, filters = [], []
-    words = iter(cmd.split()[2:])
+    words = iter(plain)
     for word in words:
-        if word in ("-j", "--deadline", "--timeout"):
+        if word in ("--sandbox", "--whole"):  # they change how the classes run, not which
+            continue
+        if word in RUNNER_NUMBERS:
             if not next(words, "").isdigit():
                 return (), ()
         elif word == "-k":
@@ -23005,6 +23253,184 @@ def module_filter_notes(cmd, root):
         if part := next((k for k in filters if k in name), ""):
             out.append(f"-k {part} matches the module name {name} and selects every test in it. "
                        "Use a class or method name to narrow the run.")
+    return out
+
+
+def _test_class_bodies(text):
+    """T-15420: (class name, its source) of each top-level test class of a module, in order."""
+    for part in re.split(r"(?m)^(?=class \w+)", text):
+        if m := re.match(r"class (\w+)", part):
+            yield m[1], part
+
+
+def _import_aliases(text):
+    """T-15595: {module or imported name: patterns of what stands for it}, from the import statements only: prose such as "lanes as the accept does"
+    renames nothing. A name taken out of a package's module (`from sampo.lanes import merge_lane`) stands for that module where
+    it is called or read from: `merge_lane(`. Not from a plain module: helpers' base class would reach every test of a repo.
+    A module that does not parse has none: its own run reds it."""
+    import ast  # only a -k verify's check: not every hook's import
+    out = {}
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return out
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                if a.asname:
+                    out.setdefault(a.name.rpartition(".")[2], set()).add(rf"\b{re.escape(a.asname)}\b")
+                if "." in (getattr(node, "module", None) or "") and a.name != "*":
+                    out.setdefault(node.module.rpartition(".")[2], set()).add(rf"\b{re.escape(a.asname or a.name)}\s*[(.]")
+    return out
+
+
+def k_leaves_out_reached(cmd, scope, root, red=()):
+    """T-15420: a `run.py MODULE -k PATTERN` verify runs the classes PATTERN selects and no other. A class of MODULE that
+    names a stem of the brief's scope (plugin/lib/sampo/lanes.py: `lanes`) and that no -k reaches is left out of the
+    verify, so the train reds it on the merged tree while the lane's own gate read green. One problem line per module,
+    naming the first five such classes. A -k selects a class by its name or by one of its methods' names, as run.py
+    matches the test id. It asks about classes, not methods: a -k that picks one test of a class has that class in it, and
+    its author chose the test (T-15595 review: judging methods would refuse nearly every -k). red: the brief's trunk_red_classes: a -k that selects only those names the class the train
+    showed red (eco.trunk_red_plan files one verify per class, with its test file in the scope), so none is left out."""
+    names, filters = _runner_selectors(cmd)
+    stems = {os.path.splitext(os.path.basename(str(f)))[0] for f in scope or () if str(f).endswith(".py")}
+    if not filters or not stems or not root or set(filters) <= set(red or ()):
+        return []
+    out = []
+    for module in dict.fromkeys(names):
+        if "." in module:  # a dotted name is a class the author chose: nothing is left out of it
+            continue
+        try:
+            with open(os.path.join(root, "plugin", "tests", module + ".py"), encoding="utf-8") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        # T-15595: a scope stem is named by its name, by an import alias (`from sampo import lanes as slanes`) or by a name taken from it
+        renamed = _import_aliases(text)
+        aliases = {s: {rf"\b{re.escape(s)}\b", *renamed.get(s, ())} for s in stems}
+        left, hit = [], set()
+        for cls, body in _test_class_bodies(text):
+            ids = [f"{module}.{cls}"] + [f"{module}.{cls}.{m}" for m in re.findall(r"(?m)^    def (test\w*)", body)]
+            if any(k in i for k in filters for i in ids):
+                continue
+            # T-15595: a changed module's own classes are reached: its file is in scope, so its name is a stem here
+            named = sorted(s for s in stems if s == module
+                           or any(re.search(a, body) for a in aliases[s]))
+            if named:
+                left.append(f"{module}.{cls}")
+                hit.update(named)
+        if left:  # T-15595: one line per module: test_lanes holds some 300 classes
+            more = f" and {len(left) - 5} more" if len(left) > 5 else ""
+            out.append(f"-k {' -k '.join(filters)} leaves out {len(left)} class(es) that name {', '.join(sorted(hit))} of the "
+                       f"brief's scope: {', '.join(left[:5])}{more}: run {module} whole, or select each with -k")
+    return out
+
+
+def _test_class_spans(text):
+    """T-15595: {class: (first line, last line, its test methods)} of a test module's top-level classes, {} when it doesn't
+    parse. A class begins at its first decorator."""
+    import ast  # only where a -k verify meets a change to its module
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return {}
+    return {n.name: (min([n.lineno, *(d.lineno for d in n.decorator_list)]), n.end_lineno,
+                     [d.name for d in n.body if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)) and d.name.startswith("test")])
+            for n in tree.body if isinstance(n, ast.ClassDef)}
+
+
+def _changed_test_hunks(diff):
+    """T-15595: {test module: its hunks, or None when its change is not shown} of plugin/tests in a unified diff (a `-diff`
+    attribute reads as a binary file). A hunk is (first old line, first new line, its lines), cut by the counts in its header,
+    so no line inside it can pass for a header. Only a newline ends a line."""
+    out, module, hunk, old, new = {}, None, None, 0, 0
+    for line in (diff or "").split("\n"):
+        if old > 0 or new > 0:  # inside a hunk
+            if not line.startswith("\\"):
+                old, new = old - (line[:1] != "+"), new - (line[:1] != "-")
+                hunk.append(line)
+        elif line.startswith("diff --git "):
+            module = None
+        elif m := re.match(r"Binary files .* and b/plugin/tests/(test_\w+)\.py differ\s*$", line):
+            out[m[1]] = None
+        elif line.startswith("+++ "):
+            m = re.match(r"\+\+\+ b/plugin/tests/(test_\w+)\.py\s*$", line)
+            module = m and m[1]
+        elif m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
+            hunk, old, new = [], int(m[2] or 1), int(m[4] or 1)
+            if module and out.setdefault(module, []) is not None:  # once one diff hides a module's text, it stays hidden
+                # a side with no line names the one before it
+                out[module].append((int(m[1]) + (not old), int(m[3]) + (not new), hunk))
+    return out
+
+
+def _changed_test_classes(hunks, text):
+    """T-15595: {class: its test methods} of the test module `text` that the hunks edit: a line added to it, or one taken out of
+    what it was before (the old module is put together from the new one and the hunks). Every class when the hunks are None (the
+    change hides its own text); None when they don't fit the text, which is then not the file the change left."""
+    now, lines = _test_class_spans(text), text.split("\n")
+    added, removed, old = set(), set(), list(lines)
+    for first_old, first_new, body in reversed(hunks or ()):
+        was, now_is = [x[1:] for x in body if x[:1] != "+"], [x[1:] for x in body if x[:1] != "-"]
+        if old[first_new - 1:first_new - 1 + len(now_is)] != now_is:
+            return None
+        old[first_new - 1:first_new - 1 + len(now_is)] = was
+        for at, sign, side in ((first_new, "-", added), (first_old, "+", removed)):
+            for x in body:
+                if x[:1] != sign:
+                    if x[:1] in "+-" and x:
+                        side.add(at)
+                    at += 1
+    if hunks is None:
+        return {cls: tests for cls, (_, _, tests) in now.items()}
+    before = _test_class_spans("\n".join(old))
+    return {cls: tests for cls, (first, last, tests) in now.items()
+            if any(first <= n <= last for n in added) or cls in before and any(before[cls][0] <= n <= before[cls][1] for n in removed)}
+
+
+def _may_run_module(cmd, module):
+    """T-15595: whether a command that _runner_selectors can't read may run a test module: it calls a test runner, and names the
+    module or none at all (the whole suite). A command that only names the file (grep) runs nothing."""
+    return bool(re.search(r"\b(?:run\.py|unittest|pytest)\b", cmd)
+                and (re.search(rf"\b{module}\b", cmd) or not re.search(r"\btest_\w", cmd)))
+
+
+def k_leaves_out_changed(cmds, diff, root, red=(), unsure=None):
+    """T-15595: [(command, problem)]: the test classes this change edits that no verify command of the brief runs, though one
+    of them names their module with a -k. That is the gap T-15420 was filed for, and the only one worth a refusal: on
+    1 January 217 of 1,189 open tasks named a module of their own scope with a -k (k_leaves_out_reached warns of those).
+    A command this can't read as one plain run.py call counts where it may run the module (_may_run_module), and so does a -k
+    with no module, which picks from the whole suite. red: as there. A module whose hunks don't fit the file as it is now (a later
+    commit moved its lines) goes on the list unsure, the same pairs, never among the classes the change edits."""
+    read = [(cmd, *_runner_selectors(cmd)) for cmd in cmds if cmd]
+    out = []
+    for module, hunks in sorted(_changed_test_hunks(diff).items()):
+        narrow = [(cmd, filters) for cmd, names, filters in read if filters and module in names and not set(filters) <= set(red or ())]
+        if not narrow or any(not names and not filters and _may_run_module(cmd, module) for cmd, names, filters in read):
+            continue
+        try:
+            with open(os.path.join(root, "plugin", "tests", module + ".py"), encoding="utf-8") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError):  # taken out, or no test file the runner could read
+            continue
+        left, edited = [], _changed_test_classes(hunks, text)
+        if edited is None:
+            if unsure is not None:
+                unsure.append((narrow[0][0], f"the change to {module} doesn't fit the file as it is now, so whether the -k leaves out a "
+                                             "class it edits can't be said"))
+            continue
+        for cls, tests in edited.items():
+            if not tests:
+                continue
+            ids = [f"{module}.{cls}", *(f"{module}.{cls}.{t}" for t in tests)]
+            if not any(n.rstrip(".") in ids or n == module and (not filters or any(k in i for k in filters for i in ids))
+                       for _, names, filters in read for n in names or ([module] if filters else [])):
+                left.append(f"{module}.{cls}")
+        if left:
+            more = f" and {len(left) - 5} more" if len(left) > 5 else ""
+            cmd, filters = narrow[0]
+            out.append((cmd, f"-k {' -k '.join(filters)} leaves out {len(left)} test class(es) this change edits, and no other criterion "
+                             f"runs them: {', '.join(left[:5])}{more}: run {module} whole, or name each (run.py {left[0]})"))
     return out
 
 

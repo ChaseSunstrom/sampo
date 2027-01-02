@@ -1,6 +1,7 @@
 """T-10454: the trunk heartbeat runs the suite on trunk HEAD when no merge is pending, writes one trunk_heartbeat ledger row
 per run, and files each failing class through the one trunk-red FIX (a repeat files none). The suite itself is never
 started here: lanes._pm_cmd_at is stubbed with the verdict under test. Temp repos."""
+import contextlib
 import json
 import os
 import subprocess
@@ -40,7 +41,7 @@ class TrunkHeartbeat(ForemanTestCase):
             pt.start()
             self.addCleanup(pt.stop)
 
-    def _suite(self, main, sha, cmd, limit=900):
+    def _suite(self, main, sha, cmd, limit=900, **_):
         self.ran.append(sha)
         if isinstance(self.verdict, BaseException):  # a run that raises: ended from outside, or a lost tree
             raise self.verdict
@@ -87,6 +88,29 @@ class TrunkHeartbeat(ForemanTestCase):
             self.assertIn("why", got)
         self.assertEqual(self.rows(), [], "an ended run writes no row, so the next call runs it again")
         self.assertEqual(self.red_fixes(), [], "an ended run files nothing")
+
+    def test_every_end_of_the_heartbeat_leaves_its_own_kind_of_row(self):  # T-16030
+        for err, words in ((self.lanes._PmEnded("a ship took the slot"), "a ship"), (c.PolicyError("the tree is gone"), "gone"),
+                           (c.VerifyInterrupted(143), "SIGTERM"), (RuntimeError("boom"), "RuntimeError: boom"), (KeyboardInterrupt(), "KeyboardInterrupt")):
+            with self.subTest(err=repr(err)):
+                self.verdict, before = err, len(c.ledger_events(self.p, ("postmerge_ended",)))
+                with contextlib.suppress(RuntimeError, c.VerifyInterrupted, KeyboardInterrupt):
+                    self.beat()
+                rows = [e["data"] for e in c.ledger_events(self.p, ("postmerge_ended",))][before:]
+                self.assertEqual([(r["heartbeat"], r["result"]) for r in rows], [(True, "no_verdict")])
+                self.assertIn(words, rows[0]["why"])
+                self.assertIn("ran_s", rows[0])
+        self.assertEqual(self.rows(), [], "none of them holds the next heartbeat back")
+
+    def test_a_heartbeat_out_of_time_is_told_from_one_without_a_worktree(self):  # T-16030
+        for said in ("the suite did not end in its time", ""):
+            def none(*a, why=(), **kw):
+                why.extend([said] if said else [])
+            with mock.patch.object(self.lanes, "_pm_cmd_at", side_effect=none):
+                self.assertEqual(self.beat()["result"], "no_verdict")
+            row = self.rows()[-1]["data"]
+            self.assertIn(said or "could not make the scratch worktree", row["why"])
+            self.assertIn("ran_s", row)
 
     def test_a_pending_merge_skips_the_run(self):
         pm = self.lanes._pm_dir(self.p)

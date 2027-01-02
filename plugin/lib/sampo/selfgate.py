@@ -360,10 +360,13 @@ def _verdicts(plugin, cmds, limit=600):
     of at most REPLAY_CHUNK, up to REPLAY_JOBS processes at once, so one long replay on a loaded machine can't time the gate out; a
     chunk that times out is run once more, alone, before the gate says it couldn't run. T-9867: .closure is the union of
     what the chunks recorded (see _Verdicts). T-7047: limit (seconds a chunk may
-    run) is the replay stage's remaining deadline. T-7047 review: one window for the whole call. A chunk's first run gets
-    a third of what the window has left when it starts, so a timed-out chunk's retry gets wider than its first run (T-11358), and queued chunks
-    never start a run past the window. T-11358: the window is scaled by the load per CPU (up to REPLAY_LOAD_CAP), so a
-    replay on a loaded machine has the room its CPU share takes; its retry then gets a wider window than an unloaded one."""
+    run) is the replay stage's remaining deadline. T-7047 review: one window for the whole call. Queued chunks never start
+    a run past the window. T-15844: a chunk's first run gets a fair share of what the window has left when it starts: that
+    window over the rounds its worker needs for the chunks not yet started, never less than a third, and two thirds in the
+    last round, so a chunk that needs more than a third is mostly answered by its first run. A hung chunk is cut at its
+    share and its retry, alone, gets what the window has left. T-11358: the
+    window is scaled by the load per CPU (up to REPLAY_LOAD_CAP), so a replay on a loaded machine has the room its CPU
+    share takes."""
     from sampo import breaker
     load = c.load_factor()
     # Load may use spare time, never extend the enclosing stage or a base reservation.
@@ -371,13 +374,17 @@ def _verdicts(plugin, cmds, limit=600):
     # Several independent pilots share this machine. Keep every check and the same deadline.
     with QUIET.cv:
         share = max(1, REPLAY_JOBS // max(1, QUIET.replays))
-    jobs = min(share, 1 if load >= 3 else 2 if load >= 1.5 else REPLAY_JOBS)
+    # T-15844: two up to a load of 4 per CPU: one alone ran out of the window at 3 to 4, where a second adds 1 process to 50
+    jobs = min(share, 1 if load >= 4 else 2 if load >= 1.5 else REPLAY_JOBS)
     # Each process may parse the whole library for the guard's writer index. Prefer one
     # chunk per worker, keeping small batches together and bounding the work per retry.
     width = min(REPLAY_CHUNK, max(250, (len(cmds) + jobs - 1) // jobs))
     chunks = [cmds[i:i + width] for i in range(0, len(cmds), width)]
     if not chunks:
         return _Verdicts()
+    workers = max(1, min(jobs, len(chunks)))
+    unstarted = [len(chunks)]  # T-15844: chunks that have not started a run yet (their first run's share depends on it)
+    unstarted_lock = threading.Lock()
 
     def run(ch, retry=False):
         # Lane pools start at different times. A snapshot of the load alone cannot bound their combined peak.
@@ -387,7 +394,15 @@ def _verdicts(plugin, cmds, limit=600):
             left = end - breaker._now()
             if left < 1:
                 raise ReplayTimeout("guard replay: the replay's deadline has passed")
-            got = _run_chunk(plugin, ch, left if retry else max(1.0, left / 3))
+            if retry:
+                share = left
+            else:
+                with unstarted_lock:
+                    rounds = -(-unstarted[0] // workers)  # this chunk and those after it, per worker
+                    unstarted[0] -= 1
+                # the last round keeps a third for a retry, a round before it takes a half or a third: never less than a third
+                share = max(1.0, left * 2 / 3 if rounds == 1 else left / min(3, rounds))
+            got = _run_chunk(plugin, ch, share)
             if got is not None and breaker._now() >= end:
                 raise ReplayTimeout("guard replay: the chunk finished past its deadline")
             return got
@@ -395,7 +410,7 @@ def _verdicts(plugin, cmds, limit=600):
             _REPLAY_SLOTS.release()
 
     import concurrent.futures  # T-11077: at the pool, not at import (the gate's import loads logging and traceback)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(jobs, len(chunks)))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         parts = list(pool.map(run, chunks))
     out, rec, taint = _Verdicts(), {"unknown": False, "paths": set(), "listed": set()}, []
     for ch, got in zip(chunks, parts):  # the pool is done: a retry has the machine to itself

@@ -1,0 +1,29 @@
+{
+  "name": "md-reference-links",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List, for one Markdown file, the reference-style link definitions that no link uses and the full or collapsed references that have no definition, each with its line number, leaving out code blocks, code spans and footnotes.",
+  "examples": [
+    "which link definitions in notes.md are never used",
+    "are there any [text][label] references with no matching definition in the README",
+    "check the reference links in docs/guide.md for dead or missing labels",
+    "list the unused link reference definitions in this file with line numbers",
+    "any broken reference-style links in CHANGELOG.md",
+    "which labels at the bottom of this doc does nothing point at"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "pattern": ".*\\.md",
+        "description": "the Markdown file, relative to the worktree"
+      }
+    }
+  },
+  "suggest": false,
+  "files": ["$path"]
+}

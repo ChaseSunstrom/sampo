@@ -39,7 +39,7 @@ def tidy(p, briefs, now):
         return None
     why = ([_n(stale, "stale scratch worktree")] if stale else []) \
         + ([f"last tidy {days:.0f} days ago"] if days is not None else [])
-    return f"sampo tidy ({', '.join(why)})"
+    return f"sampo tidy ({', '.join(why)}); the user's /sampo:tidy goes through the findings"  # T-15558: a skill that only the user starts
 
 
 def release(p, briefs, now):
@@ -84,18 +84,45 @@ def _hits(p, briefs, now, names):
     return out
 
 
-def unused(p, names):
-    """Of these feature names, the ones sampo usage counts unused over WINDOW_DAYS: no run, no load, no read."""
+USED_FILE = "fits-used.json"  # T-15210: what the last full scan found (a line of its own: the sink check reads the name)
+USED_S = 6 * 3600  # and how long it is good for
+
+
+def _used(n, names):
+    return {x for x in names if n["commands"][x] or n["skills"][x] or n["playbooks"][x]}
+
+
+def unused(p, names, now=None):
+    """Of these feature names, the ones sampo usage counts unused over WINDOW_DAYS: no run, no load, no read.
+    T-15210: the full scan reads every transcript of the window (47 GB on 2026-12-27, 174 s), so its answer is saved for
+    USED_S; between scans only the events since the last one are read. A skill load the events never saw counts at the
+    next scan."""
+    import json
     from sampo import cost
-    n = cost.counts(p, cost._since(WINDOW_DAYS))
-    return [x for x in names if not (n["commands"][x] or n["skills"][x] or n["playbooks"][x])]
+    now, path = time.time() if now is None else now, os.path.join(p.dir, USED_FILE)
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        at, known, used = float(d["at"]), set(d["names"]), set(d["used"])
+        if 0 <= now - at < USED_S and known >= set(names):
+            used |= _used(cost.counts(p, c.iso(at)[:19], transcripts=False), names)
+            return [x for x in names if x not in used]
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    every = sorted({*PROBES, *names})
+    used = _used(cost.counts(p, cost._since(WINDOW_DAYS)), every)
+    try:
+        c.write_atomic(path, json.dumps({"at": now, "names": every, "used": sorted(used)}), durable=False)
+    except OSError:
+        pass
+    return [x for x in names if x not in used]
 
 
 def hits(p, briefs, now):
     """The probes' reasons for the features that fit now and are unused, in PROBES order (the usage scan only once
     a probe hits)."""
     got = _hits(p, briefs, now, PROBES)
-    return [got[x] for x in unused(p, list(got))] if got else []
+    return [got[x] for x in unused(p, list(got), now)] if got else []
 
 
 def due(p, briefs, now):

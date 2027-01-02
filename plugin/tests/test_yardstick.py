@@ -391,3 +391,24 @@ class Gap(Fixture):
 
     def test_empty_table_says_so(self):
         self.assertIn("No bench rows", yardstick.table({}))
+
+
+class BareRow(Fixture):
+    """T-15723: a row run under the plain bare harness with no model name is the bare control, not Claude's default
+    model, so it is labelled bare and sits on neither side of the gap."""
+
+    def test_bare_row_stays_bare(self):
+        self.cases("bare-none", None, {"T-1": False}, bare=True)  # the bare harness, no model given
+        self.cases("plain-sonnet", "sonnet", {"T-1": True})  # plain Sampo with a named Claude model
+        by = {r["harness"]: r for r in self.rows()}
+        self.assertEqual((by["bare"]["arm"], by["bare"]["passed"]), ("bare", False), by)
+        self.assertEqual(by["sampo"]["arm"], "claude")
+        kind = by["bare"]["kind"]
+        scores = yardstick.gap(self.rows(), "bare")[kind]
+        self.assertEqual((scores["claude_n"], scores["other"]), (0, 1), scores)  # not folded into claude's side
+        self.assertEqual(yardstick.arm_of(None, {}, harness="bare"), "bare")
+        self.assertEqual(yardstick.arm_of("", {}, harness="bare"), "bare")
+        self.assertEqual(yardstick.arm_of(None, {}, harness="sampo"), "claude")  # plain Sampo, no model: still Claude
+        self.assertEqual(yardstick.arm_of(None, {}), "claude")  # no harness named: the old default holds
+        self.assertEqual(yardstick.arm_of("sonnet", {}, harness="bare"), "claude")  # a named model keeps its arm
+        self.assertEqual(yardstick.arm_of("gemma", PROFILES, harness="bare"), "local")

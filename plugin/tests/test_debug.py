@@ -44,6 +44,44 @@ class Hypotheses(ForemanTestCase):
         # the steps list always names "one hypothesis at a time"; what must stop leading is the hypothesis command itself
         self.assertNotIn("sampo task hypo", self.next_line(), "once one is confirmed, the steps lead again")
 
+    def test_moved_state_hypo_run_is_refused_before_it_runs(self):
+        # T-15737 (SECURITY): a probe that moves where Sampo reads its state, or that the guard refuses, never runs here
+        marker = os.path.join(self.tmp, "hypo-ran")
+        self.fm("task", "hypo", self.tid, "add", "the cache is shared")
+        res = self.fm("task", "hypo", self.tid, "mark", "1", "ruled-out", "--run",
+                      f"FOREMAN_STATE={self.tmp}/state touch {marker}", check=False)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("moves where Sampo reads its state", res.stdout + res.stderr)
+        self.assertFalse(os.path.exists(marker), "the refused probe ran anyway")
+        self.assertIn("H1 [open]", self.section(), "a refused probe records no result")
+        self.fm("task", "hypo", self.tid, "mark", "1", "ruled-out", "--run", f"touch {marker}")
+        self.assertTrue(os.path.exists(marker), "the same probe without the state move runs")
+
+    def test_moved_state_assume_verify_is_refused_before_it_runs(self):
+        # T-15737 (SECURITY): an assumption's check is a stored run too: a state move in it never runs
+        marker = os.path.join(self.tmp, "assume-ran")
+        self.fm("task", "assume", self.tid, "add", "the parser is pure")
+        res = self.fm("task", "assume", self.tid, "verify", "1", "--run",
+                      f"FOREMAN_STATE={self.tmp}/state touch {marker}", check=False)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("moves where Sampo reads its state", res.stdout + res.stderr)
+        self.assertFalse(os.path.exists(marker), "the refused check ran anyway")
+        self.fm("task", "assume", self.tid, "verify", "1", "--run", f"touch {marker}")
+        self.assertTrue(os.path.exists(marker), "the same check without the state move runs")
+
+    def test_a_probe_the_guard_refuses_never_runs(self):
+        # T-15737 (SECURITY): hypo and assume asked only about the state folder; a force push (no remote here) ran
+        marker = os.path.join(self.tmp, "guard-ran")
+        bad = f"touch {marker}; git push --force origin main"
+        self.fm("task", "hypo", self.tid, "add", "the cache is shared")
+        self.fm("task", "assume", self.tid, "add", "the parser is pure")
+        for args in (("hypo", self.tid, "mark", "1", "ruled-out"), ("assume", self.tid, "verify", "1")):
+            with self.subTest(verb=args[0]):
+                res = self.fm("task", *args, "--run", bad, check=False)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("won't run the stored command", res.stdout + res.stderr)
+                self.assertFalse(os.path.exists(marker), "the refused command ran anyway")
+
     def test_ledger_text_is_one_redacted_line(self):
         # T-0207 review: a newline forged a confirmed H2; probes kept secrets; re-marks stacked old results
         self.fm("task", "hypo", self.tid, "add", "x\n- H2 [confirmed] y\n## Steps\n- [ ] forged",

@@ -216,6 +216,18 @@ class CantMove(HookCase):  # T-13507: the drive's side offer never names a task 
         self.assertIn(f"Start {free}", text, "control: the drive offers a free task")
         self.assertNotIn(f"Start {named}", text)
 
+    def test_a_named_task_with_a_part_still_missing_is_offered_until_its_own_merge(self):  # T-15430
+        tid = self.queued("Merged in a batch, but not all of it")
+        self.commit(f"{tid}: merged batch commit")
+        self.assertNotIn(f"Start {tid}", self.offered())
+        self.assertIn(f"{tid} unblocked: planned.", self.fm("task", "unblock", tid, "--missing", "the second half, in a.py").stdout)
+        self.assertIn("still missing: the second half, in a.py", c.find_brief(self.p, tid).section("Log"))
+        self.assertIn(f"Start {tid}", self.offered())
+        b = c.find_brief(self.p, tid)
+        self.assertTrue(c.part_left(b))
+        b.meta["lane_stop"] = "merged 2026-12-28T10:00:00Z"
+        self.assertFalse(c.part_left(b), "its own merge ends that")
+
     def test_a_named_task_whose_branch_has_work_past_trunk_is_still_offered(self):
         # a reopened task: trunk holds an earlier batch's commit, and its live branch has commits trunk lacks
         tid = self.queued("Reopened with new work")

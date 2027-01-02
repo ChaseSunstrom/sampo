@@ -181,5 +181,27 @@ class Closes(ForemanTestCase):
         self.assertIsNone(real(None))
 
 
+class NotRunIsNotRed(unittest.TestCase):  # T-16033: a class the run's deadline cut is 'not run' in the record, never 'failed'
+    """The three ways a deadline cuts a class (killed while running, not started, never started at the admission) are
+    stopped, not failed: no failure entry, no 'red at' line naming it; the record counts it as not run."""
+
+    def test_a_class_the_deadline_cut_is_not_run_and_not_failed(self):
+        import run  # the runner's own module is on the path (plugin/tests)
+        red = ("test_x.Red", 1, "FAIL: test_bad (test_x.Red.test_bad)\n" + "-" * 70 + "\nAssertionError: 1 != 2\n", 1, 0.1)
+        killed = ("test_x.Slow", -9, "run.py: test_x.Slow still running at the run's deadline (3s in): killed (T-1809)\n", 0, 3.0)
+        not_started = ("test_x.Late", 1, run.NOT_STARTED, 0, 0.0)
+        results = [red, killed, not_started]
+        real, stopped = run.split_failures(results)
+        self.assertEqual([r[0] for r in stopped], ["test_x.Slow", "test_x.Late"])
+        self.assertEqual([r[0] for r in real], ["test_x.Red"])
+        self.assertEqual([e["class"] for e in run.fail_entries(real, lambda j: j, [])], ["test_x.Red"])
+        rec = dict(ok=False, t=1, classes=3, classes_not_run=2, n_not_run=2, not_run=["test_x.Slow", "test_x.Late"],
+                   failed=run.fail_entries(real, lambda j: j, []))
+        lines = run.record_lines(rec)
+        self.assertIn("stopped at its deadline, 2 classes not run", lines[-1])
+        named = [line for line in lines if "test_x.Slow" in line or "test_x.Late" in line]
+        self.assertEqual(named, [], "a cut class is not named as a failure: " + repr(lines))
+
+
 if __name__ == "__main__":
     unittest.main()

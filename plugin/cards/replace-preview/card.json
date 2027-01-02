@@ -1,0 +1,41 @@
+{
+  "name": "replace-preview",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Show, as a unified diff with the count per file, every change a regular-expression replacement would make across the files of a folder or glob, without writing any file.",
+  "examples": [
+    "what would renaming fetch_user to load_user change in src",
+    "preview the regex replace of old_name with new_name before I run it",
+    "how many places would a sed-style substitution touch, and show the diff",
+    "dry run the replacement of this pattern across the python files",
+    "show me the diff a find and replace would make in the docs, per file",
+    "what does swapping this deprecated call for its new form change, without writing anything"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["pattern", "replacement", "root"],
+    "properties": {
+      "pattern": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "the regular expression to replace, in Python's re syntax (a plain name is a regex too); it is matched across the whole text of each file, so a \\n can span lines"
+      },
+      "replacement": {
+        "type": "string",
+        "maxLength": 200,
+        "description": "the text put in place of each match, in Python's re.sub syntax: \\1 or \\g<name> for a group; an empty string deletes the matches"
+      },
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to preview, relative to the worktree: a folder such as src (its files, nested ones too), a glob such as src/*.py, or * for the whole tree; a glob of . is refused, so name * for the whole tree"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

@@ -23,6 +23,7 @@ import time
 
 from sampo import core as c
 from sampo import instr
+from sampo.base import deniedfiles
 
 VERSION = "2025-06-18"  # what initialize answers a client that names none
 MODERN = "2026-07-28"  # stateless: no initialize, no ping
@@ -32,8 +33,9 @@ _TEXT = {"type": "object", "properties": {}, "additionalProperties": False}
 PATH_CAP, QUERY_CAP, TEXT_CAP = 1000, 500, 200_000
 SECTIONS = ["verify", "test", "do", "avoid", "review"]
 BATCH_MAX, BATCH_SECTION, BATCH_TOTAL = 8, 12_000, 24_000  # K-395506: entries per batch; characters kept per entry, at most in all
-BATCH_REFUSED = ("do", "decide", "batch", "connector_call")  # a connector's call leaves the machine; do runs routines that change state, decide books a ledger event, batch never nests
+BATCH_REFUSED = ("do", "decide", "batch", "connector_call", "tree")  # a connector's call leaves the machine; do runs routines that change state, decide books a ledger event, tree starts paid work, batch never nests
 # a routine runs the checkout's own code (a mod's tests), and this server stands outside the sandbox a worker's Bash is in
+TREE_STARTS = ("run", "resume", "stop")  # T-15274: what starts or ends paid work; the other actions only read
 DO_IN_BASH = "an unattended worker runs a routine with the Bash tool (sampo do NAME), where it stays in the worker's sandbox"
 
 
@@ -127,7 +129,7 @@ TOOLS = [
      "held-out exam, the top gaps, and how many Haiku smoke lines it left out.", _TEXT,
      lambda a, p: ["exam", "scorecard"]),
     ("genesis_status", "The Genesis tower's status (fm genesis status): which generation it's on, its files, coverage, "
-     "the one next action and its command, the last exam result.", _TEXT, lambda a, p: ["genesis", "status"]),  # T-2201
+     "the next action (none while switched off), the last exam result.", _TEXT, lambda a, p: ["genesis", "status"]),  # T-2201
     ("triggers", "Each trigger that files tasks (T-2276): fired, done, dropped, open, precision, route; the builder "
      "lanes recovering and the self-fix trials (T-2364), as JSON. Read-only.", _TEXT,
      lambda a, p: ["triggers", "--json"]),
@@ -150,6 +152,14 @@ TOOLS = [
      _obj(["kind", "prompt", "choices"], kind=_str("what is decided, e.g. intake-type", cap=40),
           prompt=_str("the question", cap=4000),
           choices={"type": "array", "items": {"type": "string", "maxLength": 80}, "minItems": 2, "maxItems": 12}), None),
+    # T-15274: a TREE in one call; run and stop are paid work, so _call refuses them to an unattended worker
+    ("tree", "A TREE over this project: action run (words: what the user wants of it, in their words) starts a detached, "
+     "paid (at most $40), read-only job that splits the project into pieces, audits and checks each and writes one plan, and "
+     "answers its id at once; resume goes on from the same tree's folder with no words (T-15275); status, plan, wishes, stop "
+     "(id; none: the newest) and list follow it (sampo tree).",
+     _obj(["action"], action=_str("run, resume, status, plan, wishes, stop or list", cap=8),
+          words=_str("run: what the tree is for", cap=4000),
+          id=_str("resume, status, plan, wishes, stop: the tree's id, e.g. tree-1a2b3c", cap=20)), lambda a, p: _tree_argv(a)),
     # T-3923: one call runs a routine (plugin/macros, sampo do NAME): the same five lines the CLI prints; the name must be
     # a registered routine's, so a client sends no verb of its own
     ("do", "Run a Sampo one-call routine (sampo do NAME; `sampo do --list` names them): its steps run in order and it "
@@ -302,6 +312,13 @@ WRITES = [
 def shell_form(name, args):
     """The shell command a write tool's call stands for, for the hook to judge as it judges a typed one: None for a tool
     that is no write. A call this server would refuse for its arguments stands for the bare verb."""
+    if name == "tree":  # T-15274: run, resume and stop are judged as typed; status, plan and list are reads
+        if not isinstance(args, dict) or args.get("action") not in TREE_STARTS:
+            return None
+        try:
+            return shlex.join(["sampo", *_tree_argv(args)])
+        except _Bad:
+            return f"sampo tree {args['action']}"
     row = next((t for t in WRITES if t[0] == name), None)
     if row is None:
         return None
@@ -375,6 +392,15 @@ def _val(args, key, cap, choices=None):
     return v
 
 
+def _tree_argv(args):
+    """T-15274: the tree tool's verb. The words go after '--' and may not start with '-'; an id is only a tree's."""
+    action = _need(args, "action", r"run|resume|status|plan|wishes|stop|list")
+    if action == "run":
+        return ["tree", "run", "--", _val(args, "words", 4000)]
+    from sampo import treerun  # its own rule for an id: a second one here could drift
+    return ["tree", action] + ([_need(args, "id", treerun.ID.pattern)] if "id" in args else [])
+
+
 def _inside(p, args, key, shape=r"(.*)"):
     """A path argument (group 1 of shape) that resolves, links followed, inside the project's root."""
     v = _val(args, key, PATH_CAP)
@@ -386,12 +412,11 @@ def _inside(p, args, key, shape=r"(.*)"):
     if not real or os.path.commonpath([root, real]) != root:
         raise _Bad(f"{key}: {c.fit(c.plain(v), 80)} is outside the project; only paths under its root are served")
     if _SECRET.search(os.path.relpath(real, root)):
-        raise _Bad(f"{key}: {c.fit(c.plain(v), 80)} looks like a secret (.env, keys, .git): never served")
+        raise _Bad(f"{key}: {c.fit(c.plain(v), 80)} looks like a secret (.env, keys, credentials, .git): never served")
     return v
 
 
-_SECRET = re.compile(r"(^|/)(\.git(/|$)|\.env(\.[^/]*)?$|id_(rsa|dsa|ecdsa|ed25519)[^/]*$|[^/]*\.(pem|key|p12|pfx|jks)$"
-                     r"|\.npmrc$|\.pypirc$|\.netrc$|credentials[^/]*$)")
+_SECRET = deniedfiles.SECRET  # T-15274: one list, with the reviewers' and the tree's, but for their databases (the data tool)
 
 
 def _need(args, key, pattern):
@@ -508,6 +533,8 @@ def _call(p, name, args):
         return f"arguments: an object with only {', '.join(tool[2]['properties']) or 'no keys'}", True
     if name == "do" and c.unattended_worker():
         return DO_IN_BASH, True
+    if name == "tree" and args.get("action") in TREE_STARTS and c.unattended_worker():
+        return "an unattended worker starts no tree: the session that launched it does (sampo tree run)", True
     if name == "connector_call":  # T-10541
         from sampo.connectors import taskuse
         given = args.get("args", {})

@@ -11,6 +11,10 @@ from sampo import core as c
 from sampo import outcomes
 
 
+# a hang guard: the census took 19 s CPU here (2026-12-27) and passed 30 s on a hosted runner
+CENSUS_S = 120
+
+
 class Probes(Base):
     def feature(self, signal, days=2):
         tid = self.done("Add the widget", "FEATURE", "true", "--outcome", signal)
@@ -112,8 +116,8 @@ class Probes(Base):
         self.assertEqual(len({id(call.args[0]) for call in search.call_args_list}), 1)
 
     def test_census_capture_files_at_most_ten_once_each(self):
-        first = json.loads(self.fm("outcomes", "--census", "--capture", "--json").stdout)["captured"]
-        again = json.loads(self.fm("outcomes", "--census", "--capture", "--json").stdout)["captured"]
+        first = json.loads(self.fm("outcomes", "--census", "--capture", "--json", timeout=CENSUS_S).stdout)["captured"]
+        again = json.loads(self.fm("outcomes", "--census", "--capture", "--json", timeout=CENSUS_S).stdout)["captured"]
         self.assertEqual(len(first), 10)
         self.assertFalse(set(first) & set(again))
 
@@ -152,7 +156,7 @@ class Probes(Base):
         self.assertEqual(json.loads(self.fm("outcomes", "--backfill", "--json").stdout)["proposals"][0]["task"], none)
 
     def test_the_census_lists_never_used_and_ineffective_items(self):
-        data = json.loads(self.fm("outcomes", "--census", "--json").stdout)
+        data = json.loads(self.fm("outcomes", "--census", "--json", timeout=CENSUS_S).stdout)
         self.assertIn("verb:scout", {f"{i['kind']}:{i['name']}" for i in data["items"]})
         self.assertTrue(all({"exists", "used", "effective"} <= set(i) for i in data["items"]))
 

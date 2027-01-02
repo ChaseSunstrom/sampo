@@ -11,7 +11,7 @@ from unittest import mock
 
 from helpers import ForemanTestCase
 
-from sampo import core as c
+from sampo import core as c, eco
 from sampo import outcomes
 
 REQUIRED = ("name", "built", "switch", "default", "harnesses", "reach", "headless", "used", "action")
@@ -112,7 +112,7 @@ class CensusFeatures(ForemanTestCase):
                    gone=feat(reach=""))
         self.only_features()
         first = json.loads(self.census_run(capture=True))["captured"]
-        titles = sorted(b.title for b in c.load_briefs(self.p) if b.id in first)
+        titles = sorted(row["text"] for row in eco.small_rows(self.p))
         self.assertEqual(len(first), 3)  # off, gone and idle (on, unused): every row here is a gap
         self.assertTrue(all(t.startswith("Outcome census: feature ") for t in titles))
         self.assertIn("opt-in, off", " ".join(titles))

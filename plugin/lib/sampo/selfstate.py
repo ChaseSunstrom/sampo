@@ -7,6 +7,7 @@ compute() is pure: a facts dict in, items out (a fact that is None is unknown an
 import json
 import os
 import re
+import sys
 import time
 
 from sampo import core as c
@@ -25,8 +26,7 @@ ORPHAN_RED_N = 3  # orphaned wait loops
 DISK_RED_GB = 9.0  # under this, free space before a train (memory: under ~9 GB)
 CUT_WINDOW_S = 12 * 3600  # T-14057: the land log's trains of this window are the run that counts as cut
 OOM_LINE = re.compile(r"\bKilled process \d+ \(")  # the kernel's line for each process it killed for memory
-TMP_QUOTA_BYTES = 3.6e9  # T-13534: the per-user /tmp quota (tmpfs EDQUOT near 3.6 GB under /tmp/claude-<uid>, 2026-12-13)
-TMP_RED = 0.75  # the share of that quota at which the digest says red
+TMP_RED = 0.75  # the share of the /tmp space or files this user may hold at which the digest says red (T-13534)
 
 
 def _item(key, value, red, fix):
@@ -96,7 +96,7 @@ def compute(f, now):
     if f.get("oom_kills") is not None:
         k = f["oom_kills"]
         items.append(_item("oom", f"{k} OOM kills in the last hour", k > 0, "sampo doctor -v"))
-    if f.get("tmp_share") is not None:  # T-13534: the claude-<uid> folder against the per-user /tmp quota
+    if f.get("tmp_share") is not None:  # T-13534: what this user holds against the per-user /tmp quota
         s = f["tmp_share"]
         items.append(_item("tmp", f"{s:.0%} of the /tmp quota", s >= TMP_RED,
                            "remove old scratch files under /tmp, or move big ones out of it"))
@@ -248,28 +248,33 @@ def _tmp_is_tmpfs(path):
     return bool(hits) and max(hits, key=lambda m: len(m[1]))[2] == "tmpfs"
 
 
-def _tmp_share_if_quota(root):
-    """T-13534: _tmp_share for `root` when it sits on a tmpfs, else None (no item: no quota to be red against)."""
-    return _try(_tmp_share, root) if _tmp_is_tmpfs(root) else None
-
-
-def _tmp_share(root, quota=TMP_QUOTA_BYTES):
-    """T-13534: the share of the per-user /tmp quota that the claude-<uid> folder at `root` holds, from its allocated
-    blocks (what a tmpfs quota counts); None when a folder can't be read. A symlink is counted as itself, never followed."""
-    if not os.path.lexists(root):
-        return 0.0
-    total, todo = 0, [root]
-    while todo:
-        try:
-            with os.scandir(todo.pop()) as it:
-                for e in it:
-                    if e.is_dir(follow_symlinks=False):
-                        todo.append(e.path)
-                    else:
-                        total += e.stat(follow_symlinks=False).st_blocks * 512
-        except OSError:
+def _tmp_quota(path):
+    """This user's (bytes held, bytes allowed, files held, files allowed) on the tmpfs at `path`, as the kernel counts them
+    (Linux 6.6 and newer; 0 allowed: no limit); None where it can't say."""
+    import ctypes
+    if not sys.platform.startswith("linux"):
+        return None
+    got = (ctypes.c_uint64 * 9)()  # struct if_dqblk: limits in KiB, then what is held in bytes; its last word is a set of flags
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        if ctypes.CDLL(None, use_errno=True).syscall(443, fd, 0x800007 << 8, os.getuid(), ctypes.byref(got)):  # quotactl_fd, Q_GETQUOTA
             return None
-    return total / quota
+    finally:
+        os.close(fd)
+    return got[2], got[0] * 1024, got[5], got[3]
+
+
+def _tmp_share(path):
+    """T-13534: the share of a /tmp in memory that is used up, of its space or its files, whichever is nearer its end: this user's
+    share of a per-user limit, or everybody's of the whole. None for a /tmp on disk. It was a walk over one folder against a
+    limit of 3.6 GB measured once: red at 5 GB on 2026-12-28, where the kernel allows this user 26."""
+    if not _tmp_is_tmpfs(path):
+        return None
+    whole, mine = os.statvfs(path), _tmp_quota(path)
+    shares = [1 - whole.f_bavail / whole.f_blocks if whole.f_blocks else 0.0, 1 - whole.f_favail / whole.f_files if whole.f_files else 0.0]
+    if mine:
+        shares += [held / most for held, most in (mine[:2], mine[2:]) if most]
+    return max(shares)
 
 
 def gather(p, now):
@@ -289,7 +294,7 @@ def gather(p, now):
             "orphan_lanes": building and building[0],
             "nodes": _nodes(now), "run_alive": _run_alive(), "parallel": building and building[1], "load": load,
             "ncpu": os.cpu_count(), "disk_free_gb": free, "mem_free_mb": _try(c._mem_available_mb), "oom_kills": _try(_oom_kills), "inbox": _inbox(p, now),
-            "tmp_share": _tmp_share_if_quota(os.path.join(c.gettempdir(), f"claude-{os.getuid()}"))}
+            "tmp_share": _try(_tmp_share, c.gettempdir())}
 
 
 def _path(p):

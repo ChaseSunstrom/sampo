@@ -5,13 +5,15 @@ import errno
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
 import unittest
 from unittest import mock
 
-from helpers import ForemanTestCase, read_text
+from helpers import FM, ForemanTestCase, read_text
 
 from sampo import budget as bud
 from sampo import cost
@@ -1491,6 +1493,189 @@ class TaskCap(ForemanTestCase):  # T-10427
             stream.write("broken")
         with self.assertRaisesRegex(bud.BudgetError, "ledger"):
             bud.check_task("T-1", self.p)
+
+
+class RunnerEnvTrust(ForemanTestCase):  # T-14024: what a session's own environment can't undo
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo, *args], check=True, capture_output=True, text=True)
+
+    def task(self, *extra, cwd=None):
+        return json.loads(self.fm("task", "new", "Trusted runs", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                  "--step", "s", "--json", *extra, cwd=cwd).stdout)["id"]
+
+    def evidence_of(self, tid):
+        return " ".join(c.find_brief(c.find_project(self.repo), tid).evidence())
+
+    @unittest.skipUnless(sys.platform == "linux", "the processes above are read from /proc")
+    def test_task_cap_raise_refused_after_env_unset(self):  # T-12568
+        self.fm("init")
+        self.fm("budget", "set", "--task", "8")
+        path = os.path.join(self.home, "state", "budget.json")
+        before = read_text(path)
+        # a driven session's child drops the mark, then raises the cap with the real CLI
+        scrub = ("import os, subprocess, sys\n"
+                 "env = {k: v for k, v in os.environ.items() if not k.endswith('_DRIVE_TASK')}\n"
+                 "sys.exit(subprocess.run(sys.argv[1:], env=env).returncode)\n")
+        for args in (("--task", "9"), ("--task-off",)):
+            r = subprocess.run([sys.executable, "-c", scrub, sys.executable, "-B", FM, "budget", "set", *args,
+                                "--because", "retry"], cwd=self.repo, capture_output=True, text=True,
+                               env=dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_DRIVE_TASK="T-1"))
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("outside a worker or lane: process", r.stdout + r.stderr)
+            self.assertEqual(read_text(path), before)
+
+    def test_task_cap_raise_refused_in_a_pid_namespace_of_its_own(self):  # T-12568: nothing above it is in sight
+        wraps = [w for w in (["bwrap", "--bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid", "--"],
+                             # nested: the inner uid map reads "0 0 1", a root that is only the outer namespace's
+                             ["unshare", "-Ur", "unshare", "-Urpf", "--mount-proc"])
+                 if shutil.which(w[0]) and not subprocess.run([*w, "true"], capture_output=True).returncode]
+        if not wraps:
+            self.skipTest("nothing here can make a pid namespace")
+        self.fm("init")
+        self.fm("budget", "set", "--task", "8")
+        path = os.path.join(self.home, "state", "budget.json")
+        before = read_text(path)
+        marks = ("_DRIVE_TASK", "_LANE_CHILD", "_WORKER_OF", "_UNATTENDED", "_PILOT_HEADLESS", "_PILOT_LANE",
+                 "_PILOT_MAIN", "CLAUDE_CODE_ENTRYPOINT")
+        env = {k: v for k, v in os.environ.items() if not k.endswith(marks)}
+        for wrap in wraps:
+            with self.subTest(wrap=wrap[0]):
+                shell = ["sh", "-c", '"$@"; exit $?', "sh"]  # twice: a chain of its own even where the first is pid 1
+                r = subprocess.run([*wrap, *shell, *shell, sys.executable, "-B", FM, "budget", "set", "--task", "9",
+                                    "--because", "retry"], cwd=self.repo, capture_output=True, text=True,
+                                   env=dict(env, FOREMAN_HOME=self.home))
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("can't be followed to init", r.stdout + r.stderr)
+                self.assertEqual(read_text(path), before)
+
+    def test_evidence_ignores_state_override(self):  # T-7807: --run, --bench and finish --run move no state
+        self.fm("init")
+        tid = self.task("--focus")
+        moved = os.path.join(self.tmp, "x")
+        cmd = f"FOREMAN_STATE={shlex.quote(moved)} {shlex.quote(sys.executable)} -B {shlex.quote(FM)} capture planted"
+        self.fm("task", "hypo", tid, "add", "a guess", "--probe", "true")
+        self.fm("task", "assume", tid, "add", "a fact")
+        for args in (("evidence", tid, "--step", "1", "--run", cmd),
+                     ("evidence", tid, "--step", "1", "--bench", cmd, "--repeat", "1"),
+                     ("hypo", tid, "mark", "1", "confirmed", "--run", cmd), ("assume", tid, "verify", "1", "--run", cmd),
+                     ("prove", tid, "--run", cmd), ("prove", tid, "--same", cmd),
+                     ("finish", tid, "--run", cmd, "--audit", "self")):
+            with self.subTest(args=args[:1] + args[2:4]):
+                r = self.fm("task", *args, check=False)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("won't run", r.stdout + r.stderr)
+                self.assertFalse(os.path.exists(moved), "the command ran")
+                self.assertNotIn("planted", self.evidence_of(tid))
+        self.fm("task", "evidence", tid, "--step", "1", "--run", "true")
+        self.assertIn("true", self.evidence_of(tid))
+        from sampo import cli
+        with self.assertRaisesRegex(c.PolicyError, "won't run"):  # a finding's reproducing command
+            cli._finding_run(c.find_project(self.repo), cmd, 5)
+        with self.assertRaisesRegex(c.PolicyError, "won't run"):  # a command a brief holds: no Bash line ever carried it
+            cli.guard_stored(c.find_project(self.repo), None, cmd)
+        with self.assertRaisesRegex(c.PolicyError, "won't run"):  # nor one of no project: a fleet node's repair command
+            cli.guard_stored(None, None, cmd)
+        self.assertIsNone(cli.guard_stored(None, None, "true"))
+        self.assertFalse(os.path.exists(moved), "the command ran")
+        with mock.patch.object(cli, "_run_env", return_value={"PATH": os.environ["PATH"], "MARK": "handed"}):
+            self.assertIn("handed", cli._finding_run(c.find_project(self.repo), "echo $MARK", 5)[1], "the lane's own environment")
+
+    def test_nested_evidence_lane_child_refused(self):  # T-11856
+        self.fm("init")
+        lane = os.path.join(self.tmp, "lane")
+        self.git("worktree", "add", "-q", "-b", "foreman/lane", lane)
+        tid = self.task("--focus", cwd=lane)
+        ran = os.path.join(self.tmp, "ran")
+        shim = os.path.join(self.tmp, "bin")
+        os.makedirs(shim)
+        with open(os.path.join(shim, "sampo"), "w") as f:  # stands for the trunk install's sampo
+            f.write(f"#!/bin/sh\ntouch {shlex.quote(ran)}\n")
+        os.chmod(os.path.join(shim, "sampo"), 0o755)
+        env = {"PATH": shim + os.pathsep + os.environ["PATH"]}
+        # a timed command gets the guard's checks too: a lane may not run this verb
+        r = self.fm("task", "evidence", tid, "--step", "1", "--bench", "sampo lane stats", cwd=lane, check=False, env=env)
+        self.assertIn("won't run the stored command", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(ran), "the command ran")
+        for cmd in ("FOREMAN_LANE_CHILD=1 sampo status", 'env "SAMPO_LANE_CHILD"=1 sampo status',
+                    "export FOREMAN_LANE_CHILD+=1; sampo status", "SAMPO_FENCE_EXEMPT=1 sampo status"):
+            with self.subTest(cmd=cmd):
+                r = self.fm("task", "evidence", tid, "--step", "1", "--run", cmd, cwd=lane, check=False, env=env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("trunk install's code", r.stdout + r.stderr)
+                self.assertFalse(os.path.exists(ran), "the command ran")
+                self.assertNotIn("sampo status", self.evidence_of(tid))
+        self.fm("task", "evidence", tid, "--step", "1", "--run", "sampo status", cwd=lane, env=env)
+        self.assertTrue(os.path.exists(ran), "a run that sets no mark still runs")
+
+
+class RunnerAbove(unittest.TestCase):  # T-14024
+    """core.runner_above over made-up process chains: {pid: (env entries, parent pid)}; entries None is unreadable."""
+    def why(self, chain, parent=10, root=(), init=True, sshd=()):
+        def read(pid):
+            if pid not in chain or chain[pid][0] is None:
+                raise PermissionError(pid)
+            return [(e if "=" in e else f"{e}=1").encode() for e in chain[pid][0]]
+        with mock.patch.object(c, "_proc_env", side_effect=read), mock.patch.object(os, "getppid", return_value=parent), \
+                mock.patch.object(c, "_has_proc", return_value=True), \
+                mock.patch.object(c, "_proc_info", side_effect=lambda pid: (chain[pid][1], 0, "1") if pid in chain else None), \
+                mock.patch.object(c, "_root_process", side_effect=lambda pid: pid in root), \
+                mock.patch.object(c, "_comm", side_effect=lambda pid: "sshd" if pid in sshd else "bash"), \
+                mock.patch.object(c, "_real_root_runs_pid1", return_value=init):
+            return c.runner_above()
+
+    def test_a_plain_chain_is_the_operators(self):
+        self.assertEqual(self.why({10: (["HOME", "CLAUDECODE"], 5), 5: (["PATH"], 1)}), "")
+
+    def test_each_mark_on_any_process_above_counts(self):
+        for name in ("FOREMAN_DRIVE_TASK", "SAMPO_DRIVE_TASK", "SAMPO_LANE_CHILD", "FOREMAN_WORKER_OF",
+                     "FOREMAN_UNATTENDED", "FOREMAN_PILOT_HEADLESS", "FOREMAN_PILOT_LANE", "FOREMAN_PILOT_MAIN"):
+            with self.subTest(name=name):
+                self.assertIn(f"process 5 above it carries {name}", self.why({10: (["HOME"], 5), 5: ([name], 1)}))
+
+    def test_a_claude_p_session_above_counts_and_an_interactive_one_does_not(self):
+        self.assertIn("claude -p", self.why({10: (["CLAUDE_CODE_ENTRYPOINT=sdk-cli"], 1)}))
+        self.assertEqual(self.why({10: (["CLAUDE_CODE_ENTRYPOINT=cli"], 1)}), "")
+        self.assertIn("can't be read", self.why({10: (["HOME"], 5)}), "a process gone from the chain")
+
+    def test_a_chain_that_cannot_be_followed_counts(self):
+        self.assertIn("can't be read", self.why({10: (["HOME"], 5), 5: (None, 1)}))
+        for chain, parent in (({}, 1), ({}, 0), ({10: (["HOME"], 0)}, 10), ({10: (["HOME"], 10)}, 10)):
+            with self.subTest(chain=chain, parent=parent):
+                self.assertIn("can't be followed", self.why(chain, parent))
+
+    def test_a_root_login_is_passed_and_the_chain_above_it_is_still_read(self):
+        self.assertEqual(self.why({10: (["HOME"], 5), 5: (None, 1)}, root={5}), "")
+        self.assertIn("FOREMAN_DRIVE_TASK", self.why({10: (["HOME"], 5), 5: (None, 3), 3: (["FOREMAN_DRIVE_TASK"], 1)},
+                                                     root={5}))
+
+    def test_an_ssh_login_is_the_operators(self):  # its half that runs as the user can't be read, and root's sshd started it
+        chain = {10: (["HOME"], 7), 7: (None, 5), 5: (None, 1)}
+        self.assertEqual(self.why(chain, root={5}, sshd={7, 5}), "")
+        self.assertIn("can't be read", self.why(chain, root={5}, sshd={7}), "a parent of root's that is no sshd vouches for nothing")
+        self.assertIn("can't be read", self.why(chain, sshd={7, 5}), "nor does a program of ours that calls itself sshd")
+        self.assertIn("FOREMAN_DRIVE_TASK", self.why({**chain, 10: (["FOREMAN_DRIVE_TASK"], 7)}, root={5}, sshd={7, 5}))
+
+    def test_a_pid_namespace_a_user_made_hides_the_chain_and_counts(self):
+        self.assertIn("can't be followed", self.why({10: (["HOME"], 1)}, init=False))
+        for uid_map, root1, real in (("0 0 4294967295\n", True, True), ("0 1000 1\n", True, False),
+                                     ("1000 1000 1\n", True, False), ("0 0 1\n", True, False),
+                                     ("0 0 4294967295\n", False, False)):
+            with self.subTest(uid_map=uid_map, root1=root1), mock.patch("builtins.open", mock.mock_open(read_data=uid_map)), \
+                    mock.patch.object(c, "_root_process", return_value=root1):
+                self.assertEqual(c._real_root_runs_pid1(), real)
+        with mock.patch("builtins.open", side_effect=OSError):
+            self.assertFalse(c._real_root_runs_pid1(), "an unread uid map is no proof")
+
+    def test_only_a_process_root_runs_counts_as_roots(self):
+        self.assertEqual(c._root_process(os.getpid()), os.getuid() == 0)
+        self.assertFalse(c._root_process(0), "a process that can't be read is not root's")
+
+    def test_without_procfs_only_linux_refuses(self):
+        with mock.patch.object(c, "_has_proc", return_value=False):
+            with mock.patch.object(sys, "platform", "darwin"):
+                self.assertEqual(c.runner_above(), "")
+            with mock.patch.object(sys, "platform", "linux"):
+                self.assertIn("no /proc", c.runner_above())
 
 
 class SharedBudget(ForemanTestCase):

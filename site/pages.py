@@ -1499,7 +1499,10 @@ PAGES = [
           "allow it.</strong> <code>sampo find --ladder</code> adds each stack's own analyzers (ruff, go vet, gosec), "
           "run only in a tree you trusted with <code>sampo prove PATH --yes-run</code>, tree-sitter rules when the "
           "binding is installed, and git history to rank hotspots; a fixed bug no finder flagged becomes a blind "
-          "spot and a task for a new rule.</li><li><strong>Everywhere.</strong> "
+          "spot and a task for a new rule.</li><li><strong>A whole project, in your words.</strong> "
+          "<code>sampo tree run \"your goal\"</code> splits the project into small pieces, audits each one, checks the "
+          "findings and writes one plan. It only reads, and it stops at $40 unless <code>--max-usd</code> says "
+          "otherwise.</li><li><strong>Everywhere.</strong> "
           "The terminal, the <code>find</code> MCP tool for other agents and Desktop, and Smith through its "
           "run tool.</li></ul>"),
          ("term", "$ sampo find --rank\n2 candidate(s) in 2 files under ~/app; each is unproven until a failing test "
@@ -1539,6 +1542,10 @@ PAGES = [
           "The report counts one final vote per reviewer and task.</p>"),
          ("text", "Choose a local model", "<p>Run <code>sampo smaller report</code> to compare measured speed "
           "and quality on this machine. The report uses measurements already on file.</p>"),
+         ("text", "Let it work in a sealed copy", "<p><code>sampo sealed \"REQUEST\"</code> gives your own model a copy of "
+          "the committed files and their last 30 commits in a sandbox with no network, and the freedom to run any command there. A fresh context "
+          "then tries the change. You get one commit on a new branch, <code>sealed/ID</code>, to review; nothing is "
+          "merged and your files stay as they are. <code>--minutes</code> sets how long it may work.</p>"),
          ("text", "Open the app", "<p><code>sampo smith</code> on its own opens the app, the way <code>claude</code> "
           "does. Inside a project it shows that project's active task, queue, inbox, blocked tasks and past runs; "
           "<code>Esc</code> lists every Sampo project on the machine with what each is doing. <code>Enter</code> "

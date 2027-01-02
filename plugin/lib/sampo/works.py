@@ -53,6 +53,8 @@ MIN_TEXT, NEAR = 12, 0.03  # T-3226: pixels of one text colour on one background
 # or two); a colour within NEAR per channel of a commoner one is that colour's hinting variant
 SMALL_TEXT = 6  # T-14199: pixels of a small run's colour (a label of a few glyphs) on a background that has no MIN_TEXT colour;
 # fewer are the antialiased edges of other colours, which read as false faint text
+REACH, LETTER = 3, 4  # T-3196: text pixels at most this far apart are one word (its letters sit 1 or 2 px apart); a run
+# under LETTER pixels wide or tall is a dash, dot or bar, too thin to ever show its full colour
 NOISE = 2  # T-3247: a pixel the text changed by at most this many levels per channel is raster noise between the two
 # renders (a shape's edge where the tiles rasterised apart), not ink: it read 1.01:1 on a clear chart in a busy batch
 GRID, LEVEL = 24, 96  # thumb: a 24×24 grid of grey means stretched to 0-255; a cell off by over LEVEL differs
@@ -491,11 +493,14 @@ def _text_ratio(words, without):
     of the group's colours (antialiasing); the lowest ratio of all (T-3226: a small badge or one faint line under SHARE
     of the text went unread). A background whose changed pixels all fall under MIN_TEXT (a small label) is judged among
     its own colours instead of dropped (T-14199: a faint label beside large good text read as the good text's ratio).
+    A faint word beside stronger text on one ground is read by its place, not its colour (_faint_runs).
     The commonest pair when nothing is judged; None when the text changed none."""
     from sampo import design
-    pairs = collections.Counter((a, b) for a, b in zip(words, memoryview(without.rgba).cast("I")) if a != b
-                                and max(abs(x - y) for x, y in zip(a.to_bytes(4, "little"), b.to_bytes(4, "little")))
-                                > NOISE)
+    changed = [(i, a, b) for i, (a, b) in enumerate(zip(words, memoryview(without.rgba).cast("I"))) if a != b]
+    pairs = collections.Counter((a, b) for _, a, b in changed)
+    for a, b in list(pairs):
+        if max(abs(x - y) for x, y in zip(a.to_bytes(4, "little"), b.to_bytes(4, "little"))) <= NOISE:
+            del pairs[a, b]
     groups = collections.defaultdict(list)
     for (a, b), n in pairs.items():
         groups[b].append((n, a))
@@ -511,7 +516,30 @@ def _text_ratio(words, without):
     if not ratios and pairs:
         (a, b), _ = pairs.most_common(1)[0]
         ratios = [design.contrast(_rgb(a), _rgb(b))]
+    against = {(a, b): design.contrast(_rgb(a), _rgb(b)) for a, b in pairs}
+    ratios += _faint_runs({i: against[a, b] for i, a, b in changed if (a, b) in against}, without.width)
     return min(ratios, default=None)
+
+
+def _faint_runs(ink, width):
+    """T-3196: the contrast of each word that never leaves the ground: its strongest pixel's, when that is under
+    INK_BAR. `ink` is {pixel index: contrast} of the pixels text changed; those within REACH of each other are a word.
+    By colour a grey label is black text's antialiasing, but black text has its ink beside its edges. The bar is INK_BAR
+    and not TEXT_BAR because small good text shows 85% of its colour at worst (a 5.3:1 word read 4.05:1): so a label
+    between the two bars beside stronger text on one ground still goes unread."""
+    stride = width + REACH  # a margin at each row's end, so a row's last pixel is not beside the next row's first
+    near = [dy * stride + dx for dy in range(-REACH, REACH + 1) for dx in range(-REACH, REACH + 1) if dy or dx]
+    left, out = {i // width * stride + i % width: r for i, r in ink.items()}, []
+    while left:
+        run = [left.popitem()]
+        for at, _ in run:  # the run grows while it is read
+            run += [(at + d, left.pop(at + d)) for d in near if at + d in left]
+        best = max(r for _, r in run)
+        if best < INK_BAR and len(run) >= MIN_TEXT:
+            sides = zip(*(divmod(at, stride) for at, _ in run))
+            if all(max(v) - min(v) + 1 >= LETTER for v in sides):
+                out.append(best)
+    return out
 
 
 def _measure(work, shots, bg):

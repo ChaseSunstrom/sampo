@@ -39,6 +39,8 @@ ELSEWHERE = {
     "series.py::_Replay.__init__", "series.py::_Replay.commits", "serve.py::CodeLane._open", "serve.py::_hubs", "shadow.py::_isolated_clone",
     "smith.py::Run.judge", "stack.py::commit", "tidy.py::_prune_snapshots", "train.py::_fresh_run", "train.py::_merge_in",
     "train.py::_probe_once", "train.py::_publish_wave", "train.py::speculate",
+    # T-15227, T-15253: a new branch sealed/ID and nothing else (update-ref with an all-zero old value); refs of the exam's own bare copy
+    "sealed.py::as_commit", "leadexam.py::Team.deliver", "reviewexam.py::make",
     # T-15181: these only name the word, to switch the hooks off for it: core._MOVES_REFS, and the judge's runner, whose callers are above
     "core.py::", "landlock.py::_jgit"}
 

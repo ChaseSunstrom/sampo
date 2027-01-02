@@ -5325,7 +5325,7 @@ def _batch_union_inputs(p, main, host_id):
         tid, lane, name = b.id, b.meta.get("lane"), b.meta.get("lane_branch")
         if (not lane or not isinstance(name, str) or not lanes._SAFE_BRANCH.fullmatch(name)
                 or lane == main or folders.get("refs/heads/" + name) != [lane]
-                or name in branches.values() or _dirty_lane(lane)):
+                or name in branches.values() or _dirty_lane(lane, task=b)):
             raise c.PolicyError(f"{tid}: need an independent, clean checked-out lane")
         tip = c.full_sha(_lane_tip(main, b, fresh=True))
         if not (tip and tip != base and b.meta.get("base") == base
@@ -7647,7 +7647,7 @@ def held_by_active(p, main, ids=None, briefs=None):
             f"which the land writes: {tail}" if hit else "")
 
 
-HELD_WAIT_S = 20  # T-12198: a close pass waits this long for uncommitted files the land writes to settle before it stops
+HELD_WAIT_S = 90  # T-12198: a close pass waits this long for uncommitted files the land writes to settle before it stops (T-15767: a close's commit took up to 50 s)
 HELD_POLL_S = 2  # T-12198: the poll between two reads of that hold
 
 
@@ -7672,6 +7672,32 @@ def _held_settled(p, main, ids=(), wait_s=None, sleep=time.sleep, clock=time.mon
     while why and " with uncommitted changes to " in why and clock() < deadline:
         sleep(min(HELD_POLL_S, max(0.0, deadline - clock())))
         why = held_by_active(p, main, ids=list(ids))
+    return why
+
+
+class _HeldPass:
+    """T-15767: what one close pass knows of the changelog hold. A lane that reads one waits HELD_WAIT_S for it to settle.
+    `stayed`: the hold that outlasted a wait, as held_by_active words it (its files and when they were written). The lanes
+    after it don't wait for that one again; a later write is another hold, and gets its own wait."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.stayed = ""
+
+
+def _close_held(p, main, hold, ids=()):
+    """T-15767: the hold a close reads before it commits, as _held_settled reads it: a close's own changelog write that is
+    still open when a sibling's close reads it settles inside the wait, however many a pass of many lanes makes. One that
+    stays holds this lane and the ones after it, with one wait between them. A fresh read always decides: a write that is
+    gone lets the close go on. ('' when clear, else the hold still standing.)"""
+    why = held_by_active(p, main, ids=list(ids))
+    if why and " with uncommitted changes to " not in why:
+        return why  # a focus: no write that settles
+    if why:
+        with hold.lock:  # the lanes that read it meanwhile take this wait's answer, not one each
+            why = held_by_active(p, main, ids=list(ids))
+            if why and why != hold.stayed:
+                why = hold.stayed = _held_settled(p, main, ids=ids)
     return why
 
 
@@ -9800,7 +9826,7 @@ def _stale_start(p, b, main, sha, failed=None, live=None):
                 "and it joins the land when green")
     retry = time.monotonic() + STALE_RETRY_S
     try:  # priority 0 (low=True): the train gate's own runs, which wait on a slot at 1, keep first claim
-        started = _start_check(p, b, main, sha, _check_since(main, b, sha), 1, low=True)
+        started = _start_check(p, b, main, sha, _check_since(main, b, sha), 1, low=True, by="land")
     except _ClaimLost:  # another process started it first: it runs
         return _check_hold(c.find_brief(p, b.id) or b, sha, main)
     except Exception as e:  # noqa: BLE001 — a check that cannot start leaves the lane as it was, never a land's crash
@@ -10379,6 +10405,7 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None, *, only=No
         return None
 
     queued = set()  # T-5368: the ids put on the closer (once each)
+    close_hold = _HeldPass()  # T-15767: the closer closes one task a call: an edit that stays is waited out once for all of them
     redwait, red_look, drained = {}, [0.0], [False]  # T-5912: {leftover: classes} skipped as red on trunk; next look; drained
     red_tip = {}  # T-6822: {leftover: its lane's tip when skipped}: a new commit on the lane may be the fix, so it closes again
     fixwait, freed = {}, set()  # T-5791: {task: the express FIX its close waits for}, and the (task, FIX) pairs released
@@ -10429,7 +10456,7 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None, *, only=No
                 continue
             try:
                 done, left_ = close_landed(p, main, [tid], settled=settled, again=retry,
-                                           commit_wait=lambda: 1.0 if closer.holding else None)
+                                           commit_wait=lambda: 1.0 if closer.holding else None, hold=close_hold)
             except Exception as e:  # noqa: BLE001 — close_landed keeps each lane's own; this is all it could not
                 done, left_ = [], [(tid, f"{type(e).__name__}: {e}")]
             passed = passed or bool(done) or tid in closer.fast
@@ -10636,8 +10663,11 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None, *, only=No
                 elif "checks run already" in got:  # T-5691: held by the cap: the wait keeps polling it until a slot frees
                     capped.add(b.id)
                 why = got
-        if reviewing or b.id in capped or (why and b.id in mine and (why.startswith(("held: check running", "held: check queued", "held: shape queued"))
-                                                   or "predates the lane tip" in why)):
+        # T-15025: a check an earlier land started, still in flight at this tip, is waited for too: "it joins the land when
+        # green" is what the hold says, and a land that only ended on it never trained the lane once the check went green
+        in_flight = bool(why) and why.startswith(("held: check running", "held: check queued", "held: shape queued"))
+        joined = in_flight and _land_started(b)
+        if reviewing or b.id in capped or (why and (joined or b.id in mine and (in_flight or "predates the lane tip" in why))):
             checking.add(b.id)  # T-5968: and a lane whose review is in flight: a land of only those waits for its pilot
         else:
             checking.discard(b.id)
@@ -11238,7 +11268,7 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None, *, only=No
         todo = sorted((t for t in owed_closes() if t not in skip), key=lambda t: (len(t), t))
         while todo and time.monotonic() < end:  # T-13663: a round takes CLOSE_WORKERS closes at once, as the sweep does
             chunk, todo = todo[:CLOSE_WORKERS], todo[CLOSE_WORKERS:]
-            done_, left_ = close_landed(p, main, chunk, settled=settled, workers=CLOSE_WORKERS)
+            done_, left_ = close_landed(p, main, chunk, settled=settled, workers=CLOSE_WORKERS, hold=close_hold)
             closed.extend(done_)
             hand.extend(left_)
         return todo
@@ -11381,6 +11411,8 @@ SWEEP_STATUS_HOLD = "automatic close waits for a runnable task"
 
 def _sweep_status_wait(b):
     """T-13538: a landing does not release a hold or plan a capture. A proved close can still owe its commit."""
+    if c.part_left(b):
+        return "part of it is still missing (T-15430)"
     if b.status in c.RUNNABLE or (b.status == "done" and _commit_pending(b)):
         return ""
     return f"{SWEEP_STATUS_HOLD} (status {b.status})"
@@ -11446,7 +11478,7 @@ def _unrecorded_lane_wait(main, b, folders):
             # and check the index flags that ordinary git status omits (T-14390).
             if not os.path.isdir(folder):
                 return "its retained lane worktree cannot be read"
-            if _dirty_lane(folder):
+            if _dirty_lane(folder, task=b):
                 return "its retained lane has uncommitted work or cannot be verified"
     return ""
 
@@ -11520,6 +11552,7 @@ def close_ready_parents(p, closed):
     takes the task's closing lock and stops at another task's uncommitted work in the main checkout (held_by_active)."""
     done, tried, lines, left = set(closed), set(), [], []
     main = c.main_worktree(p.root) or p.root
+    hold = _HeldPass()  # T-15767: one changelog-hold wait for all the parents, as a close pass has
 
     def finish(b, parts):
         """'' when the parent was closed, else why it stays open."""
@@ -11531,7 +11564,8 @@ def close_ready_parents(p, closed):
                 if short := [t for t in parts if t not in briefs or briefs[t].status != "done"]:
                     return (f"{c.joinmore(short, 6)} was dropped, not done: read whether {b.id} still holds without it, then "
                             f"sampo focus {b.id}")
-                if why := held_by_active(p, main, ids=[b.id]):
+                # T-15767: a changelog write still open settles inside the wait, as in a close; one wait for all parents
+                if why := _close_held(p, main, hold, ids=[b.id]):
                     return why
                 rc, out, err = _sampo(["task", "finish", b.id, "--audit", f"every part is done: {c.joinmore(parts, 6)}"],
                                       timeout=c.load_scaled(900), cwd=p.root)
@@ -11557,7 +11591,7 @@ def close_ready_parents(p, closed):
 
 
 def close_landed(p, main, ids, who="sampo lane land", settled=None, again=None, commit_wait=None, draft=True, workers=1,
-                 sweep=None, direct_retry=False, claim_check=None):
+                 sweep=None, direct_retry=False, claim_check=None, hold=None):
     """T-4596: the one close every landing path makes (a land's trains, a multi-id sampo lane merge, sampo lane land
     --merged): each id's task closes through `_close` (sampo task finish's own checks, re-run on the trunk; nothing
     forced) and its lane goes with it. ([(id, the close's last line)], [(id, why it is left for a hand close)]); one
@@ -11574,10 +11608,12 @@ def close_landed(p, main, ids, who="sampo lane land", settled=None, again=None, 
     ids = list(dict.fromkeys(ids))
     if direct_retry and (draft or sweep is None or any(t not in sweep for t in ids)):
         raise c.PolicyError("a runner retry requires the selected checkout for each task and no drafting")
-    # T-12198: the pass waits once for a write the land itself makes (a close's own changelog line) to settle; each close
-    # then reads the hold without waiting, so N lanes never cost N waits. A hold that stands still refuses each close.
+    # T-12198: the pass waits for a write the land itself makes (a close's own changelog line) to settle. T-15767: so does
+    # each close below, whose sibling may be writing one. A write that stays is waited out once (the pass's _HeldPass, or the
+    # caller's `hold` when it closes task by task) and refuses each close, so N lanes never cost N waits.
+    hold = hold or _HeldPass()
     if ids:
-        _held_settled(p, main, ids=[])
+        _close_held(p, main, hold)
         _land_prerun(p, main, ids, who)  # T-5743: the landed lanes' criteria overlap, so each close reuses its pass
 
     def one(tid):  # T-13391: a worker's close; its failure is its own result, never the pool's
@@ -11593,7 +11629,7 @@ def close_landed(p, main, ids, who="sampo lane land", settled=None, again=None, 
                 # T-12609: a stop, review or lane tip may change during the shared pre-run.
                 if claim_check and (why := claim_check(tid)):
                     return why, ""
-                return _close(p, main, tid, settled, commit_wait, draft=draft)
+                return _close(p, main, tid, settled, commit_wait, draft=draft, hold=hold)
         except Exception as e:  # noqa: BLE001 — one lane's close never costs the others theirs
             return f"{type(e).__name__}: {e}", ""
     if workers > 1 and len(ids) > 1:
@@ -12094,14 +12130,15 @@ def land_merged(p, main, drop_empty=False, *, only=None):
             return False
         # T-14294: close_landed claims a task, then checks its lane again. Only the commit needs the train lock.
         held.close()
+        hold = _HeldPass()  # T-15767: the lane closes and the laneless ones wait out one standing edit once between them
         laneless = {t for t, x in on if not x}  # T-13391: no lane folder: their closes run LANELESS_WORKERS at a time
         closed, hand = close_landed(p, main, [t for t in ids if t not in waits and t not in laneless],
                                     who="sampo lane land --merged", settled=settled, again=wait_for_fix,
-                                    workers=CLOSE_WORKERS, sweep=dict(on)) if on else ([], [])  # T-13663: lane closes at once too
+                                    workers=CLOSE_WORKERS, sweep=dict(on), hold=hold) if on else ([], [])  # T-13663: lane closes at once too
         if laneless:
             more, more_hand = close_landed(p, main, [t for t in ids if t not in waits and t in laneless],
                                            who="sampo lane land --merged", settled=settled, again=wait_for_fix,
-                                           workers=LANELESS_WORKERS, sweep=dict(on))
+                                           workers=LANELESS_WORKERS, sweep=dict(on), hold=hold)
             closed, hand = closed + more, hand + more_hand
         for got_, into in zip(close_ready_parents(p, [t for t, _ in closed]), (closed, hand)):  # T-10143
             into.extend(got_)
@@ -13531,14 +13568,15 @@ def _missing_changelog(p, b, sha, draft, rejected):
                          "usable sentence, so a hand close must type the line)")
 
 
-def _close(p, main, tid, settled=None, commit_wait=None, draft=True):
+def _close(p, main, tid, settled=None, commit_wait=None, draft=True, hold=None):
     """('', 'TITLE — the close's last line'), or (why it's left for a hand close, ''). The task closes from the main
     checkout with its lane still in place, which goes only once the close is done: a refused close keeps it for a fix.
     Only audits made after the lane's tip commit count, and the close's lenses name that tip. A close that settled a gap
-    of its own (T-5535) appends its id to settled once finish has closed it."""
+    of its own (T-5535) appends its id to settled once finish has closed it. `hold`: the pass's _HeldPass (T-15767)."""
     from sampo import cli
     from sampo import lanes
-    if why := held_by_active(p, main, ids=[]):  # T-4692: a focus that came meanwhile holds only by an uncommitted changelog
+    hold = _HeldPass() if hold is None else hold
+    if why := _close_held(p, main, hold):  # T-4692: a focus that came meanwhile holds only by an uncommitted changelog
         return _gate_refused(p, tid, "close:held", f"{why.split(': finish')[0]}, so land closes nothing more")
     b = cli.need_brief(p, tid)
     path = b.meta.get("lane") or ""
@@ -13876,7 +13914,7 @@ def _take_lost(p, main, tid, tip):
     add = lanes._lane_git(main, "worktree", "add", "--no-guess-remote", "-q", path, branch)
     if add.returncode:
         raise c.PolicyError(f"could not attach {branch} at {path}. Check its worktree and branch ownership")
-    if lanes._leftover_tip(main, path, branch) != tip or _dirty_lane(path):
+    if lanes._leftover_tip(main, path, branch) != tip or _dirty_lane(path, task=c.find_brief(p, tid)):
         raise c.PolicyError(f"unbound lane at {path} is not the clean requested tip. Inspect before retrying")
     landlock.refresh_anchor(path)
 
@@ -13905,7 +13943,8 @@ def _land_backlog(p, args):
             rec = {}
     except (OSError, ValueError):
         rec = {}
-    held, hand = rec.get("held") or {}, rec.get("hand") or {}
+    closed = {b.id for b in c.load_briefs(p) if b.status in c.CLOSED}  # T-15413: another way of landing closed it since that pass
+    held, hand = ({t: w for t, w in (rec.get(x) or {}).items() if t not in closed} for x in ("held", "hand"))
     if not held and not hand:
         return cli.out(args, {"held": {}, "hand": {}, "at": rec.get("at")},
                        "no land pass has recorded its lanes yet: none held, none left for a hand close")
@@ -14490,11 +14529,34 @@ def _check_argv(b, since):
             *(["--since", since] if since else [])]
 
 
-def _dirty_lane(path, *, closing=False):
+def _left_out(path, rel, task):
+    """T-15154: a skip-worktree entry the lane leaves out on purpose: lanes.lane_omit of its task names its folder, the file is
+    absent, and its blob is the one at every fork point (lanes._trunk_forks, the brief's base first), so the lane hides no
+    change. A scope that names the folder keeps it checked out, so its entries are refused as before."""
+    if task is None:
+        return False
+    from sampo import lanes
+    if not any(rel == o or rel.startswith(o + "/") for o in lanes.lane_omit(task)) or os.path.lexists(os.path.join(path, rel)):
+        return False
+    forks = lanes._trunk_forks(path, str(task.meta.get("base") or ""))
+    held = _git(path, "ls-files", "-s", "-z", "--", rel, fresh=True)
+    parts = held.stdout.split("\0")[0].split("\t")[0].split() if held.returncode == 0 else []
+    if not forks or len(parts) != 3:
+        return False
+    for fork in forks:  # ls-tree prints "<mode> <type> <blob>\t<path>": the blob is the third field
+        at = _git(path, "ls-tree", "-z", fork, "--", rel, fresh=True)
+        got = at.stdout.split("\0")[0].split("\t")[0].split() if at.returncode == 0 else []
+        if len(got) != 3 or got[2] != parts[1]:
+            return False
+    return True
+
+
+def _dirty_lane(path, *, closing=False, task=None):
     """T-6707 review: why a lane's folder is not its clean tip, '' when it is: an uncommitted edit, an untracked file, or
     ignored output a criterion can read (git status omits ignored files unless asked). A git that can't say is dirty.
     The ignored paths skipped are the lanes' own cache policy (lanes._is_cache: a known cache name that holds no secret),
-    the one list every lane removal uses too: a build/.env or a state/ file that is not the guard's cache is dirty."""
+    the one list every lane removal uses too: a build/.env or a state/ file that is not the guard's cache is dirty.
+    task (T-15154): the lane's brief, whose left-out folders (_left_out) are its clean state; None keeps every hidden entry."""
     st = _git(path, "status", "--porcelain", "--ignored", "--untracked-files=all", fresh=True)
     if st.returncode:
         return "git status failed in the lane"
@@ -14516,6 +14578,8 @@ def _dirty_lane(path, *, closing=False):
         return "git index could not be read"
     for entry in index.stdout.split("\0"):
         if entry and (entry[0] == "S" or entry[0].islower()):
+            if entry[0] == "S" and _left_out(path, entry[2:], task):  # T-15154: the folders the lane leaves out
+                continue
             flag = "skip-worktree" if entry[0].upper() == "S" else "assume-unchanged"
             return f"git index hides {entry[2:]!r} ({flag})"
     return ""
@@ -14727,7 +14791,25 @@ def _criterion_drain(fd, tail):
     return False
 
 
+CUT_TRIES, CUT_REST_S = 3, 20  # T-14980: how often a criterion's run may start, and the rest before it starts again
+NO_PLACE = " with no place to run"
+
+
 def _criterion_status(cmd, cwd, env):
+    """Why this criterion's command is red, "" when it is green. T-14980: run.py that ends at its deadline while its classes
+    still wait for a place says so, and no test failed. Any other exit 124 (a hang, a timeout in the command) is red. It starts again, while the time of one full run is not spent; T-15210 was refused four times for that."""
+    start = time.monotonic()
+    for left in reversed(range(CUT_TRIES)):
+        why = _criterion_run(cmd, cwd, env)
+        if NO_PLACE not in why:
+            return why
+        if not left or time.monotonic() - start + CUT_REST_S >= CRITERION_TIMEOUT:
+            break
+        time.sleep(CUT_REST_S)
+    return f"{why}: cut short {CUT_TRIES - left} times and no test failed: the machine was too busy, so try again when it has room"
+
+
+def _criterion_run(cmd, cwd, env):
     """T-13699. Retain only the last MiB. A background writer cannot extend the shell's lifetime."""
     r, w = os.pipe()
     with os.fdopen(r, "rb", buffering=0) as reader, os.fdopen(w, "wb", buffering=0) as writer:
@@ -14753,6 +14835,9 @@ def _criterion_status(cmd, cwd, env):
                 reason = "no tests ran" if judged == 5 else "tests failed"
                 return f"exit 0 but output shows {reason}" + _slot_split(tail, time.monotonic() - start)
             why = f"exit {code}"
+            if code == 124:
+                _criterion_drain(r, tail)
+                why += NO_PLACE if b"INCOMPLETE (worker or local admission deadline" in tail else ""
         except subprocess.TimeoutExpired:
             c.kill_group(proc)
             with contextlib.suppress(subprocess.TimeoutExpired):  # T-12482: the reap has its own bound
@@ -14925,6 +15010,11 @@ def _restart_count(m, tip):
 
 def _rerunnable(m, main=None):
     return _rerun_reason(m, main) is not None
+
+
+def _land_started(b):
+    """T-15025: a check a land started (_start_check by="land"), not an accept's: only those a later land waits for."""
+    return b.meta.get("check_by") == "land"
 
 
 def _check_hold(b, sha, main):
@@ -15138,7 +15228,7 @@ def _check_seen(m):
     return tuple(str(m.get(k) or "") for k in ("check_state", "check_tip", "check_pid"))
 
 
-def _start_check(p, b, main, tip, since, tries, restarts=None, low=False):
+def _start_check(p, b, main, tip, since, tries, restarts=None, low=False, by=None):
     """T-4286: start the lane's check (try number `tries`) and record it on the task; the started pid and log, or None.
     The claim comes first, inside the project lock: check_state=running with this process's own pid, only if the task's
     check is still what `b` showed (else _ClaimLost: another accept or the check's own retry got there), so two accepts
@@ -15154,7 +15244,11 @@ def _start_check(p, b, main, tip, since, tries, restarts=None, low=False):
     def claim(x):
         if _check_seen(x.meta) != seen:
             raise _ClaimLost(x.meta)
-        prior.update({k: x.meta.get(k) for k in (*_CHECK_KEYS, "check_restarts")})
+        prior.update({k: x.meta.get(k) for k in (*_CHECK_KEYS, "check_restarts", "check_by")})
+        if by:  # T-15025: who started it ("land": a later land joins it and waits for it; an accept's check joins by its queueing)
+            x.meta["check_by"] = by
+        else:
+            x.meta.pop("check_by", None)
         x.meta.update(check_state="running", check_tip=tip, check_pid=me, check_ticks=_ticks(me), check_tries=tries,
                       check_first=x.meta.get("check_first") if tries > 1 and x.meta.get("check_first") else
                       round(time.time()))  # T-4892: a retry keeps the first try's start
@@ -15650,7 +15744,8 @@ def _accept_check_child(a):
                    check_shape=None, check_queued=None)  # T-4563: a red check no longer rests on the shape modules' green
         return 1
     try:
-        if (tries < CHECK_TRIES or _went_on(got, b.meta, tries)) and _start_check(p, b, main, tip, a.get("since"), tries + 1):
+        if (tries < CHECK_TRIES or _went_on(got, b.meta, tries)) and _start_check(p, b, main, tip, a.get("since"), tries + 1,
+                                                                                           by=b.meta.get("check_by")):  # T-15025
             return 1
     except _ClaimLost:  # another process started this lane's check meanwhile: it reports
         return 1
@@ -16041,6 +16136,19 @@ def _body_touched(path, rel, fn, touched):
     return False
 
 
+def _lane_texts(b, path, snapshot):
+    """T-15847: where a tool the lane needs would be named: the criteria's verify commands, and every line the lane adds
+    (a test that skips without the tool names it there; --text: a file git calls binary is read too). None when git cannot
+    read the lane's change: nothing is ruled out."""
+    base = c.lane_base(path, b, replan=True, own=True, snapshot=snapshot)
+    diff = c.task_diff(path, base, "--no-renames", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
+                       "--dst-prefix=b/", tree=snapshot) if base else None
+    if diff is None:
+        return None
+    return [cmd for _, cmd in b.verify_cmds() if cmd], [
+        ln for block in re.split(r"(?m)^(?=diff --git )", diff) for ln in c._added_lines(block)]
+
+
 def _close_refusals(p, b, path, ptier=None, *, snapshot=None):
     """T-9061: what the close would refuse for the lane at `path` that the land cannot settle itself: each close line the
     brief lacks (_close_gaps) that the land does not draft (_lands_drafts), and the brief-and-diff gates finish checks
@@ -16084,6 +16192,10 @@ def _close_refusals(p, b, path, ptier=None, *, snapshot=None):
                  if handclose.SURFACE not in g]
     finally:
         c.hold_tree()
+    if any(g.startswith("capability miss: ") for g in gaps) and (texts := _lane_texts(b, path, snapshot)) is not None:
+        from sampo import miss as smiss  # T-15847: a tool the builder tried and went on without; accept logs it
+        aside = smiss.gaps(p, b, smiss.detours(p, b, *texts))
+        gaps = [g for g in gaps if g not in aside]
     from sampo import critic  # T-12270: a UI change closes only once a design critic passes its screenshots
     # a lane base whose diff git cannot read: no UI change can be ruled out, so the critic refuses (critic.gaps: None);
     # T-12270 r6: no lane base at all (a main-checkout close): the files the task touched or scoped are judged, never none
@@ -16658,7 +16770,7 @@ def accept(p, b, main, args):
     gaps = lanes.settled_gaps(gaps, keys, waived or ([(f, 0) for f in outside] if widen else []))  # the lines the settle covers are no refusal
     from sampo import lanes as _lanes  # T-13244: a mod test run's own output goes first (deleted, never read as the tip)
     _lanes.drop_plugin_test_output(path)
-    dirty = _dirty_lane(path)  # T-6707 review: the criteria run in the folder, so a dirty lane (ignored output too, a failed git)
+    dirty = _dirty_lane(path, task=b)  # T-6707 review: the criteria run in the folder, so a dirty lane (ignored output too, a failed git)
     if b.meta.get("check_file") and not gaps and (not dirty or skip_check):  # TREE 2.2 (d): the check runs on an export of the tip, not in the lane
         from sampo import checkguard
         gaps = checkguard.decide(p, b, path, head)
@@ -16820,6 +16932,11 @@ def accept(p, b, main, args):
                 x.meta["accept_no_land"] = True
             else:
                 x.meta.pop("accept_no_land", None)  # a plain accept starts a land again
+        from sampo import miss as smiss
+        if smiss.open_misses(p, b) and (texts := _lane_texts(b, path, reviewed)) is not None:  # T-15847: the gaps above let these pass
+            if aside := smiss.set_aside(p, b, cli.session(), texts[0], "accept: no criterion's verify and no line the lane adds "
+                                        "names it: the builder tried it and went on", lines=texts[1], tip=tip):
+                lines.append(f"  tried and not needed, set aside: {', '.join(aside)}")
         cli.mutate(p, b.id, stamp, "accepted_tip", {"tip": tip[:12], "accepted_verify": seen, "no_land": no_land})
         hold_at_accept(p, cli.need_brief(p, b.id), main, tip)  # T-10487: the self-change hold, ready before the train starts
         # T-6448: only the checks actually passed at this stamped tip. The separate
@@ -16909,7 +17026,8 @@ def _accept_check(p, b, main, args, tip, lines):
             return held(why)
     since = _check_since(main, b, tip)
     try:
-        started = _start_check(p, b, main, tip, since, tries + 1 if st == "running" and restarts is None else 1, restarts)
+        started = _start_check(p, b, main, tip, since, tries + 1 if st == "running" and restarts is None else 1, restarts,
+                               by=b.meta.get("check_by") if st == "running" else None)  # T-15025: a land's check stays the land's
     except _ClaimLost as e:  # another accept claimed it after this one read the task
         return running(e.meta)
     if not started:

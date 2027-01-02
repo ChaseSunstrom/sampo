@@ -1,5 +1,6 @@
 """T-3746: sampo bench swe runs SWE-bench Verified through Smith inside a per-instance docker container. Here the docker
 CLI is a fake script whose "container" is a local folder, the model is scripted, and the dataset is two fixture rows."""
+import inspect
 import json
 import os
 import shutil
@@ -964,6 +965,26 @@ class GradedRoundThree(FakeDocker):
         base = {"sphinx/testing/util.py"}
         self.assertFalse(bench_swe._reset_test_code("sphinx/testing/util.py", "sphinx-doc/sphinx", base))
         self.assertTrue(bench_swe._reset_test_code("sphinx/testing/util.py", "sphinx-doc/other", base))
+
+
+class RunOverrides(unittest.TestCase):
+    def test_the_container_run_takes_every_argument_smith_passes(self):
+        from sampo import smith
+        for name, mine in vars(bench_swe.DockerRun).items():
+            base = vars(smith.Run).get(name)
+            if name.startswith("__") or not callable(base):
+                continue
+            want, have = (list(inspect.signature(f).parameters) for f in (base, mine))
+            self.assertEqual([x for x in want if x not in have], [], name)
+
+    def test_a_patchs_new_file_is_not_written_over_one_that_is_there(self):
+        box = mock.Mock(**{"rel.return_value": "a.py", "exists.return_value": True})
+        run = object.__new__(bench_swe.DockerRun)
+        run.box = box
+        self.assertIn("refused", run.write("a.py", "x = 1\n", fresh=True))
+        box.write.assert_not_called()
+        run.write("a.py", "x = 1\n")
+        box.write.assert_called_once_with("a.py", "x = 1\n")
 
 
 class FixtureFolders(unittest.TestCase):

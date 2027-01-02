@@ -622,11 +622,14 @@ class BlockedRecheck(ForemanTestCase):
         self.assertEqual(res["freed"], [])  # blocked again within the day: someone meant it, left alone
 
 
+_STEER = lambda s: "steer"  # noqa: E731  (a model that classes every message a steer: the words alone cluster them)
+
+
 class SteerTeach(unittest.TestCase):
     def test_steer_teach_new_cluster_files_one_detector(self):
         steers = ["don't ask me, just ship it", "just ship it already", "ship it, stop asking"]
         filed = []
-        got = selfaware.teach(steers, known=[], file=filed.append)
+        got = selfaware.teach(steers, known=[], file=filed.append, ask=_STEER)  # a model's class (T-15223)
         self.assertEqual(len(filed), 1)
         self.assertEqual(got["filed"], filed)
 
@@ -643,21 +646,80 @@ class SteerTeach(unittest.TestCase):
         self.assertEqual(got["filed"], [])  # a repeat is a failed fix, not a new detector
 
 
+PROGRAM_LINE = ("Continue the active goal: take the next unfinished item, and check the coord folder for notes from "
+                "Claude")
+EIGHT_QUOTED = [  # made-up steers in the form of those of T-15223 and T-15269, bar two on one mistake (below)
+    "Dont stop until they are as good as you, I dont care how hard it gets.",
+    "Work on your goal with Claude: read ~/notes/coord/plan-12.md, take the second part, and keep going",
+    "go full auto",
+    "Goal set: keep going until the tool is the most capable one there is. with local models as good as your",
+    "if theres a better small model we can download, feel free to do that too",
+    PROGRAM_LINE,
+    "@\"~/.claude/uploads/11111111-2222-3333-4444-555555555555/0a1b2c3d-app_log_0123456789ab.txt\" Here's the log",
+    "can you give this prompt to a new sampo session?\n<pasted_content>" + "Why did it stop? Still wrong, told you "
+    "instead of doing it, and the goal is still not met, so keep going until it is.</pasted_content>",
+]
+WALL_PAIR = ["For some reason the wall screen showed the old clock view, why? I thought it was completely removed.",
+             "And when it did connect, it shows the desk screen instead of the wall screen"]
+
+
+class SteerDetectorNoise(unittest.TestCase):  # T-15223, T-15269: what the steer pass must not file
+    def test_the_eight_quoted_steers_file_nothing(self):
+        filed = []
+        got = selfaware.teach(EIGHT_QUOTED, known=[], file=filed.append)
+        self.assertEqual(got["filed"], [])
+        self.assertEqual(filed, [])
+
+    def test_two_messages_that_complain_of_one_mistake_file_one_task(self):
+        got = selfaware.teach(WALL_PAIR, known=[], file=lambda _: None)
+        self.assertEqual(len(got["filed"]), 1)
+
+    def test_a_program_line_a_pasted_or_path_message_is_never_counted(self):  # counted as a repeat of a fixed steer
+        fixed = [{"id": "T-5001", "steer": t, "fixed_at": "2026-11-01T00:00:00Z"}
+                 for t in (PROGRAM_LINE, EIGHT_QUOTED[6], EIGHT_QUOTED[7])]
+        got = selfaware.teach([PROGRAM_LINE, PROGRAM_LINE, EIGHT_QUOTED[6], EIGHT_QUOTED[6], EIGHT_QUOTED[7]],
+                              known=fixed, file=lambda _: None, since="2026-11-05T00:00:00Z")
+        self.assertEqual(got["failed"], [])
+        self.assertEqual(got["filed"], [])
+
+    def test_a_correction_about_a_path_is_not_a_steer_but_a_plain_correction_is(self):
+        path = "@\"~/.claude/uploads/x/log.txt\" why does this stall"
+        same = ["why does the ship stall", "why does the ship stall again"]
+        self.assertEqual(selfaware.teach([path, path], known=[], file=lambda _: None)["filed"], [])
+        self.assertEqual(len(selfaware.teach(same, known=[], file=lambda _: None)["filed"]), 1)
+
+    def test_without_a_model_a_steer_needs_a_correction_word(self):
+        self.assertEqual(selfaware.teach(["ship it", "ship it now"], known=[], file=lambda _: None)["filed"], [])
+        self.assertEqual(len(selfaware.teach(["ship it, stop", "ship it, stop now"], known=[],
+                                             file=lambda _: None)["filed"]), 1)
+
+    def test_a_message_joins_a_group_by_half_its_members_or_two_words(self):
+        group = [{"a", "b"}, {"c", "d"}, {"e", "f"}]
+        self.assertFalse(selfaware._joins({"b"}, group))  # one word with one of three: no chain over one word
+        self.assertFalse(selfaware._joins({"z"}, group))
+        self.assertTrue(selfaware._joins({"a", "b"}, group))  # two content words with one member
+        self.assertTrue(selfaware._joins({"a"}, group[:2]))  # one word with half of the group's messages
+
+    def test_a_chain_over_one_word_files_no_more_than_its_clusters(self):
+        steers = ["alpha beta", "beta gamma", "gamma delta", "delta epsilon", "epsilon zeta"]
+        self.assertEqual(len(selfaware.teach(steers, known=[], file=lambda _: None, ask=_STEER)["filed"]), 2)
+
+
 class SteerDetectorTitle(unittest.TestCase):
     def test_the_task_quotes_its_messages_and_the_words_keep_one_order(self):  # T-13896: "etc merge sampo kith"
         texts = ["merge kith", "merge kith", "kith"]
         filed = []
-        one = selfaware.teach(texts, file=filed.append, quote=True)["filed"]
+        one = selfaware.teach(texts, file=filed.append, quote=True, ask=_STEER)["filed"]
         self.assertEqual(len(one), 1)
-        self.assertEqual(selfaware.teach(texts + ["merge", "merge"], file=lambda _: None)["filed"], one)  # merge leads now
+        self.assertEqual(selfaware.teach(texts + ["merge", "merge"], file=lambda _: None, ask=_STEER)["filed"], one)  # merge leads now
         title, _, body = filed[0].partition("\n")
         self.assertEqual(title, one[0])
         for t in texts:
             self.assertIn(json.dumps(t), body)
 
     def test_steer_title_does_not_change_with_cluster_size(self):  # review: a count in the title defeats the open-task dedupe
-        one = selfaware.teach(["ship it", "ship it"], known=[], file=lambda _: None)["filed"]
-        more = selfaware.teach(["ship it", "ship it", "ship it"], known=[], file=lambda _: None)["filed"]
+        one = selfaware.teach(["ship it", "ship it"], known=[], file=lambda _: None, ask=_STEER)["filed"]
+        more = selfaware.teach(["ship it", "ship it", "ship it"], known=[], file=lambda _: None, ask=_STEER)["filed"]
         self.assertEqual(one, more)
         self.assertNotIn("similar", more[0])
 
@@ -828,6 +890,86 @@ class GrantReview3(unittest.TestCase):
 
     def test_one_sentence_splitter(self):
         self.assertFalse(hasattr(c, "_sentences"))
+
+
+class SteerBatchCatches(unittest.TestCase):
+    """T-15590 (T-15223, T-15269, T-15530): the steers those tasks quote are caught by a pattern, so the nightly pass
+    files no detector for them; a steer no pattern catches still files one detector for two messages of one mistake."""
+
+    CAUGHT = {  # message -> the class it is logged under
+        "Dont stop until they are as good as you, I dont care how hard it gets.": "stalled",  # T-15223
+        "Work on your goal with Claude: read ~/notes/coord/plan-12.md, take the second part, "
+        "and keep going": "stalled",
+        "go full auto": "other",
+        "Goal set: keep going until the tool is the most capable one there is. with local models "
+        "as good as your own work.": "stalled",
+        "if theres a better small model we can download, feel free to do that too": "unbuilt",
+        "Continue the active goal: take the next unfinished item, and check the coord folder for notes "
+        "from Claude": "stalled",  # T-15269
+        "Also clean up disk space": "other",  # T-15530
+        "Can you clear disk space? What the hell is eating all of the space?": "other",
+        "Please free up some disk space, the drive is full": "other",
+        # one alternative per row, so reverting any single one fails a test
+        "Keep going until the list is empty.": "stalled",
+        "Goal set: ship the batch.": "stalled",
+        "If there is a better model out there, we should switch.": "unbuilt",
+        "Feel free to do that.": "unbuilt",
+        "What the hell is eating all of the space?": "other",
+        "Can you free up storage?": "other",
+        "Clean up the drive.": "other",
+        "Clean up space on the box.": "other",
+    }
+    FIVE = ["Dont stop until they are as good as you, I dont care how hard it gets.",
+            "Work on your goal with Claude: read ~/notes/coord/plan-12.md, take the second part, "
+            "and keep going",
+            "go full auto",
+            "Goal set: keep going until the tool is the most capable one there is. with local models "
+            "as good as your own work.",
+            "if theres a better small model we can download, feel free to do that too"]
+    PAIR = ["For some reason the wall screen showed the old clock view, why? I thought it was completely removed.",
+            "And when it did connect, it shows the desk screen instead of the wall screen"]  # one mistake, no pattern
+
+    def test_each_quoted_steer_is_caught_under_its_class(self):
+        for text, cls in self.CAUGHT.items():
+            with self.subTest(text=text[:60]):
+                self.assertEqual(selfaware.classify(text), cls)
+
+    def test_a_caught_steer_is_logged_as_a_miss_by_the_prompt_hook(self):  # note() is the hook's only entry point
+        filed = []
+        with mock.patch.object(c, "log_event", side_effect=lambda p, kind, data=None, session=None: filed.append((kind, data))):
+            for text in self.FIVE:
+                self.assertIsNotNone(selfaware.note(None, text, session="s1"))
+        self.assertEqual([k for k, _ in filed], ["miss"] * len(self.FIVE))
+        self.assertEqual(filed[1][1]["cls"], "stalled")
+
+    def test_nightly_pass_files_nothing_for_the_five_t15223_messages(self):
+        from datetime import datetime
+        from tempfile import TemporaryDirectory
+        rows = [{"text": t, "at": "2026-12-29T10:00:00Z", "avoidable": True} for t in self.FIVE]
+        filed = []
+        with TemporaryDirectory() as d, \
+                mock.patch.object(c, "clock", return_value=datetime(2026, 12, 30, 8, 0)), \
+                mock.patch.object(selfaware, "_steer_rows", return_value=(rows, [])), \
+                mock.patch.object(c, "load_briefs", return_value=[]):
+            got = selfaware.steer_pass(types.SimpleNamespace(dir=d), file=filed.append)
+        self.assertEqual(got["filed"], [])
+        self.assertEqual(filed, [])
+
+    def test_two_uncaught_messages_of_one_mistake_still_file_one_detector(self):  # the pass keeps working for real misses
+        for text in self.PAIR:
+            self.assertIsNone(selfaware.classify(text))
+        filed = []
+        got = selfaware.teach(self.PAIR, known=[], file=filed.append, quote=True)
+        self.assertEqual(len(got["filed"]), 1)
+        self.assertEqual(len(filed), 1)
+
+    def test_ordinary_talk_near_the_new_phrases_is_not_caught(self):  # the failure side: each pattern stays narrow
+        for text in ("don't stop the server, it is serving users", "clear the screen before you run it",
+                     "check disk space on the box", "feel free to ask me anything", "if there's a better way to do it, do it",
+                     "the goal is to finish the review by Friday", "thanks, that looks good",
+                     "clear the space around the button", "clean up the storage code", "clear the space before the next run"):
+            with self.subTest(text=text):
+                self.assertIsNone(selfaware.classify(text))
 
 
 if __name__ == "__main__":

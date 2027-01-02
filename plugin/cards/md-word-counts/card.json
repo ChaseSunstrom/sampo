@@ -1,0 +1,31 @@
+{
+  "name": "md-word-counts",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Count the words under each heading of each Markdown file in a folder or glob, not counting the heading line or fenced code blocks, and list the sections sorted from most to fewest words, with file, line and heading.",
+  "examples": ["how many words does each section of the README have", "count the words under each heading of a Markdown file", "which section of this Markdown file has the most words", "sort the headings of the docs by word count", 
+    "which sections of the docs are the longest",
+    "word count per section for every markdown file under docs",
+    "how many words is each heading in the README and its guides",
+    "sort the sections of the docs folder by length",
+    "which parts of the handbook are too long, by word count",
+    "give me the words under each heading of these notes, biggest first",
+    "tally the prose in each section of the markdown files, code left out"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "docs",
+        "description": "the Markdown files to count, relative to the worktree: a folder such as docs (its files, nested ones too), a glob such as docs/*.md, or * for the whole tree; a glob of . is refused, so name * for the whole tree"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

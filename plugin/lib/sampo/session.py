@@ -908,7 +908,9 @@ def cmd_session(args):
 
 # T-5453, T-5460. Interactive Claude Code is a different owner from a headless 'sampo session' runner.
 _REFRESH_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
-_REFRESH_MODEL = "claude-opus-5-5"
+_REFRESH_MODEL = "claude-opus-5-6"
+_REFRESH_SHOWN = re.compile(  # how a status line names that model: "Opus 5.6", "claude-opus-5-6", "Opus 5.6 (1M context)"
+    r"(?:claude[ -])?opus[ -]%s[.-]%s(?: \(.*\))?" % tuple(_REFRESH_MODEL.rsplit("-", 2)[1:]), re.I)
 _REFRESH_MAX_S = 300
 
 
@@ -998,7 +1000,7 @@ def _refresh_plan(p, snap):
         if not _installed_update(snap.get("version")):
             return None, "cannot verify a newer installed version"
         line = "/restart"
-    elif not re.fullmatch(r"(?:claude[ -])?opus[ -]5[.-]5(?: \(.*\))?", str(snap.get("model")), re.I):
+    elif not _REFRESH_SHOWN.fullmatch(str(snap.get("model"))):
         line = "/model " + _REFRESH_MODEL
     else:
         effort = "xhigh" if os.path.realpath(p.root) == os.path.realpath(c.foreman_home()) else "high"

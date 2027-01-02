@@ -80,6 +80,21 @@ def landing_undone(p, b):
         return False
 
 
+def part_missing(b, what):
+    """T-15430: the task goes on because part of what it asks for is missing, although trunk holds some of it: the marks of
+    that landing go, as for one that was undone, and the note of what is missing keeps it in the queue as work."""
+    if b.status not in ("blocked", *c.RUNNABLE, "captured"):
+        raise c.PolicyError(f"{b.id} is {b.status}: only an open task has a part missing", then=f"sampo task show {b.id}")
+    line = "still missing: " + what
+    if b.status == "blocked":
+        reopen(b, line, undone=True)
+    else:
+        for k in (*c.NEW_LANE_CLEARS, "reviewed_tip"):
+            b.meta.pop(k, None)
+        b.append_log(line)
+    b.meta["part_left"] = c.now()
+
+
 def reopen(b, line, undone=False):
     """A blocked brief back to planned (captured while it has no criteria), with a fresh recovery count (T-2354); the
     one change sampo task unblock and the review share. undone (landing_undone): the landing is off trunk again, so its marks
@@ -87,6 +102,7 @@ def reopen(b, line, undone=False):
     if b.status != "blocked":  # read under the lock: a close in between is kept
         raise c.PolicyError(f"{b.id} is {b.status}, not blocked", then=f"sampo task show {b.id}")
     b.meta["status"] = "planned" if b.acceptance() else "captured"
+    b.meta["unblocked_at"] = c.now()  # T-11403: a live run that holds it out picks it again
     if undone:
         for k in (*c.NEW_LANE_CLEARS, "reviewed_tip"):
             b.meta.pop(k, None)

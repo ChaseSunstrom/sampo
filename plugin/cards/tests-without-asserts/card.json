@@ -1,0 +1,32 @@
+{
+  "name": "tests-without-asserts",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the test functions in a folder or glob whose body holds no assertion-like call (assert, expect, assertEqual, should, t.Error, assert_eq!, Assert.*) for Python, JS/TS, Go, Rust and Java, each with its file, line and name.",
+  "examples": [
+    "which tests in this repo never assert anything",
+    "find the test functions with no assert in them",
+    "are there Python tests that never check a result",
+    "list the Go tests that never call t.Error or t.Fatal",
+    "which Rust #[test] functions have no assert_eq or assert",
+    "show the JUnit tests that never call assertEquals or assertTrue",
+    "any Jest or Vitest test with no expect call in it?",
+    "give me the empty tests under tests/, with file and line"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to search, relative to the worktree: a folder such as tests (its files are searched), a glob such as tests/*.py, or * for the whole tree; a dot (.) is refused, so use *"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

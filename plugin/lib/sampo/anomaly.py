@@ -3,7 +3,8 @@ rates, and with them refusals, guard blocks, failures: each is a kind), and each
 so a deviation nobody named still shows: no per-signal threshold is written anywhere.
 
   baseline  the UTC days from the ledger's first day in the window (HISTORY_DAYS back) to yesterday; a day without the
-            kind counts 0. Fewer than MIN_DAYS of them: no baseline, nothing is said.
+            kind counts 0. A paused day (under a tenth of the busier half's median of ledger events, _usual) is no
+            baseline (T-15266). Fewer than MIN_DAYS of them: no baseline, nothing is said.
   spike     today's count (so far) against the median of those days: robust scale = max(1.4826 x MAD, sqrt(median), 1),
             the sqrt being a count's own noise floor, so a flat 10 a day (MAD 0) still has a bar. Flagged when it is
             ZSCORE scales above, at least RISE events and twice the median above. Only a rise is flagged: today is a
@@ -125,6 +126,17 @@ def score(history, today):
     return None
 
 
+PAUSED_SHARE = 0.1  # T-15266: a base day under a tenth of a usual day's ledger events is a paused day, not history
+
+
+def _usual(totals):
+    """T-15266: a usual day's ledger events: the median of the busier half of the base days. Not the median of all of them:
+    when most days were paused that is 0, so no paused day reads as paused and a busy day after the pause read as a spike.
+    The busier half also keeps one burst day from setting the bar."""
+    s = sorted(totals)[len(totals) // 2:]
+    return statistics.median(s) if s else 0
+
+
 def scan(p, now=None, days=HISTORY_DAYS):
     """The signals past their own history today, strongest first: [{kind, today, median, mad, scale, z, new, days}]
     (a kind name is cleaned: plain, redacted, fitted)."""
@@ -141,10 +153,13 @@ def scan(p, now=None, days=HISTORY_DAYS):
         cur += datetime.timedelta(days=1)
     if len(base) < MIN_DAYS:
         return []
+    totals = {day: sum(per.get(day, 0) for per in counts.values()) for day in base}
+    usual = _usual(list(totals.values()))
+    usable = [day for day in base if totals[day] >= PAUSED_SHARE * usual]  # T-15266: a paused day is no history
     out = []
     for kind, per in counts.items():
         first = min((day for day in per if day < today), default=base[0])
-        own = [day for day in base if day >= first]  # the days before a kind was first logged are not days it was quiet
+        own = [day for day in usable if day >= first]  # the days before a kind was first logged are not days it was quiet
         got = score([per.get(day, 0) for day in own], per.get(today, 0))
         if got:
             out.append(dict(got, kind=c.fit(c.redact(c.plain(kind)), KIND_CHARS), days=len(own)))
@@ -316,8 +331,7 @@ def tick(p, now=None):
     for a in found:
         if filed.get(a["kind"]) == day:
             continue
-        b, new = eco.capture_once(p, _text(a, day), "RESEARCH", "discovered", key=f"CONTEXT: anomaly {a['kind']}, ",
-                                  trigger=TRIGGER, open_only=True)
+        b, new = eco.small_finding(p, f"CONTEXT: anomaly {a['kind']}, {day}", _text(a, day), TRIGGER)
         filed[a["kind"]] = day
         _save(p, st)
         if new:

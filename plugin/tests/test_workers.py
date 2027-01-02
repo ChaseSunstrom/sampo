@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import run  # noqa: E402
-from helpers import PLUGIN, SampoTestCase, after, busy_factor  # noqa: E402
+from helpers import PLUGIN, SampoTestCase, after, busy_factor, cpu_scale  # noqa: E402
 from sampo import workers  # noqa: E402
 
 REAL_HOMES = workers.HOMES  # the container's home mount; Remote's fake runs classes here, so it points HOMES at a test folder
@@ -71,8 +71,11 @@ class Base(SampoTestCase):  # its own foreman home: the registry and health file
             with open(os.path.join(self.tests, name), "w") as f:
                 f.write(text)
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
-        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        self.add_all()
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], cwd=self.repo, check=True)
+
+    def add_all(self):
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
 
     def nested(self):
         """vendor/x, a checked-out submodule, and vendor/y, a repository git knows by its commit alone, each with an ignored
@@ -155,6 +158,14 @@ class Registry(Base):
         text = open(os.path.join(self.profile, workers.HEALTH)).read()
         self.assertNotIn(e["address"], text)
         self.assertNotIn(e["address"], "\n".join(workers.check(e)[1]))
+
+
+class CodeTravels(unittest.TestCase):
+    def test_no_module_of_the_library_is_held_back_for_its_name(self):
+        # base/secretfiles.py stayed home on 2026-12-28, so 30 test classes failed to load on the workers and ran here instead
+        left = [str(x.relative_to(PLUGIN)) for x in Path(PLUGIN, "lib").rglob("*.py")
+                if "__pycache__" not in x.parts and workers._skipped_path("plugin/" + str(x.relative_to(PLUGIN)))]
+        self.assertEqual(left, [], "a worker never gets this module: give it a name without secret, token or credentials")
 
 
 class Tree(Base):
@@ -350,6 +361,23 @@ class SchedulerCase(Base):
 class Scheduler(SchedulerCase):
     """The pool's scheduling tests (T-11714: SchedulerCase holds the helpers WorkersFirst shares)."""
 
+    def test_a_class_with_a_test_skipped_on_a_worker_runs_here_and_stays_here(self):
+        """T-15613: a test no node can run skipped there, and every urgent merge was refused as partial."""
+        self.box("a")
+        with open(os.path.join(self.tests, "test_picky.py"), "w") as f:
+            f.write("import os, unittest\nclass Picky(unittest.TestCase):\n    def test_it(self):\n"
+                    "        if 'box-' in os.getcwd():\n            self.skipTest('not on a box')\n")
+        self.add_all()
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"], cwd=self.repo, check=True)
+        pool = self.pool("a")
+        result, err = self.go(pool, "test_picky.Picky")
+        self.assertIn("worker a skipped a test: running it here", err)
+        self.assertEqual(result[1], 0, result)
+        self.assertNotIn("skipped", result[2])  # the verdict is this machine's whole run
+        self.assertNotIn("test_picky.Picky", run.REMOTE_RAN)
+        self.assertIsNone(pool.take("test_picky.Picky", est=1.0), "sent there once")
+        self.assertIsNone(pool.ws[0].dead)
+
     def test_exit_zero_without_one_complete_remote_verdict_reruns_a_red_class_locally(self):
         """T-11819: the transport's success cannot vouch for a test that never reported a result."""
         self.box("a")
@@ -418,14 +446,14 @@ class Scheduler(SchedulerCase):
             pool.execute.side_effect = reply
             return run._run_remote(pool, lease, "test_ok.Ok", [], 60, None)
 
-        good = "Ran 2 tests in 0.12s\n\nOK (skipped=1)\n"
+        good = "Ran 2 tests in 0.12s\n\nOK (expected failures=1)\n"
         pool.execute.return_value = workers.Result(0, good, 0.1, False)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(run._run_remote(pool, lease, "test_ok.Ok", [], 60, None), "a bare green is replayable")
         self.assertEqual(check(good)[3], 2)
         self.assertEqual(check("Ran 1 test in 0.001s\n\nOK\n")[3], 1)
         failed = "Ran 2 tests in 0.12s\n\nFAILED (failures=1)\n"
-        for text in ("private detail", "Ran 0 tests in 0.00s\n\nOK\n", "Ran 1 test in 1s\n", failed,
+        for text in ("Ran 2 tests in 0.12s\n\nOK (skipped=1)\n", "private detail", "Ran 0 tests in 0.00s\n\nOK\n", "Ran 1 test in 1s\n", failed,
                      "OK\n" + failed, "FAILED (errors=1)\n" + good, failed + good, good + failed, good + "lost transport\n"):
             with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertIsNone(check(text))
@@ -493,7 +521,7 @@ class Scheduler(SchedulerCase):
         for n in (2, 3, 4):
             with open(os.path.join(self.tests, f"test_here{n}.py"), "w") as f:
                 f.write(HOME_ONLY.replace("Here", f"Here{n}"))
-        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        self.add_all()
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"], cwd=self.repo, check=True)
         p = self.pool("a")
         for cid in ("test_here.Here", "test_here2.Here2", "test_here3.Here3"):
@@ -513,7 +541,7 @@ class Scheduler(SchedulerCase):
         for n in (2, 3, 4):
             with open(os.path.join(self.tests, f"test_here{n}.py"), "w") as f:
                 f.write(HOME_ONLY.replace("Here", f"Here{n}"))
-        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        self.add_all()
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"], cwd=self.repo, check=True)
         ends = []
         real_end = workers.Local.end
@@ -552,7 +580,7 @@ class Scheduler(SchedulerCase):
         with open(os.path.join(self.tests, "test_priv.py"), "w") as f:
             f.write("import os, unittest\nclass Priv(unittest.TestCase):\n    def test_it(self):\n"
                     f"        self.assertNotIn('box-', os.getcwd(), 'x: {workers.NO_PRIVATE_SAID} (/work)')\n")
-        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        self.add_all()
         return "test_priv.Priv"
 
     def test_private_folder_routing_reads_one_source_once_for_split_jobs(self):
@@ -631,7 +659,7 @@ class Scheduler(SchedulerCase):
         p = self.pool("a")
         with open(os.path.join(self.tests, "test_bad.py"), "w") as f:
             f.write("import unittest\nclass Bad(unittest.TestCase):\n    def test_it(self):\n        self.fail('no')\n")
-        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        self.add_all()
         p = self.pool("a")
         res, _ = self.go(p, "test_bad.Bad")
         self.assertNotEqual(res[1], 0)
@@ -678,7 +706,7 @@ class Scheduler(SchedulerCase):
     def test_the_wait_for_a_local_slot_is_counted_from_the_deadline_after_a_remote_attempt(self):
         self.box("a", lose=True, delay=1.2)
         p = self.pool("a")
-        seen = []
+        seen, left = [], 4 * busy_factor()  # T-16034: the local attempt needs more than the rest of 4 s on a loaded host
         real = run.cpu_slot
 
         def spy(wait, **kw):
@@ -687,9 +715,9 @@ class Scheduler(SchedulerCase):
         gate = threading.BoundedSemaphore(2)
         with mock.patch.object(run, "WORKER_POOL", [p]), mock.patch.object(run, "WORKER_GATE", [gate]), \
                 mock.patch.object(run, "cpu_slot", spy), contextlib.redirect_stderr(io.StringIO()):
-            res = run.run_one("test_ok.Ok", [], 120, deadline=time.time() + 4, est=1.0)
+            res = run.run_one("test_ok.Ok", [], 120, deadline=time.time() + left, est=1.0)
         self.assertEqual(res[1], 0, res[2])
-        self.assertLess(seen[0], 3.2)  # 4 s of deadline less the 1.2 s the lost attempt took, not the whole 4
+        self.assertLess(seen[0], left - 0.8)  # the deadline less the 1.2 s the lost attempt took, not the whole of it
 
     def test_remote_seconds_stay_out_of_the_timing_history(self):
         self.box("a")
@@ -1397,7 +1425,8 @@ class KeptGreens(SchedulerCase):
         self.box("a")
         workers.set_trusted("a", True)
         workers.set_first(True)
-        self.env = outer(XDG_CACHE_HOME=os.path.join(self.tmp, "cache"), FM_TEST_TIMES=os.path.join(self.tmp, "t.json"))
+        # No slots, as in every other nested-run fixture: beside a merge these queued a minute each behind the merge itself (T-15613)
+        self.env = outer(XDG_CACHE_HOME=os.path.join(self.tmp, "cache"), FOREMAN_SLOTS="0", FM_TEST_TIMES=os.path.join(self.tmp, "t.json"))
         self.env.pop("SAMPO_WORKERS", None)
         return self.ran
 
@@ -3955,7 +3984,7 @@ exit 7
         from sampo import budget, cost
         p = self.booking()
         top = 0.5 + workers.AGENT_OVER_USD
-        deep = '{"type": "result", "result": "x", "total_cost_usd": 0.1, "a": ' + "[" * 100_000 + "]" * 100_000 + "}"
+        deep = '{"type": "result", "result": "x", "total_cost_usd": 0.1, "a": ' + "[" * 5_000_000 + "]" * 5_000_000 + "}"
         cases = [("", 0.5), ("plain words", 0.5), ('{"type": "result", "resu', 0.5), (deep, 0.5), ("[1]", 0.5),
                  (json.dumps(dict(self.RESULT, result="y" * (workers.AGENT_OUT_MAX + 1))), 0.5)]
         cases += [(json.dumps(dict(self.RESULT, total_cost_usd=v)), 0.5)
@@ -4156,6 +4185,9 @@ exit 7
         files = workers.tree_files(self.repo)
         session = tp.begin(tp.sync(self.repo, files, workers.tree_id(self.repo, files)), 60)
         work = os.path.realpath(self.work)
+        # GNU timeout -k ends with 137 when it had to kill; uutils (Ubuntu 26.04) says 124
+        gnu = "uutils" not in subprocess.run(["timeout", "--version"], capture_output=True, text=True).stdout
+        timed_out = 137 if gnu else 124
         for private in (None, os.path.join(self.tmp, "private")):
             tp.private = private
             if private:
@@ -4163,7 +4195,7 @@ exit 7
             homes = os.path.join(os.path.realpath(private) if private else work, "home")
             for n, (code, timeout, want) in enumerate((("pass", 30, (0, False)),
                                                        ("import sys; sys.exit(3)", 30, (3, False)),
-                                                       ("import time; time.sleep(60)", 1, (137, False)))):
+                                                       ("import time; time.sleep(60)", 1, (timed_out, False)))):
                 with self.subTest(private=bool(private), code=code):
                     r, tmp, home = self.run_class_and_its_dirs(tp, session, code, timeout, n + (3 if private else 0))
                     self.assertEqual((r.rc, r.lost), want, r)
@@ -5207,24 +5239,27 @@ class RoutingSpeed(unittest.TestCase):  # T-14595 criterion 4: the whole folder 
                 forget()
 
         self.assertGreater(len(classes), 1000, "the real folder has its test classes")
-        self._check_cold(measure, len(classes))
+        self._check_cold(measure, len(classes), 1.3 * cpu_scale(), busy_factor())
 
-    def _check_cold(self, measure, count):
+    def _check_cold(self, measure, count, scale=1, busy=1):
         # T-14731: confirm one wall-only miss from a fresh cache. T-14652: repeated waits
         # and I/O still fail. A CPU overrun or different routing never earns another try.
         # The CPU time is the measure. The wall time only has to show a wait: beside 14 jobs it is half as long again, so it takes
         # the folder's ceiling as its limit.
-        first, samples, bar = None, [], min(count * self.CLASS_S, self.CEILING_S)
+        # T-16034: on a loaded host (busy) a process gets a share of a core: the same 38 CPU s took 124 s of wall time
+        ceiling = self.CEILING_S * scale
+        first, samples, bar = None, [], min(count * self.CLASS_S * scale, ceiling)
+        ceiling *= busy
         for attempt in range(2):
             routed, elapsed, wall = measure()
             samples.append(f"{elapsed:.3f} CPU s, {wall:.3f} s wall")
-            detail = f"{count} classes routed cold (" + ", then ".join(samples) + f"; at most {bar:.1f} CPU s, {self.CEILING_S:.0f} s wall)"
+            detail = f"{count} classes routed cold (" + ", then ".join(samples) + f"; at most {bar:.1f} CPU s, {ceiling:.0f} s wall)"
             self.assertGreater(len(routed), 0, "some classes route home")
             self.assertLess(elapsed, bar, f"CPU limit exceeded for {detail}")
             if attempt:
                 self.assertEqual(routed, first, "routes changed between cold measurements")
-            if wall < self.CEILING_S or attempt:
-                self.assertLess(wall, self.CEILING_S, f"wall limit exceeded for {detail}")
+            if wall < ceiling or attempt:
+                self.assertLess(wall, ceiling, f"wall limit exceeded for {detail}")
                 return
             first = routed
             print(f"{detail}. Rechecking wall time once with a fresh cache.", file=sys.stderr, flush=True)

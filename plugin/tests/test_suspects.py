@@ -71,6 +71,8 @@ class WhyRed(Base):
 class Record(Base):
     def test_the_locals_where_the_failure_unwound_are_shown(self):
         self.break_it()
-        out = self.fm("record", RUN, check=False).stdout
-        self.assertIn("test_add", out)
-        self.assertRegex(out, r"got\s*=\s*-1")
+        for env in ({}, {"TMPDIR": "", "TMP": "", "TEMP": ""}):  # T-15762: the second has its temp folder in /tmp, which a fenced run can't see
+            with self.subTest(env=env):
+                out = self.fm("record", RUN, check=False, env=env).stdout
+                self.assertIn("test_add", out)
+                self.assertRegex(out, r"got\s*=\s*-1")

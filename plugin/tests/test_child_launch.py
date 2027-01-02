@@ -744,6 +744,8 @@ ALLOWED = {
     "session.py::argv": "fm session starts the owner's own agent in the owner's project on request",
     "smith.py::<module>": "a command line the owner types into their own tmux pane for a worker, in a worktree of theirs",
     "smithtui.py::<module>": "the same live pane's command line (LIVE_CLI)",
+    "treerun.py::on_that_machine": "sampo tree --host: runs only on the other machine, where Sampo is not installed; its flags are "
+                                   "auditrun._argv's, sent along by treerun.start, in a fresh folder with CLAUDE.md loading off",
 }
 
 
@@ -862,6 +864,8 @@ GATED = {
     "draft.py::cmd_draft": ("draft.cmd_draft",),
     "kalevala.py::session_argv": ("kalevala._step",),
     "smith.py::<module>": ("smith.work", "smith.ping_runner", "models._cli_admitted"),  # the runners' command lines
+    # T-15274: sampo tree --host: asked here before anything is sent; that machine holds no caps, --max-usd bounds it there
+    "treerun.py::on_that_machine": ("treerun.start",),
 }
 FREE = {
     "auditrun.py::schema_flag": "`claude --help` answers from the program itself: no model is asked",

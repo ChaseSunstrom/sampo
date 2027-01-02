@@ -1100,6 +1100,19 @@ class PmOneRunner(PmCase):
             slanes.pm_spawn(self.p, self.repo)
         return popen.call_count
 
+    def test_stuck_line_with_a_live_runner_asks_for_no_second_one(self):  # T-15770: the Stop hook asked each turn while one ran
+        slanes.pm_set(self.p, self.sha, state="pending", at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 7200)))
+        ask = "Start the suite: fm lane verify"
+        self.assertIn(ask, slanes.pm_stuck_line(self.p), "nobody verifies it")
+        slanes._pm_runner_claim(self.p, self.other.pid)
+        self.assertNotIn(self.sha[:9], slanes.pm_stuck_line(self.p), "it is being judged, or is next")
+        slanes.pm_record(self.p, "c" * 40, self.task(), self.repo)
+        slanes.pm_set(self.p, "c" * 40, state="red", red_at="2026-01-01T00:00:00Z", classes=["test_x.Red"])
+        self.assertIn("ccccccccc", slanes.pm_stuck_line(self.p), "a red record is said while a runner lives")
+        self.other.kill()
+        self.other.wait()
+        self.assertIn(ask, slanes.pm_stuck_line(self.p), "the claim's process is gone")
+
     def test_self_verify_pins_installed_tools_before_old_helpers_replace_home(self):
         root = os.path.join(self.tmp, "tools")
         for folder in (".cargo", ".rustup", ".cache/ms-playwright"):

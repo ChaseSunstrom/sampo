@@ -18,7 +18,7 @@ own programs get the CPU they ask for first and the session every cycle they lea
 (idle_at_start) on a scope that holds only that Claude Code's processes and its shell, and a detached waiter puts it back
 when that Claude Code ends; `sampo cpu idle off` turns that off for later sessions.
 
-T-8475: `sampo cpu when APP PCT` caps every systemd user unit holding Sampo or Claude Code processes at PCT of the
+T-8475: `sampo cpu when APP PCT` caps every systemd user unit holding Sampo, Claude or Codex processes at PCT of the
 machine while a process matching APP runs (rules in state/cpu.json; the match is APP with its spaces removed). The
 sampo-appcap.service user unit runs `sampo cpu watch`, a loop every APP_TICK_S that lifts each cap APP_GRACE_S after
 the app is gone (back to the unit's prior cpu.max and cpu.idle). `sampo cpu when off` lifts every cap at once and
@@ -70,8 +70,10 @@ def own_scope():
 
 
 def _read(path):
+    """The file's text, or None. Bytes that are no UTF-8 are replaced: a process may have any name, and the kernel cuts it
+    at 15 bytes, in the middle of a letter too. As an error one such name ended every scan of /proc (T-16048)."""
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.read()
     except OSError:
         return None
@@ -360,9 +362,10 @@ def series(goal_pct=GOAL, now=None, span_s=WINDOW_S * 3, step_s=150):
             out.append({"name": os.path.basename(str(d)).removesuffix(".scope")[:24], "pct": pct})
     if not out:
         return None
+    total = [sum(s["pct"][k] for s in out) for k in range(n)]  # T-15258: every scope's share per step, before the top six
     out = sorted(out, key=lambda s: -sum(s["pct"]))[:6]
     return {"goal": goal_pct, "cores": cores, "step_s": step_s, "now": round(sum(s["pct"][-1] for s in out), 1),
-            "sessions": out}
+            "avg": round(sum(total) / n, 1), "sessions": out}  # avg: the mean over the window's kept samples
 
 
 def goal_line(p, now=None):
@@ -610,20 +613,38 @@ def idle_at_start(claude_pid, proc="/proc", spawn=True):
         return None
 
 
-# T-8475: a rule per app ("sampo cpu when APP PCT") caps every systemd user unit holding Sampo or Claude Code
+# T-8475: a rule per app ("sampo cpu when APP PCT") caps every systemd user unit holding Sampo, Claude Code or Codex
 # processes at PCT of the machine while a process matching APP runs, and lifts it APP_GRACE_S after the app is gone.
 # `sampo cpu watch` is the loop (the sampo-appcap.service user unit that `when` installs); its state is in cpu.json.
 APP_TICK_S, APP_GRACE_S, APP_SMALL = 4, 15, 5  # scan interval; the lift's grace; a unit under this many is "small"
 _last_sighting = None  # (state path, time) for the watcher in this process only
 APP_UNIT = "sampo-appcap.service"
 APP_ALSO = ("jeff-serve", "kith-remote")  # T-13226: programs of Sampo's that are not `sampo` itself, capped alike
+AGENT_BINARIES = ("codex",)  # T-15522: coding agents by the file they run (claude runs from its versions folder)
 APP_STOP = ("sampo-jeff.service",)  # T-13226: units that hold the GPU (jeff: 2.2 GB): stopped while the app runs
 SYS_CGROUP = "/sys/fs/cgroup"
-def _is_sampo(argv):
+
+
+def _program(pdir):
+    """T-15522: the resolved program of a process (the target of its exe link), "" when it cannot be read. Linux marks
+    a program replaced while it runs (an agent's own update) " (deleted)": the mark is not part of its name."""
+    try:
+        return os.readlink(os.path.join(pdir, "exe")).removesuffix(" (deleted)")
+    except OSError:
+        return ""
+
+
+def _is_agent(program):
+    """T-15522: a coding agent by its resolved program, so its units are held like Sampo's own. A wrapper named codex
+    runs bash, and a process renamed codex keeps its own program, so neither is one; no program is no agent."""
+    return os.path.basename(program) in AGENT_BINARIES or "/claude/versions/" in program
+
+
+def _is_sampo(argv, program=""):
     """A Sampo process by its program and first words only: the sampo or foreman command, `python -m sampo`, a hook
-    script, a claude binary. So `vim ~/foreman/notes.md` is not one."""
+    script, a claude or codex agent (by its resolved program). So `vim ~/foreman/notes.md` is not one."""
     exe = argv[0] if argv else ""
-    if os.path.basename(exe) in ("sampo", "foreman") or "/claude/versions/" in exe:
+    if os.path.basename(exe) in ("sampo", "foreman") or "/claude/versions/" in exe or _is_agent(program):
         return True
     if re.match(r"python[\d.]*$", os.path.basename(exe)) and len(argv) > 1 and os.path.basename(argv[1]) in (
             "sampo", "foreman"):  # T-13226: `python3 …/plugin/bin/sampo factory agent` (the factory services' form)
@@ -739,7 +760,7 @@ def app_scan(rules, proc="/proc", root=SYS_CGROUP, *, pending_suite=None):
         if rule is not None:
             hits.append(rule)
         suite = rule is None and _sampo_runner(argv, proc, pid)
-        sampo = rule is None and (suite or "claude" in names or _is_sampo(argv))
+        sampo = rule is None and (suite or "claude" in names or _is_sampo(argv, _program(os.path.join(proc, pid))))
         if not (rule is not None or sampo) or not d or not _session_unit(d):
             continue
         u = units.setdefault(d, {"n": 0, "game": False})
@@ -1127,15 +1148,16 @@ def machine_load(load=None, cpus=None, lanes=None, setnice=None, told=None):
     Over the bar: each Sampo-started lane in `lanes` ({task id: pid}) drops to nice 19, and the user is told once per
     episode (`told` is the last episode's note, kept by the caller; it clears once the load is back under). Back under:
     the same lanes go back to nice 0 (T-4122 review: a lowering fails for an unprivileged process, and that is swallowed).
-    Returns {over, nice: [pids reniced], restored: [pids], tell: bool, told}. Only Sampo's lanes are reniced, never the
-    user's own processes."""
+    Returns {over, nice: [pids reniced], restored: [pids], tell: bool, told}, with the load and cpus it judged, or
+    unreadable: True when there was none to judge. Only Sampo's lanes are reniced, never the user's own processes."""
     if load is None or cpus is None:
         got = nice0_load()
         if not got:  # unreadable: the load never blocks, as host_strain never does
-            return {"over": False, "nice": [], "restored": [], "tell": False, "told": None}
+            return {"over": False, "nice": [], "restored": [], "tell": False, "told": None, "unreadable": True}
         load, cpus = got
     over = load > c.LOAD_BAR * cpus
-    out = {"over": over, "nice": [], "restored": [], "tell": False, "told": told if over else None}
+    out = {"over": over, "load": load, "cpus": cpus, "nice": [], "restored": [], "tell": False,
+           "told": told if over else None}
     if setnice is None:
         setnice = lambda pid, n: os.setpriority(os.PRIO_PROCESS, pid, n)  # noqa: E731
     for _tid, pid in sorted((lanes or {}).items()):
@@ -1198,12 +1220,15 @@ def machine_tick(p):
     prev = _load_episode(p)[1]
     pids = machine_lanes(c.load_briefs(p), bus.proc_state)
     got = machine_load(lanes=pids, told=prev["told"])
+    if got.get("unreadable"):  # T-13182: no sample neither ends the spike nor tells it again
+        return None
     logged = prev["logged"]
     slug = getattr(p, "slug", None)  # no slug, no run log to write to
     if got["over"] and not logged and slug:  # T-13182: one report-only line per spike in the run log; serve skips it then
         try:
             c.append_line(os.path.join(c.state_dir(), "logs", f"run-{slug}.log"),
-                          f"{c.now()} overload report-only (night tick): host load over its bar", nofollow=True)
+                          f"{c.now()} overload report-only (night tick) load={got['load']:.2f} cpus={got['cpus']} "
+                          f"bar={c.LOAD_BAR * got['cpus']:.2f}", nofollow=True)
             logged = True
         except OSError:
             pass  # a log that can't be written is not a reason to fail the tick; the next tick tries again
@@ -1213,7 +1238,7 @@ def machine_tick(p):
 
 def lifted(proc="/proc", root=SYS_CGROUP):
     """T-8495: every CPU cap in force on Sampo's units, read only. {"lifted": bool, "caps": [{unit, scope, what, lift}],
-    "notes": [...]}. A cap is a non-max cpu.max on the session scope or a systemd user unit holding Sampo or Claude Code
+    "notes": [...]}. A cap is a non-max cpu.max on the session scope or a user unit holding Sampo, Claude or Codex
     processes (app_scan's finder), a cap the app watcher applied (state/cpu.json app.applied), or a `sampo cpu cap` record
     whose scope still exists; a unit that is gone caps nothing. Idle priority (cpu.idle) is a note, never a cap."""
     _, st, app = _app_state()

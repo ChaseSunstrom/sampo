@@ -212,6 +212,41 @@ class Fold(Ledger):
             self.assertFalse(cn.fold(self.p)[0]["landed"])
             scan.assert_not_called()
 
+    def test_the_names_in_unchanged_briefs_are_read_from_the_cache_and_an_edited_brief_again(self):
+        # T-15210: each sampo next read all 11,600 task files whole (12 s) to find the few that name a concern
+        cid, tid = self.task_for("v8", "the names are kept")
+        path = os.path.join(self.p.dir, cn.BRIEF_NAMES)
+        old = time.time() - 60
+        for b in c.load_briefs(self.p):
+            os.utime(b.path, (old, old))  # past the racy guard
+
+        def briefs():  # as the brief index gives them: nothing past the frontmatter read yet
+            return [c.Brief(dict(b.meta), None, b.preamble, None, b.path) for b in c.load_briefs(self.p)]
+        self.assertEqual(cn._briefs_naming(self.p, briefs()), {cid: [tid]})
+        stubs = briefs()
+        with mock.patch.object(c, "_read_brief", side_effect=AssertionError("a brief was read")):
+            self.assertEqual(cn._briefs_naming(self.p, stubs), {cid: [tid]})
+        b = c.find_brief(self.p, tid)
+        with open(b.path, encoding="utf-8") as f:
+            text = f.read()
+        with open(b.path, "w", encoding="utf-8") as f:
+            f.write(text.replace(cid, "nothing"))
+        self.assertEqual(cn._briefs_naming(self.p, briefs()), {}, "an edited brief is read again")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("[broken")
+        self.assertEqual(cn._briefs_naming(self.p, briefs()), {}, "a broken cache is rebuilt")
+        stats = {b.path: os.stat(b.path) for b in c.load_briefs(self.p)}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"v": 1, "files": {os.path.basename(x): [st.st_mtime_ns, st.st_size, [["a list"]]] for x, st in stats.items()}}, f)
+        self.assertEqual(cn._briefs_naming(self.p, briefs()), {}, "a row that holds no names is read again")
+        kept = {os.path.basename(b.path): [1, 1, []] for b in c.load_briefs(self.p)}
+        gone = {f"T-{n:04d}-gone.md": [1, 1, []] for n in range(2000, 3500)}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"v": 1, "files": {**kept, **gone}}, f)
+        self.assertEqual(cn._briefs_naming(self.p, []), {})
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["files"], kept, "a call with no briefs drops only the rows of missing files")
+
     def test_fold_landed_is_read_again_on_a_cached_fold(self):  # T-13962: a merge moves no ledger or brief file
         cid, tid = self.task_for("v6", "the cached fold sees the landing")
         self.done(tid, self.lane(tid))

@@ -299,7 +299,7 @@ class OwnHolds(tb._Tasks):
                  "bus": [["send", "all", "stop", "--type", "stop"], ["send", "all", "no", "--type", "steer"]], "claude": [["send", "s1", "go on"]],
                  "conductor": [["send", "s1", "go on"], ["steer", "go on"], ["remote", "rm", "box"]], "pipewatch": [["run", "--service", "off"]],
                  "workers": [["add", "box"], ["rm", "box"], ["enable", "box"], ["disable", "box"], ["agent", "box", "--allow"],
-                             ["trust", "box"]], "jobs": [["stop", "1"]], "big": [["join", "on"], ["join", self.tid]],
+                             ["trust", "box"]], "jobs": [["stop", "1"]], "tree": [["run", "go"], ["stop"]], "big": [["join", "on"], ["join", self.tid]],
                  "loop": [["on"], ["off"]], "share": [["on"], ["off"]], "sync": [["on"], ["off"]], "models": [["newest", "on"]]}
         for verb, lines in calls.items():
             for words in lines:

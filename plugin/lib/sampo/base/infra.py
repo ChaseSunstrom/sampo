@@ -53,6 +53,7 @@ def which(name):
     return None
 
 
+TEMP_VARS = ("TMPDIR", "TEMP", "TMP")  # the names a temp folder comes from, in the order tempfile asks them
 _TEMPDIR = None
 
 
@@ -63,7 +64,7 @@ def gettempdir():
     if "tempfile" in sys.modules:
         return tempfile.gettempdir()
     if _TEMPDIR is None:
-        dirs = [d for d in (os.getenv(k) for k in ("TMPDIR", "TEMP", "TMP")) if d] + ["/tmp", "/var/tmp", "/usr/tmp"]
+        dirs = [d for d in (os.getenv(k) for k in TEMP_VARS) if d] + ["/tmp", "/var/tmp", "/usr/tmp"]
         try:
             dirs.append(os.getcwd())
         except OSError:

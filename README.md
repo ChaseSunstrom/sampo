@@ -130,7 +130,7 @@ gh repo clone ChaseSunstrom/sampo ~/.claude/sampo && ~/.claude/sampo/install.sh 
 4. **Curated plugins**: runs `setup-plugins.sh`, which adds the missing ones and reports conflicts. It never uninstalls anything. Skipped with `--no-plugins`.
 5. **Sampo plugin**: registers this repo as a local marketplace and installs `sampo@sampo`, plus the `sampo-ui` mod unless `--no-mod`. An install from before that name is moved by `sampo migrate plugins` instead.
 6. **Permission mode**: asks whether to make `bypassPermissions` your default, the mode Sampo's Ward is built for. With no terminal to ask on and no `--bypass`, your mode stays as it was.
-7. **Wiring into ~/.claude**: `sampo install-user` adds a status line wrapper, deny rules for catastrophic commands, a higher Stop-hook limit for drive mode, a marked block in `~/.claude/CLAUDE.md`, the rules link and the `sampo` and `fm` links. Each change is recorded in `state/install-manifest.json`, so it can be undone exactly. Skipped with `--no-wiring`.
+7. **Wiring into ~/.claude**: `sampo install-user` adds a status line wrapper, 11 deny rules for catastrophic commands, a higher Stop-hook limit for drive mode, a marked block in `~/.claude/CLAUDE.md`, the rules link and the `sampo` and `fm` links. Each change is recorded in `state/install-manifest.json`, so it can be undone exactly. Skipped with `--no-wiring`.
 8. **Foreman Desktop**: with `--desktop`, installs the desktop app from its newest release.
 9. **Local embedding models**: pulls the pinned Ollama models with `--local-models`, or asks on a terminal. It never installs Ollama.
 10. **Native guard binary**: builds it when `cargo` is there and installs it only if every check passes. Skipped with `--no-native`.
@@ -325,7 +325,9 @@ A blocked command says how to authorize it. Before a command throws uncommitted 
 
 **It bets on its plans.** An M or L plan states `Choice N (NN%)`, and `sampo outcomes --judgment` scores those bets later. `sampo lane race T` builds two options side by side. A one-way step that is also ambiguous waits for you.
 
-**Full coding tasks.** Local Smith passed 0 of 6 attempts across three Ledger tasks on December 26. A separate offline worker with Qwen 9B repair passed 1 of 6 on December 27. Its successful migration used an example. [See the original tests](docs/measurements.md#completing-a-coding-task) and [the repair results, token costs and eight additional tasks](docs/local-capability.md).
+**Full coding tasks.** Local Smith passed 0 of 6 attempts across three Ledger tasks on December 26. A separate offline worker with Qwen 9B repair passed 1 of 6 on December 27. Its successful migration used an example.
+
+[See the original tests](docs/measurements.md#completing-a-coding-task) and [the repair results, token costs and eight additional tasks](docs/local-capability.md).
 
 **Hook timings.** The hooks tank shows session timings. These p95 measurements are from November 5, 2026.
 

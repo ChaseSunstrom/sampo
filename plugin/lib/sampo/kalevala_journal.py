@@ -126,6 +126,9 @@ def note(p):
     depth = m.get("depth", 2)
     if depth < 3 or m.get("halted"):
         return ""
+    from sampo import rune
+    if rune.retired_off():  # T-15593: switched off: no tick comes, so none is announced
+        return ""
     last = resume_point(p)
     rnd = last.get(1, 0)
     due = []

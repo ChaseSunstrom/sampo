@@ -137,6 +137,7 @@ SITES = {
     "sampo/shadow.py::probe_state": "checks the selected server's availability by a model-list GET through the pinned transport",
     "sampo/shadow.py::served_model": "reads the first served model label through the pinned model-list transport",
     "sampo/session.py::argv": "a session's claude -p argv, on the user's configured model",
+    "sampo/sealed.py::ask": "each turn of a sealed run and of the lead, art and review exams, on the profile named by the user or the exam",
     "sampo/smith.py::_paid_call": "each model call of a Smith run (its turns and its extra draws), on the arm's own profile, once every spend cap lets it",
     "sampo/smaller.py::_probe": "fixed synthetic counting prompt under an exclusive local GPU lease, no project inputs",
     "sampo/smith.py::probe": "a model scored on the probe set: complete on the profile being probed",

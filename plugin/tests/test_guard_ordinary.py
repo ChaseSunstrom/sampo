@@ -854,13 +854,14 @@ class NextHoles(Ordinary):
     def test_an_interpreters_options_and_env_s_own_rules_are_read_too(self):
         """T-15196, second round: options between $PY and its code, code in one word with -c, what env -S makes of its string, a heredoc's
         delimiter that is an interpreter's name, and a substitution inside a word that is written anew."""
+        # (\\t, \\n and \\v are characters of env's word: python3\\t-c is one name, which env doesn't find; test_guard asks the real env)
         code, doc, copies = """"open('/etc/hosts', 'w')\"""", "<<'E'\nopen('/etc/hosts', 'w')\nE", "cp a /etc/hosts"
         self.rows(passes=(
             f'cat <<"python3"\n$({copies})\npython3', f'cat <<- "python3"\n$({copies})\npython3', "$PY -m pytest -q", '$PY x.py -c "a b"', '"$PY" -B x.py', '$PY -B ""', "$PY -W '' ''", "env -S '' x", "env -S", "$CC -O2 -Wall -c a.c -o a.o",
             "$CMD <<'E'\nhello\nE", '"$SHELL" -l -c "ls -la"', "$DB -t <<'E'\nselect 'it''s' from x;\nE", 'grep $X -e "a b" f', "env -S 'python3 -B' x.py", "env -S 'bash -c \"echo ${HOME}\"'",
             'python3 -c"print(1)"', "perl -pe's/a/b/' a.txt", "python3 x.py -c\"a b\" -cfoo"), refused={"system": (
-                *(f"{p} {code}" for p in ("$PY -B -c", '"$PY" -W ignore -c', "$PY -X dev -Ic", '"$PY" "-c"', "${X:+python3} -c", "${X+python3} -c", "env -S 'python3\\t-c'", "env -S 'python3\\n-c'",
-                                          "env -S 'python3\\v-c'", "env -S 'python3\\c junk' -c", "env -S 'python3 # junk' -c", "env -S '${PY} -c'", "env -S 'A=${B} python3 -c'")),
+                *(f"{p} {code}" for p in ("$PY -B -c", '"$PY" -W ignore -c', "$PY -X dev -Ic", '"$PY" "-c"', "${X:+python3} -c", "${X+python3} -c", "env -S 'python3\\_-c'",
+                                          "env -S 'python3\\c junk' -c", "env -S 'python3 # junk' -c", "env -S '${PY} -c'", "env -S 'A=${B} python3 -c'")),
                 *(f"{p} {doc}" for p in ("$PY", '"$PY" -I -', "$PY -B")), f"$PY <<< {code}",
                 *(f"{p}{code}" for p in ("python3 -c", "python3 -Ic", '"python3" -W ignore -c', "$PY -c")), "python3 -copen\\(\\'/etc/hosts\\',\\'w\\'\\)",
                 "perl -e'open(F, \">/etc/hosts\")'", "node -e\"require('fs').writeFileSync('/etc/hosts', 'x')\"",

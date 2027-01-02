@@ -14,6 +14,7 @@ import tempfile
 import time
 from unittest import mock
 
+from helpers import PLUGIN
 from test_guard import GuardCase
 
 import fmguard as g
@@ -139,6 +140,28 @@ class KillServer(HostCase):
             blk = self.guard(cmd)
             self.assertBlocked(blk, "system", cmd)
             self.assertIn("the lead's own tmux server", blk.detail)
+
+    def test_what_env_takes_away_in_a_text_is_gone_for_tmux(self):  # T-16043: the text is one word typed: the -u in it went unseen
+        private = f"env -u TMUX TMUX_TMPDIR={PRIV}"
+        self.table(refuse=(
+            f"{private} env -S '-u TMUX_TMPDIR tmux kill-server'",
+            f"{private} env -S '-u TMUX_TMPDIR nice -n 5 tmux kill-server'",
+            f"{private} env -S'-i tmux kill-server'",
+            f"{private} env -S 'TMUX_TMPDIR=/tmp tmux kill-server'",
+            f"{private} env -S \"-u TMUX_TMPDIR tmux run-shell 'tmux kill-server'\"",
+            f"T=$(which tmux); {private} env -S \"-u TMUX_TMPDIR $T kill-server\"",
+            f"cp \"$(command -v tmux)\" ./zt; {private} timeout 5 env -S '-u TMUX_TMPDIR ./zt kill-server'",
+            f"cp \"$(command -v tmux)\" ./zt; {private} timeout 5 env -S '-u TMUX_TMPDIR ./zt if-shell true kill-server'",
+            *(f"{private} env {way} tmux kill-server" for way in (  # env's options in every spelling getopt takes
+                "-i", "-vi", "-i0", "-iuA", "-vuTMUX_TMPDIR", "-C / -u TMUX_TMPDIR", "--chdir / -i", "--unset TMUX_TMPDIR", "--uns=TMUX_TMPDIR", "--ignore-env", "-")),
+            *(f"{private} env {way} 'tmux kill-server'" for way in ("-iS", "-viS", "-i0S", "-vS -i -S", "-uTMUX_TMPDIR -S")),
+        ), allow=(
+            f"{private} env -v tmux kill-server",
+            f"{private} env -vuA tmux kill-server",
+            f"{private} env -vS 'tmux kill-server'",
+            f"{private} tmux kill-server",
+            f"{private} nice -n 5 tmux kill-server",
+        ))
 
     def test_outside_tmux_the_default_server_is_still_the_users(self):
         with mock.patch.object(g, "_lead_env", lambda: {}):
@@ -355,6 +378,113 @@ class Backtrack(HostCase):
         # A bare pidof kills nothing, so each query here feeds a kill
         self.table(refuse=("kill $(pidof /usr/bin/claude)", "pidof /usr/bin/claude | xargs kill", "kill `pidof /tmp/tmux`"),
                    allow=("kill $(pidof /usr/bin/zq-nothing)",))
+
+    def test_pidof_that_is_a_link_to_killall5_is_pidof_only_under_its_own_name(self):
+        # T-15211: Debian's and Ubuntu's pidof is a link to killall5, which picks what it does by the name it is called by
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("killall5", "pkill"):
+                open(os.path.join(d, name), "w").close()
+                os.chmod(os.path.join(d, name), 0o755)
+                os.mkdir(os.path.join(d, "to-" + name))
+                os.symlink(os.path.join(d, name), os.path.join(d, "to-" + name, "pidof"))
+            for folder, refuse, allow in (
+                    ("to-killall5", ("exec -a x pidof -9", "env -a killall5 pidof -9", "bash -c 'exec -a x pidof -9'", "ARGV0=x pidof -9", "zsh -c 'export ARGV0=x; pidof -9'", "ARGV0=x zsh -c 'pidof -9'",
+                                     "export ARGV0=x; zsh -c 'pidof -9'", "export AR''GV0=x; zsh -c 'pidof -9'",
+                                     "sudo pidof -9", os.path.join(d, "to-killall5", "pidof") + " -9", "env '-S-a x pidof -9'",
+                                     "env '-S-a killall5 pidof -9 -o 1'", "env '--split-string=-a x pidof -9'", "pidof -9", "pidof",
+                                     "export $'\\x41RGV0=x'; zsh -c 'pidof -9'", "declare -x AR{G,}V0=x; pidof nginx",
+                                     "n=ARG; export ${n}V0=x; zsh -c 'pidof nginx'", "printf -v x y; pidof nginx", ". ./f; pidof nginx",
+                                     "BASH_CMDS[pidof]=/usr/bin/killall; pidof claude", "commands[pidof]=/usr/bin/killall; pidof claude",
+                                     "shopt -s expand_aliases\nBASH_ALIASES[pidof]=killall\npidof claude", "path=/tmp/d; pidof claude",
+                                     "path=(/tmp/d); pidof claude", "pidof() (killall claude); pidof claude",
+                                     "for path in /tmp/d; do pidof claude; done", "path+=/tmp/d; pidof claude", "echo $((ARGV0=1)); pidof claude",
+                                     "echo $[path=1]; pidof claude", "wait -p ARGV0; pidof claude", "bash --rcfile f -ic 'pidof claude'",
+                                     "if true; then hash -p /usr/bin/killall pidof; fi; pidof claude", "for p in 1; do path=/tmp/d; done; pidof claude",
+                                     "echo $P[path=1]; pidof claude", "P=x; test -v 'P[PATH=1]'; pidof claude", "pidof claude\npath=/tmp/d",
+                                     "pidof x\n", "kill $(pidof /home/u/.local/share/claude/versions/2.1.50)", "pidof /usr/bin/zq-nothing",  # a path is matched by its file
+                                     "pidof x\rpidof -9", "strace -e fault=all -p $(pidof nginx)"),
+                     ("pidof zq-nothing", "if pidof nginx; then echo up; fi", "! pidof nginx",
+                      "PID=$(pidof -s nginx); echo $PID", "while pidof cargo; do sleep 5; done", "pidof nginx; echo $?",
+                      "pidof nginx >/dev/null 2>&1 || echo down", "pidof nginx | wc -w", "pidof nginx | xargs kill", "pidof nginx | xargs -r kill -TERM",
+                      "strace -f -e trace=file -p $(pidof nginx)")),
+                    ("to-pkill", ("pidof -f claude",), ())):
+                with mock.patch.dict(os.environ, PATH=os.path.join(d, folder) + os.pathsep + os.environ["PATH"]):
+                    self.table(refuse=refuse, allow=allow)
+
+    def test_an_ssh_block_for_every_host_stands_while_it_only_says_how_to_connect(self):
+        # T-15213: Ubuntu ships "Host *" in ssh_config, and every ssh to an address was read as one to this machine
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            os.mkdir(os.path.join(home, ".ssh"))
+            for said, far in (("Host *\n    SendEnv LANG LC_*\n    HashKnownHosts yes\n", True), ("Host *\n  ProxyCommand nc x 22\n", False),
+                              ("Host *\n  HostName 127.0.0.1\n", False), ("Host 192.*\n  SendEnv X\nHost b\n  ProxyJump c\n", True),
+                              ("Host 192.0.2.9\n  Port 2\n", False), ("Match all\n  SendEnv X\n", False), ("Host=*\n  ProxyJump c\n", False),
+                              ("Host *\n  LocalCommand x\n", False), ("Host *\n  ControlPath /tmp/s\n", False),
+                              # T-15210 review 11: what stands before the first Host is for every host; an Include may name more than one file
+                              ("ProxyCommand nc x 22\nHost b\n  Port 2\n", False), ("ServerAliveInterval 5\nHost b\n  ProxyJump c\n", True),
+                              ("Host !b 10.*\n  ProxyJump c\n", False), ("Include /etc/ssh/ssh_config.d/*.conf /tmp/mine\n", False),
+                              ("Include /etc/ssh/ssh_config.d/mine\n", False), ("Host '*'\n  ProxyCommand nc x 22\n", False),
+                              ("Host \"*\"\n  ProxyJump c\n", False), ("Host b\n  Port 2\n\"Host\" *\n  ProxyJump c\n", False)):
+                with open(os.path.join(home, ".ssh", "config"), "w") as f:
+                    f.write(said)
+                with self.subTest(said=said):
+                    self.assertIs(g._far_text(["u@192.0.2.9", "tmux ls"]), far)
+
+    def test_a_word_the_shell_was_told_runs_another_program_is_read_as_that_program(self):
+        # T-15224: bash's and zsh's command, alias and function tables give any word another program
+        for line in ("BASH_CMDS[ls]=/usr/bin/killall; ls claude", "hash -p /usr/bin/killall ls; ls claude", "hash ls=/usr/bin/killall; ls claude",
+                     "shopt -s expand_aliases\nalias ls=killall\nls claude", "shopt -s expand_aliases\nBASH_ALIASES[ls]=killall\nls claude",
+                     "ls() { killall \"$@\"; }; ls claude", "zsh -c 'commands[ls]=/usr/bin/killall; ls claude'",
+                     "zsh -c 'aliases[ls]=killall; eval ls claude'", "zsh -c 'functions[ls]=\"killall claude\"; ls'",
+                     "printf -vBASH_CMDS[ls] %s /usr/bin/killall; ls claude", "printf -v 'BASH_CMDS[ls]' %s /usr/bin/killall; ls claude",
+                     ": ${BASH_CMDS[ls]:=/usr/bin/killall}; ls claude", "zsh -c ': ${commands[ls]::=/usr/bin/killall}; ls claude'",
+                     "zsh -c 'print -v \"commands[ls]\" /usr/bin/killall; ls claude'", "zsh -c 'nocorrect hash ls=/usr/bin/killall; ls claude'",
+                     "zsh -c 'set -Aaliases ls killall; ls claude'", "zsh -c 'set -A commands ls /usr/bin/killall; ls claude'",
+                     "X='-p /usr/bin/killall ls'; hash $X; ls claude", "read 'BASH_CMDS[ls]' <<< /usr/bin/killall; ls claude",
+                     "n=BASH_CMDS; declare \"${n}[ls]=/usr/bin/killall\"; ls claude", "n=BASH_CMDS; read \"$n[ls]\" <<< /usr/bin/killall; ls claude",
+                     "declare -n r=BASH_CMDS; r[ls]=/usr/bin/killall; ls claude", "declare $'BASH\\x5fCMDS[ls]=/usr/bin/killall'; ls claude",
+                     "builtin hash -p /usr/bin/killall ls; ls claude",
+                     "n=$'BASH\\x5fCMDS[ls]'; : ${!n:=/usr/bin/killall}; ls claude", "r=('BASH_CMDS[ls]'); : ${!r[0]:=/usr/bin/killall}; ls claude",
+                     "zsh -c 'n=\"commands[ls]\"; : ${(P)n::=/usr/bin/killall}; ls claude'",
+                     "declare -n r; r=BASH_CMDS; r[ls]=/usr/bin/killall; ls claude",
+                     "declare -n r; for r in BASH_CMDS; do r[ls]=/usr/bin/killall; done; ls claude",
+                     "export n='BASH_CMDS[ls]'; bash -c ': ${!n:=/usr/bin/killall}; ls claude'",
+                     "n=BASH_; n+='CMDS[ls]'; : ${!n:=/usr/bin/killall}; ls claude", "n=BASH_; n+='CMDS[ls]'; : <<< ${!n:=/usr/bin/killall}; ls claude",
+                     ": <<< ${BASH_CMDS[ls]:=/usr/bin/killall}; ls claude", ": <<E\n${BASH_CMDS[ls]:=/usr/bin/killall}\nE\nls claude",
+                     "set -- 'BASH_CMDS[ls]'; : ${!#:=/usr/bin/killall}; ls claude",
+                     ": ${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}; ls claude", ": ${x:- #} ${BASH_CMDS[ls]:=/usr/bin/killall}; ls claude",
+                     ": <<< ${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}; ls claude", ": <<E\n${BASH_CMDS[${x:-${y:-ls}}]:=/usr/bin/killall}\nE\nls claude",
+                     ": ${BASH_CMDS[${x:- ls}]:=/usr/bin/killall}; ls claude",
+                     "echo \"'\"; : ${x:-\n#} ${BASH_CMDS[ls]:=/usr/bin/killall}; echo \"'\"; ls claude",
+                     "zsh -c 'n=commands; : ${(P)n[${:-ls}]::=/usr/bin/killall}; ls claude'", "zsh -c ': ${~commands[ls]::=/usr/bin/killall}; ls claude'",
+                     "zsh -c ': ${(s{x})commands[ls]::=/usr/bin/killall}; ls claude'", "declare -n r; for r in BASH_{CMDS,X}; do r[ls]=/usr/bin/killall; done; ls claude",
+                     "declare -n r=x; for r in BASH_{CMDS,X}; do r[ls]=/usr/bin/killall; done; ls claude", "zsh -c ': ${(AA)=commands::=ls /usr/bin/killall}; ls claude'", "n=BASH_CMDS; wait -p \"$n[ls]\" 1; ls claude",
+                     "zsh -c 'x=ls=/usr/bin/killall; hash \"$x\"; ls claude'", "zsh -c 'n=\"commands[ls]\"; : ${(P)~n::=/usr/bin/killall}; ls claude'",
+                     "export n=commands; zsh -c 'set -A $n ls /usr/bin/killall; ls claude'",
+                     "zsh -c 'n=commands; : ${(Ps.}.)n::=/usr/bin/killall}; ls claude'", "x='-p /usr/bin/killall ls'; hash \"$x\"; hash $x; ls claude",
+                     "echo x\\\\\nhash -p /usr/bin/killall ls; ls claude", "declare -g -n r=x; for r in BASH_{CMDS,X}; do r[ls]=/usr/bin/killall; done; ls claude",
+                     "declare -'n' \"r\"=x; for r in BASH_{CMDS,X}; do r[ls]=/usr/bin/killall; done; ls claude",
+                     ": <<E\n${BASH_CM\\\nDS[ls]\\\n:=/usr/bin/killall}\nE\nls claude",
+                     "zsh -c 'n=\"commands[ls]\"; : ${(Ps.).)n::=/usr/bin/killall}; ls claude'", "r=(x); i=(0); : ${!r[i[0]]:=/usr/bin/killall}; ls claude",
+                     "n='BASH_CMDS[ls]'; : ${!n:=/usr/bin/killall}; ls claude", "n=BASH_CMDS; mapfile \"$n\" < f; ls claude"):
+            with self.subTest(line=line):
+                self.table(refuse=(line,), allow=())
+        for line in ("export n=$'BASH\\x5fCMDS'; bash -c 'declare -n r=$n; r[ls]=/usr/bin/killall; ls claude'",
+                     "n='BASH_CMDS[ls]'; printf -v \"$n\" /usr/bin/killall; ls claude", "n='BASH_CMDS[ls]'; read \"$n\" <<< /usr/bin/killall; ls claude",
+                     "n=BASH_CMDS; declare -n r=$n; r[ls]=/usr/bin/killall; ls claude"):  # an older rule on computed names speaks first
+            with self.subTest(line=line):
+                self.assertIn("system", {k for k, _ in g.findings("Bash", {"command": line}, self.ctx())})
+        lines = ("hash -r", "hash", "hash ls", "hash --help", "a[ls]=/usr/bin/killall; ls claude", "alias", "echo ${BASH_ALIASES[@]}", "declare -p BASH_ALIASES",
+                 "for f in functions aliases; do grep $f x; done", "kind=functions; echo $kind", "printf '%s\\n' commands", "export X=functions",
+                 "set -- functions", "declare \"arr[$i]=x\"", "declare x=${a[0]}",
+                 "git commit -m 'BASH_CMDS[ls]=x is refused'", "typeset -p functions", "echo $'a\\tb'",
+                 "declare -n r=arr; r[0]=x", "declare -n r=arr; for i in a b; do echo hi; done", "n=HOME; echo \"${!n}\"", "n=HOME; echo \"${!n:-none}\"", "echo \"${!FOO@}\"", "echo ${!a[@]}; b[1]=x",
+                 "echo ${a[0]:=x}", "zsh -c 'echo ${(f)x} ${(j:,:)a}; b[1]=x'", "ls .claude/commands; sleep 1 & wait $pid",
+                 "echo ${(f)x}; PATH_X=1; make P=1 Q=2", "zsh -c 'for f in ${(@P)x}; do echo $f; done; y=1'")
+        for shell in ("/bin/bash", "/usr/bin/zsh"):
+            with mock.patch.dict(os.environ, SHELL=shell):
+                self.table(refuse=(), allow=lines)
+        with mock.patch.dict(os.environ, SHELL="/bin/bash"):  # there an ordinary array
+            self.table(refuse=(), allow=("commands=(a b); echo ${commands[0]}", "commands[0]=x; echo ${commands[0]}"))
 
     def test_review_t7479_tmux_source_file_is_read_as_the_commands_it_may_hold(self):
         # T-7479 review: a file tmux sources may hold kill-server; the hook can't read it, so source-file of a protected server is refused
@@ -904,6 +1034,13 @@ done
 class WordsAfterASubstitution(HostCase):
     """T-6925: what stands after a $( ) in arithmetic or in the words of a command is no command (notes/FILES3.md, groups 3, 4 and 8:
     real commands live passes)."""
+
+    def setUp(self):
+        super().setUp()
+        # an installed Sampo is on PATH: where it isn't, `sampo` is a name the line's ssh might make, and these read as that
+        p = mock.patch.dict(os.environ, {"PATH": os.environ["PATH"] + os.pathsep + os.path.join(PLUGIN, "bin")})
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_the_words_after_the_first_operand_of_arithmetic_are_no_cd(self):
         # the $ of $(( $(date +%s) + hours * 3600 )) was taken for a cd to anywhere, so some 60 readings were made in two folders and

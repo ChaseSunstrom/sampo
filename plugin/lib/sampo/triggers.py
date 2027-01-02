@@ -67,19 +67,35 @@ def _began(b):
     return c._started(b)
 
 
-def stats(p, days=LOOKBACK_DAYS, status=None):
-    """{trigger: {fired, done, dropped, open, precision}}: precision is done/(done+dropped), None with none closed."""
-    status = _status(p) if status is None else status
-    rows = {}
+def _counts(st, b):
+    """Whether a closed capture's status is a finding: a done one is; a drop is only when its brief was worked (T-14579).
+    b is the capture's brief, or None when it can't be read (then the drop counts, as it always did)."""
+    return st != "dropped" or b is None or _began(b)
+
+
+def stats(p, days=LOOKBACK_DAYS, status=None, briefs=None):
+    """{trigger: {fired, done, dropped, open, precision}}: fired counts every capture, done and dropped the closed ones.
+    precision is done/(done+dropped) over every closed capture (T-15714, AC2: it matches the closed captures listed),
+    None only when none is closed. Unworked drops are counted here; the demotion (_window) still skips them.
+    briefs ({id: brief}) is loaded here only when the caller has none and the status map needs it."""
+    if status is None:  # one brief load serves the status map
+        briefs = _briefs(p) if briefs is None else briefs
+        status = _status(p, briefs)
+    rows, counted = {}, {}
     for t, tid in _captures(p, days):
-        if status.get(tid) == "folded":  # a repeat of an earlier firing: its canonical brief carries the outcome
+        st = status.get(tid)
+        if st == "folded":  # a repeat of an earlier firing: its canonical brief carries the outcome
             continue
         r = rows.setdefault(t, {"trigger": t, "fired": 0, "done": 0, "dropped": 0, "open": 0})
         r["fired"] += 1
-        r[status.get(tid) if status.get(tid) in c.CLOSED else "open"] += 1
-    for r in rows.values():
-        closed = r["done"] + r["dropped"]
-        r["precision"] = round(r["done"] / closed, 3) if closed else None
+        r[st if st in c.CLOSED else "open"] += 1
+        if st in c.CLOSED:
+            done, dropped = counted.get(t, (0, 0))
+            counted[t] = (done + (st == "done"), dropped + (st == "dropped"))
+    for t, r in rows.items():
+        done, dropped = counted.get(t, (0, 0))
+        closed = done + dropped
+        r["precision"] = round(done / closed, 3) if closed else None
     return rows
 
 
@@ -94,8 +110,7 @@ def _window(p, caps, status, briefs=None):
             continue
         if st == "dropped":
             briefs = _briefs(p) if briefs is None else briefs
-            b = briefs.get(tid)
-            if b is not None and not _began(b):
+            if not _counts(st, briefs.get(tid)):
                 continue
         out.append(st)
         if len(out) == WINDOW:
@@ -140,7 +155,7 @@ def noisiest(p):
         pass
     briefs = _briefs(p)
     status, caps = _status(p, briefs), _captures(p, LOOKBACK_DAYS)
-    bad = [r for r in stats(p, LOOKBACK_DAYS, status).values() if noisy(p, r["trigger"], caps, status, briefs)]
+    bad = [r for r in stats(p, LOOKBACK_DAYS, status, briefs).values() if noisy(p, r["trigger"], caps, status, briefs)]
     n = max(bad, key=lambda r: r["dropped"], default=None)
     try:
         c.write_atomic(path, json.dumps({"size": size, "noisiest": n}))
@@ -209,7 +224,7 @@ def cmd_triggers(args):
     args.days = min(max(args.days, 1), 3650)
     briefs = _briefs(p)
     status, caps = _status(p, briefs), _captures(p, LOOKBACK_DAYS)
-    rows = sorted(stats(p, args.days, status).values(), key=lambda r: (-r["fired"], r["trigger"]))
+    rows = sorted(stats(p, args.days, status, briefs).values(), key=lambda r: (-r["fired"], r["trigger"]))
     from sampo import trials as strials  # T-2351: self-fixes whose key stayed gone and whose task survived (fm outcomes)
     held = strials.held_fixes(p)
     lines = [f"{'trigger':<22}{'fired':>6}{'done':>6}{'dropped':>8}{'open':>6}{'precision':>10}{'fixes held':>12}"

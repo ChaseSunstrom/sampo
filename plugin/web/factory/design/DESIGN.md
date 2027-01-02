@@ -364,6 +364,9 @@ Eyepiece**. To switch, name the direction: the tokens are one file.
 
 2026-12-22 (T-12280), by the builder of this change, over the 40 shots in `shots/looks` (each look at 1440 and 390 wide,
 dark and light). Checked in every shot: overlap, cut text, empty slots, contrast, and whether each mark reads the hub's data.
+The shots were taken again on 2026-12-30 (T-15708): the sidebar and the phone's bars had changed on 2026-12-26 and the shots
+still showed the old ones. `test_factory_ui.LooksPictures` now compares one shot of each look with the page and fails when
+they differ; `FACTORY_LOOK_SHOTS=DIR` with `test_factory_ui.LooksShots` takes all 40 into DIR.
 
 | Look | Verdict | Floor draws | Seen |
 |---|---|---|---|

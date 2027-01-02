@@ -126,6 +126,55 @@ class ReleaseOldLayout(ReleaseCase):
 
 
 class Release(ReleaseCase):
+    def test_a_release_refuses_while_the_factorys_review_is_older_than_the_code(self):  # T-15897
+        from sampo import release
+        self.assertEqual(release.stale_review(self.repo), "", "a repo with no Factory record is not asked")
+        for rel in ("plugin/bin/sampo", "plugin/cards/_lib/panelkit.py", "plugin/lib/fmguard.py", "plugin/lib/sampo/pr.py",
+                    "plugin/lib/sampo/factory/api.py", "plugin/web/factory/index.html"):
+            put(self.repo, rel, "one\n")
+
+        def commit(rel, text):
+            put(self.repo, rel, text)
+            sh(self.repo, "add", "-A")
+            sh(self.repo, "commit", "-qm", rel)
+            return release.stale_review(self.repo)
+
+        def named(said):
+            return re.search(r"the code is ([0-9a-f]{64})", said).group(1)
+
+        record = "# Review\n\nCode id: %s\n\n## Re-stamps\n"
+        said = commit("docs/factory-security.md", "# Review\n\nHub code id: %s\n" % ("a" * 64))
+        self.assertIn("names no code id", said)
+        self.assertEqual(commit("docs/factory-security.md", record % named(said)), "")
+        put(self.repo, "plugin/lib/sampo/__pycache__/pr.pyc", "bytecode in the checkout is no part of HEAD\n")
+        self.assertEqual(release.stale_review(self.repo), "")
+        os.remove(os.path.join(self.repo, "plugin/lib/sampo/__pycache__/pr.pyc"))
+        self.assertEqual(commit("docs/other.md", "x\n"), "", "a file outside the id")
+        old, said = named(said), commit("plugin/lib/sampo/pr.py", "two\n")
+        self.assertIn(f"it names {old[:12]}", said)
+        # an id worked out before another merge and committed after it is as wrong as an old one
+        self.assertIn("is not of this code", commit("docs/factory-security.md", record % ("b" * 64)))
+        r = self.rel("1.1.0", "--no-check", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not of this code", r.stdout + r.stderr)
+        self.assertEqual(read_json(os.path.join(self.repo, "plugin/.claude-plugin/plugin.json"))["version"], "1.0.0")
+        self.assertEqual(commit("docs/factory-security.md", record % named(said)), "")
+        # a release stopped after its first steps, then resumed on a later commit, is asked again
+        commit(".claude-plugin/marketplace.json", "{broken")  # step 3 can't bump it
+        self.assertIn("bump", self.rel("1.1.0", "--no-check", check=False).stdout)
+        commit(".claude-plugin/marketplace.json", json.dumps(self.market))
+        commit("plugin/lib/sampo/pr.py", "three\n")
+        self.assertIn("is not of this code", self.rel("1.1.0", "--resume", check=False).stderr)
+        # a merge that lands during the steps before the commit: asked again under the trunk lock
+        head = self.subject()
+        ctx = {"root": self.repo, "version": "1.1.0", "ui": None, "p": c.find_project(self.repo), "state": {}}
+        with self.assertRaisesRegex(UsageError, "is not of this code"):
+            release._commit(ctx)
+        self.assertEqual(self.subject(), head)
+        # a link out of the tree is a refusal, not a traceback
+        os.symlink("/nonexistent/x.py", os.path.join(self.repo, "plugin/lib/sampo/away.py"))
+        self.assertIn("can't be compared", commit("docs/other.md", "y\n"))
+
     def test_dry_run_lists_every_step_and_changes_nothing(self):
         out = self.rel("9.9.9", "--dry-run").stdout
         for name in ("tree", "check", "bump", "changelog", "commit", "release-check", "canary", "push", "round"):

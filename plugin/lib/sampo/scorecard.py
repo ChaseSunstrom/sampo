@@ -5,7 +5,8 @@ already records. The eight:
   user asks not landed      the user's own open asks (selfcheck.open_asks): how many and how old the oldest is
   landed not shipped        commits since the last sampo ship (selfcheck.unshipped_read): the oldest one's age
   lanes waiting             finished lanes that only wait on a merge (lanes.awaiting_merge)
-  agent CPU share           the sessions' share of the machine now (cpu.series, the samples the self-check keeps)
+  agent CPU share           the sessions' share of the machine, averaged over the kept samples (cpu.series); past its bar only
+                            while /proc/pressure/cpu some avg300 is over CPU_WAIT_PCT (T-15258)
   tokens per closed task    the last TOKENS_DAYS days' input-equivalent spend (cost.task_costs) over the tasks closed
   steers per day            the avoidable steers the meter read in the last STEERS_DAYS days (steermeter.rate) a day
   steers rising with age    T-10504: the avoidable-steer rate of the oldest session-age band over the youngest's, in points
@@ -88,13 +89,31 @@ def lanes(p, briefs, now):
             + (f": {', '.join(waiting[:3])}{' …' if waiting[3:] else ''}" if waiting else "")}
 
 
+CPU_WAIT_PCT = 20.0  # T-15258: the agents' share past its bar counts only while some 'some avg300' of the CPU is over this
+
+
+def cpu_wait():
+    """T-15258: /proc/pressure/cpu's 'some avg300' (the share of the last 5 minutes in which a task waited for a CPU), or
+    None when the file cannot be read."""
+    try:
+        with open(c.PSI_CPU_PATH, encoding="ascii") as f:
+            return float(f.readline().split("avg300=", 1)[1].split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def cpu(p, briefs, now):
     from sampo import cpu as scpu
     g = scpu.goal(p)
     got = scpu.series(g, now=now)
     if not got:
         return {"value": None, "bar": g, "detail": "no CPU samples in the last 30 minutes"}
-    return {"value": got["now"], "bar": g, "detail": f"{got['now']:g}% of the machine's {scpu.ncores()} cores now"}
+    avg, wait = got["avg"], cpu_wait()
+    waiting = wait is not None and wait > CPU_WAIT_PCT
+    who = (f"other programs wait for the CPU (some avg300 {wait:g})" if waiting else
+           f"no program waits (some avg300 {wait:g})" if wait is not None else "no /proc/pressure/cpu: never past its bar")
+    return {"value": avg, "bar": g, "ok": not (avg > g and waiting),
+            "detail": f"{avg:g}% of the machine's {scpu.ncores()} cores on average over the kept samples; {who}"}
 
 
 def _spent(p, now, fresh):
@@ -182,8 +201,10 @@ def compute(p, now=None, fresh=False):
             got = {"value": None, "detail": f"not read: {c.fit(c.plain(str(e)), 120)}"}
         bar = got.pop("bar", bar)
         act = got.pop("action", ACTIONS.get(name))
+        judged = got.pop("ok", None)  # T-15258: a read that judges its own bar (cpu: past only while others wait)
         v = got.get("value")
-        ok = None if v is None else (v <= bar if op == "<=" else v < bar if op == "<" else v >= bar)
+        ok = None if v is None else judged if judged is not None else (
+            v <= bar if op == "<=" else v < bar if op == "<" else v >= bar)
         row = {"name": name, "label": LABELS[name], "value": v, "bar": bar, "op": op, "unit": unit, "ok": ok, **got}
         if ok is False and act:  # T-8442: only a measure past its bar names the command to look at
             row["action"] = act

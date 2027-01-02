@@ -1,0 +1,31 @@
+{
+  "name": "lock-manifest-drift",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Flag the dependencies a manifest declares that its lockfile does not satisfy, for npm (package.json with package-lock.json), Python (pyproject.toml with poetry.lock), Cargo (Cargo.toml with Cargo.lock) and Go (go.mod with go.sum): no lock entry for the name, or every locked version outside the declared range, each with its manifest, line, declared range and locked version; git, path, tag and prerelease dependencies are counted as not judged.",
+  "examples": [
+    "which package.json dependencies have no entry in package-lock.json",
+    "is any locked version outside the range pyproject.toml asks for",
+    "dependencies in Cargo.toml that Cargo.lock no longer satisfies",
+    "go.mod requirements newer than what go.sum has",
+    "check the manifests against their lock files for drift",
+    "which declared packages are missing from poetry.lock",
+    "any version in the lock that the manifest's range rules out"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to read, relative to the worktree: * for the whole tree (every manifest and the lock beside it), or a folder such as services/api that holds both; a lock outside the scope is not read, so its manifest is listed under without_lock"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

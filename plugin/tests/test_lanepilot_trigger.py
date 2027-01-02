@@ -2618,6 +2618,10 @@ class OutcomeCensusReached(ForemanTestCase):  # T-8342: the 14-day census's neve
         if verb == "audit":  # T-15120: what a close needs, as sampo gates prints it
             from sampo import cli
             return " ".join(how for _short, how in cli.gates("FEATURE", "M"))
+        if verb == "commitments":  # T-15552: a reply promises work no task or job checks, so the Stop hold holds it and names the verb
+            from sampo import commitments
+            return commitments.stop_hold(self.p, "sid-t15552", "Done. I'll finish the cache cleanup next.", c.load_briefs(self.p),
+                                         now=c.parse_ts("2026-12-30T10:00:00Z")) or ""
         raise AssertionError(f"{verb}: no probe for its reacher")
 
     def reached(self, verb):
@@ -2673,6 +2677,9 @@ class OutcomeCensusReached(ForemanTestCase):  # T-8342: the 14-day census's neve
 
     def test_T7950_autonomy_is_named_by_the_intake_procedure(self):
         self.reached("autonomy")
+
+    def test_T15552_commitments_is_named_by_the_stop_hold_for_a_promise_nothing_checks(self):
+        self.reached("commitments")
 
 
 BUILD_BOOKS = os.path.join("plugin", "skills", "playbooks", "references", "build")
@@ -2880,6 +2887,10 @@ class OutcomeSkillsReached(ForemanTestCase):  # T-8345: the 14-day census's neve
             from sampo import hooks
             named = hooks._output_skills("Bash", {"command": "sampo lane land"}, {"stdout": "left for a hand close T-1: x"})
             return " ".join(hooks._OUT_NOTE[n] for n in named)
+        if skill == "tidy":  # T-15558: the self check's unused-features line, for a tidy that is due (last tidy 9 days ago)
+            from sampo import fits
+            c.update_meta(self.p, last_tidy=c.iso(time.time() - 9 * 86400))
+            return fits.tidy(self.p, [], time.time()) or ""
         raise AssertionError(f"{skill}: no probe for its default path")
 
     def reached(self, skill):
@@ -2907,6 +2918,9 @@ class OutcomeSkillsReached(ForemanTestCase):  # T-8345: the 14-day census's neve
 
     def test_T15122_hand_close_is_named_by_a_land_that_leaves_a_lane(self):
         self.reached("hand-close")
+
+    def test_T15558_tidy_is_named_by_the_self_check_when_a_tidy_is_due(self):
+        self.reached("tidy")
 
     def test_T7251_coverage_is_handed_to_every_m_and_l_plan(self):
         self.reached("coverage")

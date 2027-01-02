@@ -86,20 +86,22 @@ class Oversight(unittest.TestCase):
 
         live = [{"session_id": "private-1"}, {"session_id": "private-2"}]
         with mock.patch.object(bus, "live", return_value=live), \
-                mock.patch.object(bus, "send", side_effect=lambda to, text, kind, sender=None: sends.append((to, kind))), \
+                mock.patch.object(bus, "send", side_effect=lambda to, text, kind, sender=None: sends.append((to, text))), \
                 mock.patch.object(c, "log_event", side_effect=record), \
                 mock.patch.object(c, "ledger_events", side_effect=events), \
                 mock.patch.object(eco, "capture_once", side_effect=capture):
             result, ids = steerrecur._oversight(self.p, self.now)
             self.assertEqual(ids, ["private-1", "private-2", "private-3"])
             first = steerrecur._steer(self.p, self.now, result, ids)
-            self.assertEqual(sends, [("private-1", "steer"), ("private-1", "steer"), ("private-2", "steer")],
-                             "each live session's signals, one check each; the gone session gets nothing")
+            check = steerrecur._OVERSIGHT_CHECKS
+            self.assertEqual(sends, [("private-1", f"Sampo oversight: {check['publish']} {check['R7']}"),
+                                     ("private-2", f"Sampo oversight: {check['R7']}")],
+                             "one message to each live session with the check of each signal; the gone session gets nothing")
             self.assertEqual(first["sent"], 3)
             self.assertEqual(len(first["filed"]), 1, "the recurring rule R7 files one task")
             again = steerrecur._steer(self.p, self.now, result, ids)
             self.assertEqual(again["sent"], 0, "a repeat the same day is not sent again")
-            self.assertEqual(len(sends), 3)
+            self.assertEqual(len(sends), 2)
             self.assertEqual(again["filed"], [], "and the rule's open task is not filed twice")
             tomorrow = steerrecur._steer(self.p, self.now + 86400, result, ids)
             self.assertEqual(tomorrow["sent"], 3, "once more the next day, one per session and signal")

@@ -56,7 +56,8 @@ class PlaceCaptureGuards(unittest.TestCase):
 
     @staticmethod
     def fail_request(url, status):
-        raise urllib.error.HTTPError(url, status, "busy", {"Retry-After": "20"}, io.BytesIO())
+        # inside an ordinary decision's 8 s: a wait past the caller's room is no try at all (T-15066)
+        raise urllib.error.HTTPError(url, status, "busy", {"Retry-After": "2"}, io.BytesIO())
 
 
 class CaptureTurn(unittest.TestCase):

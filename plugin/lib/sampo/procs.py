@@ -2,7 +2,7 @@
 
 A loop calls record(name) once at its start: one JSON file under state/loops/ with {name, pid, ticks, code_id, commit, modules}.
 ticks is the pid's start time (core.proc_ticks), so a reused pid never matches; code_id is reach.code_id at the commit the loop
-started on; modules are the plugin/lib files it had imported. live() drops each record whose process is gone. `sampo procs --stale`
+started on; modules are the plugin/lib files it had imported. live() lists the records whose process is gone, not removing them; record() removes them. `sampo procs --stale`
 exits 1 when a live loop's code_id is not trunk's, so one command checks a restart. record() never raises: a loop starts without it."""
 import json
 import os
@@ -33,7 +33,7 @@ def record(name, root=None, pid=None, modules=None):
     """Write this loop's record and return it ({} when it can't be written). root is the checkout it runs from, pid the loop's
     (default: this process), modules what it imported (default: everything so far)."""
     try:
-        live()  # takes away the records of the loops that ended: nothing else may ever ask
+        _clear_ended()  # takes away the records of the loops that ended: only a loop's own start does, a read never does
         root = root or _root()
         pid = pid or os.getpid()
         rec = {"name": name, "pid": pid, "ticks": c.proc_ticks(pid), "code_id": reach.code_id(root),
@@ -56,22 +56,29 @@ def _read(path):
     return rec if isinstance(pid, int) and pid > 0 and isinstance(ticks, int) and ticks > 0 and c.proc_ticks(pid) == ticks else None
 
 
-def live():
-    """Every record whose loop still runs, by name then pid; the files of the others are removed."""
+def _paths():
+    """The record files under state/loops/ (none when the folder is missing)."""
     try:
-        paths = [os.path.join(loops_dir(), n) for n in os.listdir(loops_dir()) if n.endswith(".json")]
+        return [os.path.join(loops_dir(), n) for n in os.listdir(loops_dir()) if n.endswith(".json")]
     except OSError:
         return []
-    out = []
-    for path in paths:
-        if rec := _read(path):
-            out.append(rec)
-        else:
+
+
+def live():
+    """Every record whose loop still runs, by name then pid. A read only lists: a record it cannot see stays (a loop in another
+    pid namespace is still running), and record() clears the ended ones."""
+    out = [rec for rec in (_read(path) for path in _paths()) if rec]
+    return sorted(out, key=lambda r: (str(r.get("name")), r["pid"]))
+
+
+def _clear_ended():
+    """Remove the record files of the loops that no longer run or cannot be read."""
+    for path in _paths():
+        if _read(path) is None:
             try:
                 os.remove(path)
             except OSError:
                 pass
-    return sorted(out, key=lambda r: (str(r.get("name")), r["pid"]))
 
 
 def stale(root=None, rows=None):

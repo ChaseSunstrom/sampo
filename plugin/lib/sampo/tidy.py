@@ -797,15 +797,15 @@ def _sweep_queue(p, apply, actions):
         out.append(finding(p.slug, "queue_retier", "action", f"{len(small)} not-started M task(s) with a small plan: "
                            + c.joinmore([b.id for b, _ in small], 8), "retiered to S (the reason is logged)", auto=True))
     if apply:
-        with c.lock(p.dir):  # held=True below: this block is the project lock the batch makes its host under
-            briefs = c.load_briefs(p)
-            subs = [s for g in c.related_groups(briefs) for s in cli._split_batch(p, g) if len(s) > 1]
-            made = []
-            for s in subs:  # T-6921: one group that can't be a host (a cycle between batches) is said, and the rest still run
-                try:
-                    made.append(cli._make_batch(p, s, None, held=True))
-                except (cli.UsageError, c.PolicyError) as e:
-                    out.append(finding(p.slug, "queue_batch", "warn", f"batch of {', '.join(s)} not made: {e}"))
+        # T-15386: the groups are worked out with no lock, and each batch takes the project's lock for itself and judges its members
+        # again under it. One lock around all of it kept every other sampo command out for over five minutes on 2026-12-28.
+        subs = [s for g in c.related_groups(c.load_briefs(p)) for s in cli._split_batch(p, g) if len(s) > 1]
+        made = []
+        for s in subs:  # T-6921: one group that can't be a host (a cycle between batches) is said, and the rest still run
+            try:
+                made.append(cli._make_batch(p, s, None))
+            except (cli.UsageError, c.PolicyError, c.LockTimeout) as e:
+                out.append(finding(p.slug, "queue_batch", "warn", f"batch of {', '.join(s)} not made: {e}"))
         if made:
             actions.append(("batch", len(made)))
     else:

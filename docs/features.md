@@ -34,7 +34,7 @@ plain words. A few commands refuse or do nothing on a new machine: [what needs a
 
 - `sampo check` runs the project's gates and reuses a pass on an identical tree.
 - `sampo task evidence --run` records a command's real exit code. `sampo task prove` shows the test failing on the start
-  tree and passing now; `--hunks` reverts each hunk to show that the tests notice.
+  tree and passing now; `--hunks --run CMD` reverts each code hunk to show that the tests notice.
 - `sampo task finish` closes in one call, only with fresh evidence and the audits, docs note and lesson its size needs. It
   says what is not verified and whether the work was pushed.
 - Every few closes the full gates run in the background. A red run becomes one urgent task.
@@ -98,6 +98,9 @@ The three `sampo prove` commands work on a throwaway copy and never open your re
 - `sampo release V` cuts the release in steps with a checkpoint after each: clean tree, gates, version, changelog, commit,
   tag. It pushes only with `--push`.
 - What this machine can't run (a missing module, Postgres-only SQL with no Postgres) is reported as unproven, not as passed.
+- `sampo task finish` runs the migration, data and infra proofs on what the task touched. Before it runs the tree's code it
+  runs the prover self-test (below): when that fails, no migration tool, data command or `terraform validate` runs, nothing
+  is recorded for them, and the reason is printed.
 
 ## Runs incidents
 
@@ -121,10 +124,14 @@ The three `sampo prove` commands work on a throwaway copy and never open your re
 
 - `sampo find --rank` lists likely faults, worst first, with no model: untested code, undeclared imports, SQL built from
   input, slow loops, flaky tests, stale docs, leaked keys. Each is a lead until a failing test shows it.
-- `sampo find --ladder` also runs each stack's own analyzers (ruff, go vet, gosec).
+- `sampo find --ladder` also runs each stack's own analyzers (ruff, go vet, gosec), each in a shadow copy of the tree: an
+  analyzer that writes leaves your checkout, `.git` included, exactly as it was, and its findings keep tree-relative paths.
+  The copy leaves out `.git`, symlinks and anything named `node_modules`, `target`, `venv`, `.venv` or `__pycache__`, at any
+  depth, so those are not analyzed; in a git checkout a note counts the tracked files left out.
 - `sampo prove .` tries the best leads on a copy, and `--capture N` files the proven ones as tasks. `sampo prove --docs`
   checks what the docs say about your own command line. `sampo prove --at FILE:LINE --run CMD --expect TEXT` proves a fault
-  that you name.
+  that you name. Before any proof runs code, a prover self-test checks that it can tell a known-true repro (proven) from a
+  known-false one (a command already green, not proven); when it can't, `sampo prove` keeps no code-running proof and says why.
 - `sampo find --proven` lists the findings with a proof of the code as it is now; `sampo find --undo` takes back what they
   left in the project. `/sampo:initiative` goes from finding to fix.
 

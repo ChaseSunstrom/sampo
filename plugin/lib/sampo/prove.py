@@ -93,16 +93,20 @@ def _copy(root):
     return tmp, dst
 
 
-def _env(home):
+def _env(home, path=None):
     """The environment repo code runs with: no credentials, no Sampo, Claude, keyring or XDG state, HOME the
     throwaway folder. A copy's own folder gets an empty home beside the copy: a write fence around the interpreter
-    (plugin/fence) makes a home without Claude's settings read-only, and with it whatever lies in it, the copy too."""
+    (plugin/fence) makes a home without Claude's settings read-only, and with it whatever lies in it, the copy too.
+    path: the self-test's runs only, a PATH in place of the caller's; they also skip the CPU queue."""
     from sampo import bench
     env = {k: v for k, v in os.environ.items() if not bench.CREDENTIALS.match(k) and not k.startswith(DROP)}
     if os.path.basename(home).startswith("fm-prove-"):
         home = os.path.join(home, "home")
         os.makedirs(home, exist_ok=True)
     env["HOME"] = home
+    if path:
+        env["PATH"] = path
+        env["SAMPO_SLOT"] = "none"  # its runs are a few lines each: a busy machine's queue would spend all of SELF_T
     return env
 
 
@@ -218,8 +222,12 @@ def words(s):
     return s if not why else s.replace("once per tree", f"on each run (a yes is not kept: {why})")
 
 
-def no_run():
-    return words(NO_RUN)
+REFUSED = []  # T-3887: [why] while the last gate() refused a given yes, so no mode then asks for that yes again
+
+
+def no_run(ask=NO_RUN):
+    """Why no code ran: the self-test's refusal of a given yes, or else ask, the words for the yes that is missing."""
+    return REFUSED[0] if REFUSED else words(ask)
 
 
 def _trusted():
@@ -628,7 +636,7 @@ def _around(src, i):
     return d if d and i < d[0] + len(src.rows(d)) else None
 
 
-def _no_part(root, cmd, expect, rel, line, end=None):
+def _no_part(root, cmd, expect, rel, line, end=None, path=None):
     """T-3887: None when stubbing the function around rel:line changes how cmd fails, in both ways _written stubs one (to
     raise, to return a benign value); else why the failure is not shown to be that function's."""
     from sampo import find
@@ -645,7 +653,7 @@ def _no_part(root, cmd, expect, rel, line, end=None):
             target = os.path.join(dst, rel)
             if not _instrument(target, d[0] + 1, lang, "", stmt=stmt) or not _parses(target, lang):
                 return f"{json.dumps(d[2])} can't be stubbed safely, so nothing shows that it has a part in it"
-            code, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp), copy=(root, dst))
+            code, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp, path), copy=(root, dst))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         if code in NOT_RUN or code and expect in out and SENTINEL not in out:
@@ -658,7 +666,7 @@ def flips(line, code):
     return [(line[:m.start()] + to + line[m.end():], f"{m.group()} -> {to}") for rx, to in FLIPS for m in rx.finditer(code)]
 
 
-def _repro(root, cmd, expect, rel, line, end=None):
+def _repro(root, cmd, expect, rel, line, end=None, path=None):
     """T-3887: CMD run on a fresh copy REPRO_K times: (verdict, evidence, fixed). Each run must fail and print `expect`, so
     a command that is misspelt, times out or fails for another reason shows nothing. Proven when stubbing the function
     named changes that failure; a claim, listed apart, when it does not or can't be tried."""
@@ -666,7 +674,7 @@ def _repro(root, cmd, expect, rel, line, end=None):
     for _ in range(REPRO_K):
         tmp, dst = _copy(root)
         try:
-            code, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp), copy=(root, dst))
+            code, out = c.run_command(dst, cmd, timeout=_t(end), env=_env(tmp, path), copy=(root, dst))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         if not code:
@@ -680,7 +688,7 @@ def _repro(root, cmd, expect, rel, line, end=None):
         return "lead", (f"`{cmd}` passed {passed} of {REPRO_K} times on a copy: it does not show the fault each time",
                         f"`{cmd}` passed each time on a copy: the fault does not show")[passed == REPRO_K], passed == REPRO_K
     shown = f"`{cmd}` failed {REPRO_K} of {REPRO_K} times on a copy and said {json.dumps(expect)}"
-    why = _no_part(root, cmd, expect, rel, line, end)
+    why = _no_part(root, cmd, expect, rel, line, end, path)
     return ("claim", f"{shown}, but {why}", False) if why else (
         "proven", f"{shown}; with the function around {rel}:{line} stubbed it no longer failed that way", False)
 
@@ -736,6 +744,54 @@ def _survivor(root, rel, stmt, end=None):
     return "lead", f"`{suite}` goes red for each of {len(turned)} operator(s) turned at {where}", True
 
 
+SELF_EXPECT = "FM_RED: the answer is wrong"  # what the known-true repro prints when its fault shows
+SELF_TRUE = ("def answer():\n    return 41\n\n\n"  # line 1 is the function a stub must change the failure of
+             "if answer() + 1 != 43:\n    print('FM_RED: the answer is wrong')\n    raise SystemExit(1)\n")
+SELF_GREEN = "print('all good')\n"  # the known-false one: a command already green on the start tree
+SELF_T = 60  # seconds for the whole self-test: about ten short interpreter runs; past it the prover refuses to run code
+
+
+def self_test():
+    """T-3887: (ok, why), the prover's own check that it can tell a proof from a claim before it runs code for one. The
+    known-true repro (a fixture whose command fails the same way each time, and whose function, stubbed, changes that
+    failure) must come out proven; the known-false one (a command already green on the start tree) must not. When it
+    can't, gate() keeps no code-running proof, and why says so."""
+    base = tempfile.mkdtemp(prefix="fm-prove-self-")
+    python = shlex.quote(sys.executable)  # the interpreter Sampo runs on: PATH need not have a python3
+    end = time.time() + SELF_T  # a hung interpreter is a refusal, not a wait of RUN_T per run
+    # it checks the prover, not the caller's PATH: the system's folders follow it, so a narrowed PATH still finds the shell
+    path = os.pathsep.join(x for x in (os.environ.get("PATH"), os.defpath) if x)
+    try:
+        root = os.path.join(base, "tree")
+        os.makedirs(root)
+        for name, text in (("known_true.py", SELF_TRUE), ("known_false.py", SELF_GREEN)):
+            with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        true_v, true_e, _ = _repro(root, f"{python} known_true.py", SELF_EXPECT, "known_true.py", 1, end, path)
+        false_v, false_e, green = _repro(root, f"{python} known_false.py", SELF_EXPECT, "known_false.py", 1, end, path)
+    except OSError as e:
+        return False, f"the prover's self-test could not run ({type(e).__name__}), so no proof that runs code is kept"
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    if true_v == "proven" and false_v != "proven" and green:  # green: refused for passing, not for a timeout or a missing tool
+        return True, ""
+    return False, (f"the prover's self-test could not tell a known-true repro from a known-false one (true: {true_v}, "
+                   f"false: {false_v}: {true_e if true_v != 'proven' else false_e}), so no proof that runs code is kept")
+
+
+def gate(allowed):
+    """T-3887: (allowed, why): the yes to run code, narrowed by self_test. Without a yes nothing runs, so nothing is
+    checked; with one, a prover that can't tell its known repros apart runs no code for a proof, and why says so."""
+    REFUSED.clear()
+    if not allowed:
+        return False, ""
+    ok, why = self_test()
+    if ok:
+        return True, ""
+    REFUSED.append(why)
+    return False, why
+
+
 def _kept(p, root, only):
     """T-3887: (key, row) of the kept repro command or mutant that --only names, its file read from root; None when no
     such proof is kept for this tree."""
@@ -748,11 +804,11 @@ def _kept(p, root, only):
     return None
 
 
-def _own(root, key, row, allowed, end=None):
-    """T-3887: a repro command or a mutant tried: one ticket."""
+def _own(root, key, row, allowed, end=None, refused=""):
+    """T-3887: a repro command or a mutant tried: one ticket. Not allowed, it is a lead saying why (the gate's, or the yes's)."""
     lead = row["lead"]
     if not allowed:
-        v, e, fixed = "lead", no_run(), False
+        v, e, fixed = "lead", refused or no_run(), False
     elif lead["finder"] == "repro":
         v, e, fixed = _repro(root, row["run"], row["expect"], lead["file"], lead["line"], end)
     else:
@@ -794,11 +850,11 @@ def _at(args, root):
     return key, {"lead": lead} | ({"stmt": stmt} if args.mutant else {"run": args.run, "expect": args.expect})
 
 
-def prove(root, found, limit=10, deadline=DEADLINE, run=True):
+def prove(root, found, limit=10, deadline=DEADLINE, run=True, refused=""):
     """One ticket per live candidate, best first, up to limit: {verdict: proven|lead, evidence, kind, file, line,
     symbol, says, finder}. untested: instrumented (above), only when run (the tree's code runs). docs, dep, secret:
     re-found on a fresh copy, no code run. flaky: reruns; vuln, slow, bug: a model-written failing test (T-2199), both
-    only when run. Other kinds stay leads."""
+    only when run. Other kinds stay leads. Not run, a code-running ticket is a lead that says why (the gate's, T-3887)."""
     from sampo import find
     _sweep()
     runs = {"untested", "flaky"} | MODEL  # kinds whose proof runs the tree's code
@@ -824,14 +880,15 @@ def prove(root, found, limit=10, deadline=DEADLINE, run=True):
                               "only the tree" if again else
                               "not re-found on a fresh copy: it depends on something outside the tree")
         elif f["kind"] == "untested" and not run:
-            t.update(verdict="lead", evidence=no_run())
+            t.update(verdict="lead", evidence=refused or no_run())
         elif f["kind"] == "untested":
             if suite is None and why is None:
                 suite, control, why = _pick(root, _code(root), flagged, t0 + deadline)
             v, e = ("lead", why) if not suite else _untested(root, f, suite, control, t0 + deadline)
             t.update(verdict=v, evidence=e, fixed=e.startswith(RAN))
         elif f["kind"] == "flaky" or f["kind"] in MODEL:
-            v, e = (_flaky if f["kind"] == "flaky" else _written)(root, f, t0 + deadline) if run else ("lead", no_run())
+            v, e = (("lead", refused or no_run()) if not run
+                    else (_flaky if f["kind"] == "flaky" else _written)(root, f, t0 + deadline))
             t.update(verdict=v, evidence=e)
         else:
             t.update(verdict="lead", evidence=f"a {f['kind']} needs a failing test that shows it before it counts")
@@ -921,7 +978,7 @@ def docs_proof(root, files, allowed, limit=RUN_T):
             todo.append(x)
     if not allowed:
         for x in todo:
-            x["claim"]["why"] = "not run: " + words(DOCS_NO_RUN)
+            x["claim"]["why"] = "not run: " + no_run(DOCS_NO_RUN)
     if not allowed or not todo:
         return res
     by = {(x["file"], x["kind"], x["detail"]): x for x in claims}
@@ -1035,8 +1092,9 @@ def cmd_steer(args):
         print("fm prove --steer: run it inside a Sampo project", file=sys.stderr)
         return 2
     if not _yes(args, p.root):  # each check runs this tree's code at an older commit: the other modes' consent
-        print(words("fm prove --steer runs this tree's tests at older commits, so it needs the user's yes, once per tree: "
-                    "fm prove --steer --yes-run"), file=sys.stderr)  # T-2732: the user's to run, as the guard holds it
+        if not REFUSED:  # a yes the self-test refused: _yes has said why
+            print(words("fm prove --steer runs this tree's tests at older commits, so it needs the user's yes, once per "
+                        "tree: fm prove --steer --yes-run"), file=sys.stderr)  # T-2732: the user's to run, the guard holds it
         return 2
     briefs, ran, res = {}, {}, []
     for s in c.verified_steers(p)[0]:  # T-4845: only the rows that count
@@ -1079,10 +1137,15 @@ def cmd_steer(args):
 
 
 def _yes(args, root):
-    """Whether fm prove may run this tree's code: --yes-run (kept for the tree), a kept yes, or the main checkout's."""
+    """Whether fm prove may run this tree's code: --yes-run (kept for the tree), a kept yes, or the main checkout's, narrowed
+    by the prover's self-test (T-3887: every mode that runs code for a proof takes its yes here, so none skips the gate).
+    A refused self-test says why on stderr."""
     if args.yes_run:
         keep(root)
-    return args.yes_run or trusted(root) or _lane_trusted(c.find_project(os.getcwd()), root)
+    allowed, why = gate(args.yes_run or trusted(root) or _lane_trusted(c.find_project(os.getcwd()), root))
+    if why:
+        print(f"fm prove: {why}", file=sys.stderr)
+    return allowed
 
 
 DOES_NOT = {  # T-2399: what each mode's receipt doesn't show, said last so a pass isn't read as more than it is
@@ -1169,7 +1232,7 @@ def _prove(args):
         for key, f in find.keyed(
                 found, os.path.realpath(root), os.path.realpath(p.root if p else root)):
             f["key"] = key  # fm find --capture's key, so a task filed from either is never filed twice
-        allowed = args.yes_run or trusted(root) or _lane_trusted(p, root)
+        allowed, gated = gate(args.yes_run or trusted(root) or _lane_trusted(p, root))  # T-3887: the self-test narrows the yes
         if cap and not args.only and not at:
             find.save_flags(p, found, root)  # T-2241: what the finders flagged, for a closed FIX's blind spots
         if args.only:  # T-2123: one finding, as a task's criterion names it; gone from fm find means fixed
@@ -1177,8 +1240,9 @@ def _prove(args):
         t0, bugs = time.time(), []
         if args.bugs:  # T-2242: a cheap child's candidates, each still proven by a red test
             if not allowed:
-                print(words("fm prove: --bugs runs the tree's code, so it needs the user's yes, once per tree: fm prove "
-                            "--bugs --yes-run (no candidates asked)"), file=sys.stderr)  # T-2732
+                print(f"fm prove: --bugs: {gated} (no candidates asked)" if gated else words(
+                    "fm prove: --bugs runs the tree's code, so it needs the user's yes, once per tree: fm prove "
+                    "--bugs --yes-run (no candidates asked)"), file=sys.stderr)  # T-2732
             elif _sensitive(root):
                 print("fm prove: --bugs: sensitive project, no model-written test (no candidates asked)", file=sys.stderr)
             else:
@@ -1189,19 +1253,20 @@ def _prove(args):
         # ponytail: each --only re-check scans and runs the suite up to three times; cache per tree id if it drags
         m = re.fullmatch(r"bug-(.*)", args.only or "")
         if m:  # a bug-rung id is in no scan: its kept test is rerun
-            fixed, why = _recheck(root, m.group(1), t0 + DEADLINE) if allowed else (False, no_run())
+            fixed, why = _recheck(root, m.group(1), t0 + DEADLINE) if allowed else (False, gated or no_run())
             res = {"root": root, "suite": None, "control": None,
                    "tickets": [{"verdict": "lead", "evidence": why, "fixed": fixed}]}
         elif own or at:  # T-3887: a repro command or a mutant, in no scan
             named = named or _kept(p, root, args.only)
-            t = _own(root, *named, allowed, t0 + DEADLINE) if named else {
+            t = _own(root, *named, allowed, t0 + DEADLINE, refused=gated) if named else {
                 "verdict": "lead", "fixed": False,
                 "evidence": f"can't re-check {args.only}: no such proof is kept for this tree (sampo prove --at makes one)"}
             res = {"root": root, "suite": None, "control": None, "tickets": [t]}
             if own and named and t["fixed"]:  # kept, so the criterion can be tried again; no longer listed as proven
                 find.record(p, {named[0]: {**find.proof_rows(p)[named[0]], "fixed": True}})
         else:
-            res = prove(root, found, args.limit + len(bugs), max(1, int(t0 + DEADLINE - time.time())), allowed)
+            res = prove(root, found, args.limit + len(bugs), max(1, int(t0 + DEADLINE - time.time())), allowed,
+                        refused=gated)
         won = [t for t in res["tickets"] if t["verdict"] in ("proven", "claim") and t.get("key")]  # a claim is kept as one
         if p and won:  # T-2132: fm find --rank lifts these until their function changes
             try:

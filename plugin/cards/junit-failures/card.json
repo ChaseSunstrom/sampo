@@ -1,0 +1,30 @@
+{
+  "name": "junit-failures",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the failing, erroring and skipped test cases in JUnit XML files (a folder, a glob or one file), each with its file, suite, name, kind, message and the first stack line.",
+  "examples": [
+    "which tests failed in the JUnit report",
+    "what failed in reports, with the first stack line",
+    "list the errored and failed test cases in the XML files under reports",
+    "show the skipped tests in the junit output and why they were skipped",
+    "why did the CI tests fail, from the junit files in test-results",
+    "give me each failing testcase's message from reports/junit.xml",
+    "any test errors in the surefire reports?"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "the JUnit XML files, relative to the worktree: a folder such as reports (its .xml files are read), a glob such as reports/*.xml, or one file; a dot (.) is refused, so use *.xml"
+      }
+    }
+  },
+  "files": ["$path", "$path/*.xml"]
+}

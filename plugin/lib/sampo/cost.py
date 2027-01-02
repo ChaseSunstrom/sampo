@@ -4917,6 +4917,12 @@ def cmd_digest(args):
     lines += [f"Decided without you: {len(decided)} ({len(review)} to review below)"] + [f"- {c.fit(x, 160)}" for x in plain[-6:]] \
         if decided else []
     lines += ["Decisions to review (costly/outward):"] + [f"- {c.fit(x, 160)}" for x in review[-6:]] if review else []
+    settled = {e.get("task"): e.get("data") or {} for e in c.ledger_events(p, ("design_critic",), since=since)  # T-15769
+               if (e.get("data") or {}).get("verdict") == "settled"}  # one line a task: a finish may be run again
+    lines += ["Design checks settled by a decision:"] + [
+        f"- {tid}: {c.fit(c.plain(str(d.get('decision'))), 120)} (scores "
+        + (", ".join(f"{k} {v}" for k, v in (d.get("scores") or {}).items()) or "not kept") + ")"
+        for tid, d in list(settled.items())[-6:]] if settled else []
     doors = collections.Counter((e["event"], (e.get("data") or {}).get("door")) for e in
                                 c.ledger_events(p, ("door_ask", "door_park"), since=since))  # T-2342
     part = lambda ev, name: [f"{name}: " + ", ".join(f"{doors[ev, d]} {d}" for d in ("two-way", "one-way") if doors[ev, d])] \
@@ -5269,7 +5275,7 @@ def agents_md(p, target="agents"):
     parts = ["# " + os.path.basename(EXPORTS[target]), mark, "", AGENTS_RULES]
     private = bool(c.read_meta(p).get("sensitive"))  # a sensitive project shares no one's words: rules, map, playbooks
     from sampo import rune
-    g = None if private else rune.health(p)
+    g = None if private or rune.retired_off() else rune.health(p)  # T-15275: switched off, no next step is named
     if g:  # T-2118: another agent drives the tower the same way
         parts += ["", "## Genesis (a self-improvement tower runs here)",
                   f"Now: {c.genesis_line(g).replace('`', chr(39))}. `fm genesis step` names its next action; "
@@ -5615,10 +5621,11 @@ def transcript_uses(p, since):
     return {"by_role": dict(by_role), "loaded": dict(loaded), "sessions": sessions}
 
 
-def counts(p, since):
+def counts(p, since, *, transcripts=True):
     """T-3499: what sampo usage counts in p since then, one pass over the events: skill loads, playbook reads and fm
     commands (Counters), the Next followed and ignored, skills named and not loaded, and the never-used skills and
-    playbooks. fits reads the same counts, so "unused" has one definition."""
+    playbooks. fits reads the same counts, so "unused" has one definition. T-15210: with transcripts=False only the
+    events are read, every session as one with no transcript."""
     from sampo import outcomes, playbooks, skillfollow
     ran_steps = set()  # T-11376: (session, skill it was named) whose own steps' commands it ran after that
     listed = playbooks.listed()  # T-1621: a load through fm playbooks show is a read too
@@ -5707,7 +5714,8 @@ def counts(p, since):
         books.update(row["playbooks"])
         cmds.update(row["commands"])
         missed.update(row["named_not_loaded"])
-    tu = transcript_uses(p, since)  # T-10710: the lead's and subagents' own loads and card calls
+    # T-10710: the lead's and subagents' own loads and card calls
+    tu = transcript_uses(p, since) if transcripts else {"by_role": {}, "loaded": {}, "sessions": set()}
     by_role = tu["by_role"]
     for sid, names in tu["loaded"].items():
         loaded[sid] |= names

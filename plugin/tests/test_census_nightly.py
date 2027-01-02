@@ -1,17 +1,37 @@
 """T-6731 #18. Follow a real registration through the graph, capture and doctor."""
 # map-links: plugin/lib/sampo/outcomes.py plugin/lib/sampo/wired.py plugin/lib/sampo/doctor.py plugin/lib/sampo/night.py
+import importlib
 import os
 import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase
 from test_wired import VERB_FILES, build
-from sampo import core as c, doctor, outcomes, wired
+from sampo import core as c, doctor, eco, outcomes, wired
 
 
 class CensusRetired(unittest.TestCase):  # T-8343: eight functions nobody called: four are gone, four got a live caller
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.rows = wired.scan(c.PLUGIN_ROOT)  # one read of the real tree for the class
+
+    def test_a_command_run_by_hand_is_no_wiring_task(self):  # T-15657: each was filed, and each is behind a working verb
+        reach = {f"{r['module']}.{r['name']}": r["reach"] for r in self.rows if r["kind"] != "verb"}
+        with mock.patch.object(wired, "scan_full", return_value=(self.rows, [])), \
+                mock.patch.object(c, "load_briefs", return_value=[]), mock.patch.object(eco, "small_rows", return_value=[]):
+            titles = {outcomes._census_key(t) for t in
+                      outcomes.census_captures(None, outcomes._unwired_items(None), limit=len(self.rows))}
+        for kind, name in (("function", "atlas.cmd"), ("function", "atlas.entries"), ("function", "atlas.find"),
+                           ("function", "atlas.html"), ("verb", "budget.cmd_lift"), ("verb", "bus.cmd_lease")):
+            with self.subTest(name=name):
+                module, func = name.split(".")
+                self.assertTrue(callable(getattr(importlib.import_module("sampo." + module), func)))
+                self.assertIn(reach.get(name, "wired"), ("wired", "opt-in"), "no verb reaches it: dead code")
+                self.assertNotIn(f"Outcome census: {kind} {name}", titles)
+
     def test_none_of_the_eight_is_without_a_caller(self):
-        rows = {(r["module"], r["name"]) for r in wired.scan(c.PLUGIN_ROOT)}
+        rows = {(r["module"], r["name"]) for r in self.rows}
         for name in ("artfill.clean_brief", "artfill.fill_slots", "artfill.load_briefs", "armpick.pick_arm",
                      "armpick.split_model", "budget.check_subagent", "bus.own_session", "callcards.remeasure"):
             with self.subTest(name=name):
@@ -89,9 +109,9 @@ class Nightly(ForemanTestCase):
             self.assertEqual(scan.call_count, 1)
             self.assertEqual(again["ran"], [])
             self.assertEqual(again["skipped"][0]["name"], "census")
-            self.assertEqual(len(c.load_briefs(self.p)), 10)
+            self.assertEqual(len(eco.small_rows(self.p)), 10)
             with mock.patch.object(c, "now", return_value="2099-05-04T01:02:03Z"):
                 self.assertEqual(run()["ran"][0]["exit"], 0)
             self.assertEqual(child.call_count, 2)
             self.assertEqual(scan.call_count, 2)
-            self.assertEqual(len({b.title for b in c.load_briefs(self.p)}), 12)
+            self.assertEqual(len({row["text"] for row in eco.small_rows(self.p)}), 12)

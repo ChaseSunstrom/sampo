@@ -73,13 +73,13 @@ def _suite_args(args):
     for word in words:
         if word in ("--whole", "--sandbox"):
             continue
-        if word in ("-j", "--timeout", "--deadline", "--load"):
+        if word in c.RUNNER_NUMBERS:
             key, value = word, next(words, "")
         elif word.startswith("-j"):
             key, value = "-j", word[2:].removeprefix("=")
         else:
             key, _, value = word.partition("=")
-        if key not in ("-j", "--timeout", "--deadline", "--load") or not (
+        if key not in c.RUNNER_NUMBERS or not (
                 re.fullmatch(r"[1-9][0-9]*", value) or (key == "--load" and value == "0")):
             return None
         try:

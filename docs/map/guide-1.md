@@ -195,4 +195,4 @@ Details and reasons: `local/PLAN.md` §1 (D1–D22).
 
 ## Rewrite decision (T-10997)
 
-No one-shot Rust rewrite: hot paths move to `plugin/native` one slice at a time behind Python parity oracles. The options, measurements and rollback: [docs/rewrite-decision.md](docs/rewrite-decision.md).
+No one-shot Rust rewrite: hot paths move to `plugin/native` one slice at a time behind Python parity oracles. The options, measurements and rollback: [docs/rewrite-decision.md](../rewrite-decision.md).

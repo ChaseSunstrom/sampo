@@ -545,5 +545,95 @@ class CutOffRetryAfterLoad(unittest.TestCase):
         self.assertEqual((waits, runs), ([], []), "no wait and no rerun for a red run or an unheld one")
 
 
+class MovedState(ForemanTestCase):
+    """T-15737 (SECURITY): a command that moves where Sampo reads its state (FOREMAN_STATE and the other names) is refused
+    before anything runs: at prove's red and green runs, and at a stored verify as task finish runs it (cli.guard_stored)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def commit(self, msg):
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", msg], check=True)
+
+    def test_moved_state_prove_run_is_refused_before_any_run(self):
+        self.write("calc.py", "def add(a, b):\n    return a - b\n")
+        self.write("test_calc.py", "import calc\nassert calc.add(1, 2) == 3\n")
+        self.commit("bug")
+        self.fm("task", "new", "Fix add", "--type", "FIX", "--tier", "S", "--ac", "adds :: python3 test_calc.py",
+                "--step", "fix", "--focus")
+        self.write("calc.py", "def add(a, b):\n    return a + b\n")
+        marker = os.path.join(self.tmp, "prove-ran")
+        res = self.fm("task", "prove", "T-0001", "--run", f"FOREMAN_STATE={self.tmp}/state touch {marker}", check=False)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("moves where Sampo reads its state", res.stdout + res.stderr)
+        self.assertFalse(os.path.exists(marker), "the refused red or green run ran anyway")
+        for flag in ("--run", "--same"):  # the guard's other refusals too: a force push (no remote here)
+            with self.subTest(flag=flag):
+                res = self.fm("task", "prove", "T-0001", flag, f"touch {marker}; git push --force origin main", check=False)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("won't run the stored command", res.stdout + res.stderr)
+                self.assertFalse(os.path.exists(marker), "the refused command ran anyway")
+
+    def test_moved_state_in_a_stored_verify_is_refused_at_finish(self):
+        from sampo import cli, core as c
+        marker = os.path.join(self.tmp, "finish-ran")
+        self.fm("task", "new", "Tidy", "--type", "CLEAN", "--tier", "S", "--ac", "tidy :: true", "--step", "tidy", "--focus")
+        p = c.find_project(self.repo)
+        b = c.load_briefs(p)[0]
+        bad = f"FOREMAN_STATE={self.tmp}/state touch {marker}"
+        b.add_ac("the state stays", bad)  # stored past the hook, as an intake or a sync brings one in
+        c.save_brief(p, b)
+        with self.assertRaisesRegex(c.PolicyError, "moves where Sampo reads its state"):
+            cli.guard_stored(p, b, bad)
+        res = self.fm("task", "finish", b.id, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("moves where Sampo reads its state", res.stdout + res.stderr)
+        self.assertFalse(os.path.exists(marker), "the stored verify ran at finish")
+
+    def changed_task(self):
+        """A task with a change since its start: what bisect, whyred and prove need before they would run anything."""
+        self.write("calc.py", "x = 1\n")
+        self.commit("start")
+        self.fm("task", "new", "Tidy", "--type", "CLEAN", "--tier", "S", "--ac", "tidy :: true", "--step", "tidy", "--focus")
+        self.write("calc.py", "x = 2\n")
+
+    def test_every_verb_that_runs_a_typed_command_asks_the_whole_guard(self):
+        # T-15737 (SECURITY): the hook sees such a command only as an argument; finding, bisect, whyred and record ran a force push
+        self.changed_task()
+        marker = os.path.join(self.tmp, "typed-ran")
+        bad = f"touch {marker}; git push --force origin main"  # no remote here
+        for args in (("task", "finding", "T-0001", "adversary", "confirmed", "it fails", "--run", bad),
+                     ("task", "finish", "T-0001", "--audit", "self", "--run", bad),
+                     ("task", "evidence", "T-0001", "--step", "1", "--run", bad),
+                     ("bisect", "--run", bad, "--good", "HEAD"), ("whyred", bad), ("record", bad)):
+            with self.subTest(verb=" ".join(args[:2])[:14]):
+                res = self.fm(*args, check=False)
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("won't run the stored command", res.stdout + res.stderr)
+                self.assertFalse(os.path.exists(marker), "the refused command ran anyway")
+
+    def test_prove_judges_the_start_trees_own_copy_of_a_script(self):
+        # the red run reads the script as it was at the start, whatever the lane's copy says now
+        marker, keep = os.path.join(self.tmp, "start-ran"), os.path.join(self.home, "keep")
+        os.makedirs(keep)
+        self.write("probe.sh", f"touch {marker}\nrm -rf ~/keep\n")  # ~ is this test's own home
+        self.changed_task()
+        self.write("probe.sh", "true\n")
+        self.write("test_calc.py", "import calc\nassert calc.x == 2\n")
+        for args in (("task", "prove", "T-0001", "--run", "bash probe.sh"), ("whyred", "bash probe.sh")):  # whyred: the change taken apart
+            with self.subTest(verb=args[0]):
+                res = self.fm(*args, check=False)
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("won't run the stored command", res.stdout + res.stderr)
+                self.assertFalse(os.path.exists(marker), "the start tree's script ran")
+                self.assertTrue(os.path.isdir(keep))
+
+
 if __name__ == "__main__":
     unittest.main()

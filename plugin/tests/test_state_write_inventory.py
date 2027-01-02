@@ -44,6 +44,12 @@ def _review(kind, reason, *names):
 # through the path it returns, writes to on purpose; the reason says what keeps a test off the real one. Never a real
 # path, name or host in a reason: placeholders only.
 REVIEWED = {
+    **_review("read", "on another machine: the person's ~/requests, whose notes count as sources of a TREE when they name the project "
+              "(T-15274); opens them to read only", "sampo/treerun.py::sources"),
+    **_review("read", "on another machine: the claude program in ~/.local/bin, which ssh's PATH often lacks (T-15274); names the file, writes "
+              "nothing there", "sampo/treerun.py::own_launch"),
+    **_review("mixed", "on another machine: expands the ~ of the project folder that the user named with --host (T-15274); it writes run.json "
+              "and stop into the TREE's own folder only, never under that path", "sampo/treerun.py::far"),
     **_review("read", "expands the ~ of a file tool's path (T-6535) to test it against the headless scope and the hooks log; "
               "returns the paths only, opens nothing", "sampo/hooks.py::_mcp_paths"),
     **_review("read", "expands the home folder to name the folders a headless pilot's shell may read and the folders held off it "
@@ -88,6 +94,9 @@ REVIEWED = {
               "sampo/sandbox.py::_state_reads", "sampo/sandbox.py::job_env"),
     **_review("read", "compares a path against the home directory without writing it",
               "sampo/serve.py::_worker_tree", "sampo/specexpand.py::_spec_text"),
+    **_review("mixed", "T-15846: makes the account's own tool caches (~/.cache/pip, uv, go-build, sampo and ccache's entries) before a worker "
+              "starts, which can't make them in its sandbox, and lists the cache folders the worker may write. They are caches, never state; "
+              "a test hands in a home of its own or has HOME in its temp folder", "sampo/sandbox.py::session_caches"),
     **_review("mixed", "compares worktree locations with cache paths. The placeholder goes in the supplied Git directory",
               "sampo/serve.py::_sandbox_denied"),
     **_review("read", "compares the config directory to account registrations. The error record goes to Sampo state",
@@ -112,6 +121,7 @@ REVIEWED = {
               "fmguard.py::_writes_unrun_draft",
               "fmguard.py::_lone_cd",  # T-3911: expands a lone cd's target only to compare it with the cwd; nothing opened
               "fmguard.py::_draft_read",  # T-6668: expands each script or path word a command names, to test it for a draft; read only
+              "fmguard.py::_draft_read.imported_drafts",  # T-13999: a ~ in a folder a script puts on sys.path, to look for its modules there; read only
               "fmguard.py::_trusted_tree",  # T-8407: the trusted scratch roots, only to test a path lies under one; nothing is made
               "sampo/hooks.py::_cd_path", "sampo/hooks.py::_credential_read",
               "sampo/workers.py::ssh_dir",  # T-11091: ~/.ssh only to test a worker's identity file lies under it; nothing written

@@ -85,11 +85,25 @@ def card_predicate(root, name, pairs):
     return passes
 
 
+def command_predicate(p, cmd, b=None):
+    """T-15737: a shell check as a predicate. The guard judges cmd in the tree it is about to run in: a script it names is
+    another one on each commit. A refusal (PolicyError) ends the search, it is no verdict. None: this commit can't be tested, so
+    it is skipped and never blamed: exit 125, as git bisect run reads it, 128 and above or a signal, where git bisect run
+    stops, and a run cut at its time limit."""
+    from sampo import cli  # lazy: cli's bisect verb imports this module
+
+    def passes(wt, timeout):
+        cli.guard_stored(p, b, cmd, root=wt)
+        code = run_group(["sh", "-c", cmd], wt, timeout)[0]
+        return None if code is None or code == 125 or not 0 <= code < 128 else code == 0
+    return passes
+
+
 def bisect_predicate(wt, check, good, bad, timeout):
-    """Drive Git directly with verdicts. Check both endpoints before trusting Git's initial good and bad labels."""
+    """Drive Git directly with verdicts (True, False, None: skip). Check both endpoints before trusting Git's initial labels."""
     deadline = time.monotonic() + max(60, timeout * 20)
-    if not _ours(wt) or check(wt, timeout) or not _reset(wt, good) or not check(wt, timeout):
-        return None
+    if not _ours(wt) or check(wt, timeout) is not False or not _reset(wt, good) or not check(wt, timeout):
+        return None  # no verdict at the bad end is no failure there
     step = ("start", bad, good)
     seen = set()
     while time.monotonic() < deadline:
@@ -104,7 +118,8 @@ def bisect_predicate(wt, check, good, bad, timeout):
         if left <= 0 or not rev or rev in seen:
             break
         seen.add(rev)
-        step = ("good" if check(wt, min(timeout, left)) else "bad",)
+        verdict = check(wt, min(timeout, left))
+        step = ("skip" if verdict is None else "good" if verdict else "bad",)
     return None
 
 
@@ -158,12 +173,13 @@ def _lines(hunk):
 
 def culprit_hunks(root, sha, cmd, timeout):
     """The hunks of sha whose revert alone makes cmd pass: {"hunks": [{"file", "lines", "text"}], "total", "skipped",
-    "tested", "unreverted", "passes_at_sha", "fails_at_parent", "error"}. total counts the diff's hunks; skipped are those
-    of files git C-quotes (a tab, quote or backslash in the name), which aren't parsed and so aren't tested. passes_at_sha:
-    the check passes on sha itself (a flaky check), so nothing is named. fails_at_parent: the check fails on the parent
-    too, so sha alone isn't the cause. error: why nothing could be tested."""
+    "tested", "unreverted", "refused", "passes_at_sha", "fails_at_parent", "error"}. total counts the diff's hunks; skipped are
+    those of files git C-quotes (a tab, quote or backslash in the name), which aren't parsed and so aren't tested. refused: the
+    guard refuses the check with that hunk put back (a script it names as it was), so it didn't run; the others still do
+    (T-15737). passes_at_sha: the check passes on sha itself (a flaky check), so nothing is named. fails_at_parent: the check
+    fails on the parent too, so sha alone isn't the cause. error: why nothing could be tested."""
     from sampo import cli  # lazy: cli's bisect verb imports this module
-    res = {"hunks": [], "total": 0, "skipped": 0, "tested": 0, "unreverted": 0, "passes_at_sha": False,
+    res = {"hunks": [], "total": 0, "skipped": 0, "tested": 0, "unreverted": 0, "refused": 0, "passes_at_sha": False,
            "fails_at_parent": False, "error": ""}
     parent = c._git(root, "rev-parse", "--verify", "-q", f"{sha}^1", timeout=10).strip() or EMPTY_TREE
     diff = c._git(root, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0",
@@ -181,8 +197,12 @@ def culprit_hunks(root, sha, cmd, timeout):
         if wt is None or not _ours(wt):
             res["error"] = "no throwaway worktree of that commit could be made, so no hunk was tested"
             return res
-        if _passes(cmd, wt, timeout):
-            res["passes_at_sha"] = True
+        try:
+            if _passes(cmd, wt, timeout):
+                res["passes_at_sha"] = True
+                return res
+        except c.PolicyError:
+            res["error"] = "the guard refuses the check on that commit, so no hunk was tested"
             return res
         for f, head, h in hunks[:MAX_HUNKS]:
             left = deadline - time.monotonic()
@@ -195,11 +215,17 @@ def culprit_hunks(root, sha, cmd, timeout):
             if cli._link_on(wt, f) or cli._revert_hunk(os.path.join(wt, f), head, h):  # a link, or its lines moved: not testable alone
                 res["unreverted"] += 1
                 continue
-            if _passes(cmd, wt, max(1, min(timeout, left))):
+            try:
+                passed = _passes(cmd, wt, max(1, min(timeout, left)))
+            except c.PolicyError:
+                res["refused"] += 1
+                continue
+            if passed:
                 res["hunks"].append({"file": f, "lines": _lines(h), "text": c.fit(c.plain(" ".join(
                     x[1:].strip() for x in h.splitlines()[1:] if x[:1] in "+-")), 120)})
         if not res["hunks"] and parent != EMPTY_TREE and _reset(wt, parent):  # a root commit has no parent to check
-            res["fails_at_parent"] = not _passes(cmd, wt, timeout)
+            with contextlib.suppress(c.PolicyError):  # refused there: nothing is said about the parent
+                res["fails_at_parent"] = _passes(cmd, wt, timeout) is False  # None: no verdict there is no failure
     return res
 
 
@@ -224,6 +250,8 @@ def report(found):
     testable = found["total"] - found["skipped"]
     if found["tested"] < testable:
         lines.append(f"  tested {found['tested']} of {testable} hunks (the cap of {MAX_HUNKS}, the time budget or an error)")
+    if found.get("refused"):
+        lines.append(f"  {found['refused']} hunk(s) not tested: the guard refuses the check with them put back")
     if found["unreverted"]:
         lines.append(f"  {found['unreverted']} hunk(s) didn't revert alone: their lines moved, or the file is a link")
     return "\n".join(lines)

@@ -2075,6 +2075,113 @@ class FromReviewRows(unittest.TestCase):
         self.assertEqual(slanes.reviewer_lenses("## lens: edge\n- MEDIUM—the gap\n"), {})
 
 
+class ReviewShapes(unittest.TestCase):
+    """T-15403, T-15404, T-15407, T-15408 (T-8232 review): every severity shape a reviewer writes parses as a finding, or
+    fails its lens closed; a changes wording fails it; a severity word's case does not decide whether it is a finding."""
+
+    def rows(self, msg):
+        from sampo import lanes as slanes
+        return slanes.review_audits(msg)
+
+    def test_every_severity_shape_is_a_finding_or_fails_its_lens_closed(self):  # T-15403: the shapes the review named
+        shapes = ["- HIGH — plugin/x.py:12 — issue", "• HIGH — plugin/x.py:12 — issue", "### HIGH — plugin/x.py:12 — issue",
+                  "- Severity: HIGH plugin/x.py:12 — issue", "HIGH — plugin/x.py:12 — issue", "### HIGH", "- HIGH"]
+        for line in shapes:
+            got = self.rows("## lens: edge\n" + line + "\n")
+            self.assertEqual([r["ok"] for r in got], [False], line)
+            self.assertIn("HIGH", got[0]["result"], line)
+
+    def test_a_bullet_less_severity_led_line_fails_its_lens_closed(self):  # T-15407: '[HIGH] file:line — issue'
+        got = self.rows("## lens: edge\n[HIGH] plugin/x.py:12 — issue\n")
+        self.assertEqual([r["ok"] for r in got], [False])
+        self.assertIn("HIGH", got[0]["result"])
+
+    def test_needs_changes_and_changes_required_fail_a_clean_lens(self):  # T-15404: the wordings review_audits reads
+        from sampo import lanes as slanes
+        for words in ("needs changes", "changes required"):
+            msg = f"**Verdict** — {words}.\n\n## lens: intent\nNo findings.\n"
+            self.assertEqual([r["ok"] for r in self.rows(msg)], [False], words)
+            self.assertEqual(slanes._report_verdict(msg, slanes._VERDICT_CHANGES + slanes._VERDICT_CHANGES_TOO),
+                             (False, ("changes", "changes needed")), f"{words}: read as a changes verdict, not an invalid one")
+            self.assertIsNone(slanes.reviewer_verdict(msg), f"{words}: the pilot's verdict gate is unchanged")
+
+    def test_a_changes_wording_with_a_finding_reports_the_finding(self):  # T-15404: understood, so no 'not parsed' verdict
+        for words in ("needs changes", "changes required"):
+            msg = f"**Verdict** — {words}.\n\n## lens: edge\n- HIGH — `plugin/x.py:3` — bug — fix — high\n"
+            got = self.rows(msg)
+            self.assertEqual([r["ok"] for r in got], [False], words)
+            self.assertTrue(got[0]["result"].startswith("1 finding: HIGH"), f"{words}: {got[0]['result']}")
+            self.assertNotIn("not parsed", got[0]["result"], words)
+
+    def test_a_mixed_or_lower_case_severity_bullet_is_a_finding(self):  # T-15408: '- Medium file:line: text', '- medium: x'
+        for line, sev in (("- Medium plugin/x.py:12: the gap", "MEDIUM"), ("- medium: x", "MEDIUM"), ("- med: x", "MEDIUM"),
+                          ("* high: the lock is dropped", "HIGH"), ("- critical file.py:3 — gap", "CRITICAL"),
+                          ("- High severity: the token is unchecked", "HIGH")):
+            got = self.rows("## lens: edge\n" + line + "\n")
+            self.assertEqual([r["ok"] for r in got], [False], line)
+            self.assertIn(sev, got[0]["result"], line)
+
+    def test_a_severity_in_any_case_and_wrapping_with_a_label_or_a_file_after_it_keeps_the_lens_out(self):  # T-15408 review
+        for line in ("- __High__: the token is unchecked", "- _medium_: x", "- (High) plugin/x.py:3 — the token is unchecked",
+                     "- Medium plugin/x.py — the token is never checked", "(critical) — x", "`High`: x"):
+            got = self.rows("## lens: edge\n" + line + "\n")
+            self.assertEqual([r["ok"] for r in got], [False], line)
+        start = time.process_time()
+        self.rows("## lens: edge\n- High " + "a." * 60000 + "!:x\n")
+        self.assertLess(time.process_time() - start, 1.0, "a long token is read in linear time")
+
+    def test_prose_with_a_severity_word_is_no_finding(self):  # T-15408: the whitelist for prose
+        for line in ("- High confidence: the cap holds on every path", "- Low-level code is fine here"):
+            got = self.rows("## lens: edge\n" + line + "\n")
+            self.assertEqual([(r["result"], r["ok"]) for r in got], [("clean", True)], line)
+
+    def test_a_severity_label_with_none_under_it_is_no_finding(self):  # T-15408 review: '- High severity: none' is a count line
+        for line in ("- High severity: none", "Medium severity: none found", "- HIGH severity: 0", "- High-severity: no issues",
+                     "- High severity: none, in three passes", "- High severity — none", "- Medium severity - nothing found.",
+                     "High severity: none identified", "- High severity: none in this diff", "- High severity: no new findings"):
+            got = self.rows("## lens: edge\n" + line + "\n")
+            self.assertEqual([(r["result"], r["ok"]) for r in got], [("clean", True)], line)
+        for line in ("- High severity: 2", "- _High severity_: 2", "- (High severity): 2", "- **High**: 2",
+                     "- High severity: none of the locks is taken", "- High severity: none checked in a.py:3",
+                     "- High severity: no auth check on the route", "High severity: nothing validates the token",
+                     "- High severity: zero authentication on /admin", "- High severity: none other than the missing token check",
+                     "- High severity: no issues except that the token is never checked", "- High severity: none, but the token is unchecked"):  # counts it does not describe, and a finding
+            got = self.rows("## lens: edge\n" + line + "\n")
+            self.assertEqual([r["ok"] for r in got], [False], line)
+
+    def test_a_hyphen_compound_with_a_blocking_severity_fails_its_lens_closed(self):  # T-15408: the whitelist is narrow
+        for line in ("- High-risk: the lock is dropped", "- High-severity: auth bypass in plugin/x.py:3",
+                     "- Critical-path bug: the token is unchecked", "- medium-severity: x",
+                     "- High-level: the lock is dropped", "- Critical-level: x", "- medium-level: x"):
+            got = self.rows("## lens: edge\n" + line + "\n")
+            self.assertEqual([r["ok"] for r in got], [False], line)
+
+    def test_a_severity_line_it_cannot_read_is_named(self):  # T-15403: fail closed, and say which line
+        line = "High confidence: this is a HIGH: the token check is missing"
+        got = self.rows("## lens: edge\n" + line + "\n")
+        self.assertEqual([(r["ok"], r["result"]) for r in got], [(False, "not parsed: " + line)])
+
+    def test_a_finding_on_the_what_i_tried_line_itself_is_a_finding(self):  # T-15403 review
+        for tail in ("HIGH — a.py:3 — the token check is missing", "High confidence: this is a HIGH: the token check is missing",
+                     "High: the token check is missing", "medium plugin/x.py:12: the gap", "- critical: x", "High severity: 2"):
+            got = self.rows("## lens: edge\nWhat I tried: " + tail + "\n")
+            self.assertEqual([r["ok"] for r in got], [False], tail)
+        for how in ("read the diff", "high-level read of the diff", "low-level reads, medium confidence", "High confidence run of the tests",
+                    "re-ran the earlier HIGH reproducer, now fixed", "High severity: none, in three passes"):
+            got = self.rows("## lens: edge\nWhat I tried: " + how + "\nNo findings.\n")
+            self.assertEqual([(r["ok"], r["how"]) for r in got], [(True, how)])
+
+    def test_an_unreadable_severity_line_under_what_i_tried_is_not_swallowed(self):  # T-15403: nor is it part of the how
+        for line in ("High confidence: this is a HIGH: the token check is missing", "### HIGH"):
+            got = self.rows("## lens: edge\nWhat I tried:\nread the diff\n" + line + "\n")
+            self.assertEqual([(r["ok"], r["how"]) for r in got], [(False, "read the diff")], line)
+
+    def test_the_lens_finding_grammar_has_its_own_name(self):  # T-15406: lanes' grammar and cli's past-finding regex differ
+        from sampo import lanes as slanes
+        self.assertFalse(hasattr(slanes, "_FINDING"), "the name is not shared with cli's past-finding regex")
+        self.assertIsNotNone(slanes._FINDING_LINE.match("- HIGH — a.py:1 — x"))
+
+
 class FromReview(ForemanTestCase):
     """T-5954: sampo task audit T-X --from-review FILE, through the verb."""
 
@@ -2137,6 +2244,28 @@ class FromReview(ForemanTestCase):
         p = self.fm("task", "audit", self.tid, "--from-review", self.write_report(CLEAN_REPORT))
         self.assertIn("audit (intent) recorded: clean", p.stdout)
         self.assertIn("audit (adversary) recorded: clean", p.stdout)
+
+    def test_from_review_refuses_a_lens_whose_text_is_the_usage_placeholder(self):  # T-15229: --lens asks it, so must this
+        report = CLEAN_REPORT.replace("Read the verb's parser and the criteria side by side, then the new rows' text.",
+                                      "the input you tried, and what it did")
+        p = self.fm("task", "audit", self.tid, "--from-review", self.write_report(report), check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("placeholder", p.stdout + p.stderr)
+        self.assertEqual([r for r in self.audit_rows() if "(audit intent)" in r], [], "the placeholder lens records nothing")
+        self.assertEqual(len([r for r in self.audit_rows() if "(audit adversary)" in r]), 1, "the real lens still records")
+
+    def test_finish_with_an_audit_text_and_no_lens_refuses_the_usage_placeholder(self):  # T-15229
+        p = self.fm("task", "finish", self.tid, "--dry", "--audit", "the input you tried, and what it did", check=False)
+        self.assertIn("placeholder", p.stdout + p.stderr)
+        q = self.fm("task", "finish", self.tid, "--dry", "--audit", "one pass over the diff", check=False)
+        self.assertNotIn("placeholder", q.stdout + q.stderr)
+
+    def test_from_review_prints_the_reviewers_text_without_control_characters(self):  # T-15405: no raw ESC or BEL on the terminal
+        report = "## lens: edge\n- LOW — `a.py:1` — gap\x1b]0;owned\x07 — fix — low\n"
+        p = self.fm("task", "audit", self.tid, "--from-review", self.write_report(report))
+        self.assertNotIn("\x1b", p.stdout)
+        self.assertNotIn("\x07", p.stdout)
+        self.assertIn("owned", p.stdout)  # the words stay; only the controls go
 
     def test_from_review_refuses_a_report_with_no_lens_section(self):
         p = self.fm("task", "audit", self.tid, "--from-review",

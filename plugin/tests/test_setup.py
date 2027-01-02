@@ -216,6 +216,8 @@ class Install(SetupCase):
         self.assertEqual(s["env"]["CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"], setup.STOP_CAP)
         self.assertEqual(s["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "75", "compact earlier: Foreman state makes it cheap")
         self.assertEqual(s["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1M", "T-12650: 1M x 75% = the lead's 750K point")
+        self.assertEqual(s["env"]["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"], "1",
+                         "T-15700: a lead that steps into a nested worktree is back in its checkout at the next command")
         self.assertNotIn("CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES", s["env"], "T-10925: the user's own sessions keep their summaries; only Sampo's workers turn them off")
         self.assertEqual((s["theme"], s["permissions"]["defaultMode"]), ("dark", "bypassPermissions"))
         md = read_text(self.claude_md)

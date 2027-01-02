@@ -1837,6 +1837,105 @@ class ReplayChunks(unittest.TestCase):  # T-6154: the guard replay runs in chunk
         self.assertGreater(runs[-1], runs[2], "the rerun is wider than the first run that timed out (runs[2] is cmd 4's first run)")
         self.assertLessEqual(clock[0], 200, "the replay stays inside its load-scaled window")
 
+    def fake_timed(self, clock, runs, need):
+        """A subprocess stand-in on a fake clock: a chunk takes need(cmds) seconds (inf for a hang). A run whose timeout
+        is shorter than that is killed at its timeout, which it has used all of."""
+        import subprocess
+
+        def run(args, input=None, env=None, timeout=None, **kw):
+            cmds = json.loads(input)
+            runs.append(timeout)
+            seconds = need(cmds)
+            if seconds > timeout:
+                clock[0] += timeout
+                raise subprocess.TimeoutExpired(args, timeout)
+            clock[0] += seconds
+            return subprocess.CompletedProcess(args, 0, json.dumps([f"verdict {c}" for c, _ in cmds]), "")
+        return run
+
+    def test_one_worker_long_chunk_answers_in_its_first_run(self):  # T-15844: one worker, one chunk that needs 0.6 of the window
+        from unittest import mock
+        from sampo import breaker
+        from sampo import selfgate as g
+        clock, runs = [0.0], []
+        span = 100 * min(g.REPLAY_LOAD_CAP, 3.0)  # the window at load 3: the limit scaled by the load, capped
+        with mock.patch.object(g, "REPLAY_CHUNK", 100), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(g.c, "load_factor", return_value=3.0), \
+                mock.patch.object(breaker, "_now", lambda: clock[0]), \
+                mock.patch.object(g.subprocess, "run", side_effect=self.fake_timed(clock, runs, lambda cmds: 0.6 * span)):
+            got = g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
+        self.assertEqual(got, [f"verdict cmd {i}" for i in range(10)])
+        self.assertEqual(len(runs), 1, "the chunk is answered by its first run: a third of the window was too short for it")
+        self.assertLessEqual(clock[0], span, "the replay stays inside its window")
+
+    def test_one_worker_long_chunk_gets_the_window_a_quick_chunk_left(self):  # T-15844: the share counts the chunks not yet started
+        from unittest import mock
+        from sampo import breaker
+        from sampo import selfgate as g
+        clock, runs = [0.0], []
+        span = 100 * min(g.REPLAY_LOAD_CAP, 3.0)
+
+        def need(cmds):  # the first chunk is quick; the second needs 0.6 of the window
+            return 1.0 if ["cmd 0", ""] in cmds else 0.6 * span
+        with mock.patch.object(g, "REPLAY_CHUNK", 5), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(g.c, "load_factor", return_value=3.0), \
+                mock.patch.object(breaker, "_now", lambda: clock[0]), \
+                mock.patch.object(g.subprocess, "run", side_effect=self.fake_timed(clock, runs, need)):
+            got = g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
+        self.assertEqual(got, [f"verdict cmd {i}" for i in range(10)])
+        self.assertEqual(len(runs), 2, "each chunk is answered by its first run")
+        self.assertLessEqual(clock[0], span)
+
+    def test_one_worker_long_chunk_among_many_keeps_its_third(self):  # T-15844: a share below a third would cut a chunk the old share answered
+        from unittest import mock
+        from sampo import breaker
+        from sampo import selfgate as g
+        clock, runs = [0.0], []
+        span = 100 * min(g.REPLAY_LOAD_CAP, 3.0)
+
+        def need(cmds):  # five chunks: the first needs 0.22 of the window, more than a fifth, less than a third
+            return 0.22 * span if ["cmd 0", ""] in cmds else 0.05 * span
+        with mock.patch.object(g, "REPLAY_CHUNK", 2), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(g.c, "load_factor", return_value=3.0), \
+                mock.patch.object(breaker, "_now", lambda: clock[0]), \
+                mock.patch.object(g.subprocess, "run", side_effect=self.fake_timed(clock, runs, need)):
+            got = g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
+        self.assertEqual(got, [f"verdict cmd {i}" for i in range(10)])
+        self.assertEqual(len(runs), 5, "every chunk is answered by its first run, as with a third")
+        self.assertLessEqual(clock[0], span)
+
+    def test_a_chunk_that_stalls_once_has_time_for_its_retry(self):  # T-15844 review: the whole window for the first run left none
+        from unittest import mock
+        from sampo import breaker
+        from sampo import selfgate as g
+        for load in (1.0, 3.3):
+            clock, runs = [0.0], []
+
+            def need(cmds):  # the first run hangs until it is cut; the next one answers
+                return float("inf") if len(runs) == 1 else 1.0
+            with self.subTest(load=load), mock.patch.object(g, "REPLAY_CHUNK", 100), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                    mock.patch.object(g.c, "load_factor", return_value=load), \
+                    mock.patch.object(breaker, "_now", lambda: clock[0]), \
+                    mock.patch.object(g.subprocess, "run", side_effect=self.fake_timed(clock, runs, need)):
+                got = g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
+                self.assertEqual(got, [f"verdict cmd {i}" for i in range(10)])
+                self.assertEqual(len(runs), 2)
+
+    def test_one_worker_long_chunk_that_hangs_still_ends_inside_the_window(self):  # T-15844 failure case: a chunk that never answers
+        from unittest import mock
+        from sampo import breaker
+        from sampo import selfgate as g
+        clock, runs = [0.0], []
+        span = 100 * min(g.REPLAY_LOAD_CAP, 3.0)
+        with mock.patch.object(g, "REPLAY_CHUNK", 100), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(g.c, "load_factor", return_value=3.0), \
+                mock.patch.object(breaker, "_now", lambda: clock[0]), \
+                mock.patch.object(g.subprocess, "run", side_effect=self.fake_timed(clock, runs, lambda cmds: float("inf"))), \
+                self.assertRaises(g.ReplayTimeout):
+            g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
+        self.assertLessEqual(clock[0], span, "a hung chunk is cut at the window's end, not past it")
+        self.assertTrue(all(t <= span for t in runs), "no run is given more time than the window")
+
 
 class TmpNoFollow(unittest.TestCase):  # T-7047 review: the hook map's tmp write must not follow a planted symlink
     def test_a_symlink_planted_at_the_tmp_name_does_not_redirect_the_write(self):

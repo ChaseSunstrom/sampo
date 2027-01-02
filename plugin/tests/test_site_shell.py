@@ -16,7 +16,7 @@ ROOT = os.path.dirname(PLUGIN)
 sys.path.insert(0, SITE)
 
 # README headings (## and ###), the rows of its feature table and what leads in bold there -> the features page that covers them
-COVERED = {"Kalevala: it improves itself": "kalevala", "By the numbers": "benchmarks", "Talking to it": "planning",
+COVERED = {"Kalevala: it improves itself": "kalevala", "By the numbers": "benchmarks", "Full coding tasks": "benchmarks", "Talking to it": "planning",
            "The Ward": "guard", "Where you see it": "panel", "Every harness: headless, other agents and Smith": "drive",
            "Headless on a server": "drive", "Smith: any model, Sampo's loop": "code",
            "Model layer: models advise, proof decides": "model-layer", "Plans": "planning", "Knows your stack": "cards",

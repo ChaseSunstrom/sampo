@@ -146,8 +146,8 @@ def snapshot(c, data, p):
             "context_tokens": sum(n for n in used if type(n) is int and n > 0) or None,
             "version": data.get("version"),  # T-1810: a new CC version reruns the cost math
             "lines_added": cost.get("total_lines_added"), "lines_removed": cost.get("total_lines_removed"),
-            "rate_limits": data.get("rate_limits"), "cache_hit_ratio": (data.get("prompt_cache") or {}).get("hit_ratio"),
-            "effort_level": ((data.get("effort") or {}).get("level") if isinstance(data.get("effort"), dict) else None),  # T-5454: fm watch reads it
+            "rate_limits": data.get("rate_limits"), "cache_hit_ratio": prompt_cache(data).get("hit_ratio"),
+            "effort_level": ((data.get("effort") or {}).get("level") if isinstance(data.get("effort"), dict) else None),  # T-5454: kept beside the cache ratio for a reader of the snapshot
             "tmux_pane": os.environ.get("TMUX_PANE")}  # T-0708: fm bus send --wake types into it
     try:  # T-1003: live() drops the snapshot once this process is gone, whatever happened to the by-pid records
         from sampo import bus
@@ -215,10 +215,13 @@ def bar(frac, width, color=None):
 
 
 def render(segs, width):
-    """Join (text, style) segments, cut to `width` visible cells with an ellipsis; styles never count."""
-    out, used, plain = [], 0, bool(os.environ.get("NO_COLOR"))  # T-0962: no-color.org
+    """Join (text, style) segments, cut to `width` visible cells with an ellipsis; styles never count.
+    T-5454: every segment's text is cleaned here, the one place all of them pass: the model, folder, branch and task come
+    from outside, and an escape byte in one would drive the terminal; a lone surrogate, which no print can write, shows as ?."""
+    from sampo.base.text import plain
+    out, used, bare = [], 0, bool(os.environ.get("NO_COLOR"))  # T-0962: no-color.org
     for text, style in segs:
-        style = "" if plain else style
+        text, style = plain(str(text)).encode("utf-8", "replace").decode(), "" if bare else style
         room = width - used
         if room <= 0:
             break
@@ -236,9 +239,9 @@ def git_branch(cwd):
         g = os.path.join(d, ".git")
         try:
             if os.path.isfile(g):  # a worktree: "gitdir: <path>"
-                with open(g) as f:
+                with open(g, errors="surrogateescape") as f:  # T-5454: a path or branch may hold any byte; it opens as it is
                     g = f.read().split(":", 1)[1].strip()
-            with open(os.path.join(g, "HEAD")) as f:
+            with open(os.path.join(g, "HEAD"), errors="replace") as f:
                 head = f.read().strip()
             return head[16:] if head.startswith("ref: refs/heads/") else head[:8]
         except (OSError, IndexError):
@@ -258,6 +261,12 @@ def until(epoch):
     return f"↻{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"↻{s // 60}m"
 
 
+def prompt_cache(data):
+    """The payload's prompt_cache, {} when it is no object or the session caches nothing (T-5454: no ratio, no warm or cold to say)."""
+    cache = data.get("prompt_cache")
+    return cache if isinstance(cache, dict) and cache.get("caching_observed") is not False else {}
+
+
 def session_segs(data, cwd):
     sep = ("  ", "")
     segs = [("◆ ", fg(ACCENT)), ((data.get("model") or {}).get("display_name") or "Claude", BOLD + fg(ACCENT)), sep]
@@ -269,15 +278,6 @@ def session_segs(data, cwd):
     ctx = (data.get("context_window") or {}).get("used_percentage")
     if isinstance(ctx, (int, float)):
         segs += [sep, ("ctx ", fg(DIM))] + bar(ctx / 100, 6) + [(f" {round(ctx)}%", fg(heat(ctx / 100)))]
-    # T-6803: the effort level and the prompt-cache hit ratio, when the payload carries them (a fraction, as watch reads it)
-    effort = data.get("effort")
-    level = effort.get("level") if isinstance(effort, dict) else None
-    if isinstance(level, str) and level.strip():
-        segs += [sep, (level.strip()[:20], fg(DIM))]
-    cache = data.get("prompt_cache")
-    hit = cache.get("hit_ratio") if isinstance(cache, dict) else None
-    if isinstance(hit, (int, float)) and not isinstance(hit, bool) and 0 <= hit <= 1:
-        segs += [sep, (f"cache {round(hit * 100)}%", fg(DIM))]
     limits = data.get("rate_limits") or {}
     for key, name in (("seven_day", "7d"),):  # T-3848: Claude Code's 5-hour window is not shown
         lim = limits.get(key)
@@ -291,6 +291,18 @@ def session_segs(data, cwd):
     if cost.get("total_lines_added") or cost.get("total_lines_removed"):
         segs += [("  ", ""), (f"+{cost.get('total_lines_added') or 0}", fg(OK)),
                  (f" −{cost.get('total_lines_removed') or 0}", fg(ERR))]
+    # T-6803: the effort level and the prompt cache come last, so a narrow line cuts them before the week's use and the cost
+    effort = data.get("effort")
+    level = effort.get("level") if isinstance(effort, dict) else None
+    if isinstance(level, str) and level.strip():
+        segs += [sep, (level.strip()[:20], fg(DIM))]
+    cache = prompt_cache(data)
+    hit, warm, expires = cache.get("hit_ratio"), cache.get("warm"), cache.get("expires_at")  # T-5454: warm as of the last answer, until expires_at
+    if type(warm) is bool and not (warm and (type(expires) not in (int, float) or expires > time.time())):
+        # cold: the last answer's ratio, if any, says nothing now, and the next message pays for the whole context again. A tone of its own
+        segs += [sep, ("cache ", fg(DIM)), ("cold", BOLD + fg(mix(ACCENT, ERR, 0.5)))]
+    elif isinstance(hit, (int, float)) and not isinstance(hit, bool) and 0 <= hit <= 1:  # warm is the normal state: quiet
+        segs += [sep, (f"cache {round(hit * 100)}%", fg(DIM))]
     return segs
 
 

@@ -186,7 +186,7 @@ class Refresh(KeeperRig, HookCase):
     def test_refresh_preview_by_default_and_one_explicit_target(self):
         rows = self.mod.refresh(self.p)
         self.assertEqual(rows[0]["action"], "preview", rows)
-        self.assertEqual(rows[0]["command"], "/model claude-opus-5-5")
+        self.assertEqual(rows[0]["command"], "/model claude-opus-5-6")
         self.assertFalse(os.path.exists(self.mod._refresh_path(self.SID, "refresh")))
         for given in (None, "../wrong", "a b"):
             with self.assertRaises(ValueError):
@@ -222,16 +222,30 @@ class Refresh(KeeperRig, HookCase):
         self.apply_refresh()
         self.beat(age_s=3)
         self.apply_refresh()
-        self.assertEqual(self.keys(), ["send-keys -t %7 -l /model claude-opus-5-5", "send-keys -t %7 Enter"])
-        self.beat("Opus 5.5", age_s=1)
+        self.assertEqual(self.keys(), ["send-keys -t %7 -l /model claude-opus-5-6", "send-keys -t %7 Enter"])
+        self.beat("Opus 5.6", age_s=1)
         self.assertEqual(self.apply_refresh()[0]["action"], "sent")
         self.assertEqual(self.keys()[-2:], ["send-keys -t %7 -l /effort high", "send-keys -t %7 Enter"])
-        self.beat("Opus 5.5", age_s=0)
+        self.beat("Opus 5.6", age_s=0)
         self.apply_refresh()
         self.assertEqual(len(self.keys()), 4)
 
+    def test_refresh_opus_5_5_is_moved_and_near_miss_names_are_not_done(self):
+        # T-15531: a session still on Opus 5.5 is not done; a name that only resembles 5.6 is not that model either
+        for shown in ("Opus 5.5", "claude-opus-5-5", "Opus 5.60", "Opus 5.6-preview", "Opus 5.6x", "Sonnet 5.6"):
+            with self.subTest(shown=shown):
+                record = self.mod._refresh_path(self.SID, "refresh")
+                if os.path.exists(record):
+                    os.remove(record)  # the previous delivery to this owner would otherwise read as already sent
+                self.beat(shown, age_s=0)
+                before = len(self.keys())
+                row, = self.apply_refresh()
+                self.assertEqual(row["action"], "sent", row)
+                self.assertEqual(row["command"], "/model claude-opus-5-6", row)
+                self.assertEqual(self.keys()[before:], ["send-keys -t %7 -l /model claude-opus-5-6", "send-keys -t %7 Enter"])
+
     def test_refresh_sampo_effort_is_xhigh(self):
-        self.beat("Claude Opus 5.5")
+        self.beat("Claude Opus 5.6")
         with self.mock.patch.object(self.c, "foreman_home", return_value=self.repo), \
                 self.mock.patch.object(self.c, "state_dir", return_value=os.path.dirname(self.sessions)):
             self.assertEqual(self.apply_refresh()[0]["command"], "/effort xhigh")
@@ -298,6 +312,19 @@ class Refresh(KeeperRig, HookCase):
         self.beat()
         self.beat(sid="another")
         self.apply_refresh()
+        self.assertEqual(self.keys(), [])
+
+    def test_refresh_asks_tmuxpane_ready(self):  # T-5453: a refusal by the shared check sends nothing, even on an idle screen
+        from sampo import tmuxpane
+        self.show()  # an empty input box: the screen alone would let the refresh type
+        with self.mock.patch.object(tmuxpane, "ready", return_value=(False, "typed")) as ready, \
+                self.mock.patch.object(tmuxpane, "send", return_value=True) as send:
+            rows = self.apply_refresh()
+        ready.assert_called_once()
+        self.assertEqual(ready.call_args[0][0], self.PANE)
+        self.assertTrue(ready.call_args[1].get("selected"), "the explicit refresh may target a pane the automatic callers may not")
+        send.assert_not_called()
+        self.assertEqual(rows[0]["action"], "skipped", rows)
         self.assertEqual(self.keys(), [])
 
     def test_refresh_rechecks_late_ownership_change_failed_send_is_never_repeated(self):
@@ -368,28 +395,45 @@ class Panes(unittest.TestCase):  # T-14201: `sampo panes` with a fake tmux listi
         out = self.run_panes(self.LISTING, {"%1": self.IDLE, "%2": self.BUSY, "%3": "$ ls"}, 1000)
         self.assertEqual([(r["pane"], r["state"]) for r in out["panes"]], [("%1", "idle"), ("%2", "busy")])
 
-    def test_since_holds_across_an_unchanged_run_and_moves_on_a_change(self):
+    def cmd_panes_row(self, root, listing, screen_text, now):
+        """T-14201: one `sampo panes --json` pass over `listing` with `screen_text` on every pane; its first row."""
         from unittest import mock
-        import tempfile
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
         from sampo import tmuxpane
         from types import SimpleNamespace
         import contextlib
         import io
+        buf = io.StringIO()
+        with mock.patch.object(tmuxpane, "_panes_listing", return_value=listing), \
+                mock.patch.object(tmuxpane, "screen", return_value=screen_text), \
+                mock.patch("sampo.core.state_dir", return_value=root), mock.patch("time.time", return_value=now), \
+                contextlib.redirect_stdout(buf):
+            tmuxpane.cmd_panes(SimpleNamespace(json=True))
+        return json.loads(buf.getvalue())["panes"][0]
+
+    def test_since_holds_across_an_unchanged_run_and_moves_on_a_change(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
 
         def run(screen_text, now):
-            buf = io.StringIO()
-            with mock.patch.object(tmuxpane, "_panes_listing", return_value=[("%1", "claude", "/a")]), \
-                    mock.patch.object(tmuxpane, "screen", return_value=screen_text), \
-                    mock.patch("sampo.core.state_dir", return_value=tmp.name), mock.patch("time.time", return_value=now), \
-                    contextlib.redirect_stdout(buf):
-                tmuxpane.cmd_panes(SimpleNamespace(json=True))
-            return json.loads(buf.getvalue())["panes"][0]["since"]
+            return self.cmd_panes_row(tmp.name, [("%1", "claude", "/a")], screen_text, now)["since"]
         self.assertEqual(run(self.IDLE, 1000), 1000)
         self.assertEqual(run(self.IDLE, 1060), 1000, "an unchanged state keeps its since")
         self.assertEqual(run(self.BUSY, 1100), 1100, "a change moves since")
         self.assertEqual(run(self.BUSY, 1130), 1100)
+
+    def test_a_codex_panes_since_holds_across_two_passes_and_it_reports_busy(self):  # T-14201 step 4
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        codex_busy, codex_idle = "• Working (12s • esc to interrupt)\n› ", "› Ask Codex to do anything\n  gpt-5.5 · /repo"
+
+        def run(screen_text, now):
+            return self.cmd_panes_row(tmp.name, [("%2", "codex", "/r")], screen_text, now)
+        first, second = run(codex_busy, 1000), run(codex_busy, 1030)
+        self.assertEqual((first["cli"], first["state"]), ("codex", "busy"))
+        self.assertEqual((first["since"], second["since"]), (1000, 1000), "two passes in one state keep since")
+        self.assertEqual(run(codex_idle, 1060)["since"], 1060, "a change resets since")
 
     def test_a_screen_with_no_claude_marker_shows_as_unknown(self):
         out = self.run_panes([("%4", "claude", "/d")], {"%4": "$ ls\nfile.txt"}, 1000)

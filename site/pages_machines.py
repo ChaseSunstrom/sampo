@@ -97,7 +97,7 @@ PAGES = [
          ("text", "Refresh one idle session", "<p><code>sampo sessions refresh</code> previews the next command for "
           "each local Claude Code session in this project. After an idle stop with no background work, use "
           "<code>sampo sessions refresh --session ID --apply</code> to send one command. Verify the response in tmux "
-          "before continuing. A confirmed native update takes priority over selecting Opus 5.5 and setting effort.</p>"),
+          "before continuing. A confirmed native update takes priority over selecting Opus 5.6 and setting effort.</p>"),
          ("text", "Choose a backend", "<p>Run <code>sampo roles</code> to see which roles require the Claude Code CLI "
           "and which support another backend. Use <code>sampo roles --json</code> in scripts. "
           "Check availability and approvals separately before assigning work.</p>"),

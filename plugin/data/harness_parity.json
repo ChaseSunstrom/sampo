@@ -146,7 +146,7 @@
     },
     {
       "id": "planning-and-research", "name": "Planning, research, recall and the thinking verbs",
-      "members": {"verbs": ["bigmodel", "deps", "exam", "find", "genesis", "ideas", "kalevala", "kickoff", "landscape", "lessons", "mission", "oracle", "playbooks", "recall", "research", "scout", "second", "select", "show", "which"]},
+      "members": {"verbs": ["bigmodel", "deps", "exam", "find", "genesis", "ideas", "kalevala", "kickoff", "landscape", "lessons", "mission", "oracle", "playbooks", "recall", "research", "scout", "second", "select", "show", "tree", "which"]},
       "cells": {
         "claude_code": {"s": "works", "ev": "plugin/tests/test_research.py"},
         "sampo_code": {"s": "works", "ev": "plugin/tests/test_research.py"},
@@ -368,7 +368,7 @@
     {
       "id": "sampo-code",
       "name": "sampo code itself: the loop, the model picker, the profile and settings",
-      "members": {"verbs": ["code", "models", "profile", "settings"]},
+      "members": {"verbs": ["code", "models", "profile", "sealed", "settings"]},
       "cells": {
         "claude_code": {"s": "works", "ev": "plugin/tests/test_code_envelope.py", "note": "run from a shell; fm code can also drive claude as a worker"},
         "sampo_code": {"s": "works", "ev": "plugin/tests/test_code_envelope.py"},
@@ -473,7 +473,7 @@
     {
       "id": "cards-fix",
       "name": "Calling cards: verified generators called by name, and the sampo card verb",
-      "members": {"verbs": ["card"], "cards": ["automations-draft", "code-slice", "conflict-hunks", "conflict-resolve", "def-body", "failing-frame", "file-outline", "git-ignore-add", "jq-paths", "json-remove-key", "json-set-key", "jsonl-tally", "locate-function", "md-append-bullet", "md-section", "model-tags", "module-peek", "pick-function", "py-callers", "py-none-guard", "py-outline", "read-ranges", "rg-matches", "symbol-refs", "test-digest", "tests-for", "text-patch", "architecture-decision-record", "dependency-blast-map", "diag-unused-import", "json-peek", "layering-check", "module-boundary", "ops-disk-free-runbook", "ops-log-triage-runbook", "ops-orphan-process-reap-runbook", "ops-rollback-runbook", "ops-service-restart-runbook", "py-sinks", "rename-check", "split-hub", "strangler-migration-plan"]},
+      "members": {"verbs": ["card"], "cards": ["automations-draft", "code-slice", "conflict-hunks", "conflict-resolve", "def-body", "failing-frame", "file-outline", "git-ignore-add", "jq-paths", "json-remove-key", "json-set-key", "jsonl-tally", "locate-function", "md-append-bullet", "md-section", "model-tags", "module-peek", "pick-function", "py-callers", "py-none-guard", "py-outline", "read-ranges", "rg-matches", "symbol-refs", "test-digest", "tests-for", "text-patch", "architecture-decision-record", "dependency-blast-map", "diag-unused-import", "json-peek", "layering-check", "module-boundary", "ops-disk-free-runbook", "ops-log-triage-runbook", "ops-orphan-process-reap-runbook", "ops-rollback-runbook", "ops-service-restart-runbook", "py-sinks", "rename-check", "split-hub", "strangler-migration-plan", "build-errors-summary", "coverage-uncovered-ranges", "deprecated-api-find", "doc-comment-missing", "flaky-tests", "imports-list-any", "imports-unused-any", "junit-failures", "junit-slowest", "lock-duplicates", "lock-manifest-drift", "lock-versions-of", "manifest-version-check", "md-broken-file-links", "md-footnotes-check", "md-reference-links", "md-word-counts", "orphan-files", "outline-any-language", "patch-stats", "public-api-list", "py-call-tree", "replace-preview", "search-multi-pattern", "secrets-scan-tree", "skipped-tests-any", "test-durations-diff", "test-inventory", "tests-without-asserts", "tree-compare", "undeclared-deps", "unused-deps", "unused-symbols"]},
       "cells": {
         "claude_code": {"s": "works", "ev": "plugin/tests/test_card_kinds.py"},
         "sampo_code": {"s": "works", "ev": "plugin/tests/test_smith_cards.py"},

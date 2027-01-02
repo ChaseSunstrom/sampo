@@ -76,7 +76,8 @@ class RunServiceWatch(ServeCase):
 
     def test_the_run_unit_carries_the_state_folder_this_shell_reads(self):
         p = c.find_project(self.repo)
-        text = sserve._run_unit_text(p, ["--max", "3"])
+        with mock.patch.dict(os.environ, self.env()):  # sampo stands on PATH here, installed or not
+            text = sserve._run_unit_text(p, ["--max", "3"])
         self.assertIn('Environment="FOREMAN_HOME=', text)
         self.assertIn(f"WorkingDirectory={self.repo}", text)
 
@@ -111,7 +112,8 @@ class RunServiceWatch(ServeCase):
         self.assertRegex(line, r"^ExecStart=/\S+/sampo run --supervise tick$", "by its full path, never looked up again")
 
     def test_the_run_unit_marks_its_start_so_the_start_waits_for_a_held_lock(self):  # T-7051 review
-        text = sserve._run_unit_text(c.find_project(self.repo), ["--max", "3"])
+        with mock.patch.dict(os.environ, self.env()):
+            text = sserve._run_unit_text(c.find_project(self.repo), ["--max", "3"])
         self.assertIn('Environment="FOREMAN_RUN_UNIT=1"', text)
 
     def test_a_unit_start_waits_for_a_held_run_lock_instead_of_exiting_into_the_restart_limit(self):  # T-7051 review

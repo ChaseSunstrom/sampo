@@ -267,3 +267,52 @@ class PythonEntryPointRun(GuardCase):
             g.state_env_run("bash plugin/bin/pyfile", cwd=self.folder)
         self.assertTrue(any("sampo status" in c.args[0] for c in walk.call_args_list),
                         "bash runs the file as shell: its body must be walked, not read as Python")
+
+
+class IndexBuildNamesCause(GuardCase):
+    """T-11998: a detached index build that fails records its own cause (an IndexBroken's text), so the refusal names what
+    broke, not the class name; a failure that is not an IndexBroken still records its class name."""
+
+    def _build(self, error):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as cache:
+            stamp = g._index_stamp(d, g._index_files(d))
+            mark = os.path.join(cache, f"ward-index-{stamp}.building")
+            open(mark, "w").close()
+            with mock.patch.object(g, "_build_stamped", side_effect=error):
+                g._index_build_detached(d, cache, stamp, mark)
+            with open(os.path.join(cache, f"ward-index-{stamp}.failed")) as f:
+                return f.read()
+
+    def test_index_build_names_cause(self):
+        self.assertEqual(self._build(g.IndexBroken("TreeChanged")), "TreeChanged")
+        self.assertEqual(self._build(g.IndexBroken("ForeignBytecode:plugin/x.pyc")), "ForeignBytecode:plugin/x.pyc")
+        # failure cases: an error with no text of its own is named by its class; so is one that is not an IndexBroken
+        self.assertEqual(self._build(g.IndexBroken("")), "IndexBroken")
+        self.assertEqual(self._build(RuntimeError("boom")), "RuntimeError")
+
+
+class RelativePathFromInterpreterCodeBase(GuardCase):
+    """T-6675: a relative path written from interpreter code is resolved in the folder the command runs in: a lane's
+    relative write names the lane's file, the main checkout's names the main checkout's, and neither names the other."""
+
+    def setUp(self):
+        super().setUp()
+        self.lane = os.path.join(self.repo + ".lanes", "T-0001")
+        os.makedirs(self.lane, exist_ok=True)
+        self.addCleanup(shutil.rmtree, self.repo + ".lanes", True)
+
+    def _check(self, cwd, path="notes.txt"):
+        ctx = g.Ctx(cwd=cwd, project_root=self.repo, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],
+                    allow=set(), task_id="T-0007")
+        return g.check("Bash", {"command": f"python3 -I -c \"open('{path}','w').write('x')\""}, ctx)
+
+    def test_relative_path_from_interpreter_code_base(self):
+        for cwd, own, other in ((self.lane, self.lane, self.repo), (self.repo, self.repo, self.lane)):
+            with self.subTest(cwd=cwd):
+                self.assertIsNone(self._check(cwd), "a file in the command's own folder is no refusal")
+                # a state file, by its path from this folder: read from the other one (a level up or down) it names no state
+                state = os.path.join(self.fhome, "state", "notes.json")
+                blk = self._check(cwd, os.path.relpath(state, own))
+                self.assertIsNotNone(blk, "the relative path is read from the folder the command runs in")
+                self.assertIn("notes.json", blk.detail + g.message(blk, self.ctx()))
+                self.assertIsNone(self._check(cwd, os.path.relpath(state, other)))

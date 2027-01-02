@@ -7275,3 +7275,10 @@ obsolete requests before model discovery and checks again under a brief
 file lock before publishing. Times alone allowed an old reply to return
 after the newer note had already been read. Revert this commit to use
 session timestamps alone. Old notes remain readable.
+
+## 2026-12-27 · GitHub's runners install what the picture, sandbox and stream checks need (T-15210; replaces the last line of T-14205)
+
+T-14205 kept Pillow out of the runner, so the PNG checks could only fail on GitHub. The workflow now installs the pinned
+Pillow, bubblewrap and socat and lets unprivileged user namespaces start, on a machine that is thrown away after the run.
+The Linux matrix goes from 24 to 32 jobs (2 Pythons × 16 shards) of about 20 minutes, since a shard's time limit was the cause of half the reds; the
+repository is public, so the minutes are free. Revert this commit to go back to fewer, longer shards.

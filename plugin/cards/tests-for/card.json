@@ -4,7 +4,7 @@
   "read": true,
   "deterministic": true,
   "purpose": "List the test files, test names and exact run commands that cover a source file or a symbol: each test file that mirrors, imports or uses it, with each test's name, class, line and the command that runs just that test. Read-only; it never runs a test.",
-  "examples": [
+  "examples": ["where are the tests for this function", "which test file tests this module", "find the tests that cover this class", "which tests exercise this function, and the command that runs them", 
     "which tests cover callcards.py",
     "what tests use the function call",
     "the test command for this module",

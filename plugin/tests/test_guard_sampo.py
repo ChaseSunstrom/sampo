@@ -2516,6 +2516,185 @@ class T8614LaneBookkeeping(GuardCase):
             with self.subTest(cmd=cmd):
                 self.assertIn("confine", self.cats("Bash", cmd, cx))
 
+class FoldedBacklog(ForemanTestCase):
+    """T-13997: the backlog folded into one task, one test per criterion (run with -k tNNNN). Each runs the guard with cwd
+    ROOT or a linked worktree of it, as a builder's own verify does."""
+    ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(g.__file__))))  # the lane's own root
+    RUNNER = _REAL_RUNNER
+
+    def ask(self, cmd, **kw):
+        from sampo import hooks
+        return hooks._state_env_ask({"tool_name": "Bash", "cwd": self.ROOT, "tool_input": {"command": cmd}}, **kw)
+
+    def test_t13029_a_bench_run_from_a_builder_worktree_moves_no_state(self):
+        import tempfile
+        from unittest import mock
+        bench = os.path.join(self.ROOT, "plugin", "tests", "bench_hooks.py")
+        with open(bench, encoding="utf-8") as f:
+            text = f.read()
+        with tempfile.TemporaryDirectory() as d:
+            scratch = os.path.join(d, "scratch")
+            repo, wt = StateEnvAsk._worktree(self, d, self.RUNNER)
+            for root in (repo, wt):
+                with open(os.path.join(root, "plugin", "tests", "bench_hooks.py"), "w", encoding="utf-8") as f:
+                    f.write(text)
+            self.assertTrue(os.path.isfile(os.path.join(wt, ".git")), "a builder worktree's .git is a file")
+            with mock.patch.object(g, "__file__", os.path.join(repo, "plugin", "lib", "fmguard.py")), \
+                    mock.patch.dict(os.environ, {"FOREMAN_HOME": scratch}):
+                self.assertFalse(g.state_env_run("python3 plugin/tests/bench_hooks.py", cwd=wt),
+                                 "the bench run alone, with FOREMAN_HOME set to a scratch folder, moves no state")
+                self.assertTrue(g.state_env_run(f"FOREMAN_HOME={scratch} python3 plugin/tests/bench_hooks.py", cwd=wt),
+                                "a home written into the command still asks")
+
+    def test_t13029_the_same_bench_in_a_worktree_of_another_repository_still_asks(self):
+        # T-13997 adversary lens: the byte-for-byte match alone must not exempt a bench from a different repository's worktree
+        import tempfile
+        from unittest import mock
+        bench = os.path.join(self.ROOT, "plugin", "tests", "bench_hooks.py")
+        with open(bench, encoding="utf-8") as f:
+            text = f.read()
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            repo_a, wt_a = StateEnvAsk._worktree(self, a, self.RUNNER)
+            _repo_b, wt_b = StateEnvAsk._worktree(self, b, self.RUNNER)
+            for root in (repo_a, wt_a, wt_b):
+                with open(os.path.join(root, "plugin", "tests", "bench_hooks.py"), "w", encoding="utf-8") as f:
+                    f.write(text)
+            with mock.patch.object(g, "__file__", os.path.join(repo_a, "plugin", "lib", "fmguard.py")):
+                self.assertTrue(g._own_bench("python3 plugin/tests/bench_hooks.py", wt_a), "the bench of this repository's worktree")
+                self.assertFalse(g._own_bench("python3 plugin/tests/bench_hooks.py", wt_b), "a worktree of another repository")
+                self.assertTrue(g.state_env_run("python3 plugin/tests/bench_hooks.py", cwd=wt_b),
+                                "a bench from another repository's worktree is judged by its text, as any script")
+
+    def test_t6110_a_builders_own_test_run_in_its_lane_keeps_its_scratch_home_and_tmpdir(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            scratch = os.path.join(d, "scratch")
+            run = "python3 plugin/tests/run.py test_guard_sampo -k t6110"
+            with mock.patch.dict(os.environ, {"TMPDIR": scratch, "FOREMAN_HOME": scratch}):
+                self.assertFalse(g.state_env_run(run, cwd=self.ROOT), "inherited TMPDIR and FOREMAN_HOME")
+            self.assertFalse(g.state_env_run(f"TMPDIR={scratch} {run}", cwd=self.ROOT),
+                             "a generic TMPDIR written into the lane's own runner command passes")
+            # Decision (T-13997): a FOREMAN_HOME written into the command still asks. The runner's Sampo imports would read a
+            # home the command chose, and a scratch folder is no proof of one; the guard does not widen that exemption.
+            self.assertTrue(g.state_env_run(f"FOREMAN_HOME={scratch} {run}", cwd=self.ROOT),
+                            "a FOREMAN_HOME written into the command still asks")
+            self.assertTrue(g.state_env_run(f"FOREMAN_HOME={scratch} sampo status", cwd=self.ROOT),
+                            "the same setting for a Sampo command still asks")
+
+    def test_t9616_a_loop_body_that_sets_tmpdir_before_the_runner_is_judged_in_word_order(self):
+        self.assertFalse(g.state_env_run("for i in 1 2; do TMPDIR=/t python3 plugin/tests/run.py test_guard_sampo -k t9616; done",
+                                         self.ROOT), "a generic name the runner sets, in a loop body")
+        self.assertFalse(g.state_env_run("TMPDIR=/t python3 plugin/tests/run.py test_guard_sampo -k t9616", self.ROOT))
+        self.assertTrue(g.state_env_run("for i in 1 2; do TMPDIR=/t sampo status; done", self.ROOT),
+                        "a generic name set before a Sampo command still asks")
+
+    def test_t13470_an_inherited_python_setting_that_changes_a_load_makes_the_runner_ask(self):
+        import tempfile
+        from unittest import mock
+        run = "python3 plugin/tests/run.py test_x -k Lanes"
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ):
+            _scrub_py_loads()
+            repo, wt = StateEnvAsk._worktree(self, d, self.RUNNER)
+            with mock.patch.object(g, "__file__", os.path.join(repo, "plugin", "lib", "fmguard.py")):
+                os.environ["PYTHONPYCACHEPREFIX"] = os.path.join(d, "cache")
+                self.assertTrue(g.state_env_run(run, cwd=wt), "the caller's PYTHONPYCACHEPREFIX changes the runner's load")
+                del os.environ["PYTHONPYCACHEPREFIX"]
+                self.assertFalse(g.state_env_run(run, cwd=wt), "with nothing inherited the same runner passes")
+
+    def test_t10161_a_leading_cd_into_a_worktree_judges_the_runner_from_that_folder(self):
+        import tempfile
+        from unittest import mock
+        run = "python3 plugin/tests/run.py test_x"
+        with tempfile.TemporaryDirectory() as d:
+            repo, wt = StateEnvAsk._worktree(self, d, self.RUNNER + "os.environ['FOREMAN_STATE'] = '/x'\n")
+            with mock.patch.object(g, "__file__", os.path.join(repo, "plugin", "lib", "fmguard.py")):
+                self.assertTrue(g.state_env_run(f"cd {wt} && {run}", cwd=self.ROOT),
+                                "the worktree's own runner moves the state: judged from the worktree's folder")
+        with tempfile.TemporaryDirectory() as d:
+            repo, wt = StateEnvAsk._worktree(self, d, self.RUNNER)
+            with mock.patch.object(g, "__file__", os.path.join(repo, "plugin", "lib", "fmguard.py")):
+                self.assertFalse(g.state_env_run(f"cd {wt} && {run}", cwd=self.ROOT),
+                                 "a clean worktree runner reached by a leading cd passes")
+
+    def test_t12553_select_and_getopts_are_setter_hints_for_the_sibling_search(self):
+        self.assertTrue(g._may_set("select f in /x; do :; done"), "select is a setter hint")
+        self.assertTrue(g._may_set("getopts a: f; :"), "getopts is a setter hint")
+        self.assertTrue(g.state_env_run("select HOME in /x; do sampo status; done", self.ROOT))
+
+    def test_t9095_select_and_getopts_name_the_word_after_the_spec_past_option_words(self):
+        for cmd in ("getopts -- a: HOME; sampo status", "getopts -x a: HOME; sampo status",
+                    "select \"HOME\" in /x; do sampo status; done", "getopts a: 'HOME'; sampo status",
+                    "select HOME in /x; do sampo status; done"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(g.state_env_run(cmd, self.ROOT), cmd)
+        # T-13997 security review: a SPEC that starts with "-" pushes NAME past the option words; each must still ask
+        for cmd in ("getopts -- -a HOME -a; sampo status", "getopts -a HOME x; sampo status", "getopts -- -a -b HOME; sampo status"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(g.state_env_run(cmd, self.ROOT), cmd)
+        for cmd in ("getopts -- a: f; sampo status", "select f in HOME; do echo $f; done; sampo status",
+                    "getopts HOME opt; sampo status"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(g.state_env_run(cmd, self.ROOT), cmd)
+
+    def test_t13029_an_expansion_in_a_setters_name_or_a_getopts_option_slot_asks(self):
+        # T-13997 adversary and edge review: a name that is an expansion may hold any name, and an expansion before the
+        # getopts SPEC may be empty (then NAME moves up a word) or hold option words: each still asks
+        for cmd in ("printf -v $n /tmp/s; sampo status", "getopts a: $n; sampo status", "read $n; sampo status",
+                    "export $n; sampo status", "getopts $SPEC $n; sampo status",
+                    "getopts $OPTS a: FOREMAN_HOME; sampo status", "getopts \"$OPTS\" a: FOREMAN_HOME; sampo status"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(g.state_env_run(cmd, self.ROOT), cmd)
+
+    def test_the_callers_arguments_are_no_names_of_getopts(self):  # T-13997 review after the trunk merge
+        for args in ('"$@"', '"${@:2}"', '"$1" "$2"', '"${argv[@]}"', "$*"):
+            cmd = f'while getopts "$optstring" opt {args}; do :; done; sampo status'
+            with self.subTest(cmd=cmd):
+                self.assertFalse(g.state_env_run(cmd, self.ROOT), cmd)
+                self.assertIsNone(self.ask(cmd), cmd)
+        self.assertEqual(g._builtin_names("getopts", ["$optstring", "opt", "$@"]), ["opt"])
+        for words in (["$optstring", "$@"], ["$optstring", "opt", "$n"], ["a:", "$n"]):  # still any name
+            self.assertIn("*", g._builtin_names("getopts", words), words)
+        self.assertIn("HOME", g._builtin_names("getopts", ["$optstring", "opt", "HOME"]))  # an empty spec moves NAME up
+        # read asks for an expansion in an option's value too: what was quoted is not known here ($P may split into names)
+        for cmd in ('read -rp "Delete $f? " "$n"; sampo status', 'read -p $P"a b" x; sampo status', 'read -p "Delete $@" x; sampo status','read -a "$n"; sampo status', 'read -p "$n" HOME; sampo status',
+                    'read -a"$n"; sampo status', 'read -$p x; sampo status', "read -p $P; sampo status"):  # $P may split into names
+            with self.subTest(cmd=cmd):
+                self.assertTrue(g.state_env_run(cmd, self.ROOT), cmd)
+
+    def test_t9610_the_refusal_names_the_variable_the_user_wrote_and_no_internal_name(self):
+        for cmd, name in (("select FOREMAN_HOME in /x; do sampo status; done", "FOREMAN_HOME"),
+                          ("getopts a: SAMPO_STATE; sampo status", "SAMPO_STATE")):
+            with self.subTest(cmd=cmd):
+                got = self.ask(cmd)
+                self.assertIsNotNone(got, cmd)
+                self.assertIn(name, got[1])
+                self.assertNotIn("_STATE_", got[1])
+                self.assertNotIn("_STATE_UNREAD", got[1])
+
+    def test_t10148_a_var_value_assignment_is_read_once_and_reported_once(self):
+        names = g.state_env_run("FOREMAN_HOME=/x sampo status", self.ROOT)
+        self.assertEqual(list(names), ["FOREMAN_HOME"], names)
+        self.assertEqual(len(names.why), len(set(map(repr, names.why))), names.why)
+
+    def test_t10184_an_export_or_readonly_operand_is_scanned_to_its_own_word(self):
+        for cmd in ("export PLAIN_NAME; sampo status", "export PLAIN_NAME\nsampo status",
+                    "declare PLAIN_NAME; readonly OTHER_NAME; sampo status", "readonly OTHER_NAME; sampo status"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(g.state_env_run(cmd, self.ROOT), cmd)
+        self.assertTrue(g.state_env_run("export FOREMAN_HOME; sampo status", self.ROOT))
+
+    def test_t10320_an_ifs_split_models_every_name_a_split_can_set(self):
+        for cmd in ("IFS=/ read -r a HOME <<< x; sampo status", "IFS=: read a FOREMAN_HOME; sampo status",
+                    "IFS=/ set -- x; read -a FOREMAN_STATE <<< y; sampo status"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(g.state_env_run(cmd, self.ROOT), cmd)
+
+    def test_t12282_a_keyword_argument_is_not_an_environment_set(self):
+        self.assertFalse(g.state_env_run("python3 -c \"print(open('README.md', encoding='utf-8').read()[:1])\"", self.ROOT),
+                         "encoding= is a keyword argument, not an environment set")
+        self.assertTrue(g.state_env_run("python3 -c \"f(encoding='utf-8'); import os; os.environ['FOREMAN_HOME']='/x'\"", self.ROOT))
+
 
 class StateEnvCd(ForemanTestCase):
     """T-8155: a relative script run after a static cd is read from the folder the cd names, so a Sampo state it sets

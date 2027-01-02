@@ -1,6 +1,7 @@
 # Factory security review (T-10509)
 
-Code id: 649ee93e57d625495c0e52a69a658a98e0bbc56113fb304134894a2235d8592c
+Code id: 5fd393c47243a2b2a239fb14563f795ec03207b0f75badc0e5ddb201189126b0
+Hub code id: c993c31bc2b2f133b6709db132b7fd7fa7344a640af4d31b721328858b126704
 
 What the hub exposes, what protects it and what does not. File names are under `plugin/lib/sampo/factory/` unless a path is
 given. A sentence here that the code no longer bears out is a fault: correct it with the change that made it false.
@@ -11,6 +12,13 @@ given. A sentence here that the code no longer bears out is a fault: correct it 
   `plugin/cards/_lib/panelkit.py` (the drawing kit of the live map) and every `plugin/lib/fm*.py`, by path and content
   (`SERVE_DIRS`, `SERVE_FILES`, `SERVE_LIB` in security.py). A change to any of them changes the id, and an exposed hub is
   refused until this review is done again and the `Code id:` line names the new code.
+- `security.hub_id()` is the same digest over the hub's own files alone: `plugin/lib/sampo/factory/` and `plugin/web/factory/`
+  (`HUB_DIRS`). `test_factory_security.ShippedReviewRecord` holds the `Hub code id:` line to it, so a change to the hub is
+  reviewed when it is made. The suite does not hold the `Code id:`: most merges change a file it covers, so it can be older than
+  the code: an exposed hub then refuses to start, `sampo release` refuses and `sampo ship` says so. Review what changed in the
+  rest of the package and renew the `Code id:` with a dated entry below. The hub line decides nothing at the start of a hub.
+- A review of a hub change alone renews the `Hub code id:` only. The `Code id:` says that everything it covers was read: renew it
+  only when what changed since it was last set was reviewed too, never along with the hub line by habit.
 - A symlink, a file that is not a regular one, an empty folder, a loose `.pyc` or `.pyo`, and a `__pycache__` that the process
   could read are errors, never skipped.
 - Not covered: `docker/factory/`, this file, `plugin/skills/routing.json` (read as data: word lists), Python and what is
@@ -619,3 +627,48 @@ given. A sentence here that the code no longer bears out is a fault: correct it 
   * Checked the report through the hub, denial across organizations, separate cached answers,
     totals, missing labels, long names and rendering in Chromium. No new collection or write scope.
     The separate owner review still applies.
+- 2026-12-27 (T-15210): Author review, by a Claude agent, of the self-check, usage and guard lane for 80405eccbf06 against 649ee93e57d6.
+  * The concern names, the usage scan and the self-check lines are kept in the project's state folder between
+    calls. Each file holds task and feature names already in that folder, is replaced in one step and is read
+    again in full when it is missing, broken or old. The self-check may run as one detached process of the same
+    user with fixed arguments and that user's own environment, in which only relative state, home and temp paths are
+    made absolute.
+  * The lane review waits no longer for a commit it recorded itself. Smith refuses .GIT in any letter case in a
+    patch path. A hook note reads a script named like a GNU tool as the file it is.
+  * fmsmith_context.py is the usual four-line old import name of sampo.smith_context. It runs nothing else.
+  * The search for a repository's top folder passes over an empty .git in a shared temp folder, as git does. Any
+    other .git, also one that can't be read, still counts.
+  * No Factory route, permission, listener, credential or model setting changed. The separate owner review
+    still applies.
+- 2027-01-01 (T-15873): Review by Claude agents of the shared library for 2d5bf0e76446 against 80405eccbf06.
+  * Who read it: a reviewer agent that wrote none of it followed the factory package's imports, with no diff at hand. The
+    lead agent, which wrote parts of T-15847, T-15870 and T-15853, read the changes of cost, budget and models, and those
+    that came after the reviewer: T-15597's in cli.py, a docstring of T-13957 in pr.py and two list entries of this lane.
+  * No Python of the factory package, no start script and no page script changed. The Factory web folder got new pictures
+    of the looks and three lines in its design notes.
+  * New modules (the exams, sealed.py, libgrow.py, treerun.py, base/deniedfiles.py) are not imported by the factory
+    package. treerun.py starts programs and ssh, and only from `sampo tree`.
+  * What the hub reaches and what changed there: a merge order runs the same lane merge as before, with a stricter
+    design check, tool check and criterion guard. The order still takes a fixed verb, a checked task id and a project that
+    exists. cost.py prints settled design checks in the day's report, budget.py refuses a task cap to a runner's child,
+    models.py reads streamed replies; the hub uses only its address checks and its settings reader.
+  * A stored check whose script sets a temp folder runs again (T-15870). Its text comes from a task on this machine,
+    never from a request to the hub.
+  * Not read in full: the exam modules, handclose, concerns, cpu, steer, fits, louhi, the command guard and the write
+    fence. None was found on a path from a request or from the start of the hub.
+  * The separate owner review still applies.
+- 2027-01-01 (T-15897): Review by Claude agents of the second id for 5fd393c47243 against 2d5bf0e76446, hub a35fd6991d39.
+  * The lead agent wrote the change. Its readers are the two review agents of its lane, which wrote none of it; it merges only
+    after both have passed it.
+  * security.py: hub_id and recorded_hub_id are new, and tree_id's digest moved to a helper with the same bytes in the same
+    order. The suite calls both new functions, and no route, gate or start check does. The start of an exposed hub reads the
+    `Code id:` line alone, and a record with only the hub line is refused.
+  * record_edit_reason, the check of an edit to this record, holds both lines to the same rules (_moved_id_reason). One rule
+    went: a `Code id:` may now move in a change to the record alone, since code merges before its review. fmguard.py: a confined lane can't write the new line either, and
+    lanes.py tells the builder so. release.py: a release refuses while the `Code id:` is older than the code, a ship says it.
+  * No Factory route, permission, listener, credential or model setting changed. The separate owner review still applies.
+- 2027-01-01 (T-16034): Review by a Claude agent of the hub alone for hub c993c31bc2b2 against a35fd6991d39.
+  * The lead agent read the whole change, seven lines of orgs.py that a builder wrote for T-14015. Nothing else of the hub changed.
+  * `_url_ok` now reads the port of a remote address as text and refuses one that is not all digits (`-p`, `-0`, `+1`): ssh could
+    read it as an option. It only refuses more. The checks of the user, the host and the path are as they were.
+  * The `Code id:` stays: the rest of the package was not read for this entry. The separate owner review still applies.

@@ -10,6 +10,7 @@ import os
 import types
 import unittest
 
+from helpers import busy_factor
 from test_code import PLAN, CodeCase, call, plan
 
 from sampo import smith
@@ -330,10 +331,11 @@ class EndToEnd(CodeCase):
     P = dict(PLAN, criteria=[{"text": "calc.add adds", "verify": "python3 -c 'import calc; assert calc.add(2, 3) == 5'"}])
 
     def test_out_of_time_with_a_held_test_broken_puts_the_tree_back_and_says_what_was_held(self):
+        slow = busy_factor()  # T-16034: on a loaded host 6 s went before the edit that breaks the held test
         self.serve("openai", {"text": json.dumps({"wants_change": True, "speed_up": False, "why": "a fix"})},  # the judge
                    plan(self.P), call("edit", file="calc.py", old="a * b", new="a + b"),
-                   *[call("run", cmd="sleep 1")] * 12)
-        r = self.code("fix add", "--model", "fake", "--json", "--no-commit", "--deadline", "6", check=False)
+                   *[call("run", cmd=f"sleep {slow:.1f}")] * 12)
+        r = self.code("fix add", "--model", "fake", "--json", "--no-commit", "--deadline", str(int(6 * slow)), check=False)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.calc(), CALC, "back where the held tests passed")
         notes = [e.get("text", "") for e in events(r) if e.get("event") == "note"]

@@ -138,6 +138,7 @@ REVIEWED_UNROUTED = {
     ("claims.py", "renew"): _STAMP,
     ("cli.py", "cmd_sensitive"): "the project's Claude settings: only permissions.defaultMode changes, no text from anyone",
     ("cli.py", "_git_exclude"): "adds fixed ignore patterns to .git/info/exclude, a file git never commits",
+    ("cli.py", "_changelog_take_back"): "T-15691: takes the close's own lines back out of CHANGELOG.md: no new text",
     ("cli.py", "task_prove"): _SCRATCH + " (fm task prove copies the files into a worktree it checks)",
     ("cli.py", "task_prove_hunks"): _SCRATCH + " (the worktree of a hunk check)",
     ("panelmotion.py", "frame"): "returns the played svg as text to its caller and writes no file: its `_write` is the svg "
@@ -174,6 +175,7 @@ REVIEWED_UNROUTED = {
     ("prove.py", "_keep"): _STATE + " (prove-tests/)",
     ("prove.py", "_recheck"): _SCRATCH + " (a test written into a copy of the repo)",
     ("prove.py", "_written"): _SCRATCH + " (a test written into a copy of the repo)",
+    ("prove.py", "self_test"): _SCRATCH + " (T-3887: Sampo's own two fixture files, under a mkdtemp folder removed after the two runs)",
     ("py.py", "heal"): "restores a crash-emptied tracked file from HEAD's own blob, byte for byte",
     ("readme.py", "diagram"): "an SVG from a spec that readme.private_hits scanned first (strict: an unreadable list raises "
                               "before the write); the text is the spec's labels, not task or machine text",
@@ -841,10 +843,29 @@ REVIEWED_PLACED = {
                                     "same receipt with the process that runs added; it holds a task's id, numbers, a host's id and a process, no text",
     ("lanes.py", "patch_run"): "T-6470: <task>.patch under p.dir/audits: the file the caller gave, byte for byte, because git applies it from there; state "
                                "folder only, sync mirrors no audits. The other write, the commit made of it, takes its message from _patch_msg (routed)",
+    ("artexam.py", "make"): "T-15254: exam/art/<model>/<brief> under p.dir (cmd's place): the guide's own files and the pages a model drew for a fixed brief",
+    ("artexam.py", "shots"): "T-15254: the pictures of those pages, beside them in the state folder",
+    ("leadexam.py", "deliver"): "T-15253: a git bundle of the project's own past commits, in the exam's temporary folder, which only its sandbox sees",
+    ("leadexam.py", "make"): "T-15253: exam/lead/request-N/key.json under p.dir: past commits, their tests and their own task text; never committed",
+    ("reviewexam.py", "make"): "T-15429: exam/review/request-N/key.json under p.dir: the same for the review exam; never committed",
+    ("reviewexam.py", "grade"): "T-15429: the tests a model wrote, put into two temporary trees that are graded and thrown away",
+    ("papersexam.py", "opened"): "T-15513: made-up papers in a temporary folder the model works in",
+    ("planexam.py", "work"): "T-15756: a made-up refit's files in the exam's temporary folder, which the model works in",
+    ("reviewexam.py", "check"): "T-15429: the project's own past tests, put into a temporary tree",
+    ("libgrow.py", "note"): "T-15256: lib-grow in the state folder, or the folder the user names with --into: a topic's name and what became of it",
+    ("libgrow.py", "one"): "T-15256: a card about a public topic, from a prompt that holds the topic and other cards' names only, in that same folder",
+    ("sealed.py", "copy_tree"): "T-15227: a copy of a tree the model works on, made beside it in the run's own temporary folder",
+    ("sealed.py", "lay_over"): "T-15227: a file of a change, put into such a copy to try it",
+    ("sealed.py", "write"): "T-15227: a file the model writes in its own copy of the repository; it reaches the project as a patch, which the user or a lane takes",
     ("lanepilot.py", "_andon_settle"): "T-9007: ANDON.md at the lane's root, the note its agent left there, with Sampo's question and answer put above it. "
                                        "The note can hold anything, so what counts is where it lies: core.SCRATCH_EXCLUDES keeps the file out of git, "
                                        "a close whose change holds it is refused (cli.py) and a big task's branch drops it (big.py)",
     ("pilotsig.py", "andon_withdraw"): "T-9007: the same ANDON.md, with Sampo's lines above the agent's note taken off again; nothing is added",
+    ("treerun.py", "locked"): "T-15274: the lock file of one TREE, tree/<id> under p.dir, or ~/.cache/sampo-tree/<id> on the machine it works on",
+    ("treerun.py", "snapshot"): "T-15593: src and src.part of that same folder: the files of one commit of the user's own repo, as git archive gives them",
+    ("treerun.py", "spawn"): "T-15274: the log and the lock of that same folder: what the TREE's own process prints",
+    ("treerun.py", "stop"): "T-15593: the lock file of that same folder, opened to hold it and never written",
+    ("treerun.py", "write"): "T-15274: the plan, the state and the answers of that same folder; what it makes of them goes out through sampo capture",
     ("agents.py", "_record"): "T-5501: agent-hosts/<host>.written.json in the state folder (_state): the path and the hash of each role file "
                               "Sampo wrote for another agent program, never a file's text",
     ("agents.py", "renew"): "T-5501: agent-hosts/<host>.forms in the state folder: one hash over the times of Sampo's own source files",

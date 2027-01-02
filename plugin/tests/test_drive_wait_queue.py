@@ -6,6 +6,7 @@ one, not waiting on an open task, not under way here) is told to start, naming t
 tasks, an empty queue, the drive off or a pause, the wait is as before."""
 import json
 import os
+from unittest import mock
 
 from test_hooks import HookCase, parse
 
@@ -147,6 +148,18 @@ class DriveWaitQueue(HookCase):
         self.assertIsNone(out.get("decision"), out)  # only run-owned work left: the wait stands
         lk.close()  # the run ends
         self.assertIn(queued, self.stop(jobs=[]).get("reason", ""), "the run ended: the queued task is offered again")
+
+    def test_a_machine_with_no_room_for_work_is_not_offered_more(self):
+        # T-15268: on 2026-12-27 about 30 turns went into queueing tasks no launch could start (load 60 on 16 processors)
+        self.fm("init")
+        queued = self.task("Survey the field", type_="RESEARCH", focus=False)
+        self.task("Fix the pipeline")
+        with mock.patch.dict(os.environ, {"SAMPO_SPAWN_MEM_GB": "1000000"}):
+            for out in (self.stop(), self.stop()):
+                self.assertNotIn(queued, str(out), out)
+                self.assertIsNone(out.get("decision"), out)
+        self.assertIn("the drive waits for background work (bci1)", out.get("systemMessage", ""))
+        self.assertIn(queued, self.stop().get("reason", ""), "there is room again: the task is offered")
 
     def test_drive_off_and_a_pause_leave_the_wait_alone(self):
         self.fm("init")

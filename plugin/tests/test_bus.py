@@ -1287,10 +1287,10 @@ class Lease(Base):
         run = {"FOREMAN_WORKER_OF": "fm-code-T-0001"}
         self.hook("PostToolUse", {"tool_name": "Edit", "session_id": "worker-turn-1", "tool_response": {},
                                   "tool_input": {"file_path": path, "old_string": "x + 1", "new_string": "x + 2"}},
-                  env=run)
+                  env=run, flags=(), nested=True)  # its own process, chain uncut: the fork server is no child of this test
         edit = {"tool_name": "Edit", "tool_input": {"file_path": path, "old_string": "a = x + 2", "new_string": "a = x"}}
         for sid, env in (("fm-code-T-0001", None), ("worker-turn-2", run)):
-            out = (parse(self.hook("PreToolUse", dict(edit, session_id=sid), env=env)) or {}).get(
+            out = (parse(self.hook("PreToolUse", dict(edit, session_id=sid), env=env, flags=(), nested=True)) or {}).get(
                 "hookSpecificOutput") or {}
             self.assertNotEqual(out.get("permissionDecision"), "deny", f"{sid}: the run's own lease")
         out = (parse(self.hook("PreToolUse", dict(edit, session_id="someone-else"))) or {}).get("hookSpecificOutput") or {}
@@ -2165,7 +2165,7 @@ class RunProof(Base):  # T-12358: a session that only sets FOREMAN_WORKER_OF get
     def edit(self, path, env=None):
         r = self.hook("PreToolUse", {"tool_name": "Edit", "session_id": "someone-else",
                                      "tool_input": {"file_path": path, "old_string": "a = x + 2", "new_string": "a = x"}},
-                      env=env)
+                      env=env, flags=(), nested=True)  # its own process, chain uncut: the fork server is no child of this test
         return (parse(r) or {}).get("hookSpecificOutput") or {}
 
     def test_a_session_that_only_sets_the_variable_is_refused_and_the_recorded_run_passes(self):

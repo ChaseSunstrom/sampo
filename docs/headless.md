@@ -41,6 +41,12 @@ On by default for unattended runs. Each worker runs under Claude Code's own sand
 Seatbelt on macOS).
 
 - It writes only to the checkout, the cache folders, Sampo's state and the git folder.
+  - Exception: inside the cache folders, the places a job could make run later are read-only to a worker: git-hook
+    programs (`~/.cache/pre-commit`), shell and editor start files, the programs corepack unpacked
+    (`~/.cache/node/corepack`), Sampo's own scripts (`~/.cache/claude-ops`) and the Hugging Face token folder
+    (`~/.cache/huggingface`). Where one of them already exists on the machine, the worker can't write it: a model
+    download into `~/.cache/huggingface` or a new hook install into `~/.cache/pre-commit` fails there. A missing one can
+    still be created, and a folder above one can still be renamed: this makes a planted program harder, not impossible.
 - It reaches only allowed hosts: GitHub, your git remote, the registries of the project's languages and a local model
   router. `sampo sandbox allow DOMAIN` adds one; `sampo outbound ID` lists what a task reached.
 - `sampo sandbox off` turns it off for the project, `sampo sandbox on` turns it on for attended runs too, and

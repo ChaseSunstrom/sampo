@@ -828,7 +828,8 @@ class Recorder(unittest.TestCase):
         with open(os.path.join(self.d, "probe.py"), "w") as f:
             f.write("import os, subprocess, sys, tempfile\nsys.path.insert(0, 'lib')\n" + code)
         env = dict(os.environ, RUNPY_COVER=out, RUNPY_COVER_ROOTS=os.pathsep.join(run._roots(self.d)),
-                   HOME=self.home, XDG_CONFIG_HOME=self.home)
+                   HOME=self.home, XDG_CONFIG_HOME=self.home,
+                   RUNPY_COVER_SYSTEM_CONFIG=os.devnull)  # nor what this host's /etc/gitconfig holds (a GitHub runner has one)
         # The ordinary probe owns a separate repository and empty HOME. Tests
         # which exercise Git overrides set them explicitly in the probe.
         for key in (*runcover.GIT_ENV, *runcover.PROGRAM_ENV):

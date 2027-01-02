@@ -143,7 +143,7 @@ class SchedulerFlow(unittest.TestCase):
 
     def test_three_refusals_survive_handoff(self):
         skip = s.Skip()
-        task = NS(id="T-1", status="planned")
+        task = NS(id="T-1", status="planned", meta={})
         with patch.object(s.c, "load_briefs", return_value=[task]), patch.object(s.c, "log_event") as log:
             for i in range(3):
                 s._hold_out(None, skip, task.id, s.HOLD_REFUSED, now=0)

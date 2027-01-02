@@ -115,13 +115,20 @@ def sandbox_status():
     return sandbox.available()
 
 
-def sandboxed(argv, tmp, env, here):
+def root_record_fd():
+    """T-14631: a fresh descriptor of the host's root-owner record for one class's sandbox (sandbox.root_record_fd), or None."""
+    _on_path()
+    from sampo import sandbox
+    return sandbox.root_record_fd()
+
+
+def sandboxed(argv, tmp, env, here, record=None):
     """T-3222: argv and env for a class in Sampo's job sandbox: the repo read-only, only its own temp folder writable, no
-    network, credential folders empty, secret variables gone."""
+    network, credential folders empty, secret variables gone. record: root_record_fd's descriptor (T-14631), passed to bwrap."""
     _on_path()
     from sampo import sandbox
     repo = os.path.dirname(os.path.dirname(here))  # T-3246: readable even under /tmp (sampo ship's scratch tree)
-    return (sandbox.argv(argv, tmp, cwd=here, nest=True, reads=[repo]),  # nest: tests that run bwrap themselves
+    return (sandbox.argv(argv, tmp, cwd=here, nest=True, reads=[repo], record=record),  # nest: tests that run bwrap themselves
             sandbox.job_env(env, tmp))
 
 

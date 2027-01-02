@@ -264,7 +264,9 @@ def limit_s(p, stage):
     rs = runs(p, stage)
     xs = [s for s, stopped, _ in rs if not stopped]
     base = float(FACTOR * p90(xs)) if xs else 0.0
-    if len(xs) < MIN_RUNS:  # T-14758: a few quick runs (one short review) gave the next one seconds, and load cut it
+    # T-14758: a few quick runs (one short review) gave the next one seconds, and load cut it. T-15532: a review the budget
+    # refused ends in seconds too, and eight of those gave a guard lane's reviewer 65 s: a review always has its default.
+    if len(xs) < MIN_RUNS or stage == "review":
         base = max(base, float(DEFAULT_S[stage]))
     if rs and rs[-1][1]:  # the newest run was stopped: back off until a run finishes, up to BACKOFF_MAX default limits
         secs, _, lim = rs[-1]

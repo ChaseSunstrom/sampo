@@ -3,7 +3,8 @@ import json
 import os
 
 from helpers import ForemanTestCase, read_text
-from sampo import modelup, setup
+from sampo import core as c
+from sampo import modelup, serve, setup
 
 
 class SandboxHome(ForemanTestCase):
@@ -52,3 +53,61 @@ class SandboxHome(ForemanTestCase):
         self.fm("models", "newest", "on")
         self.assertEqual(json.loads(read_text(self.settings))["model"], "best")
         self.assertIn('"old"', read_text(self.config))
+
+
+class SessionTierGrants(ForemanTestCase):  # T-14216: a worker's own sandbox takes the cache folders, less what a job's do
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.home_dir = os.path.realpath(os.path.expanduser("~"))
+        self.assertEqual(os.path.commonpath([self.tmp, self.home_dir]), self.tmp)
+
+    def at(self, name):
+        return os.path.join(self.home_dir, name)
+
+    def put(self, *names):
+        for x in names:
+            os.makedirs(os.path.dirname(self.at(x)), exist_ok=True)
+            with open(self.at(x), "w") as f:
+                f.write("x")
+
+    def test_the_places_a_job_does_not_write_are_denied_to_a_worker(self):
+        self.put(".cache/zsh/zcompdump", ".cache/uv.toml", ".cache/claude-ops/night/run.sh", ".cache/huggingface/hub",
+                 ".cache/pip/x", ".gradle/gradle.properties", ".m2/settings.xml", ".claude.json")
+        fs = serve._sandbox(self.p)["filesystem"]
+        for x in (".cache/zsh", ".cache/uv.toml", ".cache/claude-ops", ".cache/huggingface"):
+            self.assertIn(self.at(x), fs["denyWrite"], x)
+        self.assertNotIn(self.at(".cache/pip"), fs["denyWrite"])  # a plain cache stays writable
+        self.assertNotIn(self.at(".cache/CLAUDE.md"), fs["denyWrite"])  # not there: no stand-in is made in the user's home
+        for x in (".gradle", ".m2", ".claude.json"):
+            self.assertNotIn(self.at(x), fs["allowWrite"], x)
+        self.assertNotIn(self.home_dir, fs["allowWrite"])
+
+    def test_a_tree_inside_such_a_place_stays_writable_and_the_rest_of_it_is_denied(self):
+        self.put(".cache/claude-ops/night/run.sh", ".cache/claude-ops/w/other.sh", ".cache/claude-ops/w/lane/made.txt")
+        tree = self.at(".cache/claude-ops/w/lane")
+        deny = serve._sandbox_denied(self.p, "", tree)
+        for x in (".cache/claude-ops/night", ".cache/claude-ops/w/other.sh"):
+            self.assertIn(self.at(x), deny, x)
+        self.assertEqual([d for d in deny if tree == d or tree.startswith(d + os.sep)], [])
+
+    def test_a_linked_cache_folder_keeps_its_denies(self):  # ~/.cache on another disk, a token folder in it a link out
+        self.put("disk/cache/uv.toml", "disk/token/hub")
+        os.symlink(self.at("disk/cache"), self.at(".cache"))
+        os.symlink(self.at("disk/token"), self.at("disk/cache/huggingface"))
+        deny = serve._sandbox_denied(self.p, "")
+        for x in ("disk/cache/uv.toml", "disk/cache/huggingface", "disk/token"):
+            self.assertIn(self.at(x), deny, x)
+
+    def test_a_link_is_denied_by_its_name_and_where_it_leads(self):  # a deny that leaves a link out leaves it writable
+        self.put(".cache/dots/zsh/rc", ".cache/kept/run.sh", ".cache/claude-ops/w/lane/made.txt")
+        os.symlink(self.at(".cache/dots/zsh"), self.at(".cache/zsh"))
+        os.symlink(self.at(".cache/kept"), self.at(".cache/claude-ops/night"))  # beside the tree: opened entry by entry
+        os.symlink(self.home_dir, self.at(".cache/claude-ops/w/up"))  # leads above the tree: not walked, not denied
+        deny = serve._sandbox_denied(self.p, "", self.at(".cache/claude-ops/w/lane"))
+        for x in (".cache/zsh", ".cache/dots/zsh", ".cache/claude-ops/night", ".cache/kept"):
+            self.assertIn(self.at(x), deny, x)
+        for x in (".cache/claude-ops/w/up", ".cache/pip"):
+            self.assertNotIn(self.at(x), deny, x)
+        self.assertNotIn(self.home_dir, deny)

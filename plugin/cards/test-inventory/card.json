@@ -1,0 +1,31 @@
+{
+  "name": "test-inventory",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Count the live tests each test file in a folder or glob holds, by its framework's naming (pytest and unittest, Jest and Vitest, Go test, cargo test, JUnit and RSpec), with each file's framework and count, the total per framework and the grand total; tests skipped or disabled outright are left out.",
+  "examples": [
+    "how many tests are in the tests folder",
+    "count the tests per file in this repo",
+    "how many test functions does each Python test file have",
+    "tally the Jest and Vitest tests under src",
+    "how many Go tests are in each file of the package",
+    "what is the test count per framework across the whole tree",
+    "which test files have no tests in them"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the folder or glob to count in, relative to the worktree: a folder such as tests (its files are counted), or * for the whole tree; a dot (.) is refused, so use *"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

@@ -255,12 +255,14 @@ class AppBase(Base):
         self.entry(11, "python3", ["python3", "-m", "sampo", "lane"], self.rel(self.cg))
         self.entry(12, "python3", ["python3", "/home/alice/foreman/plugin/hooks/hook", "Stop"], self.rel(self.other))
 
-    def entry(self, pid, comm, argv, cg):
+    def entry(self, pid, comm, argv, cg, exe=None):
         d = os.path.join(self.proc, str(pid))
         os.makedirs(d, exist_ok=True)
         self.put(d, "comm", comm + "\n")
         self.put(d, "cmdline", "\0".join(argv) + "\0")
         self.put(d, "cgroup", f"0::{cg}\n")
+        if exe and not os.path.islink(os.path.join(d, "exe")):  # T-15522: the program the process runs (/proc/PID/exe)
+            os.symlink(exe, os.path.join(d, "exe"))
 
     def game(self, running=True):
         if running:
@@ -499,6 +501,94 @@ class App(AppBase):
         pct, units, names = self.scan()
         self.assertEqual((pct, names), (40.0, ["Rocket League"]))
         self.assertNotIn(self.game_cg, units)
+
+    def _agent_unit(self, name, pid, comm, argv, exe="/usr/lib/codex/codex"):
+        """A user scope holding one process (pid, comm, argv, exe), with the files a cap and a pin read."""
+        d = os.path.join(os.path.dirname(self.cg), name)
+        os.makedirs(d, exist_ok=True)
+        self.put(d, "cpu.max", "max 100000\n")
+        self.put(d, "cpu.idle", "0\n")
+        self.entry(pid, comm, argv, self.rel(d), exe)
+        return d
+
+    def test_codex_unit_is_held_like_claude(self):  # T-15522: codex runs beside the game as claude does
+        codex = self._agent_unit("codex-3-0.scope", 30, "codex", ["/usr/lib/codex/codex", "exec"])
+        self.rule()
+        self.assertEqual(self.scan()[1][codex], {"n": 1, "game": False})
+        self.game()
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        self.assertIn(f"systemctl --user set-property --runtime {os.path.basename(codex)} CPUQuota=25% CPUWeight=idle",
+                      self.sets())
+
+    def test_claude_known_only_by_its_program_is_held(self):  # T-15522: a child claude is named by its version
+        version = "/home/alice/.local/share/claude/versions/2.1.0"
+        child = self._agent_unit("run-7-0.scope", 36, "2.1.0", ["2.1.0"], exe=version)
+        self.rule()
+        self.assertIn(child, self.scan()[1])
+
+    def test_codex_updated_while_it_runs_stays_held(self):  # T-15522: Linux reads a replaced program "… (deleted)"
+        codex = self._agent_unit("codex-5-0.scope", 35, "codex", ["codex"], exe="/usr/lib/codex/codex (deleted)")
+        self.rule()
+        self.game()
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        self.assertTrue([ln for ln in self.sets() if os.path.basename(codex) in ln], self.sets())
+
+    def test_codex_unit_is_pinned_to_the_same_cpus_as_claude(self):  # T-15522
+        codex = self._agent_unit("codex-3-0.scope", 30, "codex", ["/usr/lib/codex/codex", "exec"])
+        self.put(codex, "cpuset.cpus", "")
+        self.put(codex, "cpuset.cpus.effective", "0-7")
+        self.game()
+        self._pin_rule("auto")
+        with mock.patch.object(cpu, "CPU_TOPOLOGY", self._topology()):
+            cpu.app_tick(0, self.proc, self.root, cores=8)
+
+        def mask(unit):
+            return [ln.split("AllowedCPUs=")[1] for ln in self.sets() if f"{os.path.basename(unit)} " in ln
+                    and "AllowedCPUs=" in ln]
+        self.assertTrue(mask(self.cg), self.sets())  # the claude unit is pinned
+        self.assertEqual(mask(codex), mask(self.cg))
+
+    def test_codex_outside_a_session_unit_is_not_capped(self):  # T-15522: a slice would reach every app
+        self.entry(31, "codex", ["/usr/lib/codex/codex"], self.rel(self.slice), "/usr/lib/codex/codex")
+        self.rule()
+        self.game()
+        self.assertNotIn(self.slice, self.scan()[1])
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        self.assertFalse([ln for ln in self.sets() if "app.slice" in ln], self.sets())
+
+    def test_shell_unit_is_not_capped(self):  # T-15522: the user's own shell is no agent, its unit keeps its CPU
+        shell = self._agent_unit("kitty-9-0.scope", 40, "bash", ["-bash"], exe="/usr/bin/bash")
+        self.rule()
+        self.game()
+        self.assertNotIn(shell, self.scan()[1])
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        self.assertFalse([ln for ln in self.sets() if os.path.basename(shell) in ln], self.sets())
+
+    def test_a_wrapper_named_codex_is_not_an_agent(self):  # T-15522: the program that runs decides, not the name
+        wrapper = self._agent_unit("kitty-8-0.scope", 33, "codex", ["/home/alice/bin/codex"], exe="/usr/bin/bash")
+        self.rule()
+        self.game()
+        self.assertNotIn(wrapper, self.scan()[1])
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        self.assertFalse([ln for ln in self.sets() if os.path.basename(wrapper) in ln], self.sets())
+
+    def test_a_codex_name_without_a_readable_program_is_not_an_agent(self):  # T-15522: no program, no hold
+        unknown = self._agent_unit("codex-4-0.scope", 34, "codex", ["codex"], exe=None)
+        self.rule()
+        self.game()
+        self.assertNotIn(unknown, self.scan()[1])
+
+    def test_a_process_whose_name_is_no_clean_text_is_scanned_like_any_other(self):  # T-16048: it raised, and ended a check of three hours
+        self.rule()
+        before = self.scan()
+        self.entry(13, "x", ["x"], self.rel(self.other))
+        for name, raw in (("comm", b"t\xc3\n"), ("cmdline", b"t\xff\xfe\0--\x80\0")):  # the kernel cuts a name in the middle of a letter
+            with self.subTest(file=name):
+                with open(os.path.join(self.proc, "13", name), "wb") as f:
+                    f.write(raw)
+                self.assertEqual(self.scan(), before)
+        self.game()
+        self.assertEqual(self.scan()[0], 40.0, "the app is still seen beside it")
 
     def test_a_full_gate_waits_before_the_first_watcher_record_without_setting_a_cap(self):
         from sampo import cli

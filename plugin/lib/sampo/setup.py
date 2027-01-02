@@ -29,12 +29,16 @@ STOP_CAP = "60"  # drive mode: allow long queues past Claude Code's default 8 co
 COMPACT_PCT = "75"  # T-12650: Claude Code compacts at this percent of the window (docs: env-vars); 1M x 75 = the lead's 750K
 COMPACT_WINDOW = "1M"  # T-12650: the window; the env var beats autoCompactWindow (docs: model-config), so both are 1M
 ENV = {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": STOP_CAP, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": COMPACT_PCT,
-       "CLAUDE_CODE_AUTO_COMPACT_WINDOW": COMPACT_WINDOW}
+       "CLAUDE_CODE_AUTO_COMPACT_WINDOW": COMPACT_WINDOW,
+       # T-15700: one `cd` into a nested worktree used to stay: Claude Code then forbids going back to the checkout, Sampo refuses
+       # edits and lead verbs there, and the lead stands still. Tried live 2026-12-30: with it the next command is in the checkout.
+       c.SHELL_RETURNS_ENV: "1"}
 OUTPUT_STYLE = "sampo:Sampo"  # plugin/output-styles/sampo.md; plugin styles are selected as <plugin>:<name>
 OUTPUT_STYLES = (OUTPUT_STYLE, "foreman:Sampo", "foreman:Foreman")  # T-2946, T-2879: ids installs stored before still count
 WHY = {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "drive mode: long queues aren't cut at 8 continuations",
        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "compact before long contexts degrade; Sampo state survives compaction",
-       "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "the window; x the percent below is the lead's 750k compact point"}
+       "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "the window; x the percent below is the lead's 750k compact point",
+       c.SHELL_RETURNS_ENV: "a step into a worktree can't lock the lead out of its own checkout"}
 WINDOW_KEY = "autoCompactWindow"  # T-6125: the lead's compaction window, a settings key (plugin agents set it too)
 LEAD_WINDOW = 750000  # T-10931: the lead's chosen 750K compaction point (the user's call, 2026-12-02); a task boundary past it checkpoints (PreCompact) and the compact resumes from sampo next
 LEAD_WINDOW_SET = 1000000  # T-12650: the window Sampo writes; x COMPACT_PCT (75) = LEAD_WINDOW, the point Claude Code compacts at

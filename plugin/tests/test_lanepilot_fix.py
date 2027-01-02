@@ -1680,6 +1680,12 @@ class FinalRecovery(FixCase):
         self.assertNotIn("changes_asked", b.meta)
         self.assertFalse(self.kinds("fix"))
         self.assertFalse(self.accepted())
+        # T-15594: the tick line is written before the block is, and names what takes the lane after it
+        with open(lanepilot.escalation_tick_path(c.find_project(self.repo)), encoding="utf-8") as f:
+            line = next(x for x in f.read().splitlines() if x.startswith(f"- [ ] {self.tid}:"))
+        self.assertTrue(line.endswith(f"Move it or {lanes.resume_route(c.find_project(self.repo), b)[1]}"), line)
+        self.assertIn(f"Move it or sampo task unblock {self.tid} once its block is settled, then ", line)
+        self.assertEqual(b.section("Log").count("blocked: recovery at"), 1, "the line's own look ahead writes no log line")
 
     def test_medium_after_recovery_is_recorded_once_and_the_lane_can_be_accepted(self):
         self.recovered("medium:edge")
@@ -1711,6 +1717,7 @@ class FinalRecovery(FixCase):
         with mock.patch.object(lanepilot, "_hand_back", moved):
             result = self.pilot()
         self.assertNotEqual(self.brief().status, "blocked", result)
+        self.assertNotIn("blocked: recovery at", self.brief().section("Log"), "nor does a log line say so")
         self.assertFalse(self.accepted())
 
 
@@ -1995,6 +2002,11 @@ class Argv(FixCase):
         p = c.find_project(self.repo)
         self.fm("contract", "--until", "23:59", "--usd", "0.5")
         self.assertLessEqual(lanepilot.fix_cap(p), 0.5)
+
+    def test_a_high_command_cap_gives_no_session_more_than_one_session_may_spend(self):  # one is booked at its whole cap when it is cut
+        from sampo import budget
+        with mock.patch.object(budget, "effective", return_value=({"run": 1000.0, "day": 260.0}, None)):
+            self.assertEqual(lanepilot.fix_cap(c.find_project(self.repo)), budget.SESSION_USD)
 
     def test_a_claude_that_refuses_the_agent_is_run_again_with_the_plain_argv(self):
         os.environ["STUB_NO_AGENT"] = "1"
@@ -2322,9 +2334,90 @@ class NoCommit(FixCase):
         notice = f"{self.tid} escalated by the lane pilot"
         text = self.fm("next").stdout
         self.assertIn(notice, text)
-        self.assertIn(f"sampo lane fixes {self.tid}", text)
+        self.assertIn(f"sampo task unblock {self.tid} once its block is settled", text, "headless and a person's block: no builder verb takes it")
         self.fm("task", "drop", self.tid, "test complete", "--force")
         self.assertNotIn(notice, self.fm("next").stdout)
+
+    def test_t15594_an_escalation_no_builder_verb_takes_names_commands_that_work(self):
+        # a person's block, the pilot's own review-finding block, and the planned task that unblock leaves: resume refuses all three
+        self.pilot()
+        p, unblock = c.find_project(self.repo), f"sampo task unblock {self.tid} once its block is settled, then "
+        focus = f"cd {self.lane_path} && sampo focus {self.tid}"
+        self.assertFalse(self.brief().meta.get("builder"), "no launch stamp: nobody's lane")
+        self.leave_lane_quiet()  # quiet, so the status alone is what resume refuses
+        for state, why in (("blocked", "a person wants to read it"),
+                           ("blocked", "recovery at 0123456789ab left a review finding (quoted data): HIGH a.py:1"), ("planned", "")):
+            with self.subTest(state=state, why=why):
+                b = self.brief()
+                b.meta["status"] = state
+                if why:
+                    b.append_log(f"blocked: {why}")
+                c.save_brief(p, b)
+                text = self.fm("next").stdout
+                self.assertIn(f"no builder takes it as it is, so fix it by hand: {unblock if why else ''}{focus}", text)
+                r = self.fm("lane", "resume", self.tid, check=False)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("has no builder to resume", r.stdout + r.stderr)
+                if why:
+                    self.fm("task", "unblock", self.tid)
+                    self.assertEqual(self.brief().status, "planned")
+                self.fm("focus", self.tid, cwd=self.lane_path)
+                self.assertEqual(self.brief().status, "active")
+
+    def test_t15594_a_lane_blocked_at_a_machines_cap_still_names_resume(self):  # control: the block no person set
+        self.pilot()
+        self.leave_lane_quiet()
+        b = self.brief()
+        b.meta["status"] = "blocked"
+        b.append_log("blocked: stopped at its turn cap (resumed 2 times by the queue runner: no more resumes)")
+        c.save_brief(c.find_project(self.repo), b)
+        self.assertIn(f"a new fix needs its own findings (sampo lane resume {self.tid}), or fix it by hand", self.fm("next").stdout)
+        r = self.fm("lane", "resume", self.tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def leave_lane_quiet(self):
+        """Date the lane's commit, files and git folder two hours back: nothing in it is newer than ORPHAN_QUIET_S."""
+        import time
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2026-01-01T00:00:00"}):
+            self.lgit("commit", "--amend", "--no-edit", "--date=2026-01-01T00:00:00")
+        old = time.time() - 7200
+        for top in (self.lane_path, self.lgit("rev-parse", "--absolute-git-dir").strip()):
+            for root, _, names in os.walk(top):
+                for n in names + ["."]:
+                    os.utime(os.path.join(root, n), (old, old), follow_symlinks=False)
+
+    def test_t15463_an_escalation_with_no_builder_on_record_says_resume_waits_for_quiet(self):
+        self.pilot()
+        self.assertFalse(self.brief().meta.get("builder"), "no launch stamp: nobody's lane")
+        self.assertIn(f"sampo lane resume {self.tid} once the lane has been quiet 30 min", self.fm("next").stdout)
+        r = self.fm("lane", "resume", self.tid, check=False)  # failure case: the reason the wait is named
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.leave_lane_quiet()
+        r = self.fm("lane", "resume", self.tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_t15463_resume_takes_a_stamped_headless_escalation_back_at_once(self):
+        self.pilot()
+        b = self.brief()
+        b.meta["builder"] = "2026-01-01T00:00:00Z"
+        c.save_brief(c.find_project(self.repo), b)
+        text = self.fm("next").stdout
+        self.assertIn(f"sampo lane resume {self.tid}", text)
+        self.assertNotIn("once the lane has been quiet", text)
+        r = self.fm("lane", "resume", self.tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_t15594_a_stamped_lane_a_person_blocked_is_unblocked_before_the_resume(self):
+        self.pilot()
+        b = self.brief()
+        b.meta.update(builder="2026-01-01T00:00:00Z", status="blocked")
+        b.append_log("blocked: a person wants to read it")
+        c.save_brief(c.find_project(self.repo), b)
+        self.assertIn(f"(sampo task unblock {self.tid} once its block is settled, then sampo lane resume {self.tid}), or fix it by hand",
+                      self.fm("next").stdout)
+        self.fm("task", "unblock", self.tid)
+        r = self.fm("lane", "resume", self.tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_fix_session_that_changes_nothing_is_not_re_reviewed(self):
         r = self.pilot()
@@ -5699,14 +5792,23 @@ class EscalationTick(FixCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("escalated twice", lines[0])
         self.assertIn("edge", lines[0])
-        self.assertIn(f"sampo lane resume {self.tid}", lines[0])
+        # T-15594: no builder on record, so resume takes it only once it is quiet; blocked by a person, resume refuses it
+        self.assertIn(f"Move it or sampo lane resume {self.tid} once the lane has been quiet 30 min", lines[0])
+        b = self.brief()
+        b.meta["status"] = "blocked"
+        b.append_log("blocked: a person wants to read it")
+        other = "0123456789abcdef" * 2 + "01234567"
+        self.assertEqual(lanepilot._escalation_tick(p, b, "it is still red", other, ["edge"]), path)
+        with open(path, encoding="utf-8") as f:
+            said = next(x for x in f.read().splitlines() if other in x)
+        self.assertIn(f"Move it or sampo task unblock {self.tid} once its block is settled, then cd {self.lane_path}", said)
         ev = [e for e in self.events("pilot_changes") if (e.get("data") or {}).get("escalated")]
         self.assertEqual(ev[-1]["data"].get("tick"), path, "the pilot_changes line records the tick file")
         head = self.lgit("rev-parse", "HEAD").strip()
         again = lanepilot._escalation_tick(p, self.brief(), "it is still red", head, ["edge"])
         self.assertEqual(again, path)
         with open(path, encoding="utf-8") as f:
-            lines = [x for x in f.read().splitlines() if x.startswith(f"- [ ] {self.tid}:")]
+            lines = [x for x in f.read().splitlines() if x.startswith(f"- [ ] {self.tid}:") and head in x]
         self.assertEqual(len(lines), 1, "never twice for the same tip")
 
     def test_a_drained_lane_escalated_again_gets_the_tick_line(self):
@@ -5799,6 +5901,25 @@ class DrainSweep(FixCase):
         b = self.brief()
         b.meta["status"] = "done"
         self.assertEqual([tid for tid, _ in lanes.waiting_escalations(p, [b])], [self.tid])
+        # T-15594: resume takes a done task only for its review's ask, or a finding that holds it; the line names what works
+        for builder in ("", "2026-01-01T00:00:00Z"):
+            for asked in (False, True):
+                with self.subTest(builder=builder, asked=asked):
+                    b = self.brief()
+                    b.meta.update(status="done", builder=builder)
+                    b.meta.pop("changes_asked", None)
+                    if asked:
+                        b.meta["changes_asked"] = "lane-pilot"
+                    c.save_brief(p, b)
+                    takes = not lanes._take_back_refusal(p, b)
+                    self.assertEqual(takes, asked, lanes._take_back_refusal(p, b))
+                    line = lanes.waiting_escalations(p, [b])[0][1]
+                    self.assertEqual(f"sampo lane resume {self.tid}" in line, takes, line)
+                    if not takes:
+                        self.assertIn(f"(move it or sampo lane list {self.tid} to see what holds it)", line)
+                        self.assertNotEqual(self.fm("lane", "resume", self.tid, check=False).returncode, 0)
+                        self.assertEqual(self.fm("lane", "list", self.tid, check=False).returncode, 0)
+        b = self.brief()
         self.git("merge", "--ff-only", tip)
         for status in ("active", "planned", "verifying", "blocked", "done"):
             b.meta["status"] = status

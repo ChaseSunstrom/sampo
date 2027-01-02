@@ -32,9 +32,11 @@ SOURCE = os.path.join("plugin", "lib", "sampo", "factory")
 # module is covered without a list to keep in step; ServePathCovered checks the serve's import closure against these.
 SERVE_FILES = ("plugin/bin/sampo", "plugin/cards/_lib/panelkit.py")  # the kit: panels.kit runs it by its path (livemap)
 SERVE_DIRS = ("plugin/lib/sampo", "plugin/web/factory")  # the factory package is inside plugin/lib/sampo
+HUB_DIRS = ("plugin/lib/sampo/factory", "plugin/web/factory")  # T-15897: the hub's own code, which hub_id covers
 SERVE_LIB = "plugin/lib/fm*.py"  # fmguard.py and the fm*.py names beside the package: it loads some of them on first use
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 _CODE_ID = re.compile(r"^Code id:\s*([0-9a-fA-F]{64})\s*$", re.MULTILINE)  # either case: compared lowercase (T-11325)
+_HUB_ID = re.compile(r"^Hub code id:\s*([0-9a-fA-F]{64})\s*$", re.MULTILINE)
 _IPV4_MAPPED = ipaddress.ip_network("::ffff:0:0/96")
 
 _HEADERS = {
@@ -170,6 +172,20 @@ def tree_id(root, pins=None):
     named = [n for n in os.listdir(beside) if covered_path(SERVE_LIB.rpartition("/")[0] + "/" + n)]
     for rel in (*SERVE_FILES, *(SERVE_LIB.rpartition("/")[0] + "/" + n for n in named)):
         found[rel] = _serve_file(root, rel)
+    return _digest(found, pins)
+
+
+def hub_id(root):
+    """T-15897: the same digest over the hub's own files alone (HUB_DIRS). The suite holds the record's `Hub code id:` line
+    to it, so a change to the hub is reviewed when it is made, while a change elsewhere in plugin/lib/sampo is not red on
+    every merge. An exposed hub still needs the whole `Code id:` (gate): what it refuses does not change."""
+    found = {}
+    for rel_dir in HUB_DIRS:
+        found.update(_walk(str(root), rel_dir))
+    return _digest(found)
+
+
+def _digest(found, pins=None):
     digest = hashlib.sha256()
     for rel in sorted(found):
         with open(found[rel], "rb") as f:
@@ -345,13 +361,18 @@ def peer_allowed(peer, trusted_proxy):
     return False
 
 
-def _recorded_code_id(root):
+def recorded_hub_id(root):
+    """T-15897: the id of the hub's own files that the review record names, or None without a record or that line."""
+    return _recorded_code_id(root, _HUB_ID)
+
+
+def _recorded_code_id(root, line=_CODE_ID):
     """The code id the review record names, or None when there is no record or no Code id line."""
     path = os.path.join(str(root), RECORD)
     if not os.path.isfile(path):
         return None
     with open(path, encoding="utf-8-sig") as f:  # a byte-order mark some editors add is not content
-        found = _CODE_ID.search(f.read())  # OSError or UnicodeDecodeError: the caller refuses with a reason
+        found = line.search(f.read())  # OSError or UnicodeDecodeError: the caller refuses with a reason
     return found.group(1).lower() if found else None
 
 
@@ -555,8 +576,8 @@ class RateLimiter:
 _RESTAMP_ENTRY = re.compile(r"^- (\d{4}-\d\d-\d\d) \((T-\d+)\):.*(?:\n(?!- |#).*)*", re.MULTILINE)
 
 
-def _code_id_of(text):
-    found = _CODE_ID.search(text or "")
+def _code_id_of(text, line=_CODE_ID):
+    found = line.search(text or "")
     return found.group(1).lower() if found else None
 
 
@@ -581,30 +602,35 @@ def _restamps(text):
     return [m.group(0).rstrip() for m in _RESTAMP_ENTRY.finditer("\n".join(body or []))]
 
 
-def record_edit_reason(old_text, new_text, old_tree, new_tree):
+def record_edit_reason(old_text, new_text, new_tree, new_hub=None):
     """Why an edit to the review record (docs/factory-security.md) is refused, or None (T-11290, T-12254). The gate
     proves the record was written for this code, not that anyone reviewed it, and a lane that changes the factory
     source can also change the `Code id:` line. This is the pre-merge check on the record, run by
     test_factory_security.RecordEditsAreReviewed against the lane's base: the id may move only
-      - to the tree id of the code as the lane leaves it (an id moved beside covered code names nothing),
-      - in a change that also changed the covered code (a lane that left the code alone has nothing to re-review), and
+      - to the tree id of the code as the lane leaves it (an id moved beside covered code names nothing), and
       - with a new `## Re-stamps` entry, dated and naming its task, that carries the first 12 characters of the new id,
         so the edit says what was reviewed and by which task.
-    An edit that leaves the `Code id:` line alone passes. It checks the record's shape, not who approved it: the
+    T-15897: the `Hub code id:` line follows the same rules, against hub_id (new_hub). Code that merged under an older
+    `Code id:` is reviewed later, so a change to the record alone may renew it.
+    An edit that leaves both lines alone passes. It checks the record's shape, not who approved it: the
     protected merge still needs the designated reviewer in .github/CODEOWNERS."""
-    old_id, new_id = _code_id_of(old_text), _code_id_of(new_text)
+    return (_moved_id_reason("Code id", _CODE_ID, old_text, new_text, new_tree)
+            or _moved_id_reason("Hub code id", _HUB_ID, old_text, new_text, new_hub))
+
+
+def _moved_id_reason(name, line, old_text, new_text, new_tree):
+    """record_edit_reason's rules for one of the record's two id lines."""
+    old_id, new_id = _code_id_of(old_text, line), _code_id_of(new_text, line)
     if new_id == old_id:
         return None
     if new_id is None:
-        return "the `Code id:` line was removed from the review record"
+        return "the `%s:` line was removed from the review record" % name
     if new_id != new_tree:
-        return ("the `Code id:` line names %s, which is not the tree id of the factory source as this change leaves it "
-                "(%s): an id moved beside covered code names nothing" % (new_id[:12], new_tree[:12]))
-    if old_tree == new_tree:
-        return "the `Code id:` line moved but the factory source did not change: nothing was re-reviewed"
+        return ("the `%s:` line names %s, which is not the tree id of the factory source as this change leaves it "
+                "(%s): an id moved beside covered code names nothing" % (name, new_id[:12], (new_tree or "none")[:12]))
     before, after = _restamps(old_text), _restamps(new_text)
     if len(after) <= len(before) or after[: len(before)] != before:
-        return "the `Code id:` line moved without a new entry under `## Re-stamps` (date, task id, what was reviewed)"
+        return "the `%s:` line moved without a new entry under `## Re-stamps` (date, task id, what was reviewed)" % name
     try:
         for entry in after[len(before):]:
             date.fromisoformat(_RESTAMP_ENTRY.match(entry).group(1))

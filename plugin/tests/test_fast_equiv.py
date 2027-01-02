@@ -47,7 +47,7 @@ SPAWN_KEYS = ("SAMPO_MEM_PSI_BAR", "FOREMAN_MEM_PSI_BAR",
               "SAMPO_SPAWN_MEM_GB", "SAMPO_SPAWN_LOAD_PER_CPU", "FOREMAN_SPAWN_MEM_GB", "FOREMAN_SPAWN_LOAD_PER_CPU")
 
 
-VOLATILE = ("ts", "ms", "load", "fast", "guard_ms")
+VOLATILE, ONE_SIDED = fastbuild.VOLATILE, fastbuild.ONE_SIDED  # one list for the build's own probe and these tests (T-15213)
 OS_ADDED = ("__CF_USER_TEXT_ENCODING",)  # T-4993: macOS puts it in every process's environment at exec (env -i shows it)
 REAL_STATE = c.state_dir()  # read before any test points FOREMAN_HOME at its own folder: recorded inputs, read only
 TRANSCRIPTS = os.path.join(os.path.expanduser("~"), ".claude", "projects")
@@ -296,6 +296,19 @@ class RemovalGuards(SampoTestCase):
         os.symlink(self.work, link)
         fastbuild._rm_tree(link, self.work)
         self.assertTrue(os.path.islink(link))
+
+
+class ProbeRows(unittest.TestCase):  # T-15213: event rows only; a hook past its time also writes its log, which still counts as a difference
+    def test_what_only_one_side_or_the_clock_writes_is_not_compared(self):
+        got = []
+        for row in ({"kind": "hook", "ts": 1, "ms": 3600, "ran_out": ["note.x"]}, {"kind": "hook", "ts": 2, "ms": 9, "fast": True},
+                    {"kind": "other", "ts": 3, "ms": 9}):
+            with tempfile.TemporaryDirectory() as home:
+                with open(os.path.join(home, "events.jsonl"), "w", encoding="utf-8") as f:
+                    f.write(json.dumps(row) + "\n")
+                got.append(fastbuild._tree(home)[0])
+        self.assertEqual(got[0], got[1])
+        self.assertNotEqual(got[1], got[2], "a row of another kind still differs")
 
 
 class BuildRoots(unittest.TestCase):
@@ -563,7 +576,7 @@ class Base(SampoTestCase):
                     rows = [fastbuild.comparable_event(json.loads(x)) for x in data.decode().splitlines()]
                     fast = fast or any(r.get("fast") is True for r in rows)
                     load = rows[-1].get("load") if rows else None
-                    data = [([k for k in r if k != "fast"], {k: v for k, v in r.items() if k not in VOLATILE})
+                    data = [([k for k in r if k not in ONE_SIDED], {k: v for k, v in r.items() if k not in VOLATILE})
                             for r in rows]
                 elif f == "hooks.log.last":  # Up to eight rows. Preserve every digest and its position.
                     data = re.sub(rb"(?m)^\d+ (?=[0-9a-f]{40}$)", b"{t} ", data)
@@ -586,7 +599,7 @@ class Base(SampoTestCase):
             for line in out[log].splitlines(keepends=True):
                 digest = b"{t} " + hashlib.sha1(line.removeprefix(b"{ts} ")).hexdigest().encode() + b"\n"
                 total = re.search(rb" total (\d+(?:\.\d+)?);", line)
-                threshold = total and float(total[1]) >= 1000 or b"hook still running at 1000 ms," in line
+                threshold = total and float(total[1]) >= 1000 or b"hook still running at 1000 ms," in line or b"hook ran out of time at " in line
                 if threshold and digest in hashes and Base.timing.fullmatch(line):
                     hashes.remove(digest)
                     if total and float(total[1]) >= 2000:
@@ -625,7 +638,9 @@ class Base(SampoTestCase):
         rb"\{ts\} PreToolUse (?:slow hook \(ms\):|hook still running at 1000 ms, last mark [\w.-]+ \(ms so far\):)"
         rb"(?: (?:start|imports|state|parse|check|rules|asks|snapshot|said|after|total|note\.[a-z][a-z0-9-]*)"
         rb" \d+(?:\.\d+)?)+; load per cpu (?:\d+\.\d|\?)"
-        rb"(?:; at [^:\n]+:[^:\n]+:\d+(?: < [^:\n]+:[^:\n]+:\d+)*)?\n")
+        rb"(?:; at [^:\n]+:[^:\n]+:\d+(?: < [^:\n]+:[^:\n]+:\d+)*)?\n"
+        rb"|\{ts\} PreToolUse hook ran out of time at \d+(?:\.\d+)? ms \(deadline \d+ ms\); skipped: note\.[a-z0-9., -]+"  # over 3.5 s
+        rb"; the guard's verdict stood\n")
 
     def checked_ledger(self, data):
         previous = b""
@@ -650,19 +665,24 @@ class Base(SampoTestCase):
         """Run the Python hook and sampo-fast on the same bytes, each in its own copy of this test's home ({home} in
         an env value is that copy); assert they agree; True when sampo-fast decided the call itself."""
         raw = _pair_input(self.home, self.repo, payload, raw, self._prepare_guard)
-        runs = []
         home = os.path.join(self.tmp, "run")  # one path for both: what they print and store may name it
-        for cmd in ([HOOK, "PreToolUse"], [self.bin, "--hook", HOOK, "PreToolUse"]):
-            shutil.rmtree(home, True)
-            shutil.copytree(self.home, home, symlinks=True)
-            # Both see the same plugin tree. A first import's new .pyc would
-            # change the second process's writer-index memo on a cold checkout.
-            e = dict(os.environ, FOREMAN_HOME=home, PYTHONDONTWRITEBYTECODE="1")
-            e.update({k: v.format(home=home) for k, v in (env or {}).items()})
-            r = subprocess.run(cmd, input=raw, env=e, capture_output=True, cwd=cwd or self.repo,
-                               timeout=30 * busy_factor())
-            runs.append((r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace"),
-                         *self.tree(home)))
+        for _ in range(5):  # T-15613: a slow call logs its stages, then drops optional parts, on one side only: ask again
+            runs, slow = [], False
+            for cmd in ([HOOK, "PreToolUse"], [self.bin, "--hook", HOOK, "PreToolUse"]):
+                shutil.rmtree(home, True)
+                shutil.copytree(self.home, home, symlinks=True)
+                # Both see the same plugin tree. A first import's new .pyc would
+                # change the second process's writer-index memo on a cold checkout.
+                e = dict(os.environ, FOREMAN_HOME=home, PYTHONDONTWRITEBYTECODE="1")
+                e.update({k: v.format(home=home) for k, v in (env or {}).items()})
+                began = time.monotonic()
+                r = subprocess.run(cmd, input=raw, env=e, capture_output=True, cwd=cwd or self.repo,
+                                   timeout=30 * busy_factor())
+                slow = slow or time.monotonic() - began >= 1
+                runs.append((r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace"),
+                             *self.tree(home)))
+            if runs[0][:4] == runs[1][:4] or not slow:
+                break
         (pcode, pout, perr, ptree, pfast, pload), (rcode, rout, rerr, rtree, rfast, rload) = runs
         if expected_code is not None:
             self.assertEqual(pcode, expected_code, (pout, perr))
@@ -720,6 +740,7 @@ class ScoutStreak(Base):
         try:
             proc.stdin.write(raw)
             proc.stdin.close()
+            proc.stdin = None  # communicate() on Python 3.12 flushes a closed one
             time.sleep(1.0)
             self.assertEqual(events.stat().st_size, 0, "no row lands while another process holds the lock")
         finally:
@@ -1972,7 +1993,7 @@ class Installer(Base):
         with mock.patch.object(fastbuild, "SYSTEM_PATH", (sysbin,)):
             self.assertStays(self.build(), {}, "no cc (the linker) in the system folders")
             self.assertEqual(self.calls(), [], "cargo never ran")
-        self.assertTrue(self.build()[0], "with the machine's own system folders it builds")
+        self.assertTrue(*self.build())  # with the machine's own system folders it builds
 
     def test_the_rustc_is_pinned_and_a_trojan_in_front_of_it_is_not(self):
         """RUSTC names the checked rustc outright; a poisoned RUSTC from the caller is overwritten, not passed on."""
@@ -2024,7 +2045,7 @@ class Installer(Base):
                 self.assertStays(self.build(), {}, "cargo is not trusted")
                 self.assertEqual(self.calls(), [], "cargo never ran")
                 self.reset_home()
-        self.assertTrue(self.build()[0], "closed again, it builds")
+        self.assertTrue(*self.build())  # closed again, it builds
 
     def test_tool_refusal_reads_each_link_of_the_chain(self):
         path = os.path.join(self.tmp, "tool")
@@ -2051,7 +2072,7 @@ class Installer(Base):
                 self.assertStays(self.build(), {}, "would steer cargo")
                 self.assertEqual(self.calls(), [], "cargo never ran")
                 os.remove(path)
-        self.assertTrue(self.build()[0], "with them gone it builds")
+        self.assertTrue(*self.build())  # with them gone it builds
 
     def test_the_home_cargo_config_is_found_without_the_env(self):
         """The home is the account's (here the test's): a config file under it is seen whatever $HOME says."""
@@ -2606,6 +2627,27 @@ class MirrorsRunBody(Base):
         want = mirror_hashes()
         for name in ("hooks._run_body", "hooks._run"):
             self.assertEqual(got["mirrors"].get(name), want[name], name)
+
+
+class MirrorGateCoverage(unittest.TestCase):  # T-15427: a change to a mirrored function's file runs the mirror class in the lane gate
+    def test_the_lane_gate_runs_the_mirror_class_for_every_file_a_mirrored_function_lives_in(self):
+        # the files come from MIRRORED itself, so a module added to the list is held here without a second edit
+        files = sorted({f"plugin/lib/sampo/{name.split('.')[0]}.py" for name in MIRRORED})
+        self.assertTrue(files)
+        # T-15595: Passthrough holds the check of every mirror's hash; MirrorsRunBody checks two of them; MirrorSource
+        # checks the pins without a Rust toolchain, where the other two skip
+        for f in files + ["plugin/native/crates/sampo-fast/src/main.rs"]:  # the native pins are read from the Rust source too
+            for cls in ("MirrorsRunBody", "Passthrough", "MirrorSource"):
+                self.assertIn(f"test_fast_equiv.{cls}", c.inventory_classes([f]), f)
+
+    def test_the_lane_gate_runs_the_class_that_asks_for_a_new_modules_line_in_the_map(self):  # T-15427's third class
+        for f in ("plugin/lib/sampo/a_new_module.py", "MASTER.md"):
+            self.assertIn("test_docs.PluginFiles", c.inventory_classes([f]), f)
+        self.assertNotIn("test_docs.PluginFiles", c.inventory_classes(["docs/readme.md", "plugin/tests/test_x.py"]))
+
+    def test_a_file_no_mirrored_function_lives_in_does_not_run_it(self):
+        for cls in ("MirrorsRunBody", "Passthrough", "MirrorSource"):
+            self.assertNotIn(f"test_fast_equiv.{cls}", c.inventory_classes(["docs/readme.md", "plugin/tests/test_x.py"]))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,31 @@
+{
+  "name": "secrets-scan-tree",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Scan the text files of a folder or glob for key-shaped secrets (cloud access key ids, GitHub and Slack tokens, private key headers, long password or token assignments), printing each hit's file, line and pattern name with the value masked, and saying which files are never scanned by rule.",
+  "examples": [
+    "is there a leaked AWS key or GitHub token in src",
+    "scan the repo for private key headers and password assignments",
+    "any secrets hard-coded in the python files of this project",
+    "check the docs folder for tokens before I publish it",
+    "which files hold a Slack token or an access key id",
+    "look for committed credentials in config and scripts",
+    "list every key-shaped string in the tree with its file and line, values hidden"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to scan, relative to the worktree: a folder such as src (its files are scanned), a glob such as src/*.py, or * for the whole tree"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

@@ -55,6 +55,11 @@ class LibraryCards(ForemanTestCase):
         self.assertGreaterEqual(len(lib.cards()), 400)
         self.assertIn("cards", self.fm("lib", "check").stdout)
 
+    def test_play_store_release_review_requires_the_update_screen_check(self):  # T-15878: the phone could not check for updates
+        with open(os.path.join(lib.CARDS, "mobile", "play-store-release.md"), encoding="utf-8") as f:
+            review = f.read().split("## Review", 1)[1]
+        self.assertRegex(review, r"(?m)^- \[ \] The update screen shows the installed `versionName`, the newest version on the feed and a waiting-for-Android state")
+
     def test_check_lints_the_checkout_it_runs_in(self):  # T-2047: a builder's worktree, not the installed cards
         bad = os.path.join(self.repo, "plugin", "skills", "library", "cards", "web", "broken.md")
         os.makedirs(os.path.dirname(bad))

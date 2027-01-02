@@ -3167,7 +3167,10 @@ class GenesisDrift(ForemanTestCase):
         self.assertEqual(r["verdict"], "drifted")
         self.assertIn("Haiku scores are smoke only", md)  # names the missing row
         self.assertIn("Add each missed row", md)  # its own remedy, not "undo the lines"
-        r, md = self.drift2(text.replace("- 2026", "- 2026 ", 1), 2)  # whole line, not a substring of a longer one
+        # whole line, not a substring of a longer one. Each rule's line begins with its own date: the year is the day's, not 2026
+        longer = re.sub(r"(?m)^- (\d{4})-", r"- \1 -", text, count=1)
+        self.assertNotEqual(longer, text)
+        r, md = self.drift2(longer, 2)
         self.assertEqual(r["verdict"], "drifted", r)
 
     def test_drift_only_warns_for_a_seed_without_the_section_or_a_steer_newer_than_it(self):

@@ -983,6 +983,9 @@
 ],
 1
 ],
+"sampo/treerun.py::far": [["expanduser"], 1],
+"sampo/treerun.py::own_launch": [["expanduser"], 1],
+"sampo/treerun.py::sources": [["expanduser"], 1],
 "sampo/update.py::run": [
 [
 "expanduser"
@@ -1104,6 +1107,18 @@
 1
 ],
 "sampo/watchdog.py::overnight": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_draft_read.imported_drafts": [
+[
+"expanduser"
+],
+1
+],
+"sampo/sandbox.py::session_caches": [
 [
 "expanduser"
 ],
@@ -1426,7 +1441,7 @@
 [
 "expanduser"
 ],
-9
+11
 ],
 "fmguard.py::_own_bench": [
 [

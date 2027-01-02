@@ -5,7 +5,7 @@
   "read": true,
   "deterministic": true,
   "purpose": "Find where a bare name is defined, called, tested and documented. Count uses per file across code and docs. Group references by lexical rules, treating other code hits as calls. Check skipped files and omitted sites before a rename.",
-  "examples": ["where is parse_config defined, called, tested and documented", "every reference to total in the tests and docs",
+  "examples": ["every reference to a name in the code, the tests and the docs", "count the uses of a name per file", "which files mention this name in the docs or the tests", "where is this constant used and documented", "where is parse_config defined, called, tested and documented", "every reference to total in the tests and docs",
                "count the uses of retry_limit per file", "what mentions ParseError outside the code", "all sites of the helper in src and docs"],
   "inputs": {"type": "object", "additionalProperties": false, "required": ["terms", "globs"], "properties": {
     "terms": {"type": "array", "minItems": 1, "maxItems": 8,

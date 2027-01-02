@@ -1,0 +1,29 @@
+{
+  "name": "lock-duplicates",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the packages a Cargo.lock records at more than one version, each version with the line that records it and the packages that depend on that version, so a duplicate can be traced to what pulls it in.",
+  "examples": [
+    "which crates are in Cargo.lock at two versions, and who pulls each one in",
+    "duplicate dependencies in plugin/native/Cargo.lock",
+    "what depends on each version of rand in the lock",
+    "list the crates that appear twice in the lock file",
+    "why is serde in the build at two versions",
+    "show the version-split packages in Cargo.lock with their dependents"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["lock"],
+    "properties": {
+      "lock": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "a Cargo.lock relative to the worktree: the one lockfile this reads, since it writes the version of each dependency a name is ambiguous for"
+      }
+    }
+  },
+  "files": ["$lock"]
+}

@@ -125,7 +125,7 @@ def shell(text):
                 found.append(("git", f"git {sub} on a computed path or -C directory"))
     for m in _SHELL["find"].finditer(text):
         rest = m.group("rest")
-        if re.search(r"-delete\b|-exec(?:dir)?\s+rm\b", rest) and _computed(rest):
+        if re.search(r"-delete\b|(?<![\w-])-rm\b|-exec(?:dir)?\s+rm\b", rest) and _computed(rest):
             found.append(("rm", "find … -delete over a computed path"))
     for m in _SHELL["dd"].finditer(text):
         cmd, rest = m.group("cmd"), m.group("rest")

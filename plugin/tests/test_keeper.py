@@ -404,6 +404,67 @@ class KeeperSafety(KeeperRig, HookCase):
         self.assertEqual(r["sessions"], [{"session": "-", "pct": None, "action": "skipped", "why": "locked"}])
 
 
+class KeeperReadyGate(KeeperRig, HookCase):
+    """T-10194: the keeper types only after tmuxpane.ready says so, the one check every typing caller takes. The keeper runs
+    in process here (tick), so a patched tmuxpane.ready is the one the keeper calls."""
+
+    def tick(self, **kw):
+        from sampo import keeper
+        with unittest.mock.patch.dict(os.environ, self.env):
+            return keeper.tick(self.project(), only_sid="lead-1", **kw)
+
+    def test_ready_gate_a_refusal_types_nothing_over_an_idle_looking_screen(self):  # T-10194
+        from sampo import tmuxpane
+        self.queued()
+        self.snap()
+        self.show()  # an empty input box: the screen itself would let the keeper type
+        with unittest.mock.patch.object(tmuxpane, "ready", return_value=(False, "typed")) as ready:
+            row, = self.tick()
+        ready.assert_called_once()
+        self.assertEqual(ready.call_args[0][0], self.PANE)
+        self.assertEqual(self.keys(), [])
+        self.assertEqual((row["action"], row["why"]), ("skipped", "typed"))
+
+    def test_ready_gate_an_accepting_ready_still_types_the_compact(self):  # the positive control for the gate above
+        from sampo import tmuxpane
+        self.queued()
+        self.snap()
+        with unittest.mock.patch.object(tmuxpane, "ready", return_value=(True, "")):
+            row, = self.tick()
+        self.assertEqual(row["action"], "sent")
+        self.assertEqual(len(self.keys()), 2)
+
+    def test_ready_gate_a_screen_refusal_on_a_claude_pane_is_skipped_not_printed(self):  # T-14201: a refused Claude pane is skipped, never printed
+        from sampo import tmuxpane
+        self.queued()
+        self.snap()
+        with unittest.mock.patch.object(tmuxpane, "ready", return_value=(False, "dialog")):
+            row, = self.tick(print_ok=True)
+        self.assertEqual(self.keys(), [])
+        self.assertEqual((row["action"], row["why"]), ("skipped", "dialog"))
+
+    def test_ready_gate_a_refused_claude_pane_asks_claude_here_once(self):  # T-14201: the skip/print choice reuses ready's look
+        from sampo import tmuxpane
+        self.queued()
+        self.snap()
+        real = tmuxpane.claude_here
+        with unittest.mock.patch.object(tmuxpane, "claude_here", wraps=real) as here, \
+                unittest.mock.patch.object(tmuxpane, "state", return_value="dialog"):
+            row, = self.tick(print_ok=True)
+        self.assertEqual(here.call_count, 1)
+        self.assertEqual((row["action"], row["why"]), ("skipped", "dialog"))
+        self.assertEqual(self.keys(), [])
+
+    def test_ready_gate_a_pane_that_is_not_claude_prints_when_printing_is_allowed(self):
+        self.queued()
+        self.snap()
+        self.runs("bash")  # ready refuses on the command: the Stop hook prints the line, as before
+        row, = self.tick(print_ok=True)
+        self.assertEqual(self.keys(), [])
+        self.assertEqual(row["action"], "print")
+        self.assertIn("bash", row["why"])
+
+
 class KeeperDecide(unittest.TestCase):
     """The decision is one pure function: the harness adapters (Claude Code, `sampo code`, headless) feed it a percent and
     whether the session is at a task boundary, and act on its answer."""

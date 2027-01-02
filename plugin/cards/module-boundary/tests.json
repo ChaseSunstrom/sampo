@@ -25,7 +25,7 @@
    "files": {"m.py": "import os\n\n\ndef handler():\n    return os.getcwd()\n\n\nhandler.retries = 3\n\n\ndef use():\n    return handler()\n"},
    "inputs": {"path": "m.py", "names": "handler"}, "expect": "facts",
    "facts_has": ["{\"name\": \"handler\", \"line\": 4, \"end_line\": 5}"],
-   "facts_lacks": ["\"line\": 8"]},
+   "facts_lacks": ["{\"name\": \"handler\", \"line\": 8, \"end_line\""]},
   {"name": "python: a needed name from the eighth line of a parenthesised import is found",
    "files": {"n.py": "from pkg import (\n    a1,\n    a2,\n    a3,\n    a4,\n    a5,\n    a6,\n    a7,\n    a8,\n)\n\n\ndef later():\n    return a8\n"},
    "inputs": {"path": "n.py", "names": "later"}, "expect": "facts",

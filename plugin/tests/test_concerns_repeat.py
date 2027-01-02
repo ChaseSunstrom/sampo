@@ -22,7 +22,7 @@ def stamp(hours=0.0):
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-class Repeat(ForemanTestCase):
+class RepeatCase(ForemanTestCase):
     def setUp(self):
         super().setUp()
         self.fm("init")
@@ -37,9 +37,9 @@ class Repeat(ForemanTestCase):
             r["repeat_of"] = repeat_of
         c.append_line(os.path.join(self.p.dir, "steers.jsonl"), json.dumps(r, ensure_ascii=False))
 
-    def linked_task(self, cid, closed_hours_ago=None, title="push it"):
+    def linked_task(self, cid, closed_hours_ago=None, title="push it", kind="FEATURE"):
         """A task whose raw request names the concern, closed (status done and a task_done event) that long ago."""
-        tid = json.loads(self.fm("capture", f"{title} ({cid})", "--type", "FEATURE", "--tier", "S", "--json").stdout)["id"]
+        tid = json.loads(self.fm("capture", f"{title} ({cid})", "--type", kind, "--tier", "S", "--json").stdout)["id"]
         if closed_hours_ago is not None:
             b = c.find_brief(self.p, tid)
             b.meta["status"] = "done"
@@ -76,7 +76,26 @@ class Repeat(ForemanTestCase):
                               text=True, check=True).stdout.strip()
 
 
-class Reopen(Repeat):
+class Repeat(RepeatCase):
+    def test_repeat_capture_event_names_concern_trigger(self):
+        """T-15719: a repeat's capture event and its brief both name trigger concern at normal priority, under a
+        trigger whose precision is under the low bar (the K-1342DF shape: said 3x, no task linked)."""
+        self.book("u1", "why isn't it pushed", stamp(3))
+        self.book("u2", "it still isn't pushed", stamp(2), repeat_of="why isn't it pushed")
+        self.book("u3", "still not pushed", stamp(1), repeat_of="why isn't it pushed")
+        r = {"id": cn.fold(self.p)[0]["id"], "text": "the push", "surface": "the push", "said": 3, "trigger": "said",
+             "when": stamp(2), "closed_at": None, "refuted": None}
+        with mock.patch.object(triggers, "noisy", return_value=(0.0, 20)):
+            b, action = cn._capture(self.p, r)
+        self.assertEqual(action, "captured")
+        events = [e for e in c.ledger_events(self.p, ("capture",)) if e.get("task") == b.id]
+        self.assertEqual([e["data"]["trigger"] for e in events], ["concern"])
+        self.assertEqual(b.meta.get("trigger"), "concern")
+        self.assertEqual(b.priority, "normal")
+        self.assertNotIn("Filed at low priority", b.section("Raw request"))
+
+
+class Reopen(RepeatCase):
     def test_reopen_a_repeat_after_the_close_reopens_the_task_with_the_surface_step(self):
         cid = cn.concern_id("sess-1", "u1")
         tid = self.linked_task(cid, closed_hours_ago=10)
@@ -172,7 +191,7 @@ class Reopen(Repeat):
         self.assertEqual(self.brief(tid).status, "planned")
 
 
-class ArchivedTask(Repeat):
+class ArchivedTask(RepeatCase):
     def archive(self, tid):
         """Move a closed task's brief where tidy puts it."""
         b = self.brief(tid)
@@ -218,7 +237,7 @@ class ArchivedTask(Repeat):
         self.assertIsNone(self.brief(done))  # the archived brief is left where it is
 
 
-class SecondComplaintDeeper(Repeat):
+class SecondComplaintDeeper(RepeatCase):
     def test_second_complaint_after_the_surface_step_is_done_says_reproduce_on_the_real_target_first(self):
         cid = cn.concern_id("sess-1", "u1")
         tid = self.linked_task(cid, closed_hours_ago=10)
@@ -256,7 +275,7 @@ class SecondComplaintDeeper(Repeat):
         self.assertIn(cid, gaps[0])
 
 
-class SixSayingsWeek(Repeat):
+class SixSayingsWeek(RepeatCase):
     """T-14132 (K-23E980: six avoidable steers in seven days, 2026-12-09 to 12-11): the concern's sayings, as steers.jsonl
     holds them, run through the repeat pass at the time of each. From the third saying on, every saying is acted on, and
     the concern keeps one FIX rather than one per saying."""
@@ -278,7 +297,7 @@ class SixSayingsWeek(Repeat):
         self.assertEqual(len(tasks), 1, "one FIX for the concern, not one per saying")
 
 
-class Gate(Repeat):
+class Gate(RepeatCase):
     CID = "K-ABC123"
 
     def reopened(self):
@@ -379,7 +398,7 @@ class Gate(Repeat):
         self.assertIn("surface", r.stderr + r.stdout)
 
 
-class Remeasure(Repeat):
+class Remeasure(RepeatCase):
     def setUp(self):
         super().setUp()
         m = c.read_meta(self.p)  # T-4663: a num proof runs only a surface command: this project's is its measure script
@@ -497,7 +516,7 @@ class Remeasure(Repeat):
         self.assertIsNotNone(self.surface_step(self.brief(tid)))
 
 
-class CaptureText(Repeat):
+class CaptureText(RepeatCase):
     def test_capture_the_refuted_text_is_plain(self):
         """T-4663: the proof a later report refuted came from the CLI (the user's or an agent's words): control characters
         and a newline that opens a line of its own do not reach the brief."""
@@ -513,7 +532,7 @@ class CaptureText(Repeat):
                          [x for x in raw.splitlines() if x.startswith("CONTEXT: K-ABC123")], "no line of the CLI's own")
 
 
-class Roll(Repeat):
+class Roll(RepeatCase):
     """T-4663: concerns.jsonl had no rotation; the compaction keeps what every reader needs of it."""
 
     def fill(self):
@@ -578,7 +597,7 @@ class Roll(Repeat):
         roll.assert_called_once()
 
 
-class Criteria(Repeat):
+class Criteria(RepeatCase):
     """T-6833: the repeat pass acts on every kind of repeat, once per saying, and files its own task."""
 
     def say_three(self, cid_text="why isn't it pushed", hours=(100, 50, 2)):
@@ -823,7 +842,7 @@ class Criteria(Repeat):
         self.assertIn("Filed at low priority", b.section("Raw request"))
 
 
-class StaleOpen(Repeat):
+class StaleOpen(RepeatCase):
     """T-8624: a concern said again and again while its only linked open task sat unstarted is filed a FIX of its own,
     not raised on a task nobody works."""
 
@@ -913,7 +932,7 @@ class StaleOpen(Repeat):
         self.assertEqual([(x["trigger"], x["task"]) for x in cn.repeated(self.p)], [("open", run)])
 
 
-class RepeatWriter(Repeat):
+class RepeatWriter(RepeatCase):
     """Worker writes can land between the concern fold and its action on a linked task."""
 
     def test_reopen_keeps_the_workers_latest_edits_to_the_closed_brief(self):
@@ -1024,7 +1043,7 @@ class RepeatWriter(Repeat):
         self.assertEqual([r["action"] for r in cn.act(self.p)], ["raised"])
 
 
-class IdleTaskRepeat(Repeat):
+class IdleTaskRepeat(RepeatCase):
     """T-10279: a linked task still captured a day after its creation is not work under way: the repeat is captured as
     a linked FIX, not raised as a log line on a task nobody started."""
 
@@ -1254,7 +1273,7 @@ class IdleTaskRepeat(Repeat):
         self.assertEqual(len(c.load_briefs(self.p)), 1)
 
 
-class RaisedThenIdle(Repeat):
+class RaisedThenIdle(RepeatCase):
     """T-12106: a concern said while its linked captured task was young is raised on it; the task then sat captured past
     its idle line with no new saying, and the pass never filed the FIX (the repeat event's since is the saying, so
     nothing re-read it). The idle line is a time, not a saying: once it passes, the concern is stale from that line."""
@@ -1294,7 +1313,7 @@ class RaisedThenIdle(Repeat):
         self.assertEqual(self.brief(tid).status, "captured")
 
 
-class BatchClosedRepeat(Repeat):
+class BatchClosedRepeat(RepeatCase):
     """T-8874: a batch host closes its member with task_done_in and no task_done. A concern said again after that
     close is a closed repeat like any other: it reopens the member once, with its surface step."""
 
@@ -1327,7 +1346,7 @@ class BatchClosedRepeat(Repeat):
         self.assertIsNone(b.meta.get("done_in"), "reopened: no longer done in its host, so a later close counts")
 
 
-class RaiseCaptured(Repeat):
+class RaiseCaptured(RepeatCase):
     """A repeat raised on a linked task that is still captured says it has not started, not that the work goes on
     (that is for a task under way). A planned task keeps the work-goes-on line."""
 
@@ -1362,7 +1381,7 @@ class RaiseCaptured(Repeat):
         self.assertNotIn("has not started", log)
 
 
-class ConcernTrigger(Repeat):
+class ConcernTrigger(RepeatCase):
     """A concern's own filings (its repeat and its sweep FIX) file under the concern trigger, never the pooled
     'discovered' one: a noisy discovered record must not demote them, and the concern trigger is urgent (never muted,
     budgeted or demoted), as the red-build triggers are."""
@@ -1417,6 +1436,70 @@ class ConcernTrigger(Repeat):
         self.assertNotIn("Filed at low priority", b.section("Raw request"))
         self.assert_no_self_fix_trial(b)
 
+    def test_said_filing_names_concern_trigger(self):
+        """T-15715: a repeat concern FIX filed through act() is captured at normal priority with no low-priority note,
+        and its brief names trigger concern, under a trigger whose precision is under the low bar."""
+        self.said_often()
+        with mock.patch.object(triggers, "noisy", return_value=(0.0, 20)):
+            done = cn.act(self.p)
+        self.assertEqual([x["action"] for x in done], ["captured"])
+        b = self.brief(done[0]["task"])
+        self.assertEqual(b.meta.get("trigger"), "concern")
+        self.assertEqual(b.priority, "normal")
+        self.assertNotIn("Filed at low priority", b.section("Raw request"))
+
+    def test_repeat_filing_not_demoted_on_every_concern_path(self):
+        """T-15715: every concern-said filing reaches eco.capture_once with trigger 'concern' and keep_priority, both the
+        repeat pass (act) and the sweep (sweep_task at concerns.py sweep). Failure case: a sweep or repeat call that
+        drops keep_priority is demoted under the noisy trigger and fails the priority check."""
+        from sampo import eco
+        self.said_often()
+        real = eco.capture_once
+        calls = []
+
+        def spy(*args, **kwargs):
+            calls.append(kwargs)  # the call's keyword arguments, as concerns passes them
+            return real(*args, **kwargs)
+
+        with mock.patch.object(eco, "capture_once", side_effect=spy), \
+                mock.patch.object(triggers, "noisy", return_value=(0.0, 20)):
+            done = cn.act(self.p)  # today's one slot goes to the repeat
+            with mock.patch.dict(os.environ, {"FOREMAN_NOW": stamp(-25)}):  # the sweep runs the next local day
+                swept = cn.sweep_task(self.p, {"id": "K-A0A0A0", "text": "one report", "said": 1})
+        self.assertEqual(len(calls), 2, "one repeat filing and one sweep filing reach capture_once")
+        for kwargs in calls:
+            self.assertEqual(kwargs.get("trigger"), "concern", kwargs)
+            self.assertIs(kwargs.get("keep_priority"), True, kwargs)
+            self.assertIs(kwargs.get("daily_fix"), True, kwargs)
+        for tid in (done[0]["task"], swept):
+            b = self.brief(tid)
+            self.assertEqual(b.priority, "normal")
+            self.assertNotIn("Filed at low priority", b.section("Raw request"))
+
+    def test_act_files_a_linked_normal_fix_for_an_unlinked_repeat_under_low_precision(self):
+        """T-15721: a concern said 3 times in 7 days with no task, under a trigger at precision 0.00, gets one linked FIX at
+        normal priority with no low-priority note, from act(). A second unlinked concern the same local day is reported as
+        deferred in act()'s deferred set, not dropped."""
+        first = self.say_three("f", "why isn't the push out", "the push")
+        second = self.say_three("s", "where is the release", "the release")
+        waiting = set()
+        with mock.patch.object(triggers, "noisy", return_value=(0.0, 20)):
+            done = cn.act(self.p, deferred=waiting)
+        self.assertEqual([(x["id"], x["action"]) for x in done], [(first, "captured")])
+        b = self.brief(done[0]["task"])
+        self.assertEqual(b.priority, "normal")
+        self.assertEqual(b.meta.get("trigger"), "concern")
+        self.assertNotIn("Filed at low priority", b.section("Raw request"))
+        self.assertIn(f"CONTEXT: {first} reported again", b.section("Raw request"))
+        self.assertEqual(waiting, {second})
+
+    def say_three(self, tag, text, concern):
+        """Concern `tag`: said three times within REPEAT_DAYS with no task linked; its id."""
+        self.book(f"{tag}1", text, stamp(100), concern=concern)
+        self.book(f"{tag}2", text + " again", stamp(50), concern=concern, repeat_of=text)
+        self.book(f"{tag}3", text + " still", stamp(2), concern=concern, repeat_of=text + " again")
+        return cn.concern_id("sess-1", f"{tag}1")
+
     def test_concern_trigger_is_urgent(self):
         """Never muted, budgeted or bursted, whatever the user sets: the urgent rules hold for the concern trigger."""
         self.assertIn("concern", triggers.URGENT)
@@ -1452,7 +1535,7 @@ class ConcernTrigger(Repeat):
         self.assertEqual(got, [True, True, True], "a muted, zero-budget concern trigger files each capture, none joined")
 
 
-class OneFilingADay(Repeat):
+class OneFilingADay(RepeatCase):
     """K-48E6EA: the repeat pass files one new FIX a local day. A second concern said again that day files nothing and
     waits (no repeat event is written, so it stays due); the next local day files it. Reopen and raise are not limited."""
 
@@ -1519,6 +1602,26 @@ class OneFilingADay(Repeat):
         with mock.patch.dict(os.environ, {"FOREMAN_NOW": stamp(-25)}):
             self.assertEqual(sm._sweep_one(self.p, rows[0], {"verdict": "task"}, [], []), "task")
         self.assertEqual(self.fix_count(), 2)
+
+    def test_deferred_unlinked_repeat_gets_its_fix(self):
+        """T-15724: an unlinked concern said 18 times, turned away because another concern already holds today's one FIX
+        slot, is kept as waiting and files its linked FIX on the next pass once the slot frees (the next local day).
+        Failure case: a deferred concern dropped from the waiting set never files, and the second pass fails."""
+        self.said_three("h", "why is the release late", "release")
+        self.assertEqual(len(cn.act(self.p)), 1, "precondition: the other concern takes today's one slot")
+        text = "why isn't the docs page live"
+        for i in range(18):
+            self.book(f"d{i}", text if i == 0 else f"{text} again {i}", stamp(90 - i), concern="docs page",
+                      repeat_of=None if i == 0 else text)
+        cid = cn.concern_id("sess-1", "d0")
+        waiting = set()
+        self.assertEqual([x for x in cn.act(self.p, deferred=waiting) if x["id"] == cid], [])
+        self.assertIn(cid, waiting, "precondition: the slot turned the concern away and it is waiting")
+        with mock.patch.dict(os.environ, {"FOREMAN_NOW": stamp(-25)}):  # the next local day: the slot is free
+            done = cn.act(self.p)
+        filed = [x for x in done if x["id"] == cid]
+        self.assertEqual([x["action"] for x in filed], ["captured"])
+        self.assertIn(f"CONTEXT: {cid} reported again", self.brief(filed[0]["task"]).section("Raw request"))
 
     def test_deferred_ledger_reports_the_limit_that_a_repeat_burst_observed(self):
         ids = [self.said_three(tag, text, concern) for tag, text, concern in (
@@ -1919,6 +2022,97 @@ class OneFilingADay(Repeat):
                 fresh.meta.pop(next(iter(fields)))
                 c.save_brief(self.p, fresh)
         self.assertEqual([x["id"] for x in cn.act(self.p)], [idle])
+
+    def idle_linked_after_a_spent_slot(self, title="app startup"):
+        """Today's one FIX is spent on another concern; then concern b, said over an idle linked task (captured, created
+        40 h ago), is repeated. Its id, and the linked task's id."""
+        first = self.said_three("a", "why isn't it pushed", "the work reaches GitHub")
+        self.assertEqual([(x["id"], x["action"]) for x in cn.act(self.p)], [(first, "captured")])
+        idle = self.said_three("b", "fix the crash", "the crash persists", hours=(96, 40, 1))
+        tid = self.linked_task(idle, title=title, kind="FIX")  # the FIX the repeat linked, captured and never started
+        b = c.find_brief(self.p, tid)
+        b.meta["created"] = stamp(40)
+        c.save_brief(self.p, b)
+        self.assertEqual([(x["id"], x["trigger"]) for x in cn.repeated(self.p)], [(idle, "idle")])
+        return idle, tid
+
+    def test_an_idle_linked_task_is_prodded_in_the_same_pass_when_todays_fix_slot_is_spent(self):  # T-15626 (K-7B3B89)
+        idle, tid = self.idle_linked_after_a_spent_slot()
+        before, deferred = self.fix_count(), set()
+        got = cn.act(self.p, deferred=deferred)
+        self.assertEqual([(x["id"], x["task"], x["action"]) for x in got], [(idle, tid, "prodded")],
+                         "the idle task is the FIX for this report: prodded now, not left for a later day")
+        self.assertEqual(deferred, set())
+        self.assertEqual(self.brief(tid).priority, "urgent")
+        self.assertEqual(self.brief(tid).status, "captured", "prodded, not started")
+        self.assertEqual(self.fix_count(), before, "no new FIX is filed while the slot is spent: the linked one is prodded")
+        self.assertEqual([e["action"] for e in cn._events(self.p) if e["event"] == "repeat"], ["captured", "prodded"])
+        self.assertIn(idle, self.brief(tid).section("Log"))
+        self.assertEqual(cn.act(self.p), [], "once per saying")
+
+    def test_a_held_idle_task_is_logged_once_and_not_reprioritised_when_the_slot_is_spent(self):  # T-15626
+        idle, tid = self.idle_linked_after_a_spent_slot()
+        b = self.brief(tid)
+        b.meta.update(lead_claim="lead")  # held by the lead: not free to start, so no FIX and no reprioritising
+        c.save_brief(self.p, b)
+        deferred = set()
+        self.assertEqual(cn.act(self.p, deferred=deferred), [])
+        self.assertEqual(deferred, {idle}, "it still waits for a day's slot")
+        self.assertNotEqual(self.brief(tid).priority, "urgent")
+        self.assertEqual(self.brief(tid).section("Log").count(f"({idle})"), 1, "the report is named once in its log")
+        self.assertEqual(cn.act(self.p, deferred=set()), [])
+        self.assertEqual(self.brief(tid).section("Log").count(f"({idle})"), 1, "a repeat pass names it no second time")
+
+    def test_an_idle_linked_fix_is_prodded_not_duplicated_when_todays_slot_is_free(self):  # T-15626 (K-7B3B89)
+        idle = self.said_three("b", "fix the crash", "the crash persists", hours=(96, 40, 1))
+        tid = self.linked_task(idle, title="app startup", kind="FIX")  # the linked FIX, captured and never started
+        b = c.find_brief(self.p, tid)
+        b.meta["created"] = stamp(40)
+        c.save_brief(self.p, b)
+        before = self.fix_count()
+        got = cn.act(self.p)
+        self.assertEqual([(x["id"], x["task"], x["action"]) for x in got], [(idle, tid, "prodded")],
+                         "the criterion: the linked FIX itself is prodded in this pass")
+        self.assertEqual(self.fix_count(), before, "no duplicate FIX is filed beside the idle one")
+        self.assertEqual(self.brief(tid).priority, "urgent")
+        self.assertEqual(self.brief(tid).status, "captured", "prodded, not started")
+
+    def test_a_failed_prod_of_the_idle_fix_files_no_duplicate_and_is_retried_next_pass(self):  # T-15626 failure case
+        idle = self.said_three("b", "fix the crash", "the crash persists", hours=(96, 40, 1))
+        tid = self.linked_task(idle, title="app startup", kind="FIX")
+        b = c.find_brief(self.p, tid)
+        b.meta["created"] = stamp(40)
+        c.save_brief(self.p, b)
+        before, deferred = self.fix_count(), set()
+        wake = []
+        with mock.patch.object(cn, "_prod_linked_fix", return_value=False):
+            self.assertEqual(cn.act(self.p, deferred=deferred, wake=wake), [])
+        self.assertEqual(deferred, {idle}, "the prod did not land: the report waits for the next pass")
+        self.assertTrue(any(at <= c.clock().timestamp() + 60 for at in wake),
+                        "a changed link is retried within a minute, as a raise or a reopen is, not at midnight")
+        self.assertEqual(self.fix_count(), before, "no duplicate FIX beside the linked one")
+        self.assertNotEqual(self.brief(tid).priority, "urgent")
+        got = cn.act(self.p, deferred=set())
+        self.assertEqual([(x["id"], x["task"], x["action"]) for x in got], [(idle, tid, "prodded")])
+        self.assertEqual(self.brief(tid).priority, "urgent")
+
+    def test_an_idle_fix_held_by_a_stopped_batch_still_gets_a_fix_that_can_run(self):  # T-15626
+        idle = self.said_three("b", "fix the crash", "the crash persists", hours=(96, 40, 1))
+        tid = self.linked_task(idle, title="app startup", kind="FIX")
+        host = json.loads(self.fm("capture", "batch host", "--type", "FEATURE", "--tier", "M", "--json").stdout)["id"]
+        h = c.find_brief(self.p, host)
+        h.meta["status"] = "blocked"
+        c.save_brief(self.p, h)
+        b = c.find_brief(self.p, tid)
+        b.meta.update(created=stamp(40), batched_in=host)
+        c.save_brief(self.p, b)
+        before = self.fix_count()
+        got = cn.act(self.p)
+        self.assertEqual([(x["id"], x["action"]) for x in got], [(idle, "captured")],
+                         "urgent on a member of a stopped batch starts nothing: a FIX of its own is filed")
+        self.assertNotEqual(got[0]["task"], tid)
+        self.assertEqual(self.fix_count(), before + 1)
+        self.assertEqual(self.brief(got[0]["task"]).priority, "urgent")
 
     def test_unreadable_idle_owner_cannot_spend_the_slot_or_block_another_filing(self):
         first = self.said_three("a", "fix the crash", "the crash persists")

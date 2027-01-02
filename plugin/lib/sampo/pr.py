@@ -149,7 +149,8 @@ def _git(root, *a):
 
 def head_worktree(p, n, base, d):
     """T-13957: PR n's head fetched with base and checked out detached in d/wt: (wt, "") or (None, why). The caller
-    removes wt with `git worktree remove --force`. Shared by the train's re-test and the review of a PR target."""
+    removes wt with `git worktree remove --force`. Used by the train's re-test only: a PR review reads the head through
+    git objects and never enters its tree (triggers.comment_requests)."""
     if _git(p.root, "fetch", "-q", "origin", f"pull/{n}/head", base).returncode:
         return None, "couldn't fetch its head and base"
     wt = os.path.join(d, "wt")

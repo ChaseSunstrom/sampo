@@ -890,22 +890,58 @@ class FactoryLinks(unittest.TestCase):
 
 
 class ShippedReviewRecord(unittest.TestCase):
-    """The repo's own docs/factory-security.md names the factory source as it stands: change the source and the
-    record must be reviewed again (T-10509), or this fails."""
+    """The repo's own docs/factory-security.md names the hub's own files as they stand: change them and the record must be
+    reviewed again (T-10509), or this fails. T-15897: the rest of the sampo package is held at the start of an exposed hub
+    (gate), not here, where it turned trunk red on every merge."""
+
+    def setUp(self):
+        # A copy without __pycache__: importing this module writes bytecode into the repo, and the live gate refuses
+        # bytecode (see ExposureGate). The source and the record are what these tests pin.
+        self.root = tempfile.mkdtemp(prefix="factory-sec-shipped-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        copy_serve_path(_repo(), self.root)
+        os.makedirs(os.path.join(self.root, "docs"))
+        shutil.copy(os.path.join(_repo(), sec.RECORD), os.path.join(self.root, sec.RECORD))
+        # T-12034: the runtime bytecode refusal (ExposureGate's job) would fire under run.py, which sets
+        # PYTHONPYCACHEPREFIX for every test process
+        patch = mock.patch.object(sys, "pycache_prefix", None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def add_line(self, rel):
+        with open(os.path.join(self.root, *rel.split("/")), "a", encoding="utf-8") as f:
+            f.write("\n# one more line\n")
+
+    def refused(self):
+        return "\n".join(sec.gate("0.0.0.0:8080", {"tls": True}, self.root))
 
     def test_shipped_record_matches_shipped_factory_source(self):
-        # Compared on a copy without __pycache__: importing this module writes bytecode into the repo, and the live
-        # gate refuses bytecode (see ExposureGate). The source and the record are what this test pins.
-        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        root = tempfile.mkdtemp(prefix="factory-sec-shipped-")
-        self.addCleanup(shutil.rmtree, root, True)
-        copy_serve_path(repo, root)
-        os.makedirs(os.path.join(root, "docs"))
-        shutil.copy(os.path.join(repo, sec.RECORD), os.path.join(root, sec.RECORD))
-        # T-12034: this pins the record against the source; the runtime bytecode refusal (ExposureGate's job) would
-        # fire under run.py, which sets PYTHONPYCACHEPREFIX for every test process
-        with mock.patch.object(sys, "pycache_prefix", None):
-            self.assertEqual(sec.gate("0.0.0.0:8080", {"tls": True}, root), [])
+        self.assertEqual(sec.recorded_hub_id(self.root), sec.hub_id(self.root),
+                         "the hub's own files changed: have the change reviewed, then renew the Hub code id in "
+                         "docs/factory-security.md with a dated entry. Leave its Code id alone unless everything it covers "
+                         "that changed since it was set was reviewed too")
+        self.assertRegex(sec._recorded_code_id(self.root) or "", "^[0-9a-f]{64}$", "an exposed hub starts on this line")
+
+    def test_a_change_outside_the_hub_is_held_at_an_exposed_start_only(self):
+        before = sec.hub_id(self.root)
+        self.add_line("plugin/lib/sampo/pr.py")
+        self.assertEqual(sec.hub_id(self.root), before)
+        self.assertIn("code id", self.refused().lower())
+
+    def test_a_change_to_the_hub_moves_its_id(self):
+        for rel in ("plugin/lib/sampo/factory/api.py", "plugin/web/factory/index.html"):
+            with self.subTest(rel=rel):
+                before = sec.hub_id(self.root)
+                self.add_line(rel)
+                self.assertNotEqual(sec.hub_id(self.root), before)
+        self.assertIn("code id", self.refused().lower())
+
+    def test_the_hub_line_never_answers_for_the_code_id(self):
+        path = os.path.join(self.root, sec.RECORD)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("# Review\n\nHub code id: %s\n" % sec.tree_id(self.root))
+        self.assertIsNone(sec._recorded_code_id(self.root))
+        self.assertIn("no 'Code id:' line", self.refused())
 
 
 OLD_ID, NEW_ID, OTHER_ID = "a" * 64, "b" * 64, "c" * 64
@@ -923,13 +959,13 @@ class RecordEditReason(unittest.TestCase):
     """T-11290 and T-12254: the pre-merge rules for an edit to the review record, as a function of the two texts and
     the two tree ids."""
 
-    def reason(self, old, new, old_tree=OLD_ID, new_tree=NEW_ID):
-        return sec.record_edit_reason(old, new, old_tree, new_tree)
+    def reason(self, old, new, new_tree=NEW_ID):
+        return sec.record_edit_reason(old, new, new_tree)
 
     def test_an_edit_that_leaves_the_code_id_alone_passes(self):
         old = record(OLD_ID, "2026-12-09 (T-12034): first")
         self.assertIsNone(self.reason(old, old.replace("- one", "- one, reworded")))
-        self.assertIsNone(self.reason(old, old, OLD_ID, OLD_ID))
+        self.assertIsNone(self.reason(old, old, OLD_ID))
 
     def test_a_moved_id_with_the_code_changed_and_a_dated_entry_naming_it_passes(self):
         old = record(OLD_ID, "2026-12-09 (T-12034): first")
@@ -941,10 +977,12 @@ class RecordEditReason(unittest.TestCase):
         new = record(OTHER_ID, "2026-12-09 (T-12034): first", STAMP + " (id %s)" % OTHER_ID[:12])
         self.assertIn("names nothing", self.reason(old, new))
 
-    def test_an_id_moved_while_the_covered_code_did_not_change_is_refused(self):
-        old = record(OLD_ID, "2026-12-09 (T-12034): first")
-        new = record(NEW_ID, "2026-12-09 (T-12034): first", STAMP + " (id %s)" % NEW_ID[:12])
-        self.assertIn("did not change", self.reason(old, new, old_tree=NEW_ID, new_tree=NEW_ID))
+    def test_a_record_that_named_its_code_cant_move_while_the_code_stays(self):
+        # T-15897: code that merged under an older id is reviewed later, by a change to the record alone; an id that
+        # already named the code still can't move, since a new one names nothing
+        old = record(NEW_ID, "2026-12-09 (T-12034): first")
+        new = record(OTHER_ID, "2026-12-09 (T-12034): first", STAMP + " (id %s)" % OTHER_ID[:12])
+        self.assertIn("names nothing", self.reason(old, new))
 
     def test_a_moved_id_with_no_new_entry_or_one_without_the_id_is_refused(self):
         old = record(OLD_ID, "2026-12-09 (T-12034): first")
@@ -971,6 +1009,27 @@ class RecordEditReason(unittest.TestCase):
     def test_a_removed_code_id_line_is_refused(self):
         old = record(OLD_ID, "2026-12-09 (T-12034): first")
         self.assertIn("removed", self.reason(old, old.replace("Code id: %s\n" % OLD_ID, "")))
+
+    def test_the_hub_line_follows_the_same_rules(self):  # T-15897
+        def hub(text, hub_id):
+            return text.replace("\n\n## Residuals", "\nHub code id: %s\n\n## Residuals" % hub_id, 1)
+
+        def reason(old, new, new_hub=NEW_ID):
+            return sec.record_edit_reason(old, new, OTHER_ID, new_hub)
+
+        first = "2026-12-09 (T-12034): first"
+        bare, old = record(OTHER_ID, first), hub(record(OTHER_ID, first), OLD_ID)
+        good = hub(record(OTHER_ID, first, STAMP + " (hub %s)" % NEW_ID[:12]), NEW_ID)
+        self.assertIsNone(reason(old, old))
+        self.assertIsNone(reason(old, good))
+        self.assertIsNone(reason(bare, good))  # the line's first time
+        for new, hubs, why in ((bare, {}, "`Hub code id:` line was removed"),
+                               (hub(bare, NEW_ID), {}, "without a new entry"),
+                               (good, {"new_hub": OTHER_ID}, "names nothing"),
+                               (good, {"new_hub": None}, "names nothing"),
+                               (good.replace(NEW_ID[:12] + ")", "x)"), {}, "first 12 characters")):
+            with self.subTest(why=why, hubs=hubs):
+                self.assertIn(why, reason(old, new, **hubs) or "")
 
 
 class RecordEditsAreReviewed(unittest.TestCase):
@@ -1029,7 +1088,6 @@ class RecordEditsAreReviewed(unittest.TestCase):
         self.assertTrue(base and why is None)
 
     def test_this_trees_record_edit_follows_the_rules(self):
-        import subprocess
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         base, why = self.find_base(repo, self.TRUNKS)
         if base is None:
@@ -1043,17 +1101,11 @@ class RecordEditsAreReviewed(unittest.TestCase):
             new_text = f.read()
         tmp = tempfile.mkdtemp(prefix="factory-sec-base-")
         self.addCleanup(shutil.rmtree, tmp, True)
-        serve = [*sec.SERVE_DIRS, *sec.SERVE_FILES, ":(glob)" + sec.SERVE_LIB]
-        arch = subprocess.run(["git", "-C", repo, "archive", base, *serve], capture_output=True)
-        old_tree = None
-        if arch.returncode == 0 and arch.stdout:
-            subprocess.run(["tar", "-x", "-C", tmp], input=arch.stdout, check=True)
-            old_tree = sec.tree_id(tmp)
-        copy = os.path.join(tmp, "now")
-        copy_serve_path(repo, copy)
-        new_tree = sec.tree_id(copy)
-        self.assertIsNone(sec.record_edit_reason(old_text, new_text, old_tree, new_tree),
-                          "docs/factory-security.md was edited against the merge base %s" % base[:10])
+        copy_serve_path(repo, tmp)
+        new_tree, new_hub = sec.tree_id(tmp), sec.hub_id(tmp)
+        self.assertIsNone(sec.record_edit_reason(old_text, new_text, new_tree, new_hub),
+                          "docs/factory-security.md was edited against the merge base %s; as this tree stands, Code id: %s, "
+                          "Hub code id: %s" % (base[:10], new_tree, new_hub))
 
 
 class ResponseHeaders(unittest.TestCase):

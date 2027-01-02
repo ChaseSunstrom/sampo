@@ -7,6 +7,8 @@ description: Use whenever a request is open-ended ("super improve it", "what nex
 
 Open-ended requests get ideas from several independent angles before any planning, so the work isn't limited to whatever comes to mind first. State changes go through `sampo`.
 
+A TREE ("improve everything", "run a tree on X") is one call, not these steps: `sampo tree run "<the user's words>"` (`-p PROJECT` or `--host USER@HOST:PATH`), then `sampo tree status` and `sampo tree plan`.
+
 Read `references/procedure.md` before starting. To resume after a compaction, re-read only your step's `##` section (`grep -n '^## '`).
 
 1. Classify and capture: say you are brainstorming first; `sampo capture` as RESEARCH, M tier, then `sampo focus`; a standing request also sets a mandate.

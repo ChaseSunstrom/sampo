@@ -5,6 +5,7 @@ back; the count survives the offers ledger rotating; a lane's start looks up its
 reach is under the floor is not offered."""
 import json
 import os
+import shutil
 import types
 from unittest import mock
 
@@ -29,6 +30,12 @@ def shipped_deck():
 class CardOffers(Base):
     def setUp(self):
         super().setUp()
+        # Of the shipped deck only tests-for: a new shipped card that fits this small repo too would push the two below off the short list
+        shipped, few, real = os.path.join(core.PLUGIN_ROOT, "cards"), os.path.join(self.tmp, "few-cards"), callcards.card_dirs
+        shutil.copytree(os.path.join(shipped, "tests-for"), os.path.join(few, "tests-for"))
+        self.few = patch = mock.patch.object(callcards, "card_dirs", lambda *a, **k: [few if x == shipped else x for x in real(*a, **k)])
+        patch.start()
+        self.addCleanup(patch.stop)
         self.card("shout", files=["**/*.txt"])  # the noisy card: fits every repo with a text file, never called
         self.card("upper", files=["**/*.txt"])
         self.reach(shout=1.0, upper=1.0)  # both cards reach themselves: the reach gate holds neither unless a test says so
@@ -210,6 +217,7 @@ class CardOffers(Base):
         self.assertFalse(os.path.exists(callcards.requests_path()))
 
     def test_an_entire_held_shortlist_still_finds_the_next_five(self):
+        self.few.stop()  # ten cards must fit: the words are weighed over the whole deck
         for i in range(8):
             self.card(f"extra-{i}")
         query = "uppercase or lowercase one text file"
@@ -254,6 +262,18 @@ class ShippedCardOffers(Base):
         self.assertIn("dependency-blast-map", line, line)
         self.assertNotIn("failing-frame", line, line)
         self.assertGreaterEqual(offered_count("dependency-blast-map"), 1)
+
+    def test_the_new_cards_are_offered_over_the_whole_deck(self):  # T-15903
+        # The Cards line names a card only when its files entry is a glob or an input with a pattern (T-7228), which none of
+        # the new cards that may be suggested has: they are offered by a task's words (card find)
+        for card, asked in (("py-call-tree", "show the call tree of this Python function"),
+                            ("lock-duplicates", "which crate does the lockfile hold in two versions"),
+                            ("junit-failures", "list the failed tests in the junit xml report"),
+                            ("md-word-counts", "count the words under each heading of the markdown files"),
+                            ("tests-without-asserts", "find the test functions that assert nothing")):
+            with self.subTest(card=card):
+                got = [cd["name"] for cd in callcards.pick(asked, root=self.repo)["cards"]]
+                self.assertIn(card, got, got)
 
 
 class ShippedCardsReach(SampoTestCase):

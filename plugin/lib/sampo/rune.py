@@ -288,8 +288,11 @@ def status(p, with_check=True):
             "exam_lines": exam, "exam_last": last if isinstance(last, dict) else None, "generations": sorted(gens, key=lambda g: g["n"]),
             "live": c.read_meta(p).get("genesis_live") or False,
             "seal": (sealed(p) or seal(p)[:8]) if have["gen-0.md"] else "", "ledger": _ledger_state(d)}
+    out["switched_off"] = retired_off()
     if with_check and have["gen-0.md"]:
-        out["check"], out["next"] = check(p), step(p)
+        out["check"] = check(p)
+        if not out["switched_off"]:  # T-15593: its next step would be refused, so the record names none
+            out["next"] = step(p)
         out["scorecard"] = card(p)  # T-2154
         out["long"] = card_long(p)  # T-2263
         out["unproven"] = _unproven(p)
@@ -1379,7 +1382,8 @@ def export(p, out):
             "capabilities": [{"n": int(n), "name": name, "text": t.strip()} for n, name, t in all_caps(p, gen0)],
             "gaps": _gaps(docs.get("gap-map.md", "")), "generations": gens, "exam": exam,
             "coverage": chk["coverage"], "not_yet": chk["not_yet"]["items"], "not_yet_open": chk["not_yet"]["open"],
-            "unproven": _unproven(p), "unproven_kinds": _unproven(p, "counts"), "next": _shown(step(p)), "docs": docs, "seal": sealed(p) or seal(p)[:8], "intent": intent_clauses()}
+            "unproven": _unproven(p), "unproven_kinds": _unproven(p, "counts"), "next": None if retired_off() else _shown(step(p)),  # T-15593: its command would be refused
+            "docs": docs, "seal": sealed(p) or seal(p)[:8], "intent": intent_clauses()}
     if rows := card(p):  # T-2154: optional; absent before any graded line
         data["scorecard"] = rows
     if (lr := card_long(p)) and lr["state"] != "no long run":  # T-2263: the deciding row
@@ -2001,8 +2005,11 @@ def publish(p, settle=False):
 def _text(s):
     def n(k, xs):
         return f"{len(xs)} {k}{'s' * (len(xs) != 1)}" + (f" ({', '.join(xs)})" if xs else "")
+    off = s.get("switched_off")  # T-15593: then no verb that refuses is named
     lines = [f"Genesis — {s['dir']}",
-             "gen-0: saved, read-only" if s["gen0"] else "gen-0: none yet (fm genesis init --file F)",
+             *(["switched off: no new generations; these records stay and can still be published; TREE is the engine now "
+                "(sampo tree run)"] if off else []),
+             "gen-0: saved, read-only" if s["gen0"] else "gen-0: none yet" + ("" if off else " (fm genesis init --file F)"),
              " · ".join(f"{k}: {'yes' if s[f] else 'none yet'}" for k, f in
                         (("gap map", "gap_map"), ("lineage", "lineage"), ("coverage", "coverage"), ("not-yet", "not_yet")))]
     lines += [f"gen-{g['n']}: {'seed' if g['seed'] else 'no seed'}, {n('mission', g['missions'])}, "
@@ -5084,10 +5091,34 @@ def cmd_genesis(args):
         set_tower(None)  # an in-process caller (a hook) must not carry the tower on
 
 
+GENESIS_OFF = ("step", "draft", "spec", "select", "confirm", "seed", "drift", "sweep", "exam", "frontier", "novelty", "grow",
+               "review", "moonshot", "underworld", "challenge", "init")  # T-15275: the verbs that spend or change a lineage
+# T-15593: the switch stops new generations, not showing the finished ones: publish, live on|off and export stay, and a
+# site that is on keeps updating. Records stay too; steer is the free checks of the user's own rules.
+MOON_READS = ("status", "check", "coverage", "misses", "yield")  # T-15593: of moonshot, what only reads the kept moons: never off
+RETIRED_TESTED = "SAMPO_RETIRED_ENGINES_TESTED"  # set to 1 by the suite (helpers.py): the retired engines' own tests still run
+
+
+def retired_off():
+    """T-15275: whether Kalevala and Genesis are switched off here (the default). env_get: mirror_env moves a SAMPO_ name
+    to FOREMAN_ when the CLI loads, so a plain os.environ read of the SAMPO_ name finds nothing. T-15593: the suite's seam
+    counts only over a state folder in the temp folder, as every test has: set over real state it switches nothing on."""
+    import tempfile
+    from sampo import core as c
+    if (c.env_get(RETIRED_TESTED) or "") != "1":
+        return True
+    temp, state = os.path.realpath(tempfile.gettempdir()), os.path.realpath(c.state_dir())
+    return os.path.commonpath([temp, state]) != temp
+
+
 def _cmd_genesis(args):
     from sampo import cli as scli
     p = scli.resolve(args)
     action = args.action or "status"
+    reads = action == "moonshot" and ((args.path or "status") in MOON_READS or getattr(args, "status", False))
+    if action in GENESIS_OFF and not reads and retired_off():  # T-15275: TREE is Sampo's one engine for improving; status, ledger and put still read and file
+        raise scli.UsageError(f"fm genesis {action}: switched off (TREE is Sampo's one engine for improving, T-15275). "
+                              "Its records: sampo genesis status")
     if getattr(args, "dry_run", False) and (action != "moonshot" or args.path != "draw"):
         raise scli.UsageError("--dry-run applies only to moons draw")
     if getattr(args, "gen", None) is not None and (action != "moonshot" or args.path != "draw"):

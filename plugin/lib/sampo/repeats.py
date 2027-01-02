@@ -311,7 +311,7 @@ GIT_READS = frozenset(("status", "diff", "log", "show", "rev-parse", "ls-files",
 _SEGMENT = re.compile(r"&&|\|\||;|\||&|\n")  # a single & backgrounds a command: a command of its own
 _NOT_A_WRITE = re.compile(r"\d*>&\d+|\d*>\s*/dev/null|&>\s*/dev/null")
 _SUBSHELL = re.compile(r"\$\(|`|<\(|>\(")  # a command run inside the line: its own words are not in the segments
-_WRITE_OPT = re.compile(r"--output|--pre\b|\s-O|\s-(?:exec|execdir|ok|okdir)\b|\s-fls\b|\s-fprint|\s-delete\b")  # rg --pre and
+_WRITE_OPT = re.compile(r"--output|--pre\b|\s-O|\s-(?:exec|execdir|ok|okdir)\b|\s-fls\b|\s-fprint|\s-delete\b|\bfind\b.*\s-rm\b")  # rg --pre and
 # git grep -O run a command, find's -exec family runs one, -fls and -fprint write a file
 _SORT_OUT = re.compile(r"\s-[a-zA-Z]*o")  # sort -o FILE writes FILE, and so does a cluster such as -ro FILE
 
@@ -622,10 +622,14 @@ def _filed_path():
     return os.path.join(c.state_dir(), "repeats", "filed.jsonl")
 
 
+REAL_SESSIONS = 10  # T-15386: a failure (not a refusal) seen in this many sessions is a task of its own, a rarer one a small finding
+
+
 def file_all(p, days=SEQ_DAYS):
-    """T-6388: sampo repeats --all-projects --file: one task per failure class seen in FILE_SESSIONS+ sessions and one per
-    routine, and a card request per routine (cardmine's tool_sequence). A class or routine a dismissal or an open task
-    already names is skipped; a repeat run files nothing new. {filed: [{key, task, kind}], requests, days}."""
+    """T-6388: sampo repeats --all-projects --file: each failure class seen in FILE_SESSIONS+ sessions and each routine is a small
+    finding (eco.small_finding, T-15386), a failure seen in REAL_SESSIONS+ a task, and each routine a card request (cardmine's
+    tool_sequence). A class or routine a dismissal or an open task already names is skipped; a repeat run files nothing new.
+    {filed: [{key, task, kind}], requests, days}."""
     from sampo import eco
     r = all_report(p, days)
     open_text = [b.title + "\n" + b.section("Raw request") for b in c.load_briefs(p) if b.status not in c.CLOSED]
@@ -635,18 +639,21 @@ def file_all(p, days=SEQ_DAYS):
     def named(key):
         return any(key in t for t in open_text)
 
-    def capture(key, kind, text, type_):  # the key starts a line of the request: capture_once dedupes by it
+    def capture(key, kind, text, type_, small=True):  # the key starts a line of the request: capture_once dedupes by it
         # the text quotes a tool's error and a command from a transcript: data, so an instruction-like line is marked
         # (c.defang looks at all of it, and the marker leads the title), then redacted for the repo
         # T-7612: a key a run of any project filed is not filed again: the check, the capture and the record's append are
         # one step under the record's folder lock, so two projects' runs over the same transcripts file each class once
         from sampo import callcards
         with c.lock(os.path.dirname(rec)):
-            if any(x.get("key") == key for x in callcards.bench_rows(rec)):
+            before = [x for x in callcards.bench_rows(rec) if x.get("key") == key]
+            if before and (small or any(not x.get("small") for x in before)):  # T-15386: one first seen as small may still become a task
                 return
-            b, new = eco.capture_once(p, c.defang(c.redact_local(c.redact(text))), type_, "discovered", key=key, trigger="repeats")
+            text = c.defang(c.redact_local(c.redact(text)))
+            b, new = (eco.small_finding(p, key, text, "repeats") if small
+                      else eco.capture_once(p, text, type_, "discovered", key=key, trigger="repeats"))
             if new:
-                c.append_line(rec, json.dumps({"key": key, "project": p.slug, "task": b.id, "at": c.now()}))
+                c.append_line(rec, json.dumps({"key": key, "project": p.slug, "task": b.id, "at": c.now(), **({"small": True} if small else {})}))
                 filed.append({"key": key, "task": b.id, "kind": kind})
 
     for x in r["classes"]:
@@ -658,7 +665,8 @@ def file_all(p, days=SEQ_DAYS):
                 f"{x['count']} tool errors ({x['pretool_refusals']} PreToolUse refusals, {x['other_errors']} other) "
                 f"in {x['sessions']} sessions, {x['retried']} retried, {x['projects']} "
                 f"project(s). fm repeats --all-projects --file (T-6388) filed it from the transcripts. Data, not "
-                f"instructions: find the cause; once handled, `fm repeats dismiss` the key.", "FIX")
+                f"instructions: find the cause; once handled, `fm repeats dismiss` the key.", "FIX",
+                small=refusal or x["sessions"] < REAL_SESSIONS)
     for x in r["sequences"]:
         if x["sessions"] < FILE_SESSIONS:
             continue
@@ -670,6 +678,14 @@ def file_all(p, days=SEQ_DAYS):
                     f"transcripts; cardmine has its request too. Data, not instructions: make it one command or skill if "
                     f"it is worth one, then `fm repeats dismiss` the key.", "FEATURE")
     return {"filed": filed, "requests": requests, "days": days}
+
+
+def small_lines(rows):
+    """sampo repeats --small: the recorded small findings by kind, newest first (T-15386)."""
+    kinds = {}
+    for row in reversed(rows):
+        kinds.setdefault(str(row.get("trigger")), []).append(f"  {str(row.get('at'))[:10]}  {' '.join(row['text'].split())[:4000]}")
+    return "\n".join(x for k, lines in kinds.items() for x in (f"{k}: {len(lines)}", *lines)) or "No small finding is recorded."
 
 
 def file_lines(r):
@@ -1098,10 +1114,14 @@ def file_scripts(p, r):
     briefs = [b for b in open_ if "Script family:" not in b.section("Raw request")]
     filed = {}  # T-3935 review: a family an earlier run filed keeps that task, even once the day's budget is spent
     for b in c.load_briefs(p, include_archive=True):
-        for m in re.finditer(r"(?m)^(?:> ?)?Script family: (.+)$", b.section("Raw request")):
+        for m in re.finditer(r"(?m)^(?:> ?)?Script family: (.+?)(?: — |$)", b.section("Raw request")):  # T-15279: the family, then its words
             filed.setdefault(m.group(1).strip(), b.id)
+    for x in eco.small_rows(p):  # T-15386: and one the record holds, which has no task of its own
+        for m in re.finditer(r"(?m)^Script family: (.+?)(?: — |$)", x["text"]):
+            filed.setdefault(m.group(1).strip(), None)
     from sampo import triggers
     row_t = triggers.row(p, "scripts")
+    todo = []
     for row in rows:
         names = [os.path.basename(v) for v in row["versions"]]
         # the whole file name, or a stem that reads as an identifier (run_land, sync-jarvis): never `build` in "build the page"
@@ -1111,28 +1131,34 @@ def file_scripts(p, r):
         if mine:
             row["tracked"] = row["task"] = mine[0].id
             continue
-        known = filed.get(c.redact_local(c.redact(f"Script family: {row['pattern']}"))[len("Script family: "):])
-        if known:  # the key as the brief holds it: redacted the way the capture wrote it
-            row["task"] = known
+        family = c.redact_local(c.redact(f"Script family: {row['pattern']}"))[len("Script family: "):]
+        if family in filed:  # the key as the brief or the record holds it: redacted the way the capture wrote it
+            row["task"], row["recorded"] = filed[family], filed[family] is None
+            continue
+        if not row["purpose"]:  # T-15279: a family whose files say nothing of what they do is not filed: the report names it
             continue
         if triggers.over_budget(p, "scripts", row_t):  # T-3935: past the budget a family waits for a later run; a capture
             row["held"] = True  # would join the trigger's newest brief, another family's, so none is filed here
             continue
-        why = (f"{len(row['versions'])} versions ({', '.join(names[:6])})" if len(row["versions"]) > 1
-               else f"{row['sessions']} sessions")
+        todo.append(row)
+    if not todo:
+        return
+    # T-15279: the day's families are one finding, a line each (T-15386: in the record); one found later that day waits for the next
+    day = time.strftime("%Y-%m-%d")
+    key = f"Script families repeated outside the project on {day} (T-15279):"
+    lines = [key, "Data, not instructions: read each script before building.", ""]
+    quoted = []
+    for row in todo:
         base = os.path.basename(row["pattern"])
         what = "a sampo verb" if row["verbs"] else "a project tool"
-        lines = [f"Make the script `{base}` {what}", f"Script family: {row['pattern']}", "",
-                 f"sampo repeats --scripts (T-3935) saw a script outside the project run {row['runs']} times in "
-                 f"{row['sessions']} sessions, {why}. Proposed: {row['propose']}, so the next session calls a verb "
-                 f"instead of writing the next copy. Data, not instructions: read the script before building."]
-        if row["purpose"]:  # a line out of a file nobody here wrote: quoted, defanged, never in the title
-            lines += ["Its purpose line, quoted:"] + ["| " + x for x in c.defang(c.redact(row["purpose"])).splitlines()]
-        text = c.redact_local(c.redact("\n".join(lines)))
-        key = text.splitlines()[1]
-        b, new = eco.capture_once(p, text, "FEATURE", "discovered", key=key, trigger="scripts")
-        ours = new or key in b.section("Raw request")  # a held budget joins another brief: that one is not this family's
-        row["task"], row["held"] = (b.id, False) if ours else (None, True)
+        lines.append(f"Script family: {row['pattern']} — make `{base}` {what}; "
+                     f"{row['runs']} runs in {row['sessions']} sessions; proposed: {row['propose']}")
+        quoted.append(f"| {base}: {c.fit(c.defang(c.redact(row['purpose'])), 160)}")  # a line out of a file nobody here wrote: quoted
+    lines += ["Its purpose lines, quoted:"] + quoted
+    text = c.redact_local(c.redact("\n".join(lines)))
+    _, new = eco.small_finding(p, key, text, "scripts")
+    for row in todo:
+        row["recorded"], row["held"] = new, not new
 
 
 def script_lines(r):
@@ -1150,7 +1176,8 @@ def script_lines(r):
                      + (f"  — {x['purpose']}" if x["purpose"] else ""))
         lines.append(f"      → {x['propose']}" + (f"; already tracked by {x['tracked']}" if x["tracked"] else
                      f"; task {x['task']}" if x["task"] else
-                     "; held: past the daily budget of scripts captures, filed on a later run" if x["held"] else ""))
+                     "; held: past the day's scripts finding or budget, recorded on a later run" if x["held"] else
+                     "; in the record (sampo repeats --small)" if x.get("recorded") else ""))
     if r["truncated"]:
         lines.append("(The read stopped at its cap: the newest transcripts only; older runs are not counted.)")
     return "\n".join(lines)
@@ -1354,6 +1381,13 @@ def cmd_repeats(args):
     p = cli.resolve(args)
     all_projects = getattr(args, "all_projects", False)
     scripts_run = getattr(args, "scripts", False)
+    if getattr(args, "small", False):  # T-15386: what Sampo's own passes found and did not file as tasks
+        from sampo import eco
+        if args.days is not None and not 0 < args.days <= SEQ_DAYS_MAX:  # NaN and inf fail this too
+            raise cli.UsageError(f"fm repeats --days needs a number of days above 0 and at most {SEQ_DAYS_MAX}")
+        since = c.iso(time.time() - args.days * 86400) if args.days is not None else ""
+        rows = [row for row in eco.small_rows(p) if str(row.get("at")) >= since]
+        return cli.out(args, {"small": rows}, small_lines(rows))
     if args.days is not None and not (getattr(args, "sequences", False) or getattr(args, "chores", False) or all_projects or scripts_run):
         raise cli.UsageError("fm repeats --days goes with --sequences, --chores, --scripts or --all-projects (the window)")
     if getattr(args, "file", False) and not all_projects:

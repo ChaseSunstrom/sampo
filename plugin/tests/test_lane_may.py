@@ -21,7 +21,8 @@ MAY = {
         contrast tokens check roll diverge sprint vague infer xray overflow; img info diff; motion check compile verify; graph blast pack build
         agents; explain block drive -; audit prep scan run ahead ready; page atlas looks city graph -; bench swe runs yardstick seed-review
         hooks guard scorecard repro tbench hygiene build list run show compare gate models duel versions court soak stranger; exam status gen
-        run grade check scorecard long runs steer models taxonomy loop gap hard -; drill no-lead -; bigmodel fit route squeeze; smaller serve
+        run grade check scorecard long runs steer models taxonomy loop gap hard lead art
+        review papers plan -; drill no-lead -; bigmodel fit route squeeze; smaller serve
         pick squeeze report; smoke run -; research show list; lib suggest search show list check source stats gaps -; card list show help
         reach gap rank why-not stats value -; playbooks show route blame preview coverage counter score; claude list show agents files file
         image; work history -; ahead replay -; repeats list -; concerns show list -; blocked list; deferred list check -; lens show; standing -;
@@ -35,13 +36,13 @@ MAY = {
         compact-output status -; turnreview status -; sessions refresh; genesis status publish check challenge ledger -; kalevala status -;
         fold page check propose -; module -; mcp -; panels plan kinds live qa pin sample render sheet; ui mod-test chat-shot -; evals
         inbox; profile show check link -; task show ls card receipt capsule packet; lane list stats preflight throughput why-waiting stuck
-        exceptions unmerged orphans classify checklist say precheck verify mode max land-batch; release; bus read watch receipt plan""",
+        exceptions unmerged orphans classify checklist say precheck verify mode max land-batch; release; bus read watch receipt plan; tree status plan list wishes compare""",
     "it makes a file, a picture, a page or code that is then judged like any other work": """
         codemod; marks; extras; make; visuals; new; readme plan draft shots diagram check; board layout panel; spec; rewrite; move; module new;
         desk; export agents cursor gemini; edit; sub; stories; shot; critique; flow; looks; picture; ideas; oracle; mission; pr; works check
         grow export; scene compile check turntable shader soak cells import metaballs terrain airlock bench lookbook shade gallery
         sketchbook; card call chain build test exam fuzz suggest bench author admit export import art-check art-grow grow verify funnel prune
-        undo canary; playbooks eval draft mine kata lesson small; lib inject draft admit; mcp serve new register; automations draft
+        undo canary; playbooks eval draft mine kata lesson small; lib inject draft admit grow; mcp serve new register; automations draft
         set export import flow redraft propose nudge; init; shape; prove; dev""",
     "it files a request, a note, a message or a record, which the lead reads and judges": """
         intake; capture; ask; decide; scout; council; outcomes; surprise; log; checkpoint; friction; relate; triage; adopt; deps; keeper; landscape;
@@ -57,7 +58,7 @@ MAY = {
     "it writes the caller's own task (cli._refuse_builder_write), or a task no lane works; it lets a member of its own batch go": """
         batch; task dissent plan expand split follow revert submit new ac evidence wait prove log hypo note assume block escalate; plan4; close4; focus""",
     "it starts work or spends inside limits a lane does not move, and what comes back is reviewed": """
-        code; draft; evolve; automations approve trust; check run affected -; sentinel; pipewatch run once; loop round yield; lane new
+        code; sealed; draft; evolve; automations approve trust; check run affected -; sentinel; pipewatch run once; loop round yield; lane new
         brief resume recover race claim unclaim start fixes local resolve pilot sync andon stale prune""",
     "it runs the command it is given, which is asked on its own (the same session stands above it)": "at; quiet; do",
     "it only holds more: it stops, revokes, or keeps private": """

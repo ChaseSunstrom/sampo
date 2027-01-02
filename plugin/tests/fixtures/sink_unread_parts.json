@@ -166,7 +166,7 @@
   "_keep_andon",
   "_pm_claim",
   "_pm_held",
-  "_pm_settle",
+  "_pm_settle_on",
   "_pm_update_locked",
   "_save_drop",
   "_split_script",

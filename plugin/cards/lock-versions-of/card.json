@@ -1,0 +1,36 @@
+{
+  "name": "lock-versions-of",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Print every version of one named package that a lockfile records (package-lock.json, yarn.lock, poetry.lock, Cargo.lock, go.sum or Gemfile.lock), each with the line that records it and the record it sits in; a name the lock does not hold gives an empty list.",
+  "examples": [
+    "what versions of left-pad are in package-lock.json, and where",
+    "which lines of yarn.lock pin lodash",
+    "is requests locked at more than one version in poetry.lock",
+    "every version of serde that Cargo.lock records",
+    "what does go.sum say about example.com/pkg/errors",
+    "show each locked version of rails in Gemfile.lock",
+    "list the pinned versions of typescript in the lock file"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["lock", "name"],
+    "properties": {
+      "lock": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "one lockfile relative to the worktree: package-lock.json or npm-shrinkwrap.json, yarn.lock, poetry.lock, Cargo.lock, go.sum or Gemfile.lock"
+      },
+      "name": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "the package, crate, gem or module name as the lock writes it (a scoped npm name such as @scope/pkg included)"
+      }
+    }
+  },
+  "files": ["$lock"]
+}

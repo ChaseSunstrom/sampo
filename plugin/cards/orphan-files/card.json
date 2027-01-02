@@ -1,0 +1,31 @@
+{
+  "name": "orphan-files",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the source files of a folder or glob that no other file in that scope imports, requires or uses by module name or names by its path, as orphan candidates with file and language; entry points, tests and Go files are counted, not listed.",
+  "examples": ["which files does no other file import", "list the source files that nothing imports or requires", "find the files in src that no other file references", "dead modules that no other module imports", 
+    "which source files under src is nothing importing",
+    "find the dead modules in lib",
+    "any Python files that no other file imports?",
+    "list the JS files in web/src that no other file references",
+    "orphaned modules in the repo, leaving out tests and entry points",
+    "which Ruby files does nothing require",
+    "files in plugin/lib that nobody imports or mentions by path"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to scan, relative to the worktree: a folder such as src (its files), a glob such as src/*.py, or * for the whole tree; a reference is looked for in these files only, so an importer outside them is not seen"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

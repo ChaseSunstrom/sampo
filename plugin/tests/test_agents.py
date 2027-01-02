@@ -847,3 +847,14 @@ class StaleForms(ForemanTestCase):  # T-11152: a wired form whose plugin path is
         self.assertIn(f"warn: {gone} is gone", out.getvalue())
         self.assertIn("reinstall with fm agents install codex", out.getvalue())
         self.assertEqual(out.getvalue().count("warn:"), 1, out.getvalue())
+
+
+class DeleteTestsMock(unittest.TestCase):  # T-15762: the builder's and the reproducer's texts say a delete test mocks the call
+    RULE = "a test about a delete, kill or move mocks the call and names no real path"
+
+    def test_builder_and_reproducer_state_the_rule_in_one_sentence(self):
+        agents = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "agents")
+        for name in ("builder.md", "reproducer.md"):
+            with self.subTest(agent=name):
+                text = " ".join(read_text(os.path.join(agents, name)).split()).lower()  # a wrapped line still reads as one
+                self.assertIn(self.RULE, text)

@@ -92,6 +92,9 @@ CAP = 3000            # characters of a run's head, and of its tail, the model s
 _GREP_ROW = re.compile(rb"([^\0]+)\0(\d+)\0([^\n]*)\n?")
 READ_LINES, READ_MAX, LINE_MAX, READ_BYTES = 200, 400, 500, 16 << 20
 RUN_TIMEOUT, VERIFY_TIMEOUT, FM_TIMEOUT = 120, 600, 900
+START_WAIT = 180  # T-16059: seconds a tool call waits for its lane's start, which the hook left running (hooks.LANE_START_S)
+# the hook's three refusals that ask for the same call again (hooks._in_flight_refusal, a held start lock, a start with no record yet)
+_START_IN_FLIGHT = re.compile(r"Sampo: the lane's start (?:for T-\d+ is in flight |is still running, )")
 # T-4425: the survey before a change is planned (turns; the extra round that names unopened documents; chars of its
 # summary), the document map's limits, and the keep check (the project's own tests, run under KEEP_TIMEOUT s; a done
 # refused at most KEEP_REFUSALS times in one phase for turning it red)
@@ -587,7 +590,7 @@ def patch_action(text, load):
     if not header:
         raise ValueError("name one project-relative file")
     kind, path = header.groups()
-    if path.startswith("-") or any(part in (".", "..", ".git") for part in path.split("/")):
+    if path.startswith("-") or re.search(r"(?i)(?:^|/)(?:\.\.?|\.git)(?:/|$)", path):
         raise ValueError("use one project-relative file")
     body = lines[1:-1]
     if any(line.startswith(("*** ", "@@ file ", "@@ end", "```", "--- ", "+++ ")) for line in body):
@@ -3590,7 +3593,23 @@ class Run:
                               timeout=120, cwd=self.root, env=env)
 
     def guard(self, tool, tool_input):
-        """None when Smith's guard lets this tool call run, else why not. Fails closed."""
+        """None when Smith's guard lets this tool call run, else why not. Fails closed. A lane's start that is still in
+        flight is no verdict (T-16059): the call is asked again until the start has ended, START_WAIT seconds at most and
+        never past the run's own deadline."""
+        ends, told = time.monotonic() + START_WAIT, False
+        if getattr(self, "ends", None) is not None:
+            ends = min(ends, self.ends)
+        while True:
+            why = self._guard_answer(tool, tool_input)
+            left = ends - time.monotonic()
+            if not why or not _START_IN_FLIGHT.match(why) or left <= 0:
+                return why
+            if not told:
+                told = True
+                self.emit("note", "  waiting for the start of the task's lane to end")
+            time.sleep(min(5, left))  # 5: each refused call leaves a row in the ledger
+
+    def _guard_answer(self, tool, tool_input):
         try:
             r = self.hook("PreToolUse", tool, tool_input)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -10109,7 +10128,8 @@ def _files(run, names, n=200):
     """One optional local log per run. Planning still works on a new branch or a slow checkout."""
     if names and len(names) > 200 and run.request and "_recent_paths" not in vars(run):
         raw = core._git(run.root, *smith_context.history_args(), timeout=0.75, fail=None)
-        run._recent_paths = (core.git_paths(raw) or [])[:smith_context.HISTORY_PATHS]
+        recent = core.git_paths(raw)
+        run._recent_paths = [] if recent is None else recent[:smith_context.HISTORY_PATHS]  # None: git gave no answer in time, and the order goes without it
     return _file_list(smith_context.ordered(names, run.request, vars(run).get("_recent_paths", ())), n)
 
 

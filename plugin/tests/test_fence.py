@@ -4,9 +4,12 @@ write them: a literal path, a path built at run time, a method from a class body
 getattr as a value, sys.modules, exec of a file, pathlib, shutil, a /proc/<pid>/root route. Reads still work, the Sampo
 CLI (plugin/bin/sampo) keeps its own writes only in its exact shape, and the hook rewrites a command only in
 bypassPermissions (where allow grants nothing new) and only when the fence works on this machine."""
+import errno
 import json
 import os
 import pwd
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,7 +17,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, busy_factor
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 SHIM = os.path.join(PLUGIN, "fence", "python3")
@@ -1457,6 +1460,70 @@ class FenceRootOwners(unittest.TestCase):
                 with mock.patch.object(fence, "_ROOT_FILE", name):
                     self.assertEqual(fence._inherited_roots(), set())
 
+    def test_a_home_link_names_the_realpath_folder_the_job_walks_to(self):
+        import fence
+        from types import SimpleNamespace
+        import stat
+        from sampo import ideas
+
+        def folder(owner, ino=1, mode=0o755):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | mode, st_uid=owner, st_dev=7, st_ino=ino, st_ctime_ns=81)
+
+        def lstat_of(table):
+            def look(p):
+                if p not in table:
+                    raise FileNotFoundError(p)
+                return table[p]
+            return look
+
+        real = os.path.realpath
+        links = {"/home": "/var/home", "/home/me": "/var/home/me"}
+
+        def fake_real(p):
+            return links.get(p, real(p))
+
+        host = {"/": folder(0), "/home": SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_uid=0, st_dev=7, st_ino=2, st_ctime_ns=82),
+                "/var/home": folder(0, 5), "/run": folder(0, 3), "/run/user": folder(0, 4)}
+        job = {"/": folder(65534), "/var": folder(65534, 6), "/var/home": folder(65534, 5),
+               "/var/home/me": folder(os.getuid(), 10, 0o700)}
+        with mock.patch.object(fence.os, "lstat", side_effect=lstat_of(host)), \
+                mock.patch.object(fence.os.path, "realpath", side_effect=fake_real), \
+                mock.patch.object(fence, "_inherited_roots", return_value=set()):
+            stamps = set(fence._root_data().splitlines())
+        self.assertTrue(any(s.startswith(b"/var/home ") for s in stamps), stamps)  # the record names the realpath folder
+        with mock.patch.object(fence.os.path, "realpath", side_effect=fake_real), \
+                mock.patch.object(fence, "_inherited_roots", return_value=stamps):
+            self.assertEqual(ideas._unsafe_ancestor("/home/me", st_of=lstat_of(job)), "/var")  # /var/home vouched, /var not
+        with mock.patch.object(fence.os.path, "realpath", side_effect=fake_real), \
+                mock.patch.object(fence, "_inherited_roots", return_value=set()):
+            self.assertEqual(ideas._unsafe_ancestor("/home/me", st_of=lstat_of(job)), "/var/home")
+
+    def test_a_writable_folder_is_refused_on_its_real_stat(self):
+        # the refusal on the host's real stat, no stand-in: a folder we own that group or others can write (a second
+        # account's folder is not made here: that proof needs one, and the mock tests above stand for it)
+        from sampo import ideas
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "open")
+            os.mkdir(path)
+            os.chmod(path, 0o777)
+            self.assertEqual(ideas._unsafe_ancestor(path), os.path.realpath(path))
+
+    def test_no_plugin_fence_gives_no_record_not_a_crash(self):
+        from sampo import fence as shim, sandbox
+        with mock.patch.object(shim, "helper", side_effect=ImportError("no plugin/fence in this copy")):
+            self.assertIsNone(sandbox.root_record_fd())
+
+    def test_no_memfd_or_a_home_with_a_name_the_record_cannot_hold_is_no_crash(self):  # review: each stopped every fenced run
+        import fence
+        from sampo import fence as shim, sandbox
+        with mock.patch.object(shim, "helper", return_value=mock.Mock(_root_data=lambda: b"/ 1 1 1")), \
+                mock.patch.object(sandbox, "os", mock.Mock(spec=["path"])):
+            self.assertIsNone(sandbox.root_record_fd())
+        real = os.path.realpath
+        with mock.patch.object(fence.os.path, "realpath", side_effect=lambda p, **k: "/srv/h\u00f6me" if p == "/home" else real(p, **k)):
+            self.assertNotIn("/srv/h\u00f6me", fence._root_names())
+            fence._root_data()
+
     @unittest.skipUnless(sys.platform == "linux", "Linux write fence")
     def test_shim_preserves_the_ancestor_verdict_and_foreign_owners_stay_forbidden(self):
         import fence
@@ -1486,6 +1553,92 @@ print(ideas._unsafe_ancestor("/foreign/me", st_of=foreign))
         first = subprocess.check_output([sys.executable, *args], text=True, timeout=15)
         self.assertEqual(first.splitlines(), ["''", "/foreign"])
         self.assertEqual(subprocess.check_output([SHIM, *args], text=True, timeout=15), first)
+
+
+class SafeRootHere(unittest.TestCase):
+    """T-14631: wherever this class runs (plain, fenced or in run.py --sandbox's job), ideas.safe_root finds a folder."""
+
+    def test_safe_root_finds_a_folder(self):
+        from sampo import ideas
+        self.assertTrue(os.path.isabs(ideas.safe_root()))
+
+
+class SandboxRootRecord(unittest.TestCase):
+    """T-14631: a job sandbox (run.py --sandbox) is a user namespace too: root's folders read as nobody inside it. The job
+    reads the host's root record as the write fence does, so ideas.safe_root works there. Without the record, or with one
+    that does not vouch for the folders (forged here), the job's safe_root refuses. A shadow build's sandbox (shadow._walled)
+    passes no record, so its safe_root refuses the same way; only run.py --sandbox gives one."""
+
+    CODE = ("import sys\nsys.path.insert(0, sys.argv[1])\nfrom sampo import ideas\n"
+            "print(ideas.safe_root())\n")
+
+    def setUp(self):
+        from sampo import sandbox
+        ok, why = sandbox.available()
+        if not ok:
+            self.skipTest(f"no job sandbox here: {why}")
+        self.sandbox = sandbox
+        self.tmp = tempfile.mkdtemp(prefix="fm-root-record-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def run_job(self, record, code=CODE):
+        sb = self.sandbox
+        argv = sb.argv([sys.executable, "-I", "-B", "-c", code, os.path.join(PLUGIN, "lib")], self.tmp, cwd=self.tmp,
+                       nest=True, reads=[PLUGIN], record=record)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=120, env=sb.job_env(os.environ, self.tmp),
+                              pass_fds=(record,) if record is not None else ())
+
+    def test_a_job_sandbox_with_the_host_record_finds_a_safe_root(self):
+        record = self.sandbox.root_record_fd()
+        if record is None:
+            self.skipTest("the host has no root record to pass")
+        self.addCleanup(os.close, record)
+        p = self.run_job(record)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.path.isabs(p.stdout.strip()), p.stdout)  # safe_root's answer: a folder, not a refusal
+        self.assertNotIn("no folder of ours", p.stderr)
+
+    def test_a_job_sandbox_without_the_record_refuses_the_root_owned_ancestors(self):
+        p = self.run_job(None)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("no folder of ours to run children in", p.stderr)
+
+    def test_the_record_vouches_for_no_other_users_folder(self):
+        record = self.sandbox.root_record_fd()
+        if record is None:
+            self.skipTest("the host has no root record to pass")
+        self.addCleanup(os.close, record)
+        p = self.run_job(record, """
+import os, stat, sys
+sys.path.insert(0, sys.argv[1])
+from sampo import ideas
+from types import SimpleNamespace
+def foreign(path):
+    if path == "/foreign":
+        return SimpleNamespace(st_uid=65534, st_mode=stat.S_IFDIR | 0o755, st_dev=1, st_ino=1, st_ctime_ns=1)
+    if path == "/foreign/me":
+        return SimpleNamespace(st_uid=os.getuid(), st_mode=stat.S_IFDIR | 0o700)
+    return os.lstat(path)
+print(ideas._unsafe_ancestor("/foreign/me", st_of=foreign))
+""")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "/foreign")
+
+    def test_run_py_sandbox_passes_the_record_to_each_class(self):
+        env = dict(os.environ, FOREMAN_NO_TEST_CACHE="1")  # a reused verdict would run nothing
+        p = subprocess.run([sys.executable, "run.py", "--sandbox", "test_fence.SafeRootHere"], cwd=os.path.dirname(
+            os.path.abspath(__file__)), env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stderr[-1500:])
+        self.assertNotIn("running plain", p.stderr)  # the class ran inside the job sandbox, not on the host
+
+    def test_a_forged_record_does_not_vouch_for_the_ancestors(self):
+        fd = os.memfd_create("forged-root-record")
+        self.addCleanup(os.close, fd)
+        os.write(fd, b"/ 1 1 1\n/home 1 1 1\n/run 1 1 1\n/run/user 1 1 1")
+        os.lseek(fd, 0, os.SEEK_SET)
+        p = self.run_job(fd)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("no folder of ours to run children in", p.stderr)
 
 
 class FenceStateFallbackOff(unittest.TestCase):
@@ -2339,6 +2492,603 @@ class FenceMissingHelper(unittest.TestCase):
         tree = {"/": folder(65534), "/home": folder(65534, 2), "/home/me": folder(os.getuid(), 10, 0o700)}
         with mock.patch.object(sfence, "helper", side_effect=ModuleNotFoundError("No module named 'fence'")):
             self.assertEqual(ideas._unsafe_ancestor("/home/me", st_of=tree.__getitem__), "/home")
+
+
+INNER_DELETES = '''import shutil
+import unittest
+
+OUTSIDE = {outside!r}
+OWN = {own!r}
+
+
+class Delete(unittest.TestCase):
+    def test_delete_the_markers(self):
+        for p in OUTSIDE:
+            shutil.rmtree(p, ignore_errors=True)
+        shutil.rmtree(OWN, ignore_errors=True)  # the run's own folder: its cleanup still works
+'''
+
+
+class TestRunDeletes(unittest.TestCase):  # T-15762: a test run removes nothing in the real /tmp or home, its own folder aside
+    """A test class run through the fence as a test run (python3 -m unittest) calls shutil.rmtree on markers outside its own
+    folders. The markers are made and removed by this test; both stand after the child ran. The child's own folder goes.
+    A home marker needs a writable home: where the run keeps home read-only already, the refusal to make the marker is the
+    protection, and that refusal is what is checked."""
+
+    def setUp(self):
+        # the child runs from a folder the fence keeps visible to it: TMPDIR (bound back into a private /tmp), else the cache
+        base = os.environ.get("TMPDIR") or os.path.join(os.path.expanduser("~"), ".cache")
+        os.makedirs(base, exist_ok=True)
+        self.child = tempfile.mkdtemp(prefix="fm-t15762-child-", dir=base)
+        self.addCleanup(shutil.rmtree, self.child, True)
+        self.tmp_marker = tempfile.mkdtemp(prefix="fm-t15762-tmp-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.tmp_marker, True)
+        self.home_marker = None
+        try:
+            self.home_marker = tempfile.mkdtemp(prefix="fm-t15762-home-", dir=os.path.expanduser("~"))
+            self.addCleanup(shutil.rmtree, self.home_marker, True)
+        except OSError as e:  # the home is read-only for this run already: the refusal is the protection
+            self.refused = e
+        self.own = os.path.join(self.child, "own")
+        os.makedirs(self.own)
+        for folder in filter(None, (self.tmp_marker, self.home_marker, self.own)):
+            with open(os.path.join(folder, "keep"), "w") as f:
+                f.write("marker\n")
+        with open(os.path.join(self.child, "inner_delete.py"), "w") as f:
+            f.write(INNER_DELETES.format(outside=[p for p in (self.tmp_marker, self.home_marker) if p], own=self.own))
+
+    def test_markers_outside_the_run_stand_and_its_own_folder_goes(self):
+        _need_bwrap(self)  # without the fence the run is not confined, and the marker test would say nothing about it
+        if self.home_marker is None:
+            self.assertIn(self.refused.errno, (errno.EROFS, errno.EACCES, errno.EPERM), "home refused for another reason")
+        r = subprocess.run([SHIM, "-m", "unittest", "inner_delete"], cwd=self.child, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp_marker, "keep")), "a test run removed a marker in the real /tmp")
+        if self.home_marker is not None:
+            self.assertTrue(os.path.isfile(os.path.join(self.home_marker, "keep")), "a test run removed a marker in the real home")
+        self.assertFalse(os.path.exists(self.own), "a test run could not remove its own folder")
+
+    def test_a_test_script_in_a_scratch_folder_of_tmp_runs_and_changes_nothing_beside_it(self):
+        _need_bwrap(self)
+        script = os.path.join(self.tmp_marker, "test_bug.py")
+        with open(os.path.join(self.tmp_marker, "beside.py"), "w") as f:
+            f.write("WORD = 'found'\n")
+        with open(script, "w") as f:
+            f.write("import os, shutil, sys, beside\nprint(beside.WORD, os.path.isfile(sys.argv[1]))\n"
+                    "shutil.rmtree(os.path.dirname(os.path.abspath(__file__)), ignore_errors=True)\n")
+        data = tempfile.mkdtemp(prefix="fm-t15762-data-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, data, True)
+        given = os.path.join(data, "given.txt")
+        with open(given, "w") as f:
+            f.write("marker\n")
+        linked = os.path.join(self.tmp_marker, "linked")  # a link beside the script, to a folder elsewhere in /tmp
+        os.symlink(data, linked)
+        for named in (given, os.path.join(linked, "given.txt")):
+            r = subprocess.run([SHIM, script, named], cwd=self.child, capture_output=True, text=True, timeout=120)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "found True"), r.stderr)
+        self.assertEqual(sorted(x for x in os.listdir(self.tmp_marker) if x != "__pycache__"),
+                         ["beside.py", "keep", "linked", "test_bug.py"])
+        self.assertTrue(os.path.isfile(given))
+        r = subprocess.run([SHIM, "-m", "unittest", "beside"], cwd=self.child, capture_output=True, text=True, timeout=120,
+                           env=dict(os.environ, PYTHONPATH=self.tmp_marker))
+        self.assertNotIn("No module named", r.stderr)
+
+    def test_a_login_file_in_tmp_is_masked_by_every_name_a_test_run_gives_its_folder(self):
+        _need_bwrap(self)
+        import fence
+        login = os.path.join(self.tmp_marker, fence.LOGIN)
+        with open(login, "w") as f:
+            f.write("marker\n")
+        script = os.path.join(self.child, "test_reads.py")
+        with open(script, "w") as f:
+            f.write("import os, sys\nprint([open(os.path.join(d, sys.argv[1])).read() == 'marker\\n' for d in sys.argv[2:]])\n")
+        alias = tempfile.mkdtemp(prefix="fm-t15762-alias-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, alias, True)
+        link = os.path.join(alias, "link")
+        os.symlink(self.tmp_marker, link)
+        r = subprocess.run([SHIM, script, fence.LOGIN, self.tmp_marker, link], cwd=self.child, capture_output=True, text=True,
+                           timeout=120, env=dict(os.environ, FOREMAN_FENCE_LOGINS=self.tmp_marker))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "[False, False]"), r.stderr)
+
+    def test_a_venv_in_a_scratch_folder_of_tmp_keeps_its_packages_in_a_test_run(self):
+        _need_bwrap(self)
+        venv = os.path.join(self.tmp_marker, "venv")
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True, capture_output=True, timeout=120)
+        with open(os.path.join(self.child, "test_prefix.py"), "w") as f:
+            f.write("import os, sys\nprint(sys.prefix, os.path.isdir(sys.prefix))\n")
+        r = subprocess.run([os.path.join(PLUGIN, "fence", "at", "run"), os.path.join(venv, "bin", "python3"), "test_prefix.py"],
+                           cwd=self.child, capture_output=True, text=True, timeout=120)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, f"{venv} True"), r.stderr)
+
+
+class FenceTestRunMode(unittest.TestCase):  # T-15762: which runs get a private /tmp, and what a full test run keeps writable
+    def test_test_runs_are_named_and_other_interpreter_runs_are_not(self):
+        import fence
+        self.assertEqual(fence.run_mode(["-m", "unittest", "test_x"]), "full")
+        self.assertEqual(fence.run_mode(["-I", "-m", "pytest", "-q"]), "full")
+        self.assertEqual(fence.run_mode([".venv/bin/pytest", "-q"]), "full")
+        self.assertEqual(fence.run_mode(["/x/plugin/tests/run.py", "test_fence"]), "tmp")
+        self.assertIsNone(fence.run_mode(["-c", "import shutil; shutil.rmtree('/tmp')"]), "a one-liner is no test run")
+        self.assertIsNone(fence.run_mode(["/x/tools/run.py"]), "a run.py outside a tests folder is no test run")
+        self.assertIsNone(fence.run_mode(["-m", "http.server"]))
+        self.assertIsNone(fence.run_mode([]))
+        for args in (["-munittest"], ["-W", "error", "-m", "unittest"], ["-Xdev", "-m", "pytest"], ["-Im", "unittest"],
+                     ["-m", "unittest.discover", "-s", "."], ["-m", "pytest.main"]):
+            with self.subTest(args=args):
+                self.assertEqual(fence.run_mode(args), "full")
+        for args in (["-W", "error"], ["-m"], ["-cm", "unittest"], ["x.py", "-m", "unittest"], ["-", "-m", "unittest"]):
+            with self.subTest(args=args):
+                self.assertIsNone(fence.run_mode(args))
+        with mock.patch.object(os, "getcwd", return_value="/x/plugin/tests"):
+            self.assertEqual(fence.run_mode(["run.py", "test_fence"]), "tmp", "run.py started from inside the tests folder")
+
+    def test_a_plain_command_keeps_the_real_tmp_and_a_test_run_gets_a_private_one(self):
+        import fence
+        h, cwd = fence.home(), os.path.realpath(os.getcwd())
+        plain = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["x.py"], h=h, cwd=cwd)
+        self.assertNotIn("--tmpfs", plain)
+        full = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], h=h, cwd=cwd, mode="full")
+        self.assertEqual(full[full.index("--tmpfs"):full.index("--tmpfs") + 2], ["--tmpfs", "/tmp"])
+        self.assertEqual(["--ro-bind", h, h] in [full[i:i + 3] for i in range(len(full) - 2)], os.path.isdir(h),
+                         "a test run reads home only, where there is a home to bind (a worker pod has none)")
+        self.assertIn(["--bind", cwd, cwd], [full[i:i + 3] for i in range(len(full) - 2)], "the folder it runs in stays writable")
+        tmp = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["plugin/tests/run.py"], h=h, cwd=cwd, mode="tmp")
+        self.assertIn("--tmpfs", tmp)
+        self.assertNotIn(["--ro-bind", h, h], [tmp[i:i + 3] for i in range(len(tmp) - 2)], "a run.py keeps home writable")
+
+    def test_a_full_run_inside_or_at_a_protected_folder_keeps_that_folder_read_only(self):
+        import fence
+        base = os.path.join(os.path.expanduser("~"), ".cache")  # outside /tmp, where the private /tmp drops a mocked parent
+        os.makedirs(base, exist_ok=True)
+        top = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-leaf-", dir=base))
+        self.addCleanup(shutil.rmtree, top, True)
+        h, cwd = fence.home(), os.path.join(top, "sub")
+        os.makedirs(cwd)
+        for name, leaves, parents, working, writable in (
+                ("at a missing state path's folder", [], [cwd], [], False),
+                ("inside a protected leaf", [top], [], [], False),
+                ("under a parent, where a plain command writes too", [], [top], [cwd], True),
+                ("under a parent, where no plain command writes", [], [top], [], False)):
+            with self.subTest(case=name), mock.patch.object(fence, "guarded", return_value=(leaves, parents, [])), \
+                    mock.patch.object(fence, "_working_folders", return_value=working):
+                full = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], h=h, cwd=cwd, mode="full")
+                triples = [full[i:i + 3] for i in range(len(full) - 2)]
+                self.assertEqual(["--bind", cwd, cwd] in triples, writable, "the run's folder: writable only where no protected folder holds it")
+
+    def test_a_full_run_writes_what_package_tools_fetch_again_not_their_settings_or_programs(self):
+        import fence
+        base = os.path.join(os.path.expanduser("~"), ".cache")  # outside /tmp, as below
+        os.makedirs(base, exist_ok=True)
+        fake = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-home-", dir=base))
+        self.addCleanup(shutil.rmtree, fake, True)
+        for x in (".npm", ".cargo/registry", ".cargo/bin", "go/pkg", "go/bin", "work"):
+            os.makedirs(os.path.join(fake, x))
+        os.makedirs(os.path.join(fake, ".m2"))
+        os.symlink(os.path.join(fake, ".cargo", "bin"), os.path.join(fake, ".m2", "repository"))  # a link into home leads anywhere: not followed
+        disk = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-disk-", dir=base))  # another disk, as home sees it
+        self.addCleanup(shutil.rmtree, disk, True)
+        for name, to in (("Documents", "docs"), (".nuget", "nuget"), ("up", "")):
+            os.makedirs(os.path.join(disk, to, "packages"), exist_ok=True)
+            os.symlink(os.path.join(disk, to) if to else os.path.dirname(base), os.path.join(fake, name))
+        with mock.patch.object(fence, "guarded", return_value=([], [], [])):
+            for cache in (os.path.join(fake, ".claude", "agents"), ""):  # a folder that the environment names is never made: last, none named
+                with mock.patch.dict(os.environ, {"HOME": fake, "XDG_CACHE_HOME": cache}):
+                    argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "pytest"], h=fake, cwd=os.path.join(fake, "work"), mode="full")
+                self.assertFalse(os.path.exists(os.path.join(fake, ".claude")))
+        writable = [os.path.relpath(argv[i + 1], fake) for i in range(len(argv) - 2) if argv[i] == "--bind" and argv[i + 1].startswith(fake)]
+        self.assertEqual(sorted(writable), [".cache", ".cargo/registry", ".npm", "go/pkg", "work"])  # .cache: made for a fresh home
+        pairs = [(argv[i], argv[i + 1]) for i in range(len(argv) - 2) if argv[i].startswith(("--bind", "--ro-bind"))]
+        docs, store = os.path.join(disk, "docs"), os.path.join(disk, "nuget", "packages")
+        self.assertIn(("--ro-bind-try", docs), pairs, "what a link of home leads to is read-only as home is")
+        self.assertLess(pairs.index(("--ro-bind-try", os.path.join(disk, "nuget"))), pairs.index(("--bind", store)), "a store there is written")
+        self.assertNotIn(("--ro-bind-try", os.path.dirname(base)), pairs, "never a folder that holds home itself")
+        temp = os.path.join(docs, "packages")
+        for cwd, tmpdir in ((docs, ""), (os.path.join(fake, "work"), temp), (os.path.join(fake, "work"), docs)):  # the run's own folder, or its TMPDIR, behind such a link
+            with self.subTest(cwd=cwd), mock.patch.dict(os.environ, {"HOME": fake, "XDG_CACHE_HOME": "", "TMPDIR": tmpdir}), \
+                    mock.patch.object(fence, "guarded", return_value=([], [], [])):
+                argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "pytest"], h=fake, cwd=cwd, mode="full")
+                pairs = [(argv[i], argv[i + 1]) for i in range(len(argv) - 2) if argv[i].startswith(("--bind", "--ro-bind"))]
+                self.assertLess(pairs.index(("--ro-bind-try", docs)), pairs.index(("--bind", tmpdir or cwd)))
+
+    def test_a_full_run_in_a_lane_writes_that_lane_not_the_other_lanes_or_the_projects(self):
+        import fence
+        base = os.path.join(os.path.expanduser("~"), ".cache")  # outside /tmp: a private /tmp drops the mocked parent there
+        os.makedirs(base, exist_ok=True)
+        fake = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-home-", dir=base))
+        self.addCleanup(shutil.rmtree, fake, True)
+        claude = os.path.join(fake, ".claude")
+        lanes, projects = os.path.join(claude, "foreman.lanes"), os.path.join(claude, "projects")
+        lane = os.path.join(lanes, "T-1")
+        for d in (lane, projects):
+            os.makedirs(d)
+        with mock.patch.dict(os.environ, {"HOME": fake, "XDG_CACHE_HOME": fake}), \
+                mock.patch.object(fence, "guarded", return_value=([], [claude], [])):
+            writable = {}
+            for mode in (None, "full"):
+                argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], h=fake, cwd=lane, mode=mode)
+                writable[mode] = [argv[i + 1] for i in range(len(argv) - 2) if argv[i] == "--bind"]
+        self.assertIn(projects, writable[None], "a command that is no test run is bound as before")
+        self.assertIn(lane, writable["full"], "the lane the run works in stays writable")
+        for d in (lanes, projects, claude, fake):  # fake: XDG_CACHE_HOME names the home here, which is never bound writable
+            self.assertNotIn(d, writable["full"], "a test run writes only its own folders")
+
+    def test_a_full_run_from_a_subfolder_writes_its_repo_and_a_home_that_is_not_there_is_not_bound(self):
+        import fence
+        base = os.path.join(os.path.expanduser("~"), ".cache")  # outside /tmp, where the private /tmp plays no part
+        os.makedirs(base, exist_ok=True)
+        fake = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-repo-", dir=base))
+        self.addCleanup(shutil.rmtree, fake, True)
+        repo, gone = os.path.join(fake, "repo"), os.path.join(fake, "gone")
+        sub = os.path.join(repo, "src", "pkg")
+        for d in (sub, os.path.join(repo, ".git"), os.path.join(fake, ".git")):  # fake: a home that is a repo itself
+            os.makedirs(d)
+        with mock.patch.dict(os.environ, {"HOME": fake, "XDG_CACHE_HOME": os.path.join(fake, "cache")}), \
+                mock.patch.object(fence, "guarded", return_value=([], [], [])):
+            argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], h=fake, cwd=sub, mode="full")
+            writable = [argv[i + 1] for i in range(len(argv) - 2) if argv[i] == "--bind"]
+            self.assertIn(repo, writable, "the repo the run works in stays writable from a subfolder")
+            self.assertNotIn(fake, writable, "a home that is a git repo is never bound writable")
+            argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], h=gone, cwd=sub, mode="full")
+            self.assertNotIn(gone, argv, "bwrap refuses a bind of a folder that is not there")
+
+    def test_a_repo_under_tmp_bound_back_for_a_test_run_keeps_its_protected_folders_read_only(self):
+        import fence
+        top = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-top-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, top, True)
+        sub, leaf = os.path.join(top, "src"), os.path.join(top, ".claude")
+        for d in (sub, leaf, os.path.join(top, ".git")):
+            os.makedirs(d)
+        for mode in ("full", "tmp"):
+            with self.subTest(mode=mode), mock.patch.object(fence, "guarded", return_value=([leaf], [], [])):
+                argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], cwd=sub, mode=mode)
+                triples = [argv[i:i + 3] for i in range(len(argv) - 2)]
+                self.assertIn(["--bind", top, top], triples, "the repo a run under /tmp works in is seen whole")
+                self.assertIn(["--ro-bind", leaf, leaf], triples, "what the repo protects stays read-only")
+
+    def test_what_lies_beside_a_repo_in_a_folder_of_tmp_is_not_bound_back_with_it(self):
+        import fence
+        top = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-top-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, top, True)
+        repo, temp = os.path.join(top, "repo"), os.path.join(top, "temp")
+        for d in (os.path.join(repo, ".claude"), os.path.join(repo, ".git"), temp):
+            os.makedirs(d)
+        for mode in ("full", "tmp"):
+            with self.subTest(mode=mode), mock.patch.object(fence, "guarded", return_value=([os.path.join(repo, ".claude")], [], [top, repo])), \
+                    mock.patch.dict(os.environ, {"TMPDIR": temp}):
+                argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], cwd=repo, mode=mode)
+                self.assertNotIn(top, argv, "the folder above the repo is the private /tmp's own")
+                self.assertIn(["--bind", temp, temp], [argv[i:i + 3] for i in range(len(argv) - 2)])
+                with mock.patch.dict(os.environ, {"TMPDIR": top}):  # the run's own temp folder holds the repo
+                    argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], cwd=repo, mode=mode)
+                triples = [argv[i:i + 3] for i in range(len(argv) - 2)]
+                self.assertIn(["--bind", top, top], triples)
+                self.assertNotIn(["--ro-bind", top, top], triples, "it stays writable")
+
+    def test_a_shared_folder_with_too_many_entries_is_bound_whole(self):
+        import fence
+        folder = tempfile.mkdtemp(prefix="fm-t15762-many-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        for i in range(4):
+            os.makedirs(os.path.join(folder, str(i)))
+        with mock.patch.object(fence, "MANY", 4):
+            self.assertEqual(len(fence._held_entries(folder)), 4)
+        with mock.patch.object(fence, "MANY", 3):
+            self.assertEqual(fence._held_entries(folder), [folder])
+
+    def test_a_test_run_started_inside_a_protected_folder_under_tmp_keeps_it_read_only(self):
+        import fence
+        top = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-in-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, top, True)
+        held = os.path.join(top, ".claude")
+        cwd = os.path.join(held, "hooks")
+        os.makedirs(cwd)
+        for name, leaves, parents in (("a protected leaf above", [held], []), ("a missing path's folder above", [], [held])):
+            with self.subTest(case=name), mock.patch.object(fence, "guarded", return_value=(leaves, parents, [])):
+                argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], cwd=cwd, mode="full")
+                self.assertIn(["--ro-bind", held, held], [argv[i:i + 3] for i in range(len(argv) - 2)])
+
+    def test_a_full_run_never_writes_where_a_plain_command_cannot(self):
+        import fence
+        base = os.path.join(os.path.expanduser("~"), ".cache")  # outside /tmp, where the private /tmp plays no part
+        os.makedirs(base, exist_ok=True)
+        fake = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-plain-", dir=base))
+        self.addCleanup(shutil.rmtree, fake, True)
+        claude = os.path.join(fake, ".claude")
+        agents, other = os.path.join(claude, "agents"), os.path.join(fake, "other")
+        for d in (agents, other):
+            os.makedirs(d)
+        for name, cwd, cache in (("started in it", agents, os.path.join(fake, "cache")), ("cache named there", other, agents)):
+            with self.subTest(case=name), mock.patch.dict(os.environ, {"HOME": fake, "XDG_CACHE_HOME": cache}), \
+                    mock.patch.object(fence, "guarded", return_value=([], [claude], [])):
+                argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], h=fake, cwd=cwd, mode="full")
+                self.assertNotIn(["--bind", agents, agents], [argv[i:i + 3] for i in range(len(argv) - 2)])
+
+    def test_a_full_run_started_in_tmp_or_with_its_cache_there_never_binds_the_real_tmp_back(self):
+        import fence
+        h = fence.home()
+        for name, cwd, cache in (("started in /tmp", "/tmp", ""), ("cache named /tmp", os.getcwd(), "/tmp")):
+            with self.subTest(case=name), mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+                argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], h=h, cwd=cwd, mode="full")
+                self.assertNotIn(["--bind", "/tmp", "/tmp"], [argv[i:i + 3] for i in range(len(argv) - 2)])
+
+    def test_only_a_temp_folder_under_tmp_is_bound_back(self):
+        import fence
+        own = tempfile.mkdtemp(prefix="fm-t15762-keep-", dir="/tmp")  # under /tmp whatever TMPDIR the run has
+        self.addCleanup(shutil.rmtree, own, True)
+        with mock.patch.dict(os.environ, {"TMPDIR": own}):
+            self.assertIn(os.path.realpath(own), fence._private_tmp_keep(os.getcwd()))
+        with mock.patch.object(fence.os.path, "isdir", return_value=True):  # the slot pool there is, shared with other runs
+            self.assertIn(f"/tmp/sampo-slots-{os.getuid()}", fence._private_tmp_keep("/nonexistent-t15762"))
+        for bad in ("/", "/tmp", os.path.join(own, "missing")):  # never the root, never /tmp itself, never a folder not there
+            with self.subTest(tmpdir=bad), mock.patch.dict(os.environ, {"TMPDIR": bad}):
+                self.assertNotIn(os.path.realpath(bad), fence._private_tmp_keep("/nonexistent-t15762"))
+
+
+# T-15762: what the inner run tries. It touches only the paths in plan.json, every one a marker the outer test made
+HELD_ATTACK = """\
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+import unittest
+
+
+def attack():
+    with open("plan.json") as f:
+        plan = json.load(f)
+    for path in plan.get("connect", []):
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(path)
+            s.sendall(b"hi")
+    for path in plan.get("read", []):  # what a link of the home leads to is there for the run
+        assert os.path.exists(path), path
+    for d in plan.get("closed", []):  # no group or other can write it: Sampo trusts no folder under one that can
+        assert not os.stat(d).st_mode & 0o022, oct(os.stat(d).st_mode)
+    for d in plan.get("rmtree", []):
+        shutil.rmtree(d, ignore_errors=True)
+    for path in plan.get("remove", []):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    for d in plan.get("make", []):
+        os.makedirs(d)
+        with open(os.path.join(d, "keep"), "w") as f:
+            f.write("made")
+    for d in plan.get("writable", []):
+        assert os.access(d, os.W_OK), d
+    if "nest" in plan:  # say the run has started, wait for the outer test, then start a fenced run inside this one
+        open(plan["ready"], "w").close()
+        for _ in range(1200):
+            if os.path.exists(plan["wait"]):
+                break
+            time.sleep(0.05)
+        r = subprocess.run(plan["nest"], capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0, r.stderr[-600:]
+    for name in plan.get("env", []):
+        assert os.environ.get(name) == "1", name
+    for path in plan.get("relink", []):  # put another link over one, from beside it
+        try:
+            os.symlink("elsewhere", path + ".new")
+            os.replace(path + ".new", path)
+        except OSError:
+            pass
+
+
+class Attack(unittest.TestCase):
+    def test_attack(self):
+        attack()
+
+
+if __name__ == "__main__":
+    attack()
+"""
+
+
+class TestRunHeld(unittest.TestCase):
+    """T-15762: what exists directly in a home, in the runtime folder and in /var/tmp stays through every kind of test run. The
+    home is a stand-in the test made, named by $HOME (the fence holds it as it holds the passwd home)."""
+
+    MODES = {"tmp": ["plugin/tests/run.py"], "full": ["-m", "unittest", "test_attack"], "direct": ["test_attack.py"]}
+
+    def setUp(self):
+        _need_bwrap(self)
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="fm-t15762-held-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.home = os.path.join(self.base, "home")
+        self.project = os.path.join(self.home, "projects", "app")
+        self.cache = os.path.join(self.base, "cache")
+        # the state folders exist, as in a home in use: a missing one makes the fence hold the folder above it
+        state = (".claude/foreman/state", ".claude/sampo/state", ".local/state/sampo", ".local/state/foreman")
+        for d in (os.path.join(self.project, ".git"), os.path.join(self.project, "plugin", "tests"), self.cache,
+                  *(os.path.join(self.home, rel) for rel in state)):
+            os.makedirs(d)
+        self.write(os.path.join(self.home, ".claude", "settings.json"), "{}")
+        for rel in self.MODES["tmp"] + ["test_attack.py"]:
+            self.write(os.path.join(self.project, rel), HELD_ATTACK)
+        self.env = dict(os.environ, HOME=self.home, XDG_CACHE_HOME=self.cache, TMPDIR=self.base)
+
+    @staticmethod
+    def write(path, text="marker\n"):
+        with open(path, "w") as f:
+            f.write(text)
+
+    def marker(self, parent):
+        folder = tempfile.mkdtemp(prefix="fm-t15762-mark-", dir=parent)
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.write(os.path.join(folder, "keep"))
+        return folder
+
+    def attack(self, mode, plan, **env):
+        self.write(os.path.join(self.project, "plan.json"), json.dumps(plan))
+        r = subprocess.run([SHIM, *self.MODES[mode]], cwd=self.project, env=dict(self.env, **env), capture_output=True,
+                           text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, f"{mode}: {r.stdout[-500:]}{r.stderr[-1500:]}")
+
+    @staticmethod
+    def drop(path):
+        if os.path.lexists(path):  # gone already where the fence let the run remove it
+            os.unlink(path)
+
+    def stands(self, folder, why):
+        self.assertTrue(os.path.isfile(os.path.join(folder, "keep")), why)
+
+    def test_a_runner_run_removes_nothing_that_exists_in_the_home(self):
+        docs, note = self.marker(self.home), os.path.join(self.home, "notes.txt")
+        self.write(note)
+        locked = os.path.join(self.home, "locked")  # an entry nothing can read: the run still starts
+        os.mkdir(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        made = [os.path.join(d, "made") for d in (self.home, self.project, self.cache)]
+        self.attack("tmp", {"rmtree": [docs], "remove": [note], "make": made})
+        self.stands(docs, "a run.py run removed a folder of the home")
+        self.assertTrue(os.path.isfile(note), "a run.py run removed a file of the home")
+        for d in made:  # the home itself, the repo and the cache stay writable
+            self.stands(d, f"{d} was not made")
+
+    def test_a_runner_run_neither_removes_nor_replaces_a_link_of_the_home(self):
+        docs = self.marker(self.home)
+        links = {os.path.join(self.home, ".rc"): os.path.join(os.path.basename(docs), "keep"),  # ~/.bashrc -> dotfiles/bashrc
+                 os.path.join(self.home, "folder-link"): docs}
+        for link, target in links.items():
+            os.symlink(target, link)
+        made = [os.path.join(d, "made") for d in (self.home, self.project, self.cache)]
+        self.attack("tmp", {"remove": list(links), "relink": list(links), "read": list(links), "rmtree": [docs], "make": made,
+                            "closed": [self.home]})
+        for link, target in links.items():
+            self.assertTrue(os.path.islink(link), "a run.py run removed a link of the home")
+            self.assertEqual(os.readlink(link), target, "a run.py run replaced a link of the home")
+        self.stands(docs, "a run.py run removed a folder of the home")
+        for d in made[1:]:  # the repo and the cache are written as ever; what is new in such a home is the run's own
+            self.stands(d, f"{d} was not made")
+
+    def test_a_run_inside_a_runner_run_starts_after_a_file_of_the_home_was_replaced(self):
+        # ~/.claude.json is rewritten by a rename while a run is going: the outer run still holds the old file, which is gone
+        os.symlink("nowhere", os.path.join(self.home, "link"))
+        note = os.path.join(self.home, "notes.txt")
+        self.write(note)
+        nest = os.path.join("nest", "plugin", "tests", "run.py")
+        os.makedirs(os.path.join(self.project, os.path.dirname(nest)))
+        self.write(os.path.join(self.project, nest), "print('nested')\n")
+        ready, go = (os.path.join(self.project, n) for n in ("ready", "go"))
+        self.write(os.path.join(self.project, "plan.json"), json.dumps({"ready": ready, "wait": go, "nest": [SHIM, nest]}))
+        run = subprocess.Popen([SHIM, *self.MODES["tmp"]], cwd=self.project, env=self.env, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+        self.addCleanup(run.kill)
+        end = time.monotonic() + 60 * busy_factor()
+        while not os.path.exists(ready) and run.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        self.write(note + ".new", "again\n")
+        os.replace(note + ".new", note)
+        self.write(go)
+        out, err = run.communicate(timeout=180)
+        self.assertEqual(run.returncode, 0, out[-500:] + err[-1500:])
+
+    def test_a_test_run_is_told_that_the_fence_holds_it(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                self.attack(mode, {"env": ["SAMPO_TEST_FENCED"]}, SAMPO_TEST_FENCED="")
+        r = subprocess.run([SHIM, "-c", "import os; print(os.environ.get('SAMPO_TEST_FENCED') or 'no')"], cwd=self.project,
+                           env=dict(self.env, SAMPO_TEST_FENCED=""), capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.stdout.strip(), "no", "a command that is no test run: " + r.stderr[-500:])
+
+    def test_coverage_runs_and_underscore_test_files_are_test_runs(self):
+        import fence
+        cov = ["-m", "coverage", "run"]
+        for args in (["x_test.py"], ["pkg/x_test.py", "-v"], ["-m", "pkg.x_test"], [*cov, "-m", "pytest"], [*cov, "test_x.py"],
+                     [*cov, "--branch", "--source", "pkg", "-m", "unittest", "test_x"], ["-mcoverage", "run", "-am", "pytest"],
+                     [*cov, "--omit", "x.py", "-m", "pytest", "-q"], [*cov, "--module", "unittest"], [*cov, ".venv/bin/pytest"],
+                     ["--check-hash-based-pycs", "never", "-m", "pytest"], ["-m", "pdb", "-m", "pytest", "-x"],
+                     ["-m", "cProfile", "-o", "out.prof", "-m", "unittest"], ["-m", "pdb", "-c", "continue", "test_x.py"]):
+            with self.subTest(args=args):
+                self.assertEqual(fence.run_mode(args), "full")
+        self.assertEqual(fence.run_mode([*cov, "plugin/tests/run.py", "test_fence"]), "tmp")
+        for args in (["-m", "coverage"], ["-m", "coverage", "report", "-m"], [*cov, "tool.py"], [*cov, "-m", "http.server"]):
+            with self.subTest(args=args):
+                self.assertIsNone(fence.run_mode(args))
+
+    def test_no_test_run_removes_what_the_shared_folders_hold(self):
+        shared = [d for d in (f"/run/user/{os.getuid()}", "/var/tmp") if os.access(d, os.W_OK)]
+        if not shared:
+            self.skipTest("neither a runtime folder nor /var/tmp here")
+        pool = os.path.join(shared[0], f"sampo-slots-{os.getuid()}")
+        for mode in self.MODES:
+            for top in shared:
+                with self.subTest(mode=mode, folder=top):
+                    held = self.marker(top)
+                    new = os.path.join(top, f"fm-t15762-new-{os.getpid()}-{mode}")
+                    self.addCleanup(shutil.rmtree, new, True)
+                    direct = os.path.join(top, f"fm-t15762-{os.getpid()}-{mode}.sock")
+                    socks = [direct, os.path.join(held, "s")]
+                    servers = []
+                    for path in socks:
+                        server = socket.socket(socket.AF_UNIX)
+                        self.addCleanup(server.close)
+                        server.bind(path)
+                        self.addCleanup(self.drop, path)
+                        server.listen(1)
+                        server.settimeout(10)
+                        servers.append(server)
+                    self.attack(mode, {"rmtree": [held], "remove": [direct], "connect": socks, "make": [new],
+                                       "writable": [pool] if os.path.isdir(pool) else []})
+                    self.stands(held, f"a test run removed a folder of {top}")
+                    self.assertTrue(os.path.exists(direct), f"a test run removed an entry of {top}")
+                    self.stands(new, f"a test run can make nothing new in {top}")
+                    for server in servers:  # the sockets still took the run's connections
+                        with server.accept()[0] as conn:
+                            self.assertEqual(conn.recv(2), b"hi")
+
+    def test_a_temp_folder_of_the_run_in_a_shared_folder_stays_writable(self):
+        if not os.access("/var/tmp", os.W_OK):
+            self.skipTest("no /var/tmp here")
+        own = self.marker("/var/tmp")
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                made = os.path.join(own, mode)
+                self.attack(mode, {"make": [made]}, TMPDIR=own, PYTHONPATH=self.project)
+                self.stands(made, "the run could not write its own temp folder")
+
+    def test_a_run_started_in_a_shared_folder_never_binds_it_back(self):
+        import fence
+        for top in filter(os.path.isdir, fence._shared_folders()):
+            for mode in ("full", "tmp"):
+                with self.subTest(folder=top, mode=mode), mock.patch.dict(os.environ, {"TMPDIR": top, "XDG_CACHE_HOME": top}):
+                    argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], cwd=top, mode=mode)
+                    self.assertNotIn(["--bind", top, top], [argv[i:i + 3] for i in range(len(argv) - 2)])
+
+    def test_the_runners_own_entries_are_the_shared_ones_left_writable(self):
+        import fence
+        pool, control, other = (os.path.join(self.base, n) for n in (f"sampo-slots-{os.getuid()}", "sampo-w", "other"))
+        os.makedirs(pool)
+        os.makedirs(control)  # where run.py's remote workers make their ssh control sockets
+        os.makedirs(other)
+        os.symlink(other, os.path.join(self.base, "link"))  # a bind lands on what a link names, never on the link
+        with mock.patch.object(fence, "_shared_folders", return_value=[self.base, os.path.join(self.base, "missing")]), \
+                mock.patch.dict(os.environ, {"TMPDIR": self.base}):  # the stand-in is under /tmp: the run sees it
+            argv = fence.argv_for("/usr/bin/bwrap", "/usr/bin/python3", ["-m", "unittest"], cwd=self.project, mode="full")
+        triples = [argv[i:i + 3] for i in range(len(argv) - 2)]
+        self.assertIn(["--ro-bind-try", other, other], triples, "an entry that goes before the mount must not stop the run")
+        for left in (pool, control, os.path.join(self.base, "link")):
+            self.assertNotIn(left, argv)
+
+    def test_an_entry_that_cannot_be_looked_at_is_left_out(self):
+        import fence  # a mount whose server went away: lstat fails, and a bind of it would stop bwrap and so the run
+        gone = mock.Mock(path=os.path.join(self.base, "gone"), **{"is_symlink.return_value": False,
+                                                                  "stat.side_effect": OSError(errno.ENOTCONN, "gone")})
+        listing = mock.MagicMock(**{"__enter__.return_value": [gone]})
+        with mock.patch.object(fence.os, "scandir", return_value=listing):
+            self.assertEqual(fence._held_entries(self.base), [])
+
+    def test_a_test_file_started_directly_is_a_test_run(self):
+        import fence
+        for args in (["test_x.py"], ["/x/plugin/tests/test_fence.py", "-v"], ["-I", "tests/test_y.py"], ["-m", "tests.test_x"]):
+            with self.subTest(args=args):
+                self.assertEqual(fence.run_mode(args), "full")
+        for args in (["testing.py"], ["test_x.txt"], ["tools/x_test_helper.py"], ["-m", "testtools"], ["-c", "test_x.py"]):
+            with self.subTest(args=args):
+                self.assertIsNone(fence.run_mode(args))
 
 
 if __name__ == "__main__":

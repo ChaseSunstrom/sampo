@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # T-2288: fm prove --migration: up, down, up again on a throwaway sqlite file, schema compared each time
+import argparse
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -834,6 +836,35 @@ class InfraProof(ForemanTestCase):
         (call,) = [x for x in self.calls() if x.startswith("terraform")]
         self.assertIn("validate", call)
 
+    def test_infra_proof_a_refused_self_test_runs_no_terraform_and_says_why(self):  # T-3887: every code-running mode takes the gate
+        import argparse
+        self.stub("terraform")
+        write(self.tree, {"main.tf": "resource {}\n", ".terraform/providers/x": "plugin"})
+        why = "the prover's self-test could not tell a known-true repro from a known-false one"
+        self.addCleanup(sprove.REFUSED.clear)
+        with mock.patch.object(sprove, "self_test", return_value=(False, why)), mock.patch("sys.stderr", new=io.StringIO()) as err, \
+                mock.patch("sys.stdout", new=io.StringIO()) as out:
+            fmprove_infra.cmd_infra(argparse.Namespace(yes_run=True, json=False), self.tree)
+        self.assertIn(why, err.getvalue())
+        (row,) = [x for x in out.getvalue().splitlines() if "main.tf" in x]
+        self.assertIn(why, row)  # the yes was given: the row's reason is the self-test, not a missing yes
+        self.assertNotIn("--yes-run", row)
+        self.assertFalse([x for x in self.calls() if x.startswith("terraform")], self.calls())
+
+    def test_a_task_finish_with_a_refused_self_test_runs_no_terraform_and_says_why(self):  # T-3887: the close's infra check takes the gate too
+        from types import SimpleNamespace
+        self.stub("terraform")
+        write(self.tree, {"main.tf": "resource {}\n", ".terraform/providers/x": "plugin"})
+        why = "the prover's self-test could not tell a known-true repro from a known-false one"
+        said = []
+        with mock.patch.object(fmprove_infra, "touched", return_value=["main.tf"]), \
+                mock.patch.object(sprove, "trusted", return_value=True), \
+                mock.patch.object(sprove, "_lane_trusted", return_value=False), \
+                mock.patch.object(sprove, "self_test", return_value=(False, why)):
+            fmprove_infra.for_task(SimpleNamespace(root=self.tree), None, say=said.append)
+        self.assertTrue(any(why in s for s in said), said)
+        self.assertFalse([x for x in self.calls() if x.startswith("terraform")], self.calls())
+
     def test_infra_proof_a_helm_chart_is_linted_once_and_kubeconform_needs_local_schemas(self):
         write(self.tree, {"chart/Chart.yaml": "name: c\n", "chart/values.yaml": "a: 1\n", "chart/templates/x.tpl": "x",
                           "values.yaml": "orphan: 1\n", "k8s/pod.yaml": "kind: Pod\n"})
@@ -1262,6 +1293,60 @@ class DocsProof(ForemanTestCase):
         code, out = self.prove()
         self.assertEqual((code, self.by(out)[("command", "mycli build")]), (2, "unproven"))
         self.assertFalse(os.path.exists(self.mark))
+
+
+class RefusedSelfTest(ForemanTestCase):
+    """T-3887: after a yes, a prover whose self-test fails runs none of the tree's code and gives that as the reason."""
+
+    WHY = "the prover's self-test could not tell a known-true repro from a known-false one"
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(sprove.REFUSED.clear)
+        for patch in (mock.patch.object(sprove, "self_test", return_value=(False, self.WHY)),
+                      mock.patch.object(sprove, "trusted", return_value=True),
+                      mock.patch.object(sprove, "_lane_trusted", return_value=False)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.tree = os.path.join(self.tmp, "tree")
+        os.makedirs(self.tree)
+        self.said = []
+
+    def finish(self, module, touched, brief=None):
+        with mock.patch.object(fmprove_infra, "touched", return_value=[touched]):
+            return module.for_task(SimpleNamespace(root=self.tree), brief, say=self.said.append)
+
+    def test_a_task_finish_runs_no_migration_tool_and_records_nothing(self):
+        from sampo import migrate
+        write(self.tree, GOOD)
+        with mock.patch.object(sprove, "migration", wraps=sprove.migration) as ran:
+            self.assertIsNone(self.finish(migrate, M + "001_users.up.sql"))
+        ran.assert_not_called()
+        self.assertEqual(self.said, [f"migration: {self.WHY}"])
+
+    def test_a_task_finish_runs_no_data_command_and_records_nothing(self):
+        from sampo import dataproof
+        write(self.tree, {"data/users.csv": "id\n1\n"})
+        brief = SimpleNamespace(section=lambda name: "true\nSELECT id FROM users WHERE id IS NULL")
+        passed = {"verdict": "pass", "why": "", "checks": [], "tables": {}}
+        with mock.patch.object(dataproof, "prove", return_value=passed) as ran:
+            self.assertIsNone(self.finish(dataproof, "data/users.csv", brief))
+        ran.assert_not_called()
+        self.assertEqual(self.said, [f"data: {self.WHY}"])
+
+    def test_docs_commands_are_not_run_for_the_self_test_not_for_a_missing_yes(self):
+        write(self.tree, {"bin/mycli": cli(os.path.join(self.tmp, "ran")), "README.md": "```\n$ mycli build\n```\n"})
+        os.chmod(os.path.join(self.tree, "bin", "mycli"), 0o755)
+        allowed, _ = sprove.gate(True)
+        res = sprove.docs_proof(self.tree, None, allowed)
+        self.assertEqual([x["why"] for x in res["claims"] if x["kind"] == "command"], [f"not run: {self.WHY}"], res)
+
+    def test_steer_does_not_ask_again_for_a_yes_it_was_given(self):
+        project = SimpleNamespace(root=self.tree, lane=None)
+        with mock.patch.object(sprove.c, "find_project", return_value=project), mock.patch.object(sprove, "keep"), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertEqual(sprove.cmd_steer(argparse.Namespace(yes_run=True, json=False)), 2)
+        self.assertEqual(err.getvalue(), f"fm prove: {self.WHY}\n")
 
 
 BACKFILL = """import sqlite3

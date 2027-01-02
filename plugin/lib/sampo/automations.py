@@ -1587,9 +1587,9 @@ def cmd_automations(args):
         if getattr(args, "capture", False):
             from sampo import eco
             for r in got:
-                task, new = eco.capture_once(p, f"Automate a hand step: `{r['command']}` was typed after {r['times']} of {r['of']} "
-                                             f"{r['point']} moments; sampo automations propose prints the entry to set",
-                                             "FEATURE", "automations", key=f"automations:{r['point']}:{r['command']}")
+                task, new = eco.small_finding(p, f"automations:{r['point']}:{r['command']}",
+                                              f"Automate a hand step: `{r['command']}` was typed after {r['times']} of {r['of']} "
+                                              f"{r['point']} moments; sampo automations propose prints the entry to set", "automations")
                 made += [task.id] if new and task else []
         cli.out(args, {"proposals": got, "captured": made}, "\n\n".join(
             [f"{len(got)} step(s) you repeat by hand after the same event (last {HAND_DAYS} days). To add one: sampo automations set, "

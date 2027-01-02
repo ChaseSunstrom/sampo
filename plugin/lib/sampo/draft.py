@@ -76,7 +76,10 @@ def cmd_draft(args):
     swept = sweep(p)
     if args.status:
         path = os.path.join(p.dir, "draft.json")
-        cur = json.load(open(path, encoding="utf-8"))["task"] if os.path.exists(path) else None
+        cur = None
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                cur = json.load(f)["task"]
         return cli.out(args, {"swept": swept, "draft": cur},
                          "\n".join([f"swept the stale draft of {t}" for t in swept] + [f"draft: {cur or 'none'}"]))
     top = _top(p)

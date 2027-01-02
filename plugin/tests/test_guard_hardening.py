@@ -286,24 +286,28 @@ class Mutation(unittest.TestCase):
 from helpers import ForemanTestCase  # noqa: E402
 
 
+# a hang guard: a drill's first guard call builds the writer index, 24 to 28 s CPU alone on a hosted runner (run 52084050712)
+DOJO_S = 120
+
+
 class Dojo(ForemanTestCase):  # T-1608
     def test_the_drill_mixes_refused_and_allowed_commands_with_the_guards_live_verdict(self):
-        drills = json.loads(self.fm("dojo", "--rounds", "6", "--seed", "1", "--json").stdout)
+        drills = json.loads(self.fm("dojo", "--rounds", "6", "--seed", "1", "--json", timeout=DOJO_S).stdout)
         self.assertEqual(len(drills), 6)
         self.assertEqual(sorted(d["should"] for d in drills), ["allow"] * 3 + ["block"] * 3)
         for d in drills:
             self.assertTrue(d["why"], d)
             self.assertEqual(d["category"] == "allow", d["should"] == "allow", d)  # the corpus is green: they agree
-        sheet = self.fm("dojo", "--rounds", "2", "--seed", "1").stdout
+        sheet = self.fm("dojo", "--rounds", "2", "--seed", "1", timeout=DOJO_S).stdout
         self.assertIn("the guard refuses it", sheet)
 
     def test_a_quiz_scores_the_answers(self):
-        drills = json.loads(self.fm("dojo", "--rounds", "4", "--seed", "2", "--json").stdout)
+        drills = json.loads(self.fm("dojo", "--rounds", "4", "--seed", "2", "--json", timeout=DOJO_S).stdout)
         right = "".join("r\n" if d["should"] == "block" else "a\n" for d in drills)
-        out = self.fm("dojo", "--rounds", "4", "--seed", "2", "--quiz", input=right).stdout
+        out = self.fm("dojo", "--rounds", "4", "--seed", "2", "--quiz", input=right, timeout=DOJO_S).stdout
         self.assertIn("4/4 right.", out)
         self.assertIn("fm guard try", out)
-        out = self.fm("dojo", "--rounds", "4", "--seed", "2", "--quiz", input="a\n").stdout  # input ends: it stops
+        out = self.fm("dojo", "--rounds", "4", "--seed", "2", "--quiz", input="a\n", timeout=DOJO_S).stdout  # input ends: it stops
         self.assertRegex(out, r"[01]/1 right\.")
         self.assertNotEqual(self.fm("dojo", "--rounds", "0", check=False).returncode, 0)
 

@@ -143,11 +143,15 @@ def claude_here(pane, snap, *, selected=False):
     return True, ""
 
 
-def ready(pane, snap, *, selected=False):
+def ready(pane, snap, *, selected=False, seen=None):
     """T-5794: (True, "") when typing a line into `pane` is safe: the pane runs the session's live Claude Code (claude_here)
     and its screen is Claude Code's own with an empty input box (state strict: not a shell, not typed text, not a dialog,
-    not a running turn); else (False, why). Every caller that types takes this, not its own lighter look."""
+    not a running turn); else (False, why). Every caller that types takes this, not its own lighter look.
+    T-14201: a dict passed as `seen` gets {"claude": bool} from this one claude_here look, so a caller that must tell a
+    refused Claude Code pane from another pane does not ask tmux and /proc a second time."""
     ok, why = claude_here(pane, snap if isinstance(snap, dict) else {}, selected=selected)
+    if isinstance(seen, dict):
+        seen["claude"] = ok
     if not ok:
         return False, why
     st = state(pane, strict=True)

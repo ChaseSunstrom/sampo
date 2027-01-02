@@ -41,6 +41,18 @@ PATTERNS = [
     ("unfiled", r"\bnot (matching|lining) up\b|\bcan you (also )?(have it |make it )?fix (a few|some|the)\b"),
     ("other", r"\b(make|making) yourself\b|\bself.?aware\b|\bso i (don'?t|do not) (need|have) to (point|tell|remind|ask)\b"
              r"|\byou (missed|forgot|should have|didn'?t notice)\b|\bwhy\b.{0,40}\bmissed\b"),
+    # T-15590 (T-15223, T-15269, T-15530): steers the nightly pass filed as detector tasks. Appended, so no message that an
+    # earlier row matched changes class; each is narrow (a bare "keep going" is a resume, not a miss, so it is not here)
+    ("stalled", r"\b(don'?t|do not) stop until\b|\bkeep going until\b"
+                r"|\b(continue|work on) (the |your )?(active |current |next )?goal\b|^\W*goal set\b"),
+    ("other", r"\bgo full auto\b"),
+    ("unbuilt", r"\bif (there'?s|there is) a better (\w+ ){0,2}model\b|\bfeel free to do (that|this|it|those|these)\b"),
+    # bare "space" or "storage" is layout or code talk ("clear the space around the button"), so each counts only with a disk
+    ("other", r"\b(clean|clear|free|reclaim)\b(\s+up)?\s+(\S+\s+){0,3}?(disk|drive)\b"
+              r"|\b(clean|clear|free|reclaim)\b(\s+up)?\s+(some |more )?storage\b"
+              r"|\b(clean|clear|free|reclaim)\b(\s+up)?\s+(\S+\s+){0,3}?(space|storage)"
+              r" on (the |this |my |our )?(box|disk|drive|machine|server|host)\b"
+              r"|\bwhat\b.{0,20}\beating\b.{0,20}\bspace\b"),
 ]
 # T-4124 decision (review): these patterns stay as the prompt hook's prefilter. The hook runs on every prompt and must
 # not call a model, so a regex is the only classifier it can use; the local model (local_ask) is the second reader,
@@ -415,6 +427,25 @@ TEACH_MIN = 2  # T-4124: a steer cluster files one detector once two messages in
 
 
 TEACH_ASK_MAX = 40  # T-4124 review: the local model classes at most this many steers a pass (each a tiny call, once a day)
+# T-15223: with no model's class, a steer needs a sign of a correction; a line a program typed, and a message that is mostly
+# pasted content or a file path, is never a steer
+CORRECTION = re.compile(r"\b(why|again|still|wrong|told|instead|didn['\u2019]?t|not|stop|shouldn['\u2019]?t|supposed)\b", re.I)
+PROGRAM_LINES = frozenset({"Continue the active goal: take the next unfinished item, and check the coord folder for notes "
+                           "from Claude"})
+_PATH = re.compile(r"(?<![\w.])[~/][^\s\"'<>]*")
+
+
+def _paste_or_path(text):
+    """T-15223: a message whose words, bar its pasted blocks and file paths, are under half its length is no steer."""
+    rest = _PATH.sub(" ", c.PASTED.sub(" ", text))
+    return 2 * len(rest.strip()) < len(text.strip())
+
+
+def _joins(words, members):
+    """T-15223: a steer joins a group when it shares a content word with at least half of the group's messages, or two
+    content words with one of them. One shared word with one message of three is no chain: the group must hold it."""
+    shared = [len(words & m) for m in members]
+    return bool(members) and (2 * sum(1 for n in shared if n) >= len(members) or any(n >= 2 for n in shared))
 
 
 def teach(steers, known=(), file=None, since=None, ask=None, quote=False):
@@ -423,10 +454,13 @@ def teach(steers, known=(), file=None, since=None, ask=None, quote=False):
     {"failed": [{"fix", "steer"}]}. The rest cluster by shared content words, and each cluster of TEACH_MIN or more
     messages files one detector task through file(title): {"filed": [title]}. ask (local_ask, optional): the local model
     classes each steer: "none" drops it (a request or chat, not a steer), a root class keeps its cluster apart from the
-    other roots; no answer falls back to the words alone. A detector is filed, never a label. quote (T-13896): file also
+    other roots; no answer falls back to the words alone (then only a sign of a correction counts, and a program line or a
+    mostly pasted or path message is none: T-15223). A detector is filed, never a label. quote (T-13896): file also
     gets the messages under the title: four content words alone ("etc merge sampo kith") told nobody what to detect."""
     failed, rest, asked = [], [], 0
     for s in steers:
+        if s.strip() in PROGRAM_LINES or _paste_or_path(s):  # T-15223: never counted, as a steer or a repeat
+            continue
         fix = next((f for f in known if _norm(s) == _norm(f.get("steer") or "")
                     or len(_content(s) & _content(f.get("steer") or "")) >= 2), None)
         if fix is not None and (since is None or str(fix.get("fixed_at") or "") < str(since)):
@@ -438,13 +472,15 @@ def teach(steers, known=(), file=None, since=None, ask=None, quote=False):
                 root = ask(s)
             if root and str(root).strip().lower() == "none":
                 continue
+            if not root and not CORRECTION.search(s):  # T-15223: no model's class and no sign of a correction
+                continue
             rest.append((s, str(root).strip().lower() if root else None))
-    groups = []  # [words, texts, root]: a steer joins every group it shares a content word with (single link), same root
+    groups = []  # [member word sets, texts, root]: a steer joins the groups _joins says it does (T-15223), same root
     for s, root in rest:
         w = _content(s)
-        merged = [set(w), [s], root]
-        for g in [g for g in groups if w & g[0] and g[2] == root]:
-            merged[0] |= g[0]
+        merged = [[w], [s], root]
+        for g in [g for g in groups if g[2] == root and _joins(w, g[0])]:
+            merged[0] += g[0]
             merged[1] += g[1]
             groups.remove(g)
         groups.append(merged)

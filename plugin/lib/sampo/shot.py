@@ -290,7 +290,7 @@ class Browser:
     def call(self, method, session=None, _within=None, **params):
         """The answer's result; TimeoutError after _within seconds (CALL_S by default). A late answer is skipped."""
         mine = self.send(method, session, **params)
-        deadline = time.monotonic() + (CALL_S if _within is None else _within)
+        deadline = time.monotonic() + (c.load_scaled(CALL_S) if _within is None else _within)  # T-16034: a loaded host paints slowly
         while True:
             got = self._next(deadline, method)
             if got.get("id") == mine:

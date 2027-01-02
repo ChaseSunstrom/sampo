@@ -1404,7 +1404,7 @@ class SavedWork(GuardCase):
         self.assertFalse(g._may_list_pids("for f in $(ls maps steps); do sha256sum $f; done"), "and an ordinary body is passed over")
 
     def test_a_plain_programs_name_is_left_as_every_wrapper_rule_leaves_it(self):
-        self.assertLessEqual({"flock", "env", "xargs", "rustup"}, set(g._WRAPPER_SPEC), "the names it reads by themselves")
+        self.assertLessEqual(set(g._READ_ALONE), set(g._WRAPPER_SPEC), "the names it reads by themselves")
         for argv in (["rm", "-rf", "x"], ["sudo", "rm"], ["do", "rm"], ["A=1", "rm"], ["python3", "-m", "sampo", "quiet", "--", "rm"],
                      ["sampo", "quiet", "--", "rm"], ["flock", "f", "-c", "rm x"], ["env", "-S", "rm x"], ["xargs", "rm"], []):
             with self.subTest(argv=argv):

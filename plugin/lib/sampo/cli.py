@@ -1444,7 +1444,9 @@ def task_hypo(p, args):
         raise UsageError(f"{args.id} has no H{n}")
     result, shown = None, ""
     if args.run:
-        code, output = c.run_command(p.root, args.run, args.timeout if args.timeout > 0 else None, pipefail=True)
+        guard_stored(p, need_brief(p, args.id), args.run)  # T-15737: the guard's checks, which begin with the moved state's (T-14024)
+        code, output = c.run_command(p.root, args.run, args.timeout if args.timeout > 0 else None, pipefail=True,
+                                     env=_run_env(p.root))
         result, shown = c.run_result(code, output), "\n".join(output.rstrip().splitlines()[-20:])
     b, _ = mutate(p, args.id, lambda b: b.mark_hypothesis(n, status, args.run, result, args.why), "hypothesis",
                   {"n": n, "status": status, "probed": bool(args.run and not c.incomplete_check(args.run, code, output)),
@@ -1547,7 +1549,9 @@ def task_assume(p, args):
         raise UsageError(f"{args.id} has no assumption {n}")
     code, shown, how, proof = 0, "", args.evidence, ""  # proof: what a cold reader is shown (T-2338)
     if args.run is not None:
-        code, output = c.run_command(p.root, args.run, args.timeout if args.timeout > 0 else None, pipefail=True)
+        guard_stored(p, cur, args.run)  # T-15737: the guard's checks, which begin with the moved state's (T-14024)
+        code, output = c.run_command(p.root, args.run, args.timeout if args.timeout > 0 else None, pipefail=True,
+                                     env=_run_env(p.root))
         shown = "\n".join(output.rstrip().splitlines()[-20:])
         how = "`" + args.run.replace("`", "'") + f"` → {c.run_result(code, output)}"
         proof = f"Check run: {args.run}\nExit code: {code}\nOutput (last lines):\n{shown}"
@@ -1700,6 +1704,10 @@ def _audit_from_review(p, args):
     b, lines, got, refused = pre, [], [], []
     for r in rows:
         lens, how, result = r["lens"], r["how"], r["result"]
+        if lens_placeholder(how) or lens_placeholder(result):  # T-15229: the --lens form refuses the usage example's text too
+            refused.append({"lens": lens, "findings": r["findings"], "result": result})
+            lines.append(f"{lens}: the usage example's placeholder, not what the audit found: fill in what was tried")
+            continue
         if not r["ok"]:  # T-5954 round 2: a changes-needed lens is no audit, so the gate keeps it missing until a re-review
             refused.append({"lens": lens, "findings": r["findings"], "result": result})
             quoted = f" — {result}" if "not parsed:" in result else ""  # T-8232: a line that parses as no finding is quoted
@@ -1733,7 +1741,7 @@ def _landed_lane(own, lane_dir, main_root):
     # T-11834: uncommitted work in the folder (an edit, an untracked file) is not on trunk: the close refuses the lane as
     # live, as the sweep keeps it, so the folder and its work stay. The rule is the lane removal's own (train._dirty_lane)
     from sampo import train
-    if not tip or train._dirty_lane(lane_dir, closing=True):
+    if not tip or train._dirty_lane(lane_dir, closing=True, task=own):
         return False
     return on(acc) and (tip == acc or on(tip))
 
@@ -1763,10 +1771,11 @@ def _logical_in_lane(main_root):
         return False
 
 
-def _finding_run(p, run, timeout):
+def _finding_run(p, run, timeout, b=None):
     """T-12185: a finding's reproducing command, as a reviewer gave it (bash -c in the repo, with its timeout): a given
     command. The closure inventory in test_run treats this separately from a lane suite."""
-    return c.run_command(p.root, run, timeout if timeout > 0 else None, pipefail=True)
+    guard_stored(p, b, run)  # T-15737: the guard's checks, the moved state's among them (T-14024): a reviewer's text is no typed line
+    return c.run_command(p.root, run, timeout if timeout > 0 else None, pipefail=True, env=_run_env(p.root))
 
 
 # Source diagnostics near the top of verbose compiler and test output are easily
@@ -2103,7 +2112,7 @@ def cmd_task(args, *, finish_audit=None, drop_expected=None, criterion_group=Non
                              f"diff (nothing logged; rejected or unreproduced findings need no command)")
         code = result = None
         if run:  # the probe mechanism of `task hypo mark --run`: a bash -c in the repo, with a timeout
-            code, output = _finding_run(p, run, args.timeout)
+            code, output = _finding_run(p, run, args.timeout, b)
             result = c.run_result(code, output, run)
         from sampo import lensledger
         data = {"lens": args.lens, "verdict": args.verdict, "text": text, "class": cls}
@@ -2326,6 +2335,8 @@ def cmd_task(args, *, finish_audit=None, drop_expected=None, criterion_group=Non
         limit = args.timeout if args.timeout is not None else _default_run_timeout(p, bench or args.run)
         if bench is not None:  # T-2284: timed on the start tree and on this one, by Foreman
             pre = need_brief(p, args.id)
+            guard_stored(p, pre, bench)  # T-14024: a timed command runs as a --run one does, so it is judged as one
+            _refuse_moved_run(bench, run_root)
             runtime = _lane_cli(run_root)
             cmd = bench
             code, shown, result, median = _bench(p, pre, bench, args.repeat, limit if limit > 0 else None, under)
@@ -2338,10 +2349,7 @@ def cmd_task(args, *, finish_audit=None, drop_expected=None, criterion_group=Non
                 raise UsageError(f"--run does not parse as shell, so nothing ran: {why}")
             pre = need_brief(p, args.id)
             guard_stored(p, pre, args.run)  # T-14024: the guard judges the command before it runs (a state folder, a drive marker)
-            import fmguard
-            if names := fmguard.state_env_run(args.run, run_root):  # T-14024: the hook asks on the Bash line; this run has no hook
-                raise c.PolicyError(f"sampo won't run {c.fit(args.run, 100)}: it sets {' and '.join(names)}, which moves where "
-                                    "Sampo reads its state, and runs Sampo's code. Run it yourself if the user wants that.")
+            _refuse_moved_run(args.run, run_root)
             if getattr(args, "background", False):  # T-3536: a long run never holds a tool call past its limit
                 return _evidence_bg(p, args, run_root, pre, run_label or args.run)
             if getattr(args, "bg_launch", None) is not None:
@@ -2823,12 +2831,18 @@ def cmd_task(args, *, finish_audit=None, drop_expected=None, criterion_group=Non
         # T-9627: a person's unblock lifts the ladder's park, so the runner files and resumes the lane again; a call from
         # inside a lane (a builder on its own id) never lifts it: the park is the main thread's and a person's to give
         person = not (_lane_root(p) or c.caller_is_builder(p))
-        undone = sblocked.landing_undone(p, cur)
+        missing = c.plain(getattr(args, "missing", None) or "").strip()
+        if getattr(args, "missing", None) is not None and not missing:
+            raise UsageError("--missing needs the words: what is still missing, and where")
+        undone = not missing and sblocked.landing_undone(p, cur)
 
         def unpark(b):
             _refuse_lead_block(p, b)
             b.meta.pop("lead_block", None)
-            sblocked.reopen(b, f"unblocked: {reason}" if reason else "unblocked", undone)
+            if missing:
+                sblocked.part_missing(b, missing)
+            else:
+                sblocked.reopen(b, f"unblocked: {reason}" if reason else "unblocked", undone)
             if person:
                 b.meta.pop("parked_tip", None)
                 b.meta.pop("parked_for", None)
@@ -3214,7 +3228,7 @@ def _warned(warns):
     return f" Warning: {warns[0]}" + (f" (+{len(warns) - 1} more above)" if len(warns) > 1 else "") if warns else ""
 
 
-def _guard_ctx(p, b, root=None):
+def _guard_ctx(p, b, root=None, confine=None):
     """The guard's context for a command fm runs for task b in project p: the task's grants, the standing yes and trust
     as the hook would apply them (T-2387: outside a project, no grants or yeses). root: the folder the command will run
     in when that is not p.root, so its paths and the scripts it names are read there."""
@@ -3226,19 +3240,52 @@ def _guard_ctx(p, b, root=None):
                        scratch=[x for x in ("/tmp", "/var/tmp", os.environ.get("TMPDIR")) if x],
                        allow=c.consent_allow(b), task_id=b.id if b else None,
                        standing=c.consent_standing(meta), trusted=bool(c.trusted()),
-                       confine=c.builder_confine(p, b))  # a builder's stored `sampo check …` is confined as its typed one is
+                       confine=c.builder_confine(p, b) or confine)  # a builder's stored `sampo check …` is confined as its typed one is
 
 
-def guard_stored(p, b, cmd, root=None):
+def _run_env(root):
+    """T-14024 (T-11856): the environment of a command whose result is recorded: in a lane, the sampo in it hands over to the
+    lane's own code though this one was handed over already (py.lane_evidence_env). None elsewhere: the default."""
+    from sampo import py
+    return py.lane_evidence_env(root, __file__)
+
+
+_SETS_LANE_CHILD = re.compile(r"(?:FOREMAN|SAMPO)_(?:LANE_CHILD|FENCE_EXEMPT)\]?\+?=(?!=)")  # what py.lane_reexec stops at
+_NAMES_SAMPO = re.compile(r"(?<![\w.-])(?:sampo|fm)(?![\w./-])")
+
+
+def _refuse_moved_run(cmd, root):
+    """T-14024: a command typed for Sampo to run has no hook of its own. One that moves the state folder is refused, and
+    so is one that marks a lane's nested sampo as handed over already: that runs the trunk install's code, not the lane's.
+    T-15870: a temp folder is not the state. (Sampo follows a fallback folder there that carries its marker, so a script could plant
+    one: no new power, a script that Sampo runs can print any result by itself.) A test runner that gives its tests one of their own (a script's TMPDIR) runs; one the
+    command's own text names is refused still, and so is a script that sets HOME or a state name."""
+    import fmguard
+    from sampo.base.infra import TEMP_VARS
+    typed = fmguard._STATE_UNQUOTE.sub("", cmd)  # as the shell joins it; a $'…' word may spell a name by its codes
+    names = [n for n in fmguard.state_env_run(cmd, root, c.state_dir()) if n not in TEMP_VARS or n in typed or "$'" in cmd]
+    if names:  # T-14024: the hook asks on the Bash line; this run has no hook
+        raise c.PolicyError(f"sampo won't run {c.fit(cmd, 100)}: it sets {' and '.join(names)}, which moves where "
+                            "Sampo reads its state, and runs Sampo's code. Run it yourself if the user wants that.")
+    bare = re.sub(r"[\\'\"]", "", cmd)  # env "FOREMAN_LANE_CHILD"=1 sets it too
+    if os.path.isfile(os.path.join(root, ".git")) and _SETS_LANE_CHILD.search(bare) and _NAMES_SAMPO.search(bare):
+        raise c.PolicyError(f"sampo won't run {c.fit(cmd, 100)}: with a LANE_CHILD or FENCE_EXEMPT mark set, the sampo in "
+                            "it runs the trunk install's code, not this lane's. Leave the mark out: the run hands over to the lane.",
+                            then="run the same call again with the mark left out of its command")
+
+
+def guard_stored(p, b, cmd, root=None, confine=None):
     """T-0901: a command fm stored and is about to run (a verify, the affected template, a sentinel recheck) gets the
     guard's checks, with the task's grants, the standing yes and trust as the hook would apply them; PolicyError when
     it's refused. What never passed the hook (a brief stored before the guard read these, one fm sync brought in) is
     caught here. root: the folder it runs in (a lane, a scratch tree): a script it names is read there, not from p.root."""
     import fmguard
-    ctx = _guard_ctx(p, b, root)
+    ctx = _guard_ctx(p, b, root, confine)
     block = fmguard.check("Bash", {"command": cmd}, ctx)
     if block:
         raise c.PolicyError(f"sampo won't run the stored command `{c.fit(cmd, 100)}`: {fmguard.message(block, ctx)}")
+    # T-14024: a stored command had no Bash line for the hook to ask about. No project (a fleet's repair command): it runs here
+    _refuse_moved_run(cmd, root or (p.root if p else os.getcwd()))
 
 
 def _finish_killed_jobs():
@@ -3349,7 +3396,8 @@ _LEAD_VERBS = {"lane": _LEAD_LANE, "land": {None: None}, "release": {None: lambd
                "conductor": {"send": None, "steer": None, "remote": lambda a: a.words},
                "pipewatch": {x: lambda a: a.service in ("on", "off") for x in ("run", "once", "status")},
                # what would act for it outside the lane, where no lane is seen above it: a chore is a sampo call the runner makes
-               "chores": {"add": None, "rm": None}, "jobs": {"stop": None}, "session": {"start": None, "send": None, "stop": None, "rm": None},
+               "chores": {"add": None, "rm": None}, "jobs": {"stop": None}, "tree": {"run": None, "resume": None, "stop": None},
+               "session": {"start": None, "send": None, "stop": None, "rm": None},
                "workers": {"add": None, "rm": None, "enable": None, "disable": None, "trust": None, "agent": lambda a: a.allow},
                "loop": {"on": None, "off": None}, "share": {"on": None, "off": None}, "sync": {"on": None, "off": None},
                "models": {None: lambda a: len(a.words or []) > 1}}
@@ -3445,7 +3493,16 @@ def guard_named_writes(args):
 def guard_criterion(b, folder, cmd):
     """guard_stored for a criterion that runs in `folder`, a lane or a trial merge of task b: a script it names is that folder's
     own copy, and the project, whose yeses count, is the main checkout's. A criterion may have come in by a heredoc of `sampo intake` or by a sync, which the hook never read as a command."""
-    guard_stored(c.find_project(c.main_worktree(folder) or folder), b, cmd, root=folder)
+    guard_stored(c.find_project(c.main_worktree(folder) or folder), b, cmd, root=folder, confine=_criterion_confine(folder))
+
+
+def _criterion_confine(folder):
+    """T-15853: the guard's confine pair for a check that runs in `folder`, a lane or trial merge of Sampo's own repository, as its
+    session has (core.builder_confine): the plugin files there are Sampo's code, no draft of it, and a write outside the
+    folder is refused. None for another project. The main checkout decides whose repository it is, never the lane's files: a
+    lane could add a plugin folder of that shape."""
+    main = c.main_worktree(folder) if folder else None
+    return (folder, main) if main and c.sampo_shape_checkout(main) else None
 
 
 def guard_run_file(p, b, real, data, label, root=None):
@@ -4377,7 +4434,8 @@ def _ablate(p, b, args):
             return
         inline = {}
         try:
-            cmd, linked, _ = affected(p, b, inline=inline)
+            with c.tree_held(p.root, snapshot[1]):  # T-16034: the tests linked to the tree that is proved, not read again
+                cmd, linked, _ = affected(p, b, inline=inline)
         except NoAffectedRunner as e:  # T-14119: a repo with no affected-tests command has no linked run to revert against
             if _template_cleared(p):  # F5: a template cleared on purpose after the task's base is not a repo with none
                 raise UsageError("no linked tests: the affected-tests command was cleared (sampo check affected --clear)")
@@ -4699,12 +4757,12 @@ def _log_steps(p, args):
         _close_metric_warning("close_steps", e)
 
 
-def _close_gain(p, b):
+def _close_gain(p, b, files=None):
     """T-5736: a pipeline task's "Measured gain" line for its close, or None. A measurement never fails a close: an error is
     logged as gain_failed (the ledger says why the line is missing) and the close goes on."""
     from sampo import measure
     try:
-        g = measure.gain(p, b)
+        g = measure.gain(p, b, files=files)
         return measure.gain_line(g) if g else None
     except Exception as e:  # noqa: BLE001
         try:
@@ -4815,6 +4873,8 @@ def _task_finish(p, args):
     args.close_cpu = None  # (task id, start, cpu list): set by the body once its reruns start
     refused = False
     try:
+        if getattr(args, "run", None):
+            guard_stored(p, c.find_brief(p, args.id), args.run)  # T-14024, T-15737: before anything runs or is written
         if not getattr(args, "credit", None):
             return _task_finish_body(p, args)
         requested = c.resolve_credit(p.root, args.credit)
@@ -4943,9 +5003,11 @@ def _task_finish_body(p, args):
             raise c.PolicyError(f"{b.id} not finished, nothing ran: a lane close needs its CHANGELOG line, or the land "
                                 f"refuses it later: pass --changelog \"<what changed, for the user>\" (or a CHANGELOG: "
                                 f"line in its Close fields)")
-        _changelog_line(p, b, fields)
-        with _span(args, "commit"):
-            _commit_task(p, b, args.commit, stack=args.stack, check=args.stack_check, with_=args.with_)
+        bullets = []
+        with _changelog_kept_on_refusal(p, b.id, bullets):
+            _changelog_line(p, b, fields, bullets)
+            with _span(args, "commit"):
+                _commit_task(p, b, args.commit, stack=args.stack, check=args.stack_check, with_=args.with_)
         if not getattr(args, "json", False):
             landed = _landed(p, b)
             print(_steps_line(args))
@@ -4960,6 +5022,8 @@ def _task_finish_body(p, args):
         early.append(duplicate)
     if not args.audit:
         early.append("--audit missing: a close needs --audit \"<how the audits were done>\"")
+    elif not args.lens and (lens_placeholder(args.audit) or lens_placeholder(args.result or "")):  # T-15229: the S self audit's text
+        early.append(f"--audit {args.audit!r} is the usage example's placeholder, not what the audit found")
     red = _red_full_check(p)
     if red:  # T-2526: T-2334 closed and committed right after its full gate failed on the same tree
         early.append(f"{b.id}: the newest full sampo check on this tree failed ({c.fit(c.plain(red[0]), 80)}"
@@ -5139,6 +5203,9 @@ def _task_finish_body(p, args):
     auto_shot = not gaps or (getattr(args, "defer_changelog", False) and getattr(args, "no_close_writer", False)
                              and all(g in _PROSE_GAPS.values() for g in gaps))
     gaps += _check_file_gaps(p, b, run=not dry and not gaps)
+    # T-12385: a close that another gate refuses shoots nothing. Lines of prose that the land still drafts are no such gate:
+    # it takes the shot first (above), and its next finish, with the lines, finds the shot there
+    auto_shot = auto_shot and all(g in _PROSE_GAPS.values() for g in gaps)
     gaps += _safe_close_gaps(p, b, wired._close_rows(p, b, (touches, diff)), dry=dry, auto_shot=auto_shot,
                              then=[(n, cmd) for kind, n, cmd in todo if kind == "step" and cmd],
                              then_ac=[(n, cmd) for kind, n, cmd in todo if kind == "ac" and cmd] + [(0, args.run)])
@@ -5203,22 +5270,23 @@ def _task_finish_body(p, args):
         for line in scope:
             print(line)
     from sampo import infra as sinfra  # T-2385: the infra files the task touched, each through its own validator (a missing one is said, not run)
-    infra = sinfra.for_task(p, b)
+    files = sinfra.touched(p, b)  # T-16034: read once for the four below; nothing between them writes to the working files
+    infra = sinfra.for_task(p, b, files=files)
     if infra:
         results.append(("final", None, "fm prove --infra", *infra))
     from sampo import migrate  # T-2386: the migration files the task touched, run up/down/up in a trusted tree
-    mig = migrate.for_task(p, b)
+    mig = migrate.for_task(p, b, files=files)
     if mig:
         results.append(("final", None, "fm prove --migration", *mig))
     from sampo import dataproof  # T-2387: the brief's invariants, before and after its data command on a copy, in a trusted tree
-    dat = dataproof.for_task(p, b)
+    dat = dataproof.for_task(p, b, files=files)
     if dat:
         results.append(("final", None, "fm prove --data", *dat))
     # T-7044: judged over every result, the appended finals too: a red infra, migration or data check is never excused
     na = _no_target_smoke(p, results, forgiven)  # a red sampo smoke with no target to check is not applicable
     excused = {**forgiven, **na}  # every red record the close does not count: its criterion or step is ticked past it
     tree, world = here
-    gain = _close_gain(p, b)  # T-5736: a pipeline task records its core-min per lane, before and after
+    gain = _close_gain(p, b, files)  # T-5736: a pipeline task records its core-min per lane, before and after
 
     def record(x):
         if late:
@@ -5366,13 +5434,15 @@ def _task_finish_body(p, args):
             c.regen_views(p)
         print(f"{b.id}: captured {f.id} — catch it earlier: {c.fit(why, 80)}")
     # T-4015: no why-not-caught nudge on an S fix: only M/L need one, and they are refused without it
-    if not rc and not getattr(args, "defer_changelog", False):  # T-3500: after the close's checks, so the audits they judged still cover the tree
-        own = _changelog_line(p, b, fields)  # T-5368: a land's close defers it to its commit, taken under the train lock
-        if own and not args.commit:  # T-6539: without --commit, the line it wrote alone is committed alone
-            _commit_changelog_line(p, b)
-    if args.commit and not rc:
-        with _span(args, "commit"):
-            _commit_task(p, need_brief(p, b.id), args.commit, stack=args.stack, check=args.stack_check, with_=args.with_)
+    bullets = []  # T-15691: what this close wrote to CHANGELOG.md, taken back out if its commit is refused
+    with _changelog_kept_on_refusal(p, b.id, bullets):  # from the line's write to the commit's end
+        if not rc and not getattr(args, "defer_changelog", False):  # T-3500: after the close's checks, so the audits they judged still cover the tree
+            own = _changelog_line(p, b, fields, bullets)  # T-5368: a land's close defers it to its commit, taken under the train lock
+            if own and not args.commit:  # T-6539: without --commit, the line it wrote alone is committed alone, or stays and is named
+                _commit_changelog_line(p, b)
+        if args.commit and not rc:
+            with _span(args, "commit"):
+                _commit_task(p, need_brief(p, b.id), args.commit, stack=args.stack, check=args.stack_check, with_=args.with_)
     if not rc and not getattr(args, "json", False):
         from sampo import ledger
         try:  # T-1065: the chain head, the anchor fm verify-ledger --head checks later
@@ -5480,11 +5550,12 @@ def _changelog_bullet_removed(p, b):
     return now.returncode == 0 and bool(re.search(rf"(?m)^-.*\({re.escape(b.id)}\)", now.stdout))
 
 
-def _changelog_line(p, b, fields):
+def _changelog_line(p, b, fields, bullets=None):
     """T-3500: the CHANGELOG line the task's Close fields carry, under '## Unreleased' (its '### Everything else' when
     there is one), once: a CHANGELOG.md that has the task's own line (a bullet ending in (ID)) is left alone, as is a
     project without the heading or a line lanes.close_line refuses (a URL, a link, another task's id). Returns True when
-    it wrote the line into a CHANGELOG.md that held no other edit (T-6539: then the line is committed alone)."""
+    it wrote the line into a CHANGELOG.md that held no other edit (T-6539: then the line is committed alone).
+    bullets (T-15691): the line written is appended to it, so a close refused at its commit can take it back out."""
     from sampo import lanes as slanes
     raw = fields.get("changelog") or ""
     # T-4075: 'none: <why>' means no line, as DOCS and Docs impact read it; T-13726: so does a line that itself says that
@@ -5494,11 +5565,12 @@ def _changelog_line(p, b, fields):
     line = slanes.close_line(raw, "changelog", b.id)[0] if raw else ""
     path = os.path.join(p.root, "CHANGELOG.md")
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", newline="") as f:  # T-15691: written back with the line ends it has
             text = f.read()
     except OSError:
         return False
-    if not line or re.search(rf"(?m)^- .*\({re.escape(b.id)}\)\.?$", text) or "## Unreleased\n" not in text:
+    eol = "\r\n" if "## Unreleased\r\n" in text else "\n"
+    if not line or re.search(rf"(?m)^- .*\({re.escape(b.id)}\)\.?\r?$", text) or f"## Unreleased{eol}" not in text:
         return False
     if _changelog_bullet_removed(p, b):  # T-8076: a reviewer who took the bullet out meant it
         print(f"{b.id}: its CHANGELOG line was not written: a commit or the working file took its bullet out. Add it back "
@@ -5513,12 +5585,14 @@ def _changelog_line(p, b, fields):
     # T-6539: the line is its own commit only when the file held no other edit before it was written
     st = c._git(p.root, "--literal-pathspecs", "status", "--porcelain", "--", "CHANGELOG.md", timeout=30, proc=True)
     clean = st.returncode == 0 and not st.stdout.strip()  # a status that failed reads as edited: no commit
-    head = text.index("## Unreleased\n")
+    head = text.index(f"## Unreleased{eol}")
     end = text.find("\n## ", head)
-    sub = text.find("### Everything else\n", head, end if end >= 0 else len(text))
-    at = sub + len("### Everything else\n") if sub >= 0 else head + len("## Unreleased\n")
-    at += text[at:at + 1] == "\n"  # past the heading's blank line
-    c.write_atomic(path, text[:at] + f"- {line}\n" + text[at:])
+    sub = text.find(f"### Everything else{eol}", head, end if end >= 0 else len(text))
+    at = sub + len(f"### Everything else{eol}") if sub >= 0 else head + len(f"## Unreleased{eol}")
+    at += len(eol) if text.startswith(eol, at) else 0  # past the heading's blank line
+    if bullets is not None:  # T-15691: the exact line, for _changelog_kept_on_refusal; before the write, so no stop between them
+        bullets.append(f"- {line}{eol}")
+    c.write_atomic(path, text[:at] + f"- {line}{eol}" + text[at:])
     # T-4007: the task's own edit, so its --commit takes the file even when another lane's merge changed it too (else
     # _theirs left it out, uncommitted, and the next merge train's fast-forward was refused over it)
     c.log_event(p, "touched", task=b.id, data={"file": path, "tool": "close"})
@@ -5526,6 +5600,70 @@ def _changelog_line(p, b, fields):
         print(f"{b.id}: its CHANGELOG line is written but not committed: CHANGELOG.md already had other edits "
               f"(commit it with them)", file=sys.stderr)
     return clean
+
+
+@contextlib.contextmanager
+def _changelog_kept_on_refusal(p, b_id, bullets):
+    """T-15691: a close that ends early after writing its CHANGELOG bullet takes back each one HEAD's own CHANGELOG.md
+    does not hold, so the next sweep finds no uncommitted line. HEAD decides, not a flag or a moved HEAD: a commit that
+    landed before a later step raised keeps its bullet, and another session's commit during the trunk wait keeps none."""
+    try:
+        yield
+    except BaseException as e:  # a Ctrl-C or an exit during the trunk wait leaves the line too
+        note = _changelog_take_back(p, b_id, bullets) if bullets else ""
+        if note:  # after the refusal, never before it: a land keeps only a close's first few hundred characters
+            if isinstance(e, Exception) and len(e.args) == 1 and isinstance(e.args[0], str) and e.args[0]:
+                e.args = (f"{e.args[0]}\n{note}",)
+            else:
+                print(note, file=sys.stderr)
+        raise
+
+
+def _changelog_take_back(p, b_id, bullets):
+    """T-15691: removes the bullets HEAD lacks. Returns what to say after the refusal ("" when nothing); it repeats no word
+    of the command, which may hold a private term. It never raises over the refusal that brought it here."""
+    head = _head_changelog(p.root)
+    if head is None:
+        return (f"{b_id}: git could not read HEAD's CHANGELOG.md, so its CHANGELOG line is left in the file as it is: "
+                f"check it before the next sweep")
+    held = set(head.splitlines())
+    gone = [x for x in bullets if x.rstrip("\r\n") not in held]
+    path = os.path.join(p.root, "CHANGELOG.md")
+    try:
+        with open(path, encoding="utf-8", newline="") as f:  # its line ends stay as they are
+            text = f.read()
+        out = text
+        for bullet in gone:  # a whole line only: a bullet that merely ends a longer line is not the close's
+            out = re.sub(rf"(?m)^{re.escape(bullet)}", "", out, count=1)
+        if out == text:
+            return ""
+        c.write_atomic(path, out)
+    except (OSError, UnicodeError) as e:
+        return f"{b_id}: its uncommitted CHANGELOG line could not be taken back out ({e}): remove it by hand"
+    return f"{b_id}: its CHANGELOG line was taken back out; to retry, run the same finish command again (it writes the line again)"
+
+
+def _head_entry(root, path):
+    """T-15691: HEAD's entry at path as (mode, text): ("", "") when HEAD holds none there, (mode, None) for a tree, None
+    when git cannot say. The one read of a HEAD entry, so a link and CHANGELOG.md are read the same way."""
+    listed = c._git(root, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path, fresh=True, fail=None, timeout=30)
+    if listed is None:
+        return None
+    for entry in listed.split("\0"):
+        meta, _, name = entry.partition("\t")
+        if name == path:
+            mode, kind, sha = meta.split()
+            if kind != "blob":
+                return mode, None
+            text = c._git(root, "cat-file", "blob", sha, fresh=True, fail=None, timeout=30)
+            return None if text is None else (mode, text)
+    return "", ""
+
+
+def _head_changelog(root):
+    """T-15691: HEAD's CHANGELOG.md, "" when HEAD holds none, None when git cannot say."""
+    entry = _head_entry(root, "CHANGELOG.md")
+    return None if entry is None else (entry[1] or "")
 
 
 def _commit_changelog_line(p, b):
@@ -6368,15 +6506,16 @@ def _close_affected(p, b, runs, args):
     --skip-affected REASON waives links on the record, never edited tests. No affected-tests command, nothing
     linked, the same command already passed here or a full gate pass covers it on this tree: nothing to run."""
     args._batch_witness = None
-    if _empty_change(p, b):  # T-14042: nothing credited and nothing touched: there is no change to test
-        return
     waive = (getattr(args, "skip_affected", None) or "").strip()
     skip, required, reached = {}, {}, {}
-    try:
-        cmd, tests, changed = affected(p, b, skipped=skip, required=required if waive else None,
-                                       reached=reached)  # T-13861: every close fills it: a waiver or deferral reads it
-    except UsageError:
-        return
+    with c.git_seen(), c.tree_held(p.root, c.worktree_tree(p.root)):  # T-16034: both only read, so each question is asked once
+        if _empty_change(p, b):  # T-14042: nothing credited and nothing touched: there is no change to test
+            return
+        try:
+            cmd, tests, changed = affected(p, b, skipped=skip, required=required if waive else None,
+                                           reached=reached)  # T-13861: every close fills it: a waiver or deferral reads it
+        except UsageError:
+            return
     if not cmd or (runs.get(cmd) or (1,))[0] == 0:
         return
     if waive and cmd != required.get("cmd"):
@@ -6462,11 +6601,10 @@ def _close_affected(p, b, runs, args):
             # T-7702, T-13861: a lane may leave broad links to the merge suite. That suite makes
             # its own selection and cannot certify direct readers we have only named in a log.
             unrun = _require_reached(p, b, reached, tests, changed, defer=True)
-            decision = {"refused": "reached tests"} if unrun else {"deferred": "land gate"}
-            c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "sized": c.fit(line, 200),
-                                                              **decision, "reached_unrun": unrun[:20], "s": 0.0},
-                        session=session())
-            if unrun:
+            if unrun:  # T-15090: a refusal is recorded; a deferral to the land's gate is not (nothing reads a mark of it)
+                c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "sized": c.fit(line, 200),
+                                                                  "refused": "reached tests", "reached_unrun": unrun[:20], "s": 0.0},
+                            session=session())
                 raise c.PolicyError(f"{b.id} not finished: reached tests still need a passing check on this tree: "
                                     f"{', '.join(unrun)}. Run them as evidence before deferring the remaining links.")
             _step_note(args, "affected", "deferred to the land's gate")
@@ -7729,14 +7867,47 @@ def _close_drafter(p, b, *, docs_only=False):
     if not os.path.isdir(path):
         return None
     drafter = train._Drafter(p, b, path, str(b.meta.get("base") or ""), b.section(slanes.CLOSE_FIELDS), allow_none=True)
+    # T-12385: a draft is kept per lane tip, so an accept again at the same tip reads it and writes no new one
+    tip = c._git(path, "rev-parse", "HEAD", fresh=True).strip()
+    store = os.path.join(p.dir, "drafts", f"{b.id}.json") if p is not None else ""  # no project, no store: drafted anew
+    kept = _kept_drafts(store, tip) if store else {}
 
     def draft(kind):
         if docs_only and kind != "docs":  # T-12816: retry can derive docs from Git and must leave missing prose open
             return ""
+        if kind in kept:
+            return kept[kind]
         line = drafter(kind)
-        return slanes.close_line(line, "changelog", b.id)[0] if kind == "changelog" and line else line
+        line = slanes.close_line(line, "changelog", b.id)[0] if kind == "changelog" and line else line
+        if line and tip and store:  # a failed draft ('') is asked again; an answer, even 'none: <why>', is kept for this tip
+            kept[kind] = line
+            _keep_drafts(p, b.id, tip, kept)
+        return line
     draft.prepare_close = getattr(drafter, "prepare_close", None)
     return draft
+
+
+def _kept_drafts(store, tip):
+    """T-12385: the drafts kept for lane tip `tip` (a dict of field to line), {} for another tip or none kept."""
+    try:
+        with open(store, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not tip or not isinstance(data, dict) or data.get("tip") != tip or not isinstance(data.get("drafts"), dict):
+        return {}
+    return {k: v for k, v in data["drafts"].items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def _keep_drafts(p, tid, tip, drafts):
+    """T-12385: keeps the drafts of one lane tip. A cache the close rebuilds on a miss, so it is written without fsync,
+    and a store that can't be written costs the next accept a draft, never this one its line. The lines are a model's
+    reading of the lane, so they are kept redacted."""
+    store = os.path.join(p.dir, "drafts", f"{tid}.json")
+    with contextlib.suppress(OSError, c.PrivateTermsUnreadable):
+        kept = {k: c.redact_local(v) for k, v in drafts.items()}
+        os.makedirs(os.path.dirname(store), exist_ok=True)
+        c.write_atomic(store, json.dumps({"tip": tip, "drafts": kept}), durable=False)
 
 
 _PROSE_GAPS = {
@@ -7857,7 +8028,39 @@ def _done_only_gaps(p, b, args, ptier=None):
     if c.owes_close_fields(ptier or c.ptier_now(b)[0], b.tier):  # T-5715: normal and risky only
         impact = c.redact(args.docs) if args.docs else b.section("Docs impact")
         gaps += sdocs.task_docs(p.root, impact, c.lane_base(p.root, b))[0]  # T-6026: the same base as fm task done
-    return gaps + _child_gaps(p, b) + _kind_gaps(b, c.first_touch(p, b.id))
+    return gaps + _child_gaps(p, b) + _kind_gaps(b, c.first_touch(p, b.id)) + _k_gaps(p, b)
+
+
+def _k_gaps(p, b):
+    """T-15420: a criterion whose -k leaves out a test class proves less than it says, whoever wrote the work: the finish says so
+    before any check runs. It refuses where a lane, at its own tip and before its merge, edits that class and no criterion runs it
+    (T-15595). Anywhere else the same is one line: in the main checkout the diff holds other tasks' commits too, and after a merge
+    the file has moved on. So is a class that only names a changed file. Each line is said once in a run."""
+    cmds = [(n, cmd) for n, cmd in b.verify_cmds() if cmd and c._runner_selectors(cmd)[1]]  # T-15595: -kX too
+    if not cmds:  # no -k, no diff to read
+        return []
+    view, red, unsure = _task_view(p, b), b.meta.get("trunk_red_classes"), []
+    if view[3] is None and b.meta.get("base") and c.git_root(p.root):  # what can't be read isn't passed as covered
+        left = {cmd: "git gave no diff of the change, so whether the -k leaves out a test class it edits can't be said: retry the "
+                     "close, or run the whole module" for _, cmd in cmds}
+    else:
+        left = {}
+        for cmd, why in c.k_leaves_out_changed([cmd for _, cmd in b.verify_cmds()], view[3], p.root, red, unsure):
+            left[cmd] = f"{left[cmd]}; {why}" if cmd in left else why  # one command can name two modules
+    lane = b.meta.get("lane")
+    own = bool(lane) and os.path.realpath(lane) == os.path.realpath(p.root) and not _merged_lane_tip(p, b)
+    for n, cmd in cmds:
+        problems = [] if own or cmd not in left else [left[cmd]]
+        problems += [why for x, why in unsure if x == cmd]
+        for problem in problems or ([] if cmd in left else c.k_leaves_out_reached(cmd, list(view[0]) or b.meta.get("scope"), p.root, red)):
+            if (b.id, n, problem) not in _K_WARNED:
+                _K_WARNED.add((b.id, n, problem))
+                print(f"sampo: note: {b.id} AC{n}: {problem}", file=sys.stderr)
+    return [Gap(f"AC{n}: {cmd} :: {left[cmd]} (sampo task ac {b.id} edit {n} --verify CMD)", "evidence")
+            for n, cmd in cmds if own and cmd in left]
+
+
+_K_WARNED = set()  # T-15595: the -k notes this process has said: accept and finish read the gaps more than once
 
 
 def _checks_self_docs(files, added=()):
@@ -7940,7 +8143,9 @@ def _close_file_gaps(p, b, then, *, with_=None, later=None, dry=False):
 def _design_gaps(p, b, lane, names, dry=False):
     """T-12270: the design critic's gaps for the task's changed files `names` (the lane base `lane`). A dry run's look is
     read but not spent (critic.dry_run): a preflight never records a round."""
-    from sampo import critic
+    from sampo import concerns, critic
+    if concerns._unchanged_here(p, b):  # T-13842: `names` holds its scope here, and it changed none of it
+        return []
     with critic.dry_run() if dry else contextlib.nullcontext():
         return critic.gaps(p, _lane_project(p, b), b, names, lane)
 
@@ -8253,11 +8458,23 @@ def _trunk_held_by(p, waited):
             f"waited {waited:.0f}s): {tail}")
 
 
+def _head_link(root, parent):
+    """T-15691: the target HEAD holds at parent when HEAD holds it as a link (mode 120000), else None. A read that fails
+    raises: nothing is taken for committed on a guess."""
+    entry = _head_entry(root, parent)
+    if entry is None:
+        raise UsageError(f"cannot confirm what HEAD holds at {parent}: nothing was committed")
+    mode, target = entry
+    return target if mode == "120000" else None
+
+
 def _commit_link_paths(root, files, excluded):
     """T-7185: git accepts the replacement link itself and stages the old directory's deletions with it.
-    A descendant pathspec would cross the link. Never widen a partial selection to the whole directory."""
+    A descendant pathspec would cross the link. Never widen a partial selection to the whole directory.
+    T-15691: a link HEAD already holds, with the same target, replaces nothing: the paths behind it are not this commit's."""
     selected = set(files)
     links, covered, directories = set(), set(), set()
+    held = {}  # parent -> the target HEAD holds for it (None: HEAD holds no link there)
     for path in [*files, *excluded]:
         parts = path.split("/")
         for n in range(1, len(parts)):
@@ -8267,6 +8484,17 @@ def _commit_link_paths(root, files, excluded):
             if not os.path.islink(os.path.join(root, parent)):
                 directories.add(parent)
                 continue
+            if parent not in held:
+                held[parent] = _head_link(root, parent)
+            if held[parent] is not None:
+                if held[parent] == os.readlink(os.path.join(root, parent)):
+                    covered.update(x for x in (parent, path) if x in selected)
+                    break
+                if parent not in selected:  # a link the task selected itself is its new one: judged below, as any link
+                    if path in selected:
+                        raise UsageError(f"cannot commit {path}: link {parent} differs from HEAD's, so it is not "
+                                         "committed here")
+                    break  # an excluded path behind a link this commit does not touch is not refused for it
             if parent not in selected:
                 if path in selected:
                     raise UsageError(f"cannot commit {path}: its parent {parent} is an unselected link")
@@ -8277,7 +8505,7 @@ def _commit_link_paths(root, files, excluded):
             covered.add(path)
             break
     if not links:
-        return files
+        return [path for path in files if path not in covered]
     # Include both the current index and HEAD. A deletion already staged may have left the index.
     for args in (("ls-files", "-z"), ("ls-tree", "-r", "-z", "--name-only", "HEAD")):
         names = c.git_paths(c._git(root, "--literal-pathspecs", *args, "--", *sorted(links),
@@ -8287,6 +8515,17 @@ def _commit_link_paths(root, files, excluded):
         if other := next((name for name in names if name not in selected), None):
             raise UsageError(f"replacing a directory with a link would also remove excluded file {other}")
     return [path for path in files if path not in covered]
+
+
+def _merging(root):
+    """T-15691: whether a merge or a cherry-pick is unconcluded in this checkout; a git that cannot say counts as one.
+    During one, git makes no partial commit, and a git add settles conflicts while a reset puts resolved entries
+    back to HEAD and the state ref stays, so the next commit drops the other side."""
+    gitdir = c._git(root, "rev-parse", "--git-dir", fresh=True, fail=None, timeout=30)
+    if gitdir is None:
+        return True
+    gitdir = os.path.join(root, gitdir.strip())
+    return any(os.path.exists(os.path.join(gitdir, ref)) for ref in ("MERGE_HEAD", "CHERRY_PICK_HEAD"))
 
 
 def _sibling_writes(p, b, elsewhere, message, dry):
@@ -8317,6 +8556,9 @@ def _sibling_writes(p, b, elsewhere, message, dry):
         if not pairs:
             continue
         names = [x for x, _ in pairs]
+        if _merging(r):  # T-15691: a git add here would settle that repo's conflicts, and a partial commit is refused in a merge
+            raise UsageError(f"{b.id}: a merge, cherry-pick or revert is in progress in {r}, and git makes no partial commit "
+                             "during one: nothing was committed there and its index is as it was; conclude it, then close again")
         staged = [s for s in listed.split("\0") if s]
         other = sorted(s for s in staged if s not in names)
         if other:
@@ -8377,6 +8619,20 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None, 
         if out is None:  # T-8253: a failed status read is no empty answer: nothing is committed on it
             raise UsageError(f"{b.id}: git status failed, so nothing was committed: retry the close")
         files += [e[3:] for e in out.split("\0") if len(e) > 3]
+    # A close of a lane's task runs in the main checkout, where files no lane made lay untracked (another project's
+    # notes, a stray report): they are nobody's work of this batch, so they stay out of the commit and untracked as
+    # they were. Only what the lane that works this task holds is its own here, and what the task itself wrote here (one
+    # made in a lane may be worked in this checkout).
+    if (lane := _task_lane(p, b)) and os.path.realpath(lane) != os.path.realpath(p.root):
+        out = c._git(p.root, "ls-files", "-z", "--others", "--exclude-standard", "--full-name", ":/", timeout=30, fail=None)
+        if out is None:  # as above: an unread list would commit the strays
+            raise UsageError(f"{b.id}: git could not list the untracked files, so nothing was committed: retry the close")
+        untracked, own = set(out.split("\0")), set(c.task_touches(p, b.id))
+        kept = [f for f in files if f not in untracked or f in own or os.path.lexists(os.path.join(lane, f))]
+        if len(kept) != len(files) and not dry:
+            print(f"{b.id}: left out {len(files) - len(kept)} untracked file(s) of this checkout its lane never "
+                  f"made: {', '.join(c.plain(f) for f in files if f not in kept)[:200]}")
+        files = kept
     others = _others(p, b)
     theirs = _theirs(p, b, files, others)
     files = [f for f in files if f not in theirs]
@@ -8508,14 +8764,21 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None, 
         trailer += ["--trailer", f"Unproven: {', '.join(kinds)}"]
     # T-6500, T-3591: the trunk moves only when no train runs beside it, and the credential scan reads the index that the
     # commit takes: both under the lock, so a train's wait can't let other files get staged between scan and commit
+    def unstage():  # T-15691: never during a merge (_merging)
+        if not _merging(p.root):
+            subprocess.run(git("reset", "-q", "--", *files), capture_output=True)
     try:
         with _trunk_turn(p):
+            if _merging(p.root):
+                raise UsageError(f"{b.id} is {b.status}, but the commit failed: a merge, cherry-pick or revert is in progress "
+                                 "in this checkout (or git could not say), and git makes no partial commit during one: the "
+                                 "index is as it was; conclude it, then run the finish again")
             add = run("add", "-A", "--", *addable) if addable else subprocess.CompletedProcess([], 0, "", "")
             if add.returncode == 0:  # T-0132: nothing that looks like a credential goes into a commit Foreman makes
                 from sampo import secrets
                 leaks = secrets.staged_leaks(p.root, files)
                 if leaks is None or leaks:
-                    subprocess.run(git("reset", "-q", "--", *files), capture_output=True)
+                    unstage()
                     raise UsageError(_leak_error(b, leaks, False))
             if add.returncode == 0 and not subprocess.run(
                     git("diff", "--cached", "--quiet", "--", *files)).returncode:
@@ -8532,11 +8795,11 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None, 
                 return
             # only the task's files (and so only what was scanned), whatever else was staged before (T-0132 review)
             done = add.returncode == 0 and run("commit", "-q", "-m", message, *trailer, "--", *files)
-    except UsageError:  # T-6620: a refusal (the lock wait, a credential) leaves none of the task's files staged
-        subprocess.run(git("reset", "-q", "--", *files), capture_output=True)
+            if not done or done.returncode:  # T-15691: a hook that refuses the commit leaves nothing staged, as a lock wait does
+                raise UsageError(f"{b.id} is {b.status}, but the commit failed: {((done and done.stderr) or add.stderr).strip()[:300]}")
+    except BaseException:  # T-6620: a refusal (lock wait, credential, failed commit) or a Ctrl-C leaves no task file staged
+        unstage()
         raise
-    if not done or done.returncode:
-        raise UsageError(f"{b.id} is {b.status}, but the commit failed: {((done and done.stderr) or add.stderr).strip()[:300]}")
     sha = c._git(p.root, "rev-parse", "--short", "HEAD").strip()
     listed = c.git_paths(c._git(p.root, "show", "--name-only", "-z", "--format=", "HEAD", fail=None))
     held = ("files not listed" if listed is None else  # a display: the commit is made either way
@@ -9439,6 +9702,10 @@ def task_prove_hunks(p, b, args, *, snapshot=None):
         args.hunks_result = {"total": 0, "proven": 0, "unproven": []}
         return 0 if getattr(args, "quiet", False) else out(
             args, args.hunks_result, f"{b.id}: no code hunks to prove (tests and docs aren't mutated)")
+    # T-15461: a direct caller with no run (the CLI without --run) must not reach run_command with None. The refusal
+    # follows the no-code-hunks exit: a docs or tests change has nothing to run per hunk, so it needs no --run.
+    if not getattr(args, "run", None):
+        raise UsageError(f"sampo task prove {b.id} --hunks needs --run CMD: the check each reversed hunk is run with")
     shown = hunks[:args.max]
     fixtures = {f: fixtures[f] for f, _, _, _ in shown if f in fixtures}
     deadline = getattr(args, "deadline", None)
@@ -9523,6 +9790,7 @@ def task_prove_hunks(p, b, args, *, snapshot=None):
                     limit = control_end - time.time()
                     if limit <= 0:
                         return expired()
+                guard_stored(p, b, command, root=wt)  # T-15737: judged in the tree it runs in, here and with each hunk put back
                 code, output, readers[command] = _fixture_check(wt, command, limit, fixtures, "after")
                 if fixtures and command.startswith("cargo test "):
                     passed[command] = _cargo_outcomes(output, "ok", None)
@@ -9606,6 +9874,15 @@ def task_prove_hunks(p, b, args, *, snapshot=None):
                     unreached += len(shown) - index - 1
                     break
                 touch(wt, f)
+                try:  # T-15737: with a hunk put back, a script the check names is the one of before the change
+                    for command, _ in checks:
+                        guard_stored(p, b, command, root=wt)
+                except c.PolicyError:
+                    skipped.append(f"{f} {at}: not run (the guard refuses the check with this put back)")
+                    if automatic or not restore(wt, f):
+                        unreached += len(shown) - index - 1
+                        break
+                    continue
                 limit = allowance()
                 if deadline is not None and limit <= 0:  # applying a patch can spend the last of the budget
                     unreached += len(shown) - index
@@ -10300,6 +10577,9 @@ def task_prove(p, args):
     import shutil
     from sampo import map as smap
     b = need_brief(p, args.id)
+    for cmd in filter(None, (args.run, getattr(args, "same", None))):  # T-14024: no typed command moves the state folder
+        for folder in {task_root(p, b), p.root}:  # --same runs in the second
+            guard_stored(p, b, cmd, root=folder)  # T-15737: the guard's other checks too, before the start tree's run and this one's
     if getattr(args, "withdraw_check", None) is not None:
         from sampo import checkguard
         return checkguard.withdraw(p, b, args)
@@ -10310,7 +10590,7 @@ def task_prove(p, args):
     if getattr(args, "same", None):
         return task_prove_same(p, b, args)
     if not args.run:
-        raise UsageError("sampo task prove ID --run CMD (or --hunks, --vacuous, --same CMD)")
+        raise UsageError("sampo task prove ID --run CMD (or --hunks --run CMD, --vacuous, --same CMD)")
     root = task_root(p, b)
     base = c.start_point(root, b)  # T-8558: a brief with no start commit (a recovered or adopted lane) forks from its lane
     if not base:
@@ -10394,6 +10674,7 @@ def task_prove(p, args):
             red_cap = max(red_cap if red_cap > 0 else PROVE_RED_T, PROVE_RED_MIN)
             # T-6822: one cap for the whole red run, as CHANGELOG says (120 s), however many changed test files it runs
             _check_prove_cd(wt, args.run, p.root, root, b.meta.get("lane"))
+            guard_stored(p, b, args.run, root=wt)  # T-14024, T-15737: the start tree's own scripts, which this run reads, not the lane's
             gaps = _kept_import_gaps(wt, root, (f for f in tests if f not in kept), kept)
             red = c.run_command(wt, args.run, min(args.timeout, red_cap), pipefail=True)
             if red[0] == 124 and c.SLOT_WAIT_MSG in (red[1] or ""):  # T-12394: a red run that only queued never ran: no red
@@ -10406,7 +10687,7 @@ def task_prove(p, args):
             c._git(p.root, "worktree", "remove", "--force", wt, timeout=60)
     runtime = _lane_cli(root)  # T-14450: a lane whose own CLI is not loaded warns, and the record names the CLI that ran
     green_at = time.monotonic()
-    green = c.run_command(root, args.run, args.timeout, pipefail=True)
+    green = c.run_command(root, args.run, args.timeout, pipefail=True, env=_run_env(root))
     green_s = time.monotonic() - green_at
     moved = c.worktree_id(root) != tree  # T-13855: the rows keep the start tree, and say so when the tree moved
     note = _ran_in(p, root, b)  # T-7765: a recorded lane that this run did not use says so, as evidence does
@@ -10512,6 +10793,7 @@ def _run_at(p, rev, cmd, timeout):
         if wt is None:
             raise UsageError(f"git worktree add at {rev[:12]} failed")
         guard_stored(p, c.active_brief(c.load_briefs(p), p.lane), cmd, root=wt)  # T-0901 review: --vacuous runs stored verifies
+        _refuse_moved_run(cmd, wt)  # T-14024: that tree's own scripts, which the run reads
         return c.run_command(wt, cmd, timeout)
 
 
@@ -10576,7 +10858,7 @@ def task_prove_same(p, b, args):
         raise UsageError(f"{b.id} has no start snapshot: --same needs the tree the task started from")
     tree = c.worktree_id(p.root)  # T-13855: the tree the current-side run starts from; a move during it makes the record inconclusive
     before = _run_at(p, base, args.same, args.timeout)
-    after = c.run_command(p.root, args.same, args.timeout)
+    after = c.run_command(p.root, args.same, args.timeout, env=_run_env(p.root))
     norm = lambda r: (r[0], _VOLATILE.sub("#", r[1]).strip())  # noqa: E731
     same = norm(before) == norm(after)
     moved = c.worktree_id(p.root) != tree
@@ -11589,7 +11871,7 @@ def _bench(p, b, cmd, n, timeout, under=None):
             if left is not None and left <= 0:
                 return times, (124, f"--timeout {timeout:g}s reached after {len(times)} of {n} runs")
             t = time.monotonic()
-            code, output = c.run_command(root_dir, cmd, left, env)
+            code, output = c.run_command(root_dir, cmd, left, env or _run_env(root_dir))
             if code:
                 return times, (code, output)
             times.append(time.monotonic() - t)
@@ -11598,6 +11880,7 @@ def _bench(p, b, cmd, n, timeout, under=None):
     with bisecthunk.scratch_worktree(p.root, base, "fm-bench-") as wt:  # T-3309: takes its own record along, prunes no other's
         if wt is None:
             raise UsageError(f"git worktree add at {base[:12]} failed")
+        guard_stored(p, b, cmd, root=wt)  # T-14024, T-15737: the start tree's own scripts, which its side runs
         shimdir = os.path.join(os.path.dirname(wt), "shim")
         os.mkdir(shimdir)
         mine, notes = shim(wt, shimdir)
@@ -11966,7 +12249,7 @@ def _not_verified(p, b, files):
             and not any(fnmatch.fnmatch(f, g) for globs in gates for g in globs)
             and not any(t in files or c.ran_green(passed, t, p.root) for t in smap.tests_for(m, [f]))]
     return (f"not verified: {', '.join(bare[:8])}{' …' if len(bare) > 8 else ''} — no linked test changed or ran "
-            f"(sampo task prove {b.id} --hunks names the hunks no check notices)") if bare else None
+            f"(sampo task prove {b.id} --hunks --run CMD names the hunks no check notices)") if bare else None
 
 
 def _change_size(p, b, files, plan=False):
@@ -15458,9 +15741,15 @@ def cmd_decide(args):
     conf = getattr(args, "confidence", None)
     if conf is not None and not (str(conf).isdecimal() and 0 <= int(conf) <= 100):  # T-2337
         raise UsageError("--confidence is a whole percent, 0-100: how likely this decision is not reversed")
+    origin = None
+    if args.task:  # T-15769: the root and role it was written from, and the look refused last: the design check reads them
+        from sampo import critic
+        origin = critic.decision_origin(p, args.task)
     unquoted = _write_decision(p, args.decision, args.why, args.rejected, args.kind, args.reverses, args.task,
                                getattr(args, "revisited", None), revisit, cites=getattr(args, "cites", None),
-                               check=getattr(args, "check", None), confidence=conf)
+                               check=getattr(args, "check", None), confidence=conf, origin=origin)
+    if origin and args.decision.startswith("design:") and (gap := critic.decision_gap(p, origin, args.decision)):
+        print(f"sampo: warning: this decision settles no design check: {gap}.", file=sys.stderr)
     if unquoted:  # T-4845: recorded, but no reader counts it until its cite quotes the user's own words
         print(f"sampo: warning: this steer won't count: {unquoted}. Record it again quoting the prompt: --cites "
               "\"user steer DATE: <whole sentences of the user's prompt>\"", file=sys.stderr)
@@ -15497,7 +15786,7 @@ def cmd_decide(args):
 
 
 def _write_decision(p, decision, why="", rejected="", kind="reversible", reverses=None, task=None, settles=None,
-                    revisit="", locked=False, cites=None, check=None, confidence=None, move=None):
+                    revisit="", locked=False, cites=None, check=None, confidence=None, move=None, origin=None):
     def cell(v):
         return c.redact((v or "").replace("|", "\\|").replace("\n", " ").strip())
     words = lambda v: cell(v).replace("]", ")")  # a tag's words can't close the tag early
@@ -15533,7 +15822,7 @@ def _write_decision(p, decision, why="", rejected="", kind="reversible", reverse
                 c.write_atomic(path, cur)
                 raise
         c.log_event(p, "decision", task=task, data={"decision": decision, "why": why, "rejected": rejected,
-                                                     "kind": kind, "reverses": reverses}, session=session())
+                                                     "kind": kind, "reverses": reverses, **(origin or {})}, session=session())
     return unquoted  # T-4845: why a steer row won't count ("" when it does, or isn't a steer)
 
 
@@ -15938,8 +16227,14 @@ def cmd_drive(args):
         + (f"; weekly pace bar {bar:g}%" if bar is not None else "")
         + (f"; pace drops {args.pace}" if "pace_drops" in extra else "")
         + (f"; lane pilot {args.pilot}" if "pilot_off" in extra else "")
-        + (f"; round first {'on (gen ' + str(extra['round_first']) + ')' if extra['round_first'] else 'off'}"
-           if "round_first" in extra else "") + ".")
+        + (_round_first_said(args.round_first, extra["round_first"]) if "round_first" in extra else "") + ".")
+
+
+def _round_first_said(asked, gen):
+    from sampo import rune
+    if asked == "on" and rune.retired_off():  # T-15593: core._round_first holds nothing then
+        return "; round first: nothing is held, Genesis is switched off"
+    return f"; round first {'on (gen ' + str(gen) + ')' if gen else 'off'}"
 
 
 def cmd_posture(args):
@@ -17145,7 +17440,8 @@ def cmd_sentinel(args):
 
 
 def first_bad(p, cmd, good, bad, timeout):
-    """The first commit between good and bad where cmd fails (git bisect run in a throwaway worktree), or None."""
+    """The first commit between good and bad where cmd fails (git bisect in a throwaway worktree), or None. cmd: a predicate,
+    or a shell command, which the guard judges on each commit it runs on, without any task's grants (T-15737)."""
     from sampo import bisecthunk
     if not good or not bad or good == bad:
         return None
@@ -17153,15 +17449,10 @@ def first_bad(p, cmd, good, bad, timeout):
         if wt is None:
             return None
         try:
-            if callable(cmd):
-                return bisecthunk.bisect_predicate(wt, cmd, good, bad, timeout)
-            c._git(wt, "bisect", "start", bad, good, timeout=60)
-            _, out = bisecthunk.run_group(["git", "bisect", "run", "sh", "-c", cmd], wt, max(60, timeout * 20),
-                                          capture=True)  # a timeout gives no output: no first bad commit
+            check = cmd if callable(cmd) else bisecthunk.command_predicate(p, cmd, None)
+            return bisecthunk.bisect_predicate(wt, check, good, bad, timeout)
         finally:
             c._git(wt, "bisect", "reset", timeout=60, fail=None)  # its refs/bisect live in the shared repo
-    m = re.search(r"^([0-9a-f]{40}) is the first '?bad'? commit", out, re.M)  # newer git quotes it
-    return m.group(1) if m else None
 
 
 def cmd_snapshots(args):
@@ -17381,6 +17672,10 @@ def cmd_bisect(args):
     if not good:
         raise UsageError(f"{args.good} isn't a commit here")
     predicate, label = args.run, args.run
+    if args.run:  # T-15737: the hook saw it only as an argument; refused here at once, and judged again on each commit it runs on
+        from sampo import bisecthunk
+        guard_stored(p, act, args.run)
+        predicate = bisecthunk.command_predicate(p, args.run, act)
     if getattr(args, "card", None):
         from sampo import bisecthunk
         if args.timeout <= 0:
@@ -17390,7 +17685,8 @@ def cmd_bisect(args):
     sha = first_bad(p, predicate, good, head, args.timeout)
     if not sha:
         return out(args, {"sha": None}, f"No first bad commit between {good[:10]} and HEAD for `{label}`: it fails "
-                                        f"at the good end too, passes at HEAD, or bisect couldn't run.")
+                                        f"at the good end too, passes at HEAD, gives no verdict (a time limit, exit 125, or 128 "
+                                        f"and above), or bisect couldn't run.")
     subject = c.plain(c._git(p.root, "log", "-1", "--format=%s", sha, timeout=10).strip())[:120]
     files = c.git_paths(c._git(p.root, "show", "--name-only", "-z", "--format=", sha, timeout=10, fail=None))
     shown, left = c.more(files if files is not None else ["(could not be listed)"], 12, "--json")
@@ -17402,7 +17698,7 @@ def cmd_bisect(args):
         found = bisecthunk.culprit_hunks(p.root, sha, predicate, args.timeout)
         payload.update(hunks=found["hunks"], hunks_total=found["total"], hunks_tested=found["tested"],
                        hunks_skipped=found["skipped"], unreverted=found["unreverted"], passes_at_sha=found["passes_at_sha"],
-                       fails_at_parent=found["fails_at_parent"], error=found["error"])
+                       fails_at_parent=found["fails_at_parent"], error=found["error"], hunks_refused=found["refused"])
         text += "\n" + bisecthunk.report(found)
     return out(args, payload, text)
 
@@ -17412,7 +17708,11 @@ def _bisect(p, r, timeout):
     HEAD (bad); the first bad commit is captured as a FIX naming it and its task. None when it can't run."""
     good = c._git(p.root, "log", "-1", "--format=%H", *c.trailer_grep(r["task"]), timeout=30).strip()
     head = c._git(p.root, "rev-parse", "HEAD", timeout=10).strip()
-    sha = first_bad(p, r["cmd"], good, head, timeout)
+    try:  # T-15737: judged as the sentinel's own run was, without the closed task's grants
+        sha = first_bad(p, r["cmd"], good, head, timeout)
+    except c.PolicyError as e:  # a script as an older commit has it: the failing check is still reported, with no culprit
+        print(f"sampo: note: no bisect of {c.cmd_for_log(r['cmd'], 120)}: {e}", file=sys.stderr)
+        return None
     if not sha:
         return None
     subject = c.plain(c._git(p.root, "log", "-1", "--format=%s", sha, timeout=10).strip())[:100]
@@ -18941,11 +19241,11 @@ class _OwnView:
         """The whole change as diff text, including untracked files in the supplied or current snapshot."""
         root = self.p.root
         if self.span:
-            return c._git(root, "diff", *self.span, timeout=300, fail=None)
+            return c._git(root, "diff", *c.PLAIN_DIFF, *self.span, timeout=300, fail=None)
         land = self._landing()
         if not land:
             return c.task_diff(root, self._start, tree=tree) if self._start else None
-        parts = [c._git(root, "diff", parent, sha, timeout=300, fail=None) for sha, parent in land[2]]
+        parts = [c._git(root, "diff", *c.PLAIN_DIFF, parent, sha, timeout=300, fail=None) for sha, parent in land[2]]
         parts.append(c.task_diff(root, "HEAD", tree=tree))
         return None if None in parts else "".join(parts)
 
@@ -20794,7 +21094,8 @@ def cmd_audit(args):
     pasts = {lens: _past_findings(p, lens) for lens in infos}
     names = [x for x in lenses if x != "self"]
     sections = names  # `how` below asks only whether any lens besides self is to run
-    focus = "".join(f"\nFocus: {n}" for n in args.note)
+    from sampo import auditrun  # T-6113: the focus notes are data, fenced as a file's text is
+    focus = auditrun.focus_text(args.note)
     by_lens = infos
     # T-0216: --split gives each lens group its own fresh-context reviewer; default one reviewer reads the diff once
     groups = [g for g in ([[x for x in grp if x in by_lens] for grp in SPLIT_GROUPS]
@@ -21196,9 +21497,14 @@ def cmd_next(args):
     escalated = [x for x in briefs if x.meta.get("pilot_escalated") and x.status not in c.CLOSED]
     for esc in sorted(escalated, key=lambda x: x.status != "active")[:2]:
         from sampo import lanepilot  # T-10450: the repeat count reads the ledger, not the meta
+        from sampo import lanes as _lanes
+        # T-15463: `lane fixes` refuses a headless lane (no builder agent on record); resume takes it back with its findings where
+        # it can (T-15594: not out of a person's block, nor a planned lane the land did not park)
+        takes, route = (True, f"sampo lane fixes {esc.id}") if _lanes.fixes_for(p, esc)["agent"] else _lanes.resume_route(p, esc)
         over += (f" · {esc.id} escalated by the lane pilot{lanepilot.escalation_count(p, esc)}: "
                  f"{c.fit(str(esc.meta['pilot_escalated']), 160)}; "
-                 f"a new fix needs its own findings (sampo lane fixes {esc.id}), or fix it by hand")
+                 + (f"a new fix needs its own findings ({route}), or fix it by hand" if takes else
+                    f"no builder takes it as it is, so fix it by hand: {route}"))
     if b and b.status == "active":  # T-0631: beliefs still open, each with what would kill it
         beliefs = [f"A{n} {t.split(' — kill: ')[0]} (dead if {t.split(' — kill: ')[1]})"
                    for n, tag, _, t in b.assumptions() if tag in (None, "assumed") and " — kill: " in t]
@@ -22164,7 +22470,7 @@ def _build_parser(only=None):
     s.add_argument("--cites", metavar="REF", help="what it rests on: the user's message, a veto or a decision (T-0654)")
     s.add_argument("--check", metavar="CMD", help="what proves a standing rule holds: sampo genesis check, sampo exam "
                                                   "scorecard, sampo outcomes --questions --none [--since TS] or python3 "
-                                                  "plugin/tests/run.py test_…; sampo genesis sweep "
+                                                  "plugin/tests/run.py test_…; sampo genesis steer "
                                                   "runs it (T-2167)")
     s.add_argument("--revisit", metavar="TRIGGER",
                    help='"after YYYY-MM-DD" or "when PATH changes": sampo next brings the decision back then')
@@ -22191,6 +22497,22 @@ def _build_parser(only=None):
                                                        "only those) (T-0958)")
     s.add_argument("-n", type=int, default=30)
 
+    s = add("tree", lazy("sampo.treerun", "cmd"), tier=("Finding your way", 439), help="a TREE over a project: one call "
+            "reads the user's wishes, splits the project into small pieces, audits each, checks the findings and writes one "
+            "plan in waves; a detached, paid, read-only job, here or over ssh (T-15274); resume goes on without the words, "
+            "wishes shows what it understood, compare checks a local model's kinds against Claude (T-15275)")
+    s.add_argument("action", choices=["run", "resume", "status", "plan", "wishes", "list", "stop", "compare"])
+    s.add_argument("words", nargs="*", help='run: what you want of the project, in your own words; resume, status, plan, wishes, '
+                                            'stop: the tree\'s id (default: the newest); compare: the id, then the kinds to check')
+    s.add_argument("--local", nargs="+", metavar="KIND", help="run: of the node kinds sampo tree compare has passed, only these are "
+                                                             "answered by a model on this machine (default: each that passed)")
+    s.add_argument("--due", action="store_true", help="resume: the tree here that may go on by itself now, if any (the tick asks it)")
+    s.add_argument("--host", metavar="USER@HOST:PATH", help="run: on that machine, with its own claude; of its ~/requests "
+                                                            "only the files that name the project folder's name are read")
+    s.add_argument("--pieces", type=int, default=120, help="run: limits splitting, not the total: past this many pieces none "
+                                                           "is split further, and each is still read (default 120)")
+    s.add_argument("--max-usd", type=float, help="run: the most this tree may cost, the checks and the plan kept back from "
+                                                 "it (default 40, or what is left of the day; at least what a small tree needs)")
     s = add("research", cmd_research, tier=("Finding your way", 440), help="save a research/recon summary into the project's research/")
     rsp = s.add_subparsers(dest="research_cmd", required=True)
     r = rsp.add_parser("add")
@@ -22336,7 +22658,7 @@ def _build_parser(only=None):
     t.add_argument("--scope", action="append")
     t.add_argument("--depends", action="append")
     t.add_argument("--raw")
-    t.add_argument("--source", default="user", choices=["user", "discovered", "followup", "self"])
+    t.add_argument("--source", default="user", choices=list(c.CAPTURE_SOURCES))
     t.add_argument("--from", dest="from_id")
     t.add_argument("--replan", action="store_true", help="with --from: re-plan a planned task that already has criteria")
     t.add_argument("--redo", metavar="ID", help="recreate a dropped task: keep its start point and edited files")
@@ -22551,7 +22873,7 @@ def _build_parser(only=None):
     t.add_argument("--withdraw-check", metavar="WHY", help="the lead takes back the check written before the work (checks.writer), "
                                                            "with its criterion, and says why; the close shows it")
     t.add_argument("--hunks", action="store_true",
-                   help="revert each code hunk of the task's diff alone: name the ones the check doesn't notice")
+                   help="revert each code hunk of the task's diff alone and run --run CMD on it (required): name the ones the check doesn't notice")
     t.add_argument("--max", type=int, default=20, help="--hunks: at most this many hunks (one check run each)")
     g = t.add_mutually_exclusive_group()
     g.add_argument("--step", type=int)
@@ -22610,6 +22932,8 @@ def _build_parser(only=None):
     t = tadd("unblock")  # T-1877
     t.add_argument("id", help=some + "; back to planned, or captured while it has no criteria")
     t.add_argument("reason", nargs="?")
+    t.add_argument("--missing", metavar="WHAT", help="part of it is still missing though trunk holds the rest: say what and where. It stays "
+                                                     "in the queue as work, not as a close to be made (also for a task that is not blocked)")
     t.add_argument("--decide", metavar="TEXT", help="record a decision while unblocking one task "
                                                     "under the project lock")
     t.add_argument("--decide-why", metavar="WHY", default="", help="explain the decision supplied with --decide")
@@ -22629,13 +22953,20 @@ def _build_parser(only=None):
             "plus installed plugins' skills (suggest, search, show, list, check; inject on|off: the edit-time card; "
             "stats: which cards fired)")
     s.add_argument("action", nargs="?", default="suggest", choices=["suggest", "search", "show", "list", "check", "source",
-                                                                    "inject", "stats", "gaps", "draft", "admit"])
+                                                                    "inject", "stats", "gaps", "draft", "admit", "grow"],
+                   help="grow --model PROFILE [--area AREA] [-n N]: your own model names missing cards and writes them, each "
+                        "linted and doubted by a fresh context; they are staged, not in the library (T-15256)")
+    s.add_argument("--model", help="grow: the model profile that writes, one of your own")
+    s.add_argument("--workers", type=int, default=1, help="grow: cards written at once (default 1, at most 8)")
     s.add_argument("--root", action="append", help="gaps: scan this project root (repeatable; default: all registered); "
                    "check: the Sampo checkout whose cards to lint (default: the one you're in, else the installed one)")
-    s.add_argument("--into", help="admit: the library's cards folder (default: Sampo's own)")
+    s.add_argument("--into", help="admit: the library's cards folder (default: Sampo's own); grow: the folder the topics "
+                   "and staged cards go to (default: in Sampo's state folder)")
+    s.add_argument("--drafts", metavar="DIR", help="grow: a folder of AREA/NAME.md first versions; the model only doubts and mends them")
+    s.add_argument("--topics", metavar="DIR",help="grow: a folder of AREA.tsv files with topics to write (name, title, what it must cover)")
     s.add_argument("words", nargs="*", help="search: topic words; show: a card name or plugin:skill")
     s.add_argument("--area", help="list: one area's cards")
-    s.add_argument("-n", type=int, default=12, help="suggest: at most this many cards")
+    s.add_argument("-n", type=int, default=12, help="suggest, grow: at most this many cards (12)")
     s.add_argument("--days", type=int, help="stats: only injections of the last N days (default: all), with the share of "
                    "the builder briefs of those days that carry their card (T-12579)")
     s.add_argument("--section", action="append", help="show: only these sections (verify, test, do, avoid, review); "
@@ -23852,8 +24183,11 @@ def _build_parser(only=None):
     s.add_argument("--all-projects", dest="all_projects", action="store_true",
                    help="every project's transcripts in one report: failed calls by tool and error, interrupted turns, "
                         "API errors and routines of 3-5 calls (T-6388); --days is the window")
-    s.add_argument("--file", action="store_true", help="--all-projects: a task per failure class and routine seen in "
-                                                       "2+ sessions, and a cardmine request per routine (T-6388)")
+    s.add_argument("--file", action="store_true", help="--all-projects: a small finding per failure class and routine "
+                                                       "seen in 2+ sessions (a failure in 10+ is a task), and a cardmine "
+                                                       "request per routine (T-6388, T-15386)")
+    s.add_argument("--small", action="store_true", help="the small findings Sampo's own passes recorded instead of filing a "
+                                                        "task each, by kind, newest first (T-15386)")
 
     s = add("misses", lazy("sampo.selfaware", "cmd_misses"), tier=("Reports", 1032),
             help="what the user had to point out: logged misses by class and per day (T-3126)")
@@ -24757,7 +25091,8 @@ def _build_parser(only=None):
                                                                "request, composed from the project (T-0375)")
     s.add_argument("--request", help="the user's words, verbatim")
     s = add("genesis", lazy("sampo.rune", "cmd_genesis"), tier=("Finding your way", 455), help="the Genesis tower's "
-            "home under research/genesis: gen-0 kept verbatim, tower docs filed in shape, every generation's status (T-2078)")
+            "home under research/genesis: gen-0 kept verbatim, tower docs filed in shape, every generation's status (T-2078); "
+            "its spending verbs are SWITCHED OFF (T-15275: TREE is the one engine), status, ledger and put still work")
     s.add_argument("action", nargs="?", choices=("status", "init", "put", "export", "live", "publish", "check", "step",
                                                  "draft", "spec", "select", "confirm", "seed", "drift", "sweep", "exam", "frontier",
                                                  "novelty", "grow", "steer", "review", "moonshot", "underworld", "towers",
@@ -24810,7 +25145,8 @@ def _build_parser(only=None):
                                                     "'dismissed: <reason>'; its filed task is dropped (T-2501)")
     s.add_argument("--settle", action="store_true", help="publish: wait out the rest of the window first (the detached "
                                                          "publish a tower change starts)")
-    s = add("kalevala", lazy("sampo.kalevala", "cmd_kalevala"), tier=("Finding your way", 459), help="Kalevala: one Genesis "
+    s = add("kalevala", lazy("sampo.kalevala", "cmd_kalevala"), tier=("Finding your way", 459), help="SWITCHED OFF (T-15275): TREE "
+            "is Sampo's one engine for improving; status still reads the records. Kalevala: one Genesis "
             "tower per aspect with open coverage (plus problem solving, memory, efficiency), each sealed from the root gen-0 "
             "and its aspect; status lists them; watch reads each tower's state (read only, T-3082); step runs each tower's next genesis step as a job; gen writes Kalevala's "
             "next generation (its tower set and setup) and select N judges it by the towers' exam results (T-3081)")
@@ -24924,8 +25260,14 @@ def _build_parser(only=None):
                    "mutant-ID (--at findings) try their kept proof again the same way")
     s = add("exam", lazy("sampo.louhi", "cmd_exam"), tier=("Finding your way", 456), help="a seeded exam of throwaway repos in six "
             "languages with planted defects and hidden keys; agents answer, scores go to the Genesis exam.jsonl (T-2079)")
-    s.add_argument("action", nargs="?", choices=("status", "gen", "run", "grade", "check", "scorecard", "long", "runs", "steer", "models", "taxonomy", "loop", "gap", "hard"),
-                   help="hard status | check [PACK]: the hard tier's packs in machine-local state; check admits a pack only when its "
+    s.add_argument("action", nargs="?", choices=("status", "gen", "run", "grade", "check", "scorecard", "long", "runs", "steer", "models", "taxonomy", "loop", "gap", "hard", "lead", "art", "review", "papers", "plan"),
+                   help="plan check | run --model PROFILE [--n N]: a model plans who does what and when from papers and later notes; the marks are "
+                        "the rules it keeps and the hour it ends (T-15519); papers check | run --model PROFILE [--n N]: a model answers questions about made-up folders of papers and writes a letter, "
+                        "every mark computed (T-15513); review gen [--n N] | check | run --model PROFILE [ID...]: a model reviews this project's own past changes and proves each "
+                        "finding by a test, which counts when it fails on the change and passes with the fix that followed (T-15429); art run|sheet --model PROFILE [ID...]: a model designs pages from briefs, sees them as a browser draws them, "
+                        "and sheet lays each beside the one Claude made, without saying which is which (--from FOLDER: beside another maker's ID/index.html; T-15254); lead gen [--n N] | check | run --model PROFILE [ID...]: a model hands the items of one request to scripted "
+                        "workers, finds the false reports and merges the work; gen builds requests from this project's own past "
+                        "changes, check proves the grader without a model (T-15253); hard status | check [PACK]: the hard tier's packs in machine-local state; check admits a pack only when its "
                         "start tree fails every fix check, its reference passes each check 3 times, doing nothing scores zero and "
                         "the start tree holds no hidden file; each refusal names its check, exit 1 unless admitted (T-5054); "
                         "hard plan FILE shows a comparison's arms, bars, decoys and stop rules with no model call, hard register "
@@ -25305,6 +25647,14 @@ def _build_parser(only=None):
                    "windows its commits in 180 days, a district per folder, over an SVG poster (city.html; T-1653); "
                    "graph: the task graph in 3D, open and linked tasks in layers by what they wait on, depends_on as "
                    "edges, status as colour, over an SVG poster; run it again to refresh (graph.html; T-1654)")
+    s = add("sealed", lazy("sampo.sealed", "cmd_sealed"), tier=("Running elsewhere", 1136),
+            help="a model of your own (a local server or one on your network) makes a change in a sealed copy of the project: "
+                 "the committed files with their last 30 commits, no network, no home folder. It works with three tools and no step plan, a fresh "
+                 "context then tries the change, and the result is one commit on a new branch sealed/ID for you to review. "
+                 "Nothing is merged and no file of yours is touched (T-15235)")
+    s.add_argument("request", nargs="+", help="what to change, and how to see that it works")
+    s.add_argument("--model", help="the model profile (default: models.json's, a local server; a paid one only when named)")
+    s.add_argument("--minutes", type=int, default=50, choices=range(5, 241), metavar="N", help="the longest it may work, 5 to 240 (default 50)")
     s = add("code", lazy("sampo.smith", "cmd_code"), tier=("Running elsewhere", 1135),
             help="Sampo Code: run a request through Sampo's loop on any model (local server, models.json or an API "
                  "key); the model fills the plan and picks one action at a time, the harness guards, verifies and "

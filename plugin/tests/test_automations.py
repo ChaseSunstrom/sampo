@@ -21,6 +21,7 @@ from helpers import SampoTestCase
 from sampo import automations as au
 from sampo import cli
 from sampo import core
+from sampo import eco
 
 
 def entry(name="gate", point="gate", run="true", dry_run="true", inputs=("Makefile",), **more):
@@ -262,10 +263,9 @@ class Events(Base):  # T-5476: an event point runs its trusted entries, cut at a
         got = self.fm("automations", "propose", "--capture").stdout
         self.assertIn('run = "tools/notes.sh --week"', got)
         self.assertIn('inputs = ["tools/notes.sh"]', got)
-        filed = [b for b in core.load_briefs(p) if "Automate a hand step" in b.title]
-        self.assertEqual(len(filed), 1)
+        self.assertEqual(len([row for row in eco.small_rows(p) if "Automate a hand step" in row["text"]]), 1)
         self.fm("automations", "propose", "--capture")
-        self.assertEqual(len([b for b in core.load_briefs(p) if "Automate a hand step" in b.title]), 1)
+        self.assertEqual(len([row for row in eco.small_rows(p) if "Automate a hand step" in row["text"]]), 1)
         block = got[got.index("[[entry]]"):]
         self.assertEqual(au.parse(block, self.root)[1], [], "what it prints is what `set` takes")
         self.put(au.parse(block, self.root)[0][0])

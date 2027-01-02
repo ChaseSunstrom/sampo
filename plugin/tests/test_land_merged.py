@@ -1007,6 +1007,29 @@ class Merged(MergedHelpers):  # the close and sweep tests; the helpers above ser
                         "an empty file matches any empty trunk blob but proves no content: it stays")
         self.assertFalse(self.done(ids[1]))
 
+    def test_a_batch_close_commits_no_untracked_file_of_the_main_checkout(self):
+        ids = self.lanes_ready(2)
+        os.makedirs(os.path.join(self.repo, "notes"), exist_ok=True)
+        strays = {"stray.txt": "nobody's\n", "notes/stray.txt": "another project's\n", "with space.txt": "x\n"}
+        for name, text in strays.items():  # untracked in the main checkout, made by no lane
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write(text)
+        self.hand_merge(1, 2)
+        r = self.sweep()
+        self.assertTrue(all(self.done(t) for t in ids), r.stdout + r.stderr)
+        shown = self.git("log", "--name-only", "--format=%s", "HEAD~4..HEAD")
+        for name in strays:
+            self.assertNotIn(name, shown, f"{name}: a file no member's lane made is in no commit the close made")
+        for n in (1, 2):  # the members' own files are committed as before
+            self.assertIn(f"f{n}.txt", shown)
+        self.assertIn("CHANGELOG.md", shown)
+        status = subprocess.run(["git", "-C", self.repo, "status", "--porcelain", "-z", "-uall"],
+                                capture_output=True, text=True).stdout  # -z: a name with a space is not quoted
+        for name, text in strays.items():
+            with open(os.path.join(self.repo, name)) as f:
+                self.assertEqual(f.read(), text, f"{name} is still there")
+            self.assertIn(f"?? {name}\0", status, f"{name} is still untracked")
+
     def test_a_later_log_line_does_not_hide_a_task_a_land_left_for_a_hand_close(self):  # T-8418 review
         ids = self.lanes_ready(2)
         with open(os.path.join(self.tmp, "lane2", "wip.txt"), "w") as f:

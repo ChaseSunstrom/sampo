@@ -2,14 +2,41 @@
 run, before the figure summed over its worker threads (which, with -j 8, adds up to about 8 times the wall)."""
 import contextlib
 import json
+import math
 import os
+import tempfile
 import threading
 import time
+import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from helpers import ForemanTestCase
 
 import run
+from sampo import cli, core as c, lanes
+
+
+class WorkNotWait(unittest.TestCase):
+    """T-16033: the whole suite's limit is its work's at the most load, whatever the load is as it starts (waits for a slot
+    are load, and come later), and the run is given that limit."""
+
+    def test_the_run_gets_the_same_limit_at_no_load_and_at_high_load(self):
+        want = math.ceil(3 * 9000 / 2 * cli.SIZED_MARGIN)  # 9000 s of work on 2 slots
+        need = SimpleNamespace(returncode=0, stdout=json.dumps({"seconds": 9000, "slots": 2, "known": 1}))
+        with tempfile.TemporaryDirectory() as wt:
+            os.makedirs(os.path.join(wt, "plugin", "tests"))
+            with open(os.path.join(wt, "plugin", "tests", "run.py"), "w") as f:
+                f.write("\ndef estimate_suite(times, jobs):\n    pass\n")
+            for factor in (1, 30):
+                with self.subTest(factor=factor), \
+                        mock.patch.object(c, "load_scaled", side_effect=lambda s: s * factor), \
+                        mock.patch.object(lanes.subprocess, "run", return_value=need), \
+                        mock.patch.object(lanes, "cpu_env", return_value={}), \
+                        mock.patch.object(lanes, "_pm_strict_landing", return_value=False), \
+                        mock.patch.object(c, "run_command", return_value=(0, "OK")) as started:
+                    lanes._pm_first_run(SimpleNamespace(dir="ignored"), wt, "2" * 40, "python3 plugin/tests/run.py", 3600, {})
+                    self.assertEqual(started.call_args.args[2], want)
 
 
 class WaitWall(ForemanTestCase):

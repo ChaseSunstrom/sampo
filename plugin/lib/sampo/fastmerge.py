@@ -41,6 +41,7 @@ PROBES = 4  # alone-probes at once
 RESUME_SECONDS = 600.0  # T-11981: a merged-tree run that its deadline cut gets this long to run the classes it did not reach
 _NOT_RUN_COUNT = re.compile(r"(?m)^not run \((?:worker or local admission )?deadline\): (\d+)$")  # run.py's deadline header: classes left unrun
 JUDGE_SECONDS = 1200  # total test budget, including comparisons and all rounds of individual lane probes
+JUDGE_PER_FILE = 100  # T-15695: and this for each test file past ten: 37 files took 45 to 58 min on a busy host, so 20 could not end
 _JUDGE_END = contextvars.ContextVar("quick_merge_deadline", default=None)
 # T-11529: the most classes trunk's drift may add to the judge. A lane far behind trunk reaches most of the suite through
 # it (T-8029: about 240 test files for a 3-file change, an hour on a loaded host); past this the post-merge verify, which
@@ -182,6 +183,10 @@ def _selected(cmd, tests, got):
     why = ""
     if c.partial_tests(out):
         why = "skipped or partial tests"
+        named = re.findall(r"(?m)^run\.py: not every test ran in: (.+)$", out)  # T-15613: which, not every module of the check
+        if named:
+            why += " in " + c.fit(c.redact(c.plain(named[-1])), 400)
+            tests = ()
     elif code == 0 and (c.failed_summary(out) or train._ANY_RED.search(out)):
         why = "the check reported failures despite exit zero"
     elif code == 0 and c._RUN_PY.search(cmd):
@@ -942,8 +947,11 @@ def _judged(p, main, base, live, template, refused, stats=None, shapes=True, pas
                 if shapes:  # T-13167: the default quick land leaves them to shape_run, on trunk, out of band
                     tests += [t for t in (f"plugin/tests/{m}.py" for m in c.repo_shape_modules()) if t not in tests]
                 wide = len(tests) > cli.HUB_CAP
-                if trunk is None and (wide or (not shapes and c.load_factor() >= 1.5)):
-                    # Wide suites and default quick lands on a busy host judge the entire candidate first.
+                if not rnd and (end := _JUDGE_END.get()) is not None:  # once: later rounds judge no more files
+                    _JUDGE_END.set(end + JUDGE_PER_FILE * max(0, len(tests) - 10)  # (the caller's reset drops it)
+                                   + JUDGE_SECONDS * (c.load_factor(cap=3) - 1))  # T-15695: 8 files were cut twice at load 55
+                if trunk is None and (wide or c.load_factor() >= 1.5):
+                    # Wide suites, and any quick merge on a busy host, judge the entire candidate first (T-15695: an explicit --now too).
                     # A green needs no baseline. For a red, _cover probes every failing module fresh on trunk.
                     trunk = ("deferred", set(), "")
                 # A changed test can catch a semantic conflict minutes before a large suite reaches it.

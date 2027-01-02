@@ -13,7 +13,7 @@ from sampo import lanes
 # The call that repeats a test can be separate from the caller that owns its original run.
 # Require both ends and their link. Do not follow arbitrary code into unrelated record readers.
 OWNERS = {
-    ("lanes", "_pm_judge"): ("pm_verify",),
+    ("lanes", "_pm_judge"): ("_pm_verify_claimed",),  # T-16030: pm_verify holds the claim around it
     ("release", "_rerun_red"): ("ship", "_affected_first"),
 }
 # These are selectors, independent probes and comparisons, not attempts to explain a failed first run.

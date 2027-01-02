@@ -1,0 +1,31 @@
+{
+  "name": "skipped-tests-any",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the tests a folder or glob marks as skipped, pending, expected to fail, disabled or ignored (pytest and unittest skips, it.skip and xit, t.Skip, #[ignore], @Disabled and @Ignore, RSpec xit and pending), each with its file, line, marker, reason text and test name where the line gives one.",
+  "examples": [
+    "which tests are skipped in this repo",
+    "list the disabled or ignored tests with their reasons",
+    "any pytest.mark.skip or xfail left in the tests",
+    "show every it.skip and xit with its file and line",
+    "are there #[ignore] tests in the Rust code",
+    "which JUnit tests are @Disabled and why",
+    "list the t.Skip calls in the Go tests"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to search, relative to the worktree: a folder such as tests (its files are searched), a glob such as tests/*.py, or * for the whole tree; a dot (.) is refused, so use *"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

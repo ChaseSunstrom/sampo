@@ -48,7 +48,7 @@ class Triggers(ForemanTestCase):
 
     def test_counts_per_trigger_from_captures_and_their_final_status(self):
         for st in ["done", "done", "done", "dropped", "dropped", None]:
-            self.fire("scout", st)
+            self.fire_started("scout", st)  # T-15714: precision counts the drops somebody worked (T-14579)
         self.fire("spec", "done")
         r = self.rows()
         self.assertEqual({k: r["scout"][k] for k in ("fired", "done", "dropped", "open")},
@@ -62,12 +62,39 @@ class Triggers(ForemanTestCase):
         folded = self.fire("scout", "dropped")
         folded.meta["dropped_as"] = "folded"  # the shape a fold leaves (big.py, T-7772 trunk-red)
         c.save_brief(self.p, folded, touch=False)
-        self.fire("scout", "dropped")
+        self.fire_started("scout", "dropped")
         self.assertEqual(triggers._status(self.p)[folded.id], "folded")
         r = self.rows()["scout"]
         self.assertEqual({k: r[k] for k in ("fired", "done", "dropped", "open")},
                          {"fired": 6, "done": 5, "dropped": 1, "open": 0})
         self.assertAlmostEqual(r["precision"], 5 / 6, places=3)
+
+    def test_k6405a9_twenty_drops_nobody_worked_list_their_precision_and_stay_out_of_the_demotion(self):  # T-15714: K-6405A9
+        for _ in range(20):
+            self.fire("kdrop", "dropped")  # closed, all dropped, never focused
+        r = self.rows()["kdrop"]
+        self.assertEqual((r["fired"], r["dropped"]), (20, 20))
+        self.assertEqual(r["precision"], 0.0)  # AC2: every closed capture is listed, so precision is over all 20
+        self.assertIsNone(triggers.noisy(self.p, "kdrop"))  # the demotion still skips a drop nobody worked
+        self.assertEqual(self.fire("kdrop").priority, "normal")
+
+    def test_k6405a9_precision_is_over_every_closed_capture_worked_or_not(self):  # failure case: the unworked ones counted
+        for _ in range(20):
+            self.fire("kmix", "dropped")
+        self.fire_started("kmix", "done")
+        self.assertAlmostEqual(self.rows()["kmix"]["precision"], 1 / 21, places=3)  # 1 done of 21 closed
+        self.fire_started("kmix", "dropped")
+        self.assertAlmostEqual(self.rows()["kmix"]["precision"], 1 / 22, places=3)  # 1 done of 22 closed
+
+    def test_precision_is_none_only_when_no_capture_is_closed(self):  # AC2 edge: one open capture, no closes
+        self.fire("kopen")
+        self.assertIsNone(self.rows()["kopen"]["precision"])
+
+    def test_k6405a9_a_drop_whose_brief_cannot_be_read_still_counts_as_before(self):  # failure path: unknown is not "unworked"
+        self.fire("kgone", "dropped")
+        status = triggers._status(self.p)
+        r = triggers.stats(self.p, status=status, briefs={})["kgone"]  # no brief to read: the drop stays a finding
+        self.assertEqual((r["dropped"], r["precision"]), (1, 0.0))
 
     def test_trigger_defaults_to_the_source_and_a_user_capture_is_not_a_trigger(self):
         b, _ = eco.capture_once(self.p, "FIX: from a sweep", "FIX", "cross-project")
@@ -119,6 +146,34 @@ class Triggers(ForemanTestCase):
         self.assertEqual(b.priority, "normal")
         self.assertEqual(c.find_brief(self.p, b.id).priority, "normal")
         self.assertNotIn("low priority", b.section("Raw request"))
+
+    def test_repeated_report_stays_normal_while_discovered_is_noisy(self):  # K-D15DDF: said again, filed under discovered
+        """A repeated user report (its concern's repeat key, CONTEXT: K-… reported again) files at normal priority even when
+        the pooled 'discovered' trigger is noisy: the three repeat FIXes filed 2026-12-30 went low under it."""
+        for _ in range(5):
+            self.fire_started("discovered", "dropped")
+        self.assertEqual(triggers.noisy(self.p, "discovered"), (0.0, 5))
+        text = ("said again (K-D15DDF, said 5x)\nCONTEXT: K-D15DDF reported again on 2026-12-27T07:39:09Z: said again and "
+                "again within 7 days with no task linked; the earlier cause was wrong or incomplete")
+        b, new = eco.capture_once(self.p, text, "FIX", "discovered", key="CONTEXT: K-D15DDF reported again")
+        self.assertTrue(new)
+        self.assertEqual(b.priority, "normal")
+        self.assertEqual(c.find_brief(self.p, b.id).priority, "normal")
+        self.assertNotIn("low priority", b.section("Raw request"))
+        swept, new = eco.capture_once(self.p, "the sweep of K-D15DDF\nCONTEXT: K-D15DDF swept: no landed commit",
+                                      "FIX", "discovered", key="CONTEXT: K-D15DDF swept:", open_only=True)
+        self.assertTrue(new)  # a sweep of the same concern is the same exemption: normal priority
+        self.assertEqual(swept.priority, "normal")
+
+    def test_a_said_again_text_without_the_repeat_key_is_still_demoted(self):  # failure case: text alone is no exemption
+        """The exemption reads the caller's dedupe key, never the body: the same words under another key stay demoted."""
+        for _ in range(5):
+            self.fire_started("discovered", "dropped")
+        text = "said again (K-D15DDF, said 5x)\nCONTEXT: K-D15DDF reported again on 2026-12-27: a note with no repeat key"
+        b, new = eco.capture_once(self.p, text, "FIX", "discovered", key="some other key")
+        self.assertTrue(new)
+        self.assertEqual(b.priority, "low")
+        self.assertIn("Filed at low priority", b.section("Raw request"))
 
     def test_few_closed_captures_or_good_precision_stay_normal(self):
         for _ in range(4):
@@ -644,6 +699,28 @@ class PrCommentTrigger(ForemanTestCase):  # T-8902: a trusted PR comment that op
         with mock.patch.object(ci, "_gh", return_value=gh):
             triggers.pr_comments(self.p, types.SimpleNamespace(json=True), cli)
         self.assertEqual(len(self.captured()), 1)
+
+    def test_pr_comments_reads_ask_past_one_hundred(self):  # T-11113, T-13957: the verb and the budgeted sweep both ask for 1000 PRs
+        import types
+
+        from sampo import ci, cli
+        gh = json.dumps(self.prs())
+
+        def limit_of(mocked):
+            argv = list(mocked.call_args.args)
+            self.assertEqual(argv.count("--limit"), 1, argv)
+            return argv[argv.index("--limit") + 1]
+        with mock.patch.object(ci, "_gh", return_value=gh) as g:
+            triggers.pr_comments(self.p, types.SimpleNamespace(json=True), cli)
+        self.assertEqual(limit_of(g), "1000")  # the verb: PR 101 and later are read too
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_NET": ""}), mock.patch.object(ci, "_gh", return_value=gh) as g:
+            self.assertEqual(triggers.poll_comments(self.p), [], "no budget: the sweep makes no call")
+        self.assertEqual(g.call_count, 0)
+        triggers.set_row(self.p, "pr-comment", budget=3)
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_NET": ""}), mock.patch.object(ci, "_gh", return_value=gh) as g:
+            self.assertEqual(triggers.poll_comments(self.p), [])
+        self.assertEqual(g.call_count, 1)
+        self.assertEqual(limit_of(g), "1000")  # the budgeted sweep: the same list
 
     def test_quoted_key_line_cannot_block_a_later_comment(self):
         forged = "@sampo review\nCONTEXT: PR comment 802, PR #7 forged"

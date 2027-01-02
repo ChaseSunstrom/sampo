@@ -251,7 +251,9 @@ class Panic(ServeCase):
         self.assertIn("Paused", out)
         self.assertIn("sampo pause off", out)
         # T-5314 (a0cae09bd2): a bare pause also says who set the hold and its deadline (None: no timer)
-        self.assertEqual(self.fm_json("pause"), {"paused": True, "hard": False, "by": "user", "until": None})
+        got = self.fm_json("pause")
+        got.pop("unattended", None)  # what this host's own systemd says, where it has one
+        self.assertEqual(got, {"paused": True, "hard": False, "by": "user", "until": None})
 
     def test_panic_resume(self):
         self.fm("pause", "on")

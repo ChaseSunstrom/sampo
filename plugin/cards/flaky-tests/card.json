@@ -1,0 +1,34 @@
+{
+  "name": "flaky-tests",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the test cases that pass in one of several JUnit XML runs and fail in another, each with the runs that passed and failed it and the failure message from each failing run.",
+  "examples": [
+    "which tests are flaky across these two CI runs",
+    "tests that passed in run1.xml but failed in run2.xml",
+    "find the flaky tests between the last three junit reports",
+    "did any test change result between the two runs",
+    "which tests fail only sometimes, from these junit files",
+    "compare the repeated runs and list the tests that went both ways"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["paths"],
+    "properties": {
+      "paths": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "format": "path",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "description": "the JUnit XML report of each run, relative to the worktree, two to twenty files, in run order"
+      }
+    }
+  },
+  "files": ["$paths"]
+}

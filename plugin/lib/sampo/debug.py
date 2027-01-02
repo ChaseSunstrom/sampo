@@ -116,6 +116,8 @@ def cmd_whyred(args):
     if not args.cmd:
         raise cli.UsageError("fm whyred CMD (the minimal hunks that turn CMD red), or fm whyred --suspects [FILE]")
     p = cli.resolve(args)
+    act = c.active_brief(c.load_briefs(p), p.lane)
+    cli.guard_stored(p, act, args.cmd)  # T-15737: the hook saw it only as an argument
     base, _ = _base(p)
     diff = c.task_diff(p.root, base)
     units = _units(diff or "")
@@ -140,6 +142,7 @@ def cmd_whyred(args):
                 if ap.returncode:
                     return False  # these hunks don't apply without the others: not a candidate
             runs[0] += 1
+            cli.guard_stored(p, act, args.cmd, root=work)  # a script it names as this subset of the change has it
             return c.run_command(work, args.cmd, args.timeout)[0] != 0
         if red([]):
             return cli.out(args, {"red_at_base": True}, f"`{args.cmd}` fails on the task's start tree too: the "
@@ -233,6 +236,7 @@ def cmd_record(args):
     p = cli.resolve(args)
     if sys.version_info < (3, 12):
         raise cli.UsageError("fm record needs Python 3.12+ (sys.monitoring)")
+    cli.guard_stored(p, c.active_brief(c.load_briefs(p), p.lane), args.cmd)  # T-15737: the hook saw it only as an argument
     work = tempfile.mkdtemp(prefix="fm-record-")
     try:
         with open(os.path.join(work, "sitecustomize.py"), "w") as f:

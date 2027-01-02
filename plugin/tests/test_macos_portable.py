@@ -349,7 +349,7 @@ class Shards(unittest.TestCase):
         self.assertEqual(shards, list(range(1, len(shards) + 1)))
         self.assertGreaterEqual(len(shards), 2)
         self.assertEqual(self.pair("deadline")[1], 1380)
-        self.assertEqual(self.pair("timeout")[1], 480)
+        self.assertEqual(self.pair("timeout")[1], 700)
         divisor = re.search(r"--shard \$\{\{ matrix\.shard \}\}/\$\{\{ matrix\.experimental && \d+ \|\| (\d+) \}\}", self.run_line)
         self.assertEqual(int(divisor.group(1)), len(shards))
 

@@ -96,6 +96,16 @@ class PostMergeKnownRed(test_postmerge.PmCase):
         lanes.pm_verify(self.p, self.repo, self.sha)
         self.assertEqual((self.rec(self.sha)["state"], self.ran()), ("pending", [tip]))
 
+    def test_a_later_trunk_commit_that_leaves_the_known_red_standing_keeps_the_hold(self):
+        # T-7586 failure case: trunk moved on, but its known red still fails there, so the hold is not released and
+        # the merge gets no full run (only the probe on the newer trunk ran).
+        self.lane("unrelated")
+        self.git("merge", "--no-ff", "-qm", "unrelated", "b-unrelated")
+        tip = self.git("rev-parse", "HEAD")
+        lanes.pm_verify(self.p, self.repo, self.sha)
+        self.assertEqual((self.rec(self.sha)["state"], self.ran()), ("pending", [tip]))
+        self.assertEqual(self.rec(self.sha).get("holds"), 1)
+
 
 class PilotCase(LandCase):
     tier = "S"
@@ -2086,16 +2096,17 @@ class PilotHaiku(PilotHaikuCase):
 
     def test_a_real_lens_past_its_wall_is_ended_and_reported_as_a_timeout(self):  # T-7145: no stub reason, the real child
         self.plan_reviews({})  # no scripted replies: every lens runs the real review, and self.attempts records each
-        wall = mock.patch.object(lanepilot, "LENS_WALL_S", 1)  # every lens's stub reviewer sleeps 30 s: all pass the wall
+        wall = mock.patch.object(lanepilot, "LENS_WALL_S", 1)  # every lens's stub reviewer sleeps far longer: all pass the wall
         wall.start()
         self.addCleanup(wall.stop)
-        slow = mock.patch.dict(os.environ, {"STUB_SLEEP": "30"})
+        sleeps = int(30 * busy_factor())  # T-16034: the round's own work takes longer under load, never as long as a lens left running
+        slow = mock.patch.dict(os.environ, {"STUB_SLEEP": str(sleeps)})
         slow.start()
         self.addCleanup(slow.stop)
         t0 = time.time()
         r = self.pilot()
         elapsed = time.time() - t0
-        self.assertLess(elapsed, 20, f"the lenses were not ended at the wall: {elapsed:.1f} s")
+        self.assertLess(elapsed, sleeps * 2 / 3, f"the lenses were not ended at the wall: {elapsed:.1f} s")
         self.assertNotEqual(r["outcome"], "accepted", r)
         self.assertIn("timed out", r["reason"])
         self.assertEqual(sorted(t[0] for t in self.attempts), ["adversary", "edge", "intent"], "one run per lens")
@@ -8927,6 +8938,10 @@ class StallRoot(ForemanTestCase):
         with self.awaiting([self.TID]) as aw:
             aw.side_effect = lambda p, b, q, fresh=False: [self.TID] if q == 0 else []
             self.assertTrue(self.gate().startswith("no builder return and a commit in the last 30 min"), self.gate())
+            # T-15240: the pilot's own fix commit, its line still in the spool behind a busy lock: 27 minutes of review ended on this wait
+            for tid, sha, held in (("T-1", self.TIP, True), (self.TID, "f" * 40, True), (self.TID, self.TIP, False)):
+                with self.subTest(tid=tid, sha=sha), mock.patch.object(lanepilot, "_spool_read", return_value=[("pilot_commit", tid, {"sha": sha, "round": 1})]):
+                    self.assertEqual(self.gate().startswith("no builder return"), held)
 
     def test_B_a_lane_whose_builder_never_returned_and_not_awaiting_a_merge_says_so(self):
         with self.awaiting([]):
@@ -11235,6 +11250,17 @@ class WaitingNoBuilder(LaneResume):  # T-12151 (T-11207, T-10515): 'waiting for 
             self.assertIn(f"sampo lane resume {tid}", got[0][1])
             action = c.next_for(p)[2]
         self.assertTrue(action.startswith("STUCK lane"), action[:200])
+
+    def test_t15594_the_stuck_line_names_resume_only_where_it_takes_the_lane(self):
+        tid, path = self.lane("one")
+        for status, named in (("active", f"sampo lane resume {tid} starts a fresh builder"),
+                              ("blocked", f"no builder verb takes it as it is, by hand: sampo task unblock {tid} once its block "
+                                          f"is settled, then cd {path} && sampo focus {tid}")):
+            with self.subTest(status=status), mock.patch.object(lanes, "_newest", return_value=time.time() - 3600):
+                p = self.waiting(tid, path, status=status, builder="", recoveries=[c.now()] * lanes.RESUME_CAP)
+                got = lanes.waiting_escalations(p, c.load_briefs(p))
+                self.assertEqual([t for t, _ in got], [tid], got)
+                self.assertTrue(got[0][1].endswith(named), got)
 
     def test_a_waiting_lane_with_relaunches_left_reads_no_git_for_the_escalation(self):
         # T-13839: the runner's own lane is never a line, so each Stop need not read its git status and log

@@ -2,6 +2,7 @@
 Foreman (T-0241), the user's steers as judged cases (T-0242) and a shadow-user soak (T-0243)."""
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -188,8 +189,10 @@ class Judged(_Bench):
         self.fm("bench", "build", "--judged", env=self.env)
         self.fm("bench", "run", "--ids", self.docs, "--label", "j", env=dict(self.env, STUB_DOCS="1"))
         judge = [x for x in self.calls() if "--plugin-dir" not in x["args"]][-1]
-        self.assertIn("<diff>", judge["stdin"])
-        self.assertIn("</reply>", judge["stdin"])
+        fenced = re.search(r"\n<diff-([0-9a-f]{32})>\n(.*)\n</diff-\1>", judge["stdin"], re.S)
+        self.assertTrue(fenced, judge["stdin"])  # a fence with a random part, which the change can't close by itself
+        self.assertIn("+++ b/", fenced.group(2))
+        self.assertIn(f"\n</reply-{fenced.group(1)}>", judge["stdin"])
         n = len(self.calls())
         res = json.loads(self.fm("bench", "run", "--ids", self.docs, "--label", "k", "--json",
                                  env=dict(self.env, STUB_FAIL="1"), check=False).stdout)

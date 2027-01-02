@@ -1,0 +1,35 @@
+{
+  "name": "coverage-uncovered-ranges",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the line ranges each source file of an lcov or Go cover profile marks as never run, merged into spans such as 10-12 and 15, with the uncovered and instrumented line counts.",
+  "examples": [
+    "which lines of src/app.py are not covered",
+    "uncovered line ranges in coverage/lcov.info",
+    "what does the Go cover profile say is never run in pkg/x.go",
+    "list the untested lines per file in the coverage report",
+    "show the spans of code no test reached, from cover.out",
+    "which lines are missing from coverage for billing.py"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "the coverage report, relative to the worktree: an lcov file (lcov.info) or a Go cover profile (cover.out, starting with a mode: line)"
+      },
+      "file": {
+        "type": "string",
+        "maxLength": 300,
+        "default": "",
+        "description": "only this source file, named as the report names it or by the end of its name (app.py reads src/app.py); empty for every file in the report"
+      }
+    }
+  },
+  "files": ["$path"]
+}

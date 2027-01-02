@@ -3,14 +3,18 @@ The fixture is synthetic: a while/case argument parser (many assignments) then t
 with command substitutions in their arguments, the shapes of a long CI script, none of its text."""
 import ast
 import collections
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from unittest import mock
 
+from helpers import busy_factor, cpu_scale
 from test_guard import GuardCase, g
 
 
@@ -727,3 +731,99 @@ class GuardPrefilter(GuardCase):  # T-5754: a 100 KB script run by its path cost
             self.assertTrue(g._own_tool([], ["cp"], "cp", [], "cp a b", lands, False))
         self.assertLessEqual(Dir.cuts, 4)
 
+
+
+class RunnerKept(GuardCase):
+    """T-16010: every hook call is a process of its own, and each one that judged `python3 plugin/tests/run.py` in a lane read the whole
+    runner as Python again, a second of CPU. What the runner's text says is kept with the scripts' verdicts."""
+    PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    CHILD = ("import json, os, sys, time\nsys.path.insert(0, sys.argv[1])\nimport fmguard as g\n"
+             "top, home, fhome, cmd = sys.argv[2:6]\nstate = os.path.join(fhome, 'state')\n"
+             "ctx = g.Ctx(cwd=top, project_root=top, home=home, foreman_home=fhome, state_dir=state, scratch=['/tmp'])\n"
+             "t = time.process_time()\nnames = list(g.state_env_run(cmd, top, state))\ngot = g.check('Bash', {'command': cmd}, ctx)\n"
+             "print(json.dumps([got.category if got else '', names, time.process_time() - t]))\n")
+
+    def setUp(self):
+        super().setUp()
+        self.state = tempfile.mkdtemp(prefix="runner-kept-")
+        self.addCleanup(shutil.rmtree, self.state, True)
+        self.store = os.path.join(self.state, g._KEPT_FILE)
+        for patch in (mock.patch.object(g, "_KEEP_IN", [self.store]), mock.patch.object(g, "_PURE", {})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.runner = os.path.join(self.state, "run.py")
+        shutil.copy(os.path.join(self.PLUGIN, "tests", "run.py"), self.runner)
+
+    def read(self, kept):
+        """_plain_runner's answer in a process that remembers nothing, and whether it came from the store."""
+        g._PURE.clear()
+        with mock.patch.object(g, "_plain_text", wraps=g._plain_text) as asked:
+            got = g._plain_runner(self.runner)
+        self.assertEqual(asked.call_count, 0 if kept else 1)
+        return got
+
+    def test_the_second_call_that_runs_the_tests_costs_under_a_tenth_of_a_second(self):
+        home = os.path.join(self.state, "fhome")
+        os.makedirs(os.path.join(home, "state"))
+        costs = []
+        for _ in range(3):
+            r = subprocess.run([sys.executable, "-c", self.CHILD, os.path.join(self.PLUGIN, "lib"), os.path.dirname(self.PLUGIN), self.home,
+                                home, "python3 plugin/tests/run.py test_replay"], capture_output=True, text=True,
+                               timeout=120 * busy_factor(), env=dict(os.environ, HOME=self.home))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            category, names, cost = json.loads(r.stdout)
+            self.assertEqual((category, names), ("", []))
+            costs.append(cost)
+        self.assertLess(min(costs[1:]), 0.1 * cpu_scale(), costs)
+
+    def test_an_edit_of_the_runner_is_read_anew_and_each_answer_is_kept(self):
+        self.assertTrue(self.read(kept=False))
+        self.assertTrue(self.read(kept=True))
+        with open(self.runner, "a", encoding="utf-8") as f:
+            f.write("\nos.environ['HOME'] = '/x'\n")
+        self.assertFalse(self.read(kept=False), "a runner that moves the home")
+        self.assertFalse(self.read(kept=True))
+
+    def test_an_edit_of_the_guard_or_another_python_is_read_anew(self):
+        self.read(kept=False)
+        with mock.patch.object(g, "_OWN_DIGEST", ["another guard"]):
+            self.read(kept=False)
+        with mock.patch.object(g.sys, "version", "3.99"):
+            self.read(kept=False)
+        self.read(kept=True)
+
+    def test_an_answer_that_cannot_be_read_back_is_read_anew(self):
+        self.read(kept=False)
+        with open(self.store, encoding="utf-8") as f:
+            entries = json.load(f)
+        for text in ("{", "[]", json.dumps({k: dict(v, f="x") for k, v in entries.items()}), json.dumps({k: [] for k in entries})):
+            with open(self.store, "w", encoding="utf-8") as f:
+                f.write(text)
+            self.assertTrue(self.read(kept=False), text[:40])
+        self.assertTrue(self.read(kept=True))
+
+    def test_without_a_state_folder_nothing_is_kept_and_none_is_made(self):
+        for store in ("", os.path.join(self.state, "gone", g._KEPT_FILE)):
+            with mock.patch.object(g, "_KEEP_IN", [store]):
+                self.read(kept=False)
+                self.read(kept=False)
+        self.assertEqual(sorted(os.listdir(self.state)), ["run.py"])
+
+    def test_what_took_long_to_read_outlives_two_hundred_small_ones(self):
+        def put(name, took):
+            g._cache_store(self.store, name, {"p": self.runner, "f": [], "u": None, "at": len(names), "t": took})
+            names.append(name)
+        names = []
+        for i in range(3):
+            put(f"slow{i}", 2.0)
+        for i in range(g._CACHE_MAX + 20):
+            put(f"fast{i}", 0.01)
+        left = g._cache_load(self.store)
+        self.assertEqual(len(left), g._CACHE_MAX)
+        self.assertLessEqual({"slow0", "slow1", "slow2", names[-1]}, set(left))
+        for i in range(g._CACHE_MAX):  # and slow ones do not fill the store: the newest small ones keep their half
+            put(f"later{i}", 2.0)
+        put("small", 0.01)
+        left = g._cache_load(self.store)
+        self.assertEqual(len(left), g._CACHE_MAX)
+        self.assertIn("small", left)

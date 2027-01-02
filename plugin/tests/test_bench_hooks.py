@@ -781,7 +781,9 @@ class HotPathImports(unittest.TestCase):  # T-3577
              "random", "signal", "heapq", "string", "contextlib")
 
     def test_the_hot_events_load_no_heavy_module(self):
-        self.assertEqual(self._loaded(), [], "these events loaded heavy modules")
+        # before Python 3.14 the stdlib's own ast imports contextlib, and the guard needs ast: only Sampo's imports count
+        ours = [(name, kept) for name, got in self._loaded() if (kept := [m for m in got if not m.startswith("contextlib@ast.py:")])]
+        self.assertEqual(ours, [], "these events loaded heavy modules")
 
     def test_the_measurement_sees_what_the_interpreter_itself_imports_at_start(self):
         # T-5762: the control. A cached batch run of run.py puts a recording venv's python3 first on PATH, and the hook's

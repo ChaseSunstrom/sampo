@@ -2012,7 +2012,8 @@ def _unwired_items(p):
     return [{"kind": "verb" if r["kind"] in ("cmd", "verb") else "function",
              "name": r["name"] if r["kind"] == "verb" else f"{r['module']}.{r['name']}", "exists": True,
              "used": 0, "effective": None, "flag": UNCALLED, "unwired": True, "file": r["file"], "line": r["line"],
-             "callers": r["callers"], **({"registered_verb": r["registered_verb"]} if "registered_verb" in r else {})}
+             "callers": r["callers"], **({"registered_verb": r["registered_verb"]} if "registered_verb" in r else {}),
+             **({"opt_in": True} if r["kind"] != "verb" and r.get("reach") == "opt-in" else {})}
             for r in rows]
 
 
@@ -2059,6 +2060,9 @@ REACHED = {  # T-8342: a verb no Bash call names can still be reached. Each entr
              "sampo away", ("plugin/lib/sampo/hooks.py", "saway.returned(p)")),  # T-13978
     "misses": ("sampo status prints its misses line (T-5712) and names the verb on it", "plugin/lib/sampo/selfaware.py",
                "sampo misses", ("plugin/lib/sampo/cli.py", "line = selfaware.status_line(p)")),  # T-6901
+    "commitments": ("the Stop hold names it when a reply promises work no task or job checks, so the lead lists the kept, "
+                    "broken and open promises", "plugin/lib/sampo/commitments.py", "sampo commitments",
+                    ("plugin/lib/sampo/hooks.py", "commitments.stop_hold(p, sid, msg, briefs")),  # T-15552
 }
 
 
@@ -2104,6 +2108,9 @@ SKILL_REACHED = {  # T-8345: a skill the census flags `never used` is named by a
                 "/sampo:genesis", ("plugin/lib/sampo/scout.py", "rune.kick(p)")),
     "improve": ("the prompt router names the improve skill on a prompt to improve Sampo itself (core.THINK_FOR improve)",
                 "plugin/lib/sampo/core.py", "sampo:improve", ("plugin/lib/sampo/hooks.py", "c.think_request(text)")),
+    "tidy": ("the self check's unused-features line names the tidy skill when scratch worktrees are stale or tidying is "
+             "overdue (fits.tidy, read through selfcheck.feature_fit)", "plugin/lib/sampo/fits.py", "/sampo:tidy",
+             ("plugin/lib/sampo/selfcheck.py", "fits.hits(p, briefs, now)")),  # T-15558
     # T-14178: the six shipped skills that had no entry here
     "initiative": ("sampo next names /sampo:initiative in a repo new to Sampo with nothing queued", "plugin/lib/sampo/core.py",
                    "/sampo:initiative", ("plugin/lib/sampo/core.py", "= _next_for(p, briefs, concerns)")),
@@ -2192,7 +2199,8 @@ def _census_key(title):
 def census_captures(p, items, limit=10, days=CENSUS_DAYS):
     """Titles for the flagged items, at most limit. The 2026-11-08 seed verbs first; then the other kinds take turns
     (runtime and unwired alike), so a long list of one kind never starves the rest. An item already on the board
-    (archived briefs too: done or dropped) is never captured again, even when its flag has since changed."""
+    (archived briefs too: done or dropped) is never captured again, even when its flag has since changed. A function that a
+    verb or action outside the default path reaches (opt_in) works when asked for: it is listed and counted, never filed."""
     books = _reached_books()
     bad = [i for i in items if i["flag"] and i["kind"] != "hook" and not i.get("unchecked")
            and not (_reached(i, books) and i["flag"] == "never used")]  # T-8342, T-8344: a reached verb's or book's frequency only
@@ -2200,13 +2208,16 @@ def census_captures(p, items, limit=10, days=CENSUS_DAYS):
     static = {i["name"] for i in bad if i["kind"] == "verb" and i.get("unwired") and i["flag"] == UNCALLED}
     paired = {i["name"]: i["registered_verb"] for i in bad if i.get("registered_verb") in static
               and i["kind"] == "verb" and i.get("unwired") and i["flag"] == UNCALLED}
-    bad = [i for i in bad if not (i.get("registered_verb") and i["name"] in paired)]
+    # T-15657: opt-in rows go after the pairing, so a handler already decided still speaks for its verb (taken, below).
+    bad = [i for i in bad if not i.get("opt_in") and not (i.get("registered_verb") and i["name"] in paired)]
     seeds = sorted((i for i in bad if i["kind"] == "verb" and i["name"] in CENSUS_SEEDS), key=lambda i: i["name"])
     groups = collections.defaultdict(list)
     for i in sorted(bad, key=lambda i: (i["kind"], i["name"])):
         if not (i["kind"] == "verb" and i["name"] in CENSUS_SEEDS):
             groups[(i["kind"], bool(i.get("unwired")))].append(i)
+    from sampo import eco
     taken = {_census_key(b.title) for b in c.load_briefs(p, include_archive=True) if b.title.startswith("Outcome census: ")}
+    taken.update(row["key"] for row in eco.small_rows(p))  # T-15386: an item the record holds, before the pairs read `taken`
     taken.update(f"Outcome census: verb {name}" for handler, name in paired.items()
                  if f"Outcome census: verb {handler}" in taken)
     # Older scans called real registrations "function cli.NAME". Keep their archived decisions in force.
@@ -2281,17 +2292,13 @@ def cmd_probes(args, p):
     flags = [i for i in items if i["flag"]]
     made = []
     if getattr(args, "capture", False):
-        from sampo import cli as _cli
-        with c.lock(p.dir):
-            for t in census_captures(p, items, days=days):
-                f = _cli._create(p, t, "FEATURE", "S", "captured", raw=t, source="discovered")
-                c.log_event(p, "capture", task=f.id, data={"source": "discovered", "from": "outcomes --census"},
-                            session=_cli.session())
-                made.append(f.id)
-            c.regen_views(p)
+        from sampo import eco
+        for t in census_captures(p, items, days=days):  # T-15386: a line each in the record, under one task
+            f, new = eco.small_finding(p, _census_key(t), t, "census")
+            made += [_census_key(t)] if new else []
     by = collections.Counter((i["kind"], i["flag"]) for i in flags)
     head = [f"{len(items)} item(s), last {days:g} days: "
-            + ", ".join(f"{n} {k} {f}" for (k, f), n in sorted(by.items())) + (f"; captured {', '.join(made)}" if made else "")]
+            + ", ".join(f"{n} {k} {f}" for (k, f), n in sorted(by.items())) + (f"; {len(made)} new in the record (sampo repeats --small)" if made else "")]
     order = ("verb", "function", "skill", "night", "playbook")  # each kind shows its first 12, ineffective before never used
     show = []
     feats = [f"  feature {i['name']}: {i['verdict']} (switch {i['switch']}; harnesses {', '.join(i['harnesses']) or 'none'}; "

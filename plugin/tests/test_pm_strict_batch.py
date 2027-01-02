@@ -475,6 +475,9 @@ class StrictBatch(PmCase):
                 if attempt < 3:
                     lanes.pm_set(self.p, self.one, probe_hold=dict(held, retry_at=0))
         self.assertEqual(len(c.ledger_events(self.p, ["postmerge_probe_stalled"])), 1)
+        for row in c.ledger_events(self.p, ["postmerge_probe_stalled", "postmerge_probe_retry"]):  # T-16030
+            self.assertEqual((row["data"]["result"], row["data"]["why"]), ("no_verdict", row["data"]["reason"]))
+            self.assertIsInstance(row["data"]["ran_s"], int)
         self.assertEqual([self.rec(s)["state"] for s in (self.one, head)], ["pending", "pending"])
         self.assertFalse(lanes.pm_full_passes(self.p))
 
@@ -608,6 +611,10 @@ class StrictBatch(PmCase):
             self.assertEqual(len(stalled), 1)
             self.assertEqual(stalled[0]["data"]["head"], head)
             self.assertIn("interrupt", stalled[0]["data"]["reason"])
+            for row in (*stalled, *c.ledger_events(self.p, ["postmerge_ended"])):  # T-16030: each row tells why, and how long it ran
+                self.assertEqual(row["data"]["result"], "no_verdict")
+                self.assertIn("ended from outside", row["data"]["why"])
+                self.assertIsInstance(row["data"]["ran_s"], int)
             run.return_value = (0, "OK")
             lanes.pm_run(self.p, self.repo)
             self.assertEqual(run.call_count, 3, "elapsed time alone cannot restart a stalled probe")

@@ -54,7 +54,8 @@ class WholeBrief(ForemanTestCase):
             with self.subTest(scope=scope):
                 text = self.brief(scope)
                 self.assertEqual(text.count("## Factory security (T-10509)"), 1)
-                self.assertIn("update its `Code id:` line", text)
+                self.assertIn("its `Hub code id:` line", text)
+                self.assertIn("You don't write those", text)
         self.assertNotIn("## Factory security", self.brief("app/other.py"))
 
     def test_a_brief_marks_a_slow_check_its_steps_or_criteria_name_and_no_cheap_one(self):  # T-14811

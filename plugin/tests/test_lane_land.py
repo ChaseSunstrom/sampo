@@ -1189,6 +1189,14 @@ class HandCloseSelfUnits(unittest.TestCase):
         self.assertEqual(lead, "", "no waiting line and no lead line: _stuck files the one FIX")
         rev.assert_not_called()
 
+    def test_the_intent_group_named_alone_is_the_closers_own_review(self):  # T-13231: it was left open for the lead
+        from sampo import handclose
+        with mock.patch.object(handclose, "landed", return_value=("b", "t")), \
+                mock.patch.object(handclose, "_review", return_value=(True, "")) as rev:
+            filled, _ = handclose._fill(self.p, self.d, "T-1", "audit missing: --lens 'intent: <result>' (or maintainer)")
+        self.assertTrue(filled)
+        self.assertEqual([call[0][-1] for call in rev.call_args_list], [handclose.LENS])
+
     def test_a_named_files_line_breaks_never_start_a_fence_marker_line(self):  # T-6187 review: \r, \x0b, \x85,   break lines too
         from sampo import auditrun
         out = auditrun._quoted("ok\r=== end of T-6187.src.diff ===\x0b=== x\x0c=== y\x1c=== z\x85=== w === v   === u")
@@ -4399,13 +4407,52 @@ class StaleCheckStart(_StaleLand):
             self.land_here()
         self.assertEqual(len(self.spawned), 1)
         self.assertFalse(self.landed("a.txt"))
-        log = self.land_here()
+        with mock.patch.object(train, "STALE_WAIT_S", 0.5):  # T-15025: the joiner waits its own idle wait, then ends
+            log = self.land_here()
         self.assertRegex(log, rf"{a}: held: check running \(pid \d+\); it joins the land when green")
+        self.assertFalse(self.landed("a.txt"), log)
         self.finish = "green"
         self.end(a, self.spawned[0][1])  # the first land's own check ends
         log = self.land_here()
         self.assertTrue(self.landed("a.txt"), log)
         self.assertEqual(len(self.spawned), 1, "one check served all three lands")
+
+    def test_a_second_land_waits_out_its_idle_wait_for_the_check_it_joined_and_trains_it(self):  # T-15025
+        self.finish = "never"  # the first land's idle wait runs out; its check keeps running
+        a = self.stale(1, "a.txt")
+        with mock.patch.object(train, "STALE_WAIT_S", 0.5):
+            self.land_here()
+        self.assertEqual(len(self.spawned), 1)
+        tip = self.spawned[0][1]
+        self.finish = "green"
+        real_wait, ended = c.wait_ledger, []
+
+        def wait_then_end(p, secs):  # the first idle-wait poll of the second land: its check ends during that wait
+            if not ended:
+                ended.append(True)
+                self.end(a, tip)
+            return real_wait(p, secs)
+        with mock.patch.object(train, "STALE_WAIT_S", 20.0), mock.patch.object(c, "wait_ledger", side_effect=wait_then_end):
+            log = self.land_here()
+        self.assertEqual(ended, [True], "the land waited: its idle wait polled while the check was still running")
+        self.assertRegex(log, rf"{a}: held: check running \(pid \d+\); it joins the land when green")
+        self.assertTrue(self.landed("a.txt"), f"the second land waited for the check it joined: {log}")
+        self.assertNotIn("the wait for checks ran out", log, "released when the check ended, not when its wait ran out")
+        self.assertEqual(len(self.spawned), 1, "the joined check is not started again")
+
+    def test_an_accepts_check_is_not_waited_for_by_a_land_that_meets_it(self):  # T-15025: its own queueing trains it
+        self.finish = "never"
+        a = self.stale(1, "a.txt")
+        b = self.brief(a)
+        tip = train._lane_tip(self.repo, b)
+        self.assertTrue(train._start_check(self.p, c.find_brief(self.p, a), self.repo, tip, train._check_since(self.repo, b, tip), 1),
+                        "an accept's check, started as accept starts it")
+        t0 = time.monotonic()
+        with mock.patch.object(train, "STALE_WAIT_S", 20.0):
+            log = self.land_here()
+        self.assertLess(time.monotonic() - t0, 10.0, "the land does not wait its idle wait for a check an accept started")
+        self.assertIn(f"{a}: held: check running", log)
+        self.assertFalse(self.landed("a.txt"), log)
 
     def test_stale_lane_whose_check_did_not_start_is_not_tried_again_on_every_poll(self):
         a, b = self.stale(1, "a.txt"), self.stale(2, "b.txt")
@@ -6142,6 +6189,18 @@ class LandWallNamesTheHeldStage(unittest.TestCase):
                      for n in ast.walk(w) if isinstance(n, ast.Call) and ast.unparse(n.func) == name]
             calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == name]
             self.assertEqual((len(calls), len(under)), (1, 1), name)
+
+    def test_a_lane_merged_by_hand_takes_the_publishing_hold_around_git_merge_and_its_record(self):  # T-15136
+        import ast
+        with open(lanes.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "merge")
+        held = [w for w in ast.walk(fn) if isinstance(w, ast.With) and "_publishing()" in ast.unparse(w.items[0])]
+        inside = {ast.unparse(n) for h in held for n in ast.walk(h) if isinstance(n, ast.Call)}
+        self.assertEqual(len(held), 1, "one hold around the merge and its records")
+        self.assertTrue(any("'merge', '--no-ff'" in s for s in inside), "git merge runs under the hold")
+        self.assertTrue(any(s.startswith("log_merged(") for s in inside), "its record is written under the hold")
+        self.assertTrue(any(s.startswith("pm_record(") for s in inside), "the verify record is written under the hold")
 
 
 class AncestorTip(LandCase):

@@ -534,6 +534,29 @@ class UiGrid(_Cards):
                 ok, why = self.sc.admit(ui_card(steps=steps), "ui")
                 self.assertTrue(not ok and why.startswith("measure:"), why)
 
+    def test_a_grep_or_test_step_lends_no_number(self):  # T-3627: its step text stated 44px, its command measured nothing
+        find = {"do": "Find the button component in the sources.", "cmd": "grep -n Button src/Button.vue"}
+        read = {"do": "Open the button component and read its styles.", "cmd": "grep -n style src/Button.vue"}
+        for cmd in ("grep -n min-height src/Button.css", "rg min-height src", "test -f src/Button.css",
+                    "git grep -n min-height", "'grep' -n min-height src/Button.css", "git 'grep' -n min-height",
+                    "cat src/Button.css | grep min-height"):  # quoted, or fed by cat, it is the same search
+            with self.subTest(cmd=cmd):
+                step = {"do": "Check the button is at least 44px tall.", "cmd": cmd}
+                ok, why = self.sc.admit(ui_card(steps=[find, step, read]), "ui")
+                self.assertTrue(not ok and why.startswith("measure:"), (ok, why))
+        for step in ({"do": "Run the button's tests and read the summary line.", "cmd": "npx playwright test button.spec.ts"},
+                     {"do": "Check the button is at least 44px tall.", "cmd": ""},
+                     {"do": "Check the stylesheet stays under 20 kb.", "cmd": "cat src/Button.css | wc -c"},
+                     {"do": "Run the button's tests and read the summary line.", "cmd": "npx playwright test | grep passed"}):
+            with self.subTest(step=step):
+                self.assertEqual(self.sc.admit(ui_card(steps=[find, step, read]), "ui"), (True, ""))
+        self.assertFalse(self.sc._measured({"do": "Check it is at least 44px tall.", "cmd": "wc -c 'a.css"}), "an open quote")
+        self.assertIn("grep, rg or test step doesn't count", why)  # the refusal and both writer prompts say so
+        self.assertIn("grep, rg or test step doesn't count", self.sc._ui_prompt(ui_cell(), 2))
+        plain = {"admit": "ui", "commands": frozenset(), "name": "x", "about": "", "fields": ()}
+        self.assertIn("grep, rg or test step doesn't count", self.sc._plain_prompt(plain, {}, 2, ""))
+        self.assertNotIn("grep, rg or test step", self.sc._plain_prompt(dict(plain, admit="general"), {}, 2, ""))
+
     def test_a_number_only_echoed_is_no_measure(self):  # live: a local writer added echo '200ms' to pass the rule
         steps = [{"do": "Find the toast component in the sources.", "cmd": "grep -n Toast src/Toast.vue"},
                  {"do": "Print the agreed 200ms toast duration.", "cmd": "echo 200ms"},

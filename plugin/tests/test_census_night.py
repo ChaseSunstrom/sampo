@@ -13,7 +13,7 @@ from unittest import mock
 
 from helpers import ForemanTestCase
 
-from sampo import core as c
+from sampo import core as c, eco
 from sampo import night
 from sampo import outcomes
 from sampo import wired
@@ -94,6 +94,41 @@ class CensusNight(ForemanTestCase):
         self.fm("capture", outcomes._capture_title(items[0]))
         self.assertFalse(outcomes.census_captures(self.p, items[:2]))
 
+    def test_a_function_an_opt_in_verb_reaches_is_listed_but_asks_for_no_task(self):  # T-15657
+        """It works when asked for, so it is no dead code; a verb still asks by its own row. A function nothing reaches is
+        dead code and still asks, as does a row whose reach the scan does not say."""
+        def reached(reach, *a, **kw):
+            return dict(row(*a, **kw), reach=reach)
+        self.scan([reached("opt-in", "atlas", "find"), reached("opt-in", "bus", "cmd_lease", kind="cmd"),
+                   reached("none", "atlas", "orphan"), reached("none", "bus", "cmd_orphan", kind="cmd"),
+                   reached("opt-in", "cli", "page", kind="verb"), row("atlas", "unsaid")])
+        items = outcomes._unwired_items(self.p)
+        self.assertEqual({i["name"] for i in items}, {"atlas.find", "bus.cmd_lease", "atlas.orphan", "bus.cmd_orphan", "page",
+                                                      "atlas.unsaid"}, "the list and its count keep every row")
+        self.assertCountEqual([outcomes._census_key(t) for t in outcomes.census_captures(self.p, items)],
+                              ["Outcome census: function atlas.orphan", "Outcome census: verb bus.cmd_orphan",
+                               "Outcome census: verb page", "Outcome census: function atlas.unsaid"])
+
+    def test_an_opt_in_handler_already_decided_still_speaks_for_its_verb(self):  # T-15657
+        self.scan([dict(row("bus", "cmd_lease", kind="cmd"), reach="opt-in", registered_verb="lease"),
+                   dict(row("cli", "lease", kind="verb"), reach="opt-in")])
+        items = outcomes._unwired_items(self.p)
+        self.assertEqual([outcomes._census_key(t) for t in outcomes.census_captures(self.p, items)],
+                         ["Outcome census: verb lease"])
+        held = [{"key": outcomes._census_key(outcomes._capture_title(items[0]))}]  # T-15386: decided in the record of small findings
+        with mock.patch.object(eco, "small_rows", return_value=held):
+            self.assertEqual(outcomes.census_captures(self.p, items), [])
+        self.fm("capture", outcomes._capture_title(items[0]))  # the handler's own task, filed before opt-in rows were left out
+        self.assertEqual(outcomes.census_captures(self.p, items), [])
+
+    def test_opt_in_rows_do_not_use_up_the_ten_a_run(self):  # T-15657
+        self.scan([dict(row("atlas", f"a_{i:02d}"), reach="opt-in") for i in range(12)]
+                  + [dict(row("zeta", "dead"), reach="none")])
+        titles = self.census_run(capture=True)["captured"]  # T-15386: what went on the record
+        self.assertTrue(any("function zeta.dead" in t for t in titles), titles)
+        self.assertFalse([t for t in titles if "function atlas." in t])
+        self.assertEqual(self.census_json()["unwired"], 13)
+
     def test_a_plain_census_query_writes_no_census_json(self):
         self.scan([row("outcomes", "a")])
         outcomes.census(self.p)
@@ -117,7 +152,7 @@ class CensusNight(ForemanTestCase):
         self.addCleanup(patcher.stop)
         first = self.census_run(capture=True)
         self.assertEqual(len(first["captured"]), 10)
-        # one of the first ten is archived (done or dropped): its title still counts as on the board
+        # the task that points at the record is archived (done or dropped): what the record holds still counts as seen
         briefs = c.load_briefs(self.p)
         archived = os.path.join(self.p.dir, "archive", "2026-01")
         os.makedirs(archived)
@@ -125,7 +160,7 @@ class CensusNight(ForemanTestCase):
         second = self.census_run(capture=True)
         self.assertEqual(len(second["captured"]), 2)
         self.assertEqual(self.census_run(capture=True)["captured"], [])
-        titles = [b.title for b in c.load_briefs(self.p, include_archive=True)]
+        titles = [row["text"] for row in eco.small_rows(self.p)]
         self.assertEqual(len(titles), len(set(titles)))
         self.assertEqual(sum(UNCALLED in t for t in titles), 12)
 
@@ -162,9 +197,8 @@ class CensusNight(ForemanTestCase):
                  "flag": "never used"}
         with mock.patch.object(outcomes, "_census_items", side_effect=lambda p, days: [skill]):
             captured = self.census_run(capture=True)["captured"]
-        titles = [b.title for b in c.load_briefs(self.p) if b.id in captured]
         self.assertEqual(len(captured), 10)
-        self.assertTrue(any("skill lonely-skill" in t for t in titles))
+        self.assertTrue(any("skill lonely-skill" in t for t in captured))
 
     def test_an_item_already_on_the_board_is_not_captured_again_when_its_flag_changes(self):
         self.scan([])  # no unwired rows: only the runtime item under test
@@ -184,8 +218,7 @@ class CensusNight(ForemanTestCase):
         self.assertEqual(len(row), 1)
         self.assertEqual(row[0]["flag"], "could not check")
         self.assertIn("RuntimeError: no local model", row[0]["unchecked"])
-        titles = [b.title for b in c.load_briefs(self.p) if b.id in run["captured"]]
-        self.assertFalse([t for t in titles if "night jobs" in t], "a could-not-check row is never a capture")
+        self.assertFalse([t for t in run["captured"] if "night jobs" in t],"a could-not-check row is never a capture")
         self.assertIn("night jobs: could not check (RuntimeError: no local model)", text)
 
     def test_the_census_window_is_30_days_and_days_sets_the_header_and_the_title(self):

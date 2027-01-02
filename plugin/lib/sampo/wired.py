@@ -575,12 +575,13 @@ class Graph:
     def _observer(self, node):
         """Follow a detached fm verb --flag into just its flag branch. The original parser still
         declares flags for opt-in verbs removed from the default view. Never seed the entire verb."""
-        if (self.observer_cli is None or ("core", "schedule_observer") not in self.defs
-                or len(node.args) != 5 or node.keywords or any(isinstance(a, ast.Starred) for a in node.args)
-                or not all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in node.args[-2:])):
+        words = node.args[OBSERVERS[node.func.attr]:]  # the verb and its flags; the first flag names the branch
+        if (self.observer_cli is None or ("core", node.func.attr) not in self.defs
+                or len(words) < 2 or node.keywords or any(isinstance(a, ast.Starred) for a in node.args)
+                or not all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in words)):
             return set()
-        verb, flag = (a.value for a in node.args[-2:])
-        if not re.fullmatch(r"--[a-z][a-z0-9-]*", flag):
+        verb, flag, *more = (a.value for a in words)
+        if not all(re.fullmatch(r"--[a-z][a-z0-9-]*", x) for x in (flag, *more)):
             return set()
         cli, registrations = self.observer_cli
         calls = [call for name, aliases, call in registrations if verb in (name, *aliases)]
@@ -608,13 +609,12 @@ class Graph:
             if isinstance(branch, ast.If) and ast.dump(branch.test) == ast.dump(guard):
                 # Both production observers start with a local call (possibly assigned).
                 # A normal graph edge handles cycles and preserves the worker's own scope.
+                # A second flag may choose between two of them: `a(p) if getattr(args, "say", False) else b(p)`.
                 start = branch.body[0]
-                if isinstance(start, (ast.Expr, ast.Assign, ast.Return)) and isinstance(start.value, ast.Call):
-                    func = start.value.func
-                    if (isinstance(func, ast.Name) and (mod, func.id) in self.defs
-                            and func.id not in _params_and_locals(target[1])):
-                        return {(mod, func.id)}
-                break
+                work = start.value if isinstance(start, (ast.Expr, ast.Assign, ast.Return)) else None
+                calls = [work.body, work.orelse] if more and isinstance(work, ast.IfExp) else [work]
+                return {(mod, x.func.id) for x in calls if isinstance(x, ast.Call) and isinstance(x.func, ast.Name)
+                        and (mod, x.func.id) in self.defs and x.func.id not in _params_and_locals(target[1])}
         return set()
 
     def refs(self, key, body):
@@ -671,7 +671,7 @@ class Graph:
                     if isinstance(n.value, str) and "from sampo" in n.value:
                         out |= text_refs(self, n.value, dotted=False)
                 elif isinstance(n, ast.Call):
-                    if (isinstance(n.func, ast.Attribute) and n.func.attr == "schedule_observer"
+                    if (isinstance(n.func, ast.Attribute) and n.func.attr in OBSERVERS
                             and isinstance(n.func.value, ast.Name) and mods.get(n.func.value.id) == "sampo.core"):
                         out.update(self._observer(n))
                     if (isinstance(n.func, ast.Name) and n.func.id == "getattr" and len(n.args) >= 2
@@ -793,6 +793,9 @@ def fatal(skipped):
 def scan(plugin):
     """The unwired public functions (see scan_full), rows only."""
     return scan_full(plugin)[0]
+
+
+OBSERVERS = {"schedule_observer": 3, "spawn_observer": 1}  # core's two ways to start `fm VERB --flag` detached: the arguments before VERB
 
 
 def _verb_of(n):

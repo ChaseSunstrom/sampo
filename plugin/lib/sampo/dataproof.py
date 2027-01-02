@@ -259,7 +259,7 @@ def invariants(b):
     return (rows[0], rows[1:]) if len(rows) > 1 else None
 
 
-def for_task(p, b, say=print):
+def for_task(p, b, say=print, files=None):
     """(code, text) for fm task finish, or None: the brief's invariants proved when the task touched data files in a
     trusted tree. An untrusted tree or a proof that can't run is said, never a failure and never evidence."""
     from sampo import infra
@@ -272,13 +272,15 @@ def for_task(p, b, say=print):
         words = {os.path.normpath(w) for w in shlex.split(inv[0])}
     except ValueError:
         words = set()
-    if not any(DATA.search(f) or os.path.normpath(f) in words for f in infra.touched(p, b)):  # data, or the command's file
+    if not any(DATA.search(f) or os.path.normpath(f) in words for f in (infra.touched(p, b) if files is None else files)):  # data, or the command's file
         return None
-    if not (sprove.trusted(p.root) or sprove._lane_trusted(p, p.root)):
-        say(sprove.words("data: this task has invariants; proving them runs its data command, so it needs your yes "
-                         "once per tree: sampo prove PATH --yes-run"))
+    allowed, why = sprove.gate(sprove.trusted(p.root) or sprove._lane_trusted(p, p.root))  # T-3887: the self-test narrows it
+    if not allowed:
+        say(f"data: {why}" if why else sprove.words(
+            "data: this task has invariants; proving them runs its data command, so it needs your yes once per tree: "
+            "sampo prove PATH --yes-run"))
         return None
-    r = prove(p.root, inv[0], inv[1], True, limit=FINISH_T)
+    r = prove(p.root, inv[0], inv[1], allowed, limit=FINISH_T)
     if r["verdict"] in ("pass", "fail"):
         return {"pass": 0, "fail": 1}[r["verdict"]], "\n".join(lines(r))
     say("data: " + r["verdict"] + ": " + r["why"])

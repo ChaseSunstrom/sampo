@@ -3,7 +3,7 @@
   "kind": "py",
   "deterministic": true,
   "purpose": "Delete the imports a Python source never uses, the ones py-unused-imports lists: a from-import keeps its used names, a block left empty gets 'pass', and the file must still compile. __future__ imports and imports marked noqa are kept.",
-  "examples": ["remove the unused imports", "clean out dead imports in this script", "the linter flags unused imports",
+  "examples": ["delete the unused imports in this Python file", "the linter says F401 imported but unused, remove it", "clean the dead imports out of this Python script", "remove the unused imports", "clean out dead imports in this script", "the linter flags unused imports",
                "F401 imported but unused", "delete the imports nothing uses", "trim the from-import to the names used"],
   "inputs": {"type": "object", "required": ["path"], "properties": {
     "path": {"type": "string", "format": "path", "pattern": ".*\\.pyi?", "description": "the Python file, relative to the worktree"}

@@ -611,6 +611,191 @@ def _fresh_fs():
     return ["--proc", "/proc", "--dev", "/dev"]
 
 
+def _test_name(name):
+    return name.startswith("test_") or name.endswith("_test")
+
+
+def _test_script(name):
+    return name.endswith(".py") and _test_name(name[:-3]) or name in ("pytest", "py.test")  # a test file, or a venv's pytest
+
+
+_RUNS_ANOTHER = ("coverage", "pdb", "cProfile", "profile", "trace")  # `python -m NAME ... MODULE or SCRIPT` runs that one
+
+
+def _inner_mode(args):
+    """run_mode of the module or script that `python -m coverage run ARGS`, or a debugger or profiler, runs."""
+    for i, x in enumerate(args):
+        if x == "--module" or (x.startswith("-") and not x.startswith("--") and x.endswith("m")):
+            return run_mode(["-m", *args[i + 1:]])
+        if not x.startswith("-") and (x.endswith(".py") or _test_script(os.path.basename(x))) and (
+                not i or args[i - 1] not in ("--omit", "--include")):
+            return run_mode([x])
+    return None
+
+
+def run_mode(args):
+    """T-15762: the kind of test run an interpreter's arguments start, or None. 'full': python -m unittest, -m pytest or a
+    test_*.py or *_test.py file, which gets a private /tmp and a read-only home but for the run's own folder and the caches.
+    'tmp': plugin/tests/run.py, whose own tests make markers in the home it reads, so the home folder itself stays writable
+    and what exists directly in it is read-only or, a link, put in a private copy of the folder. Both also hold what exists
+    in the shared folders (_shared_folders). Each of these also under `-m coverage run`, a debugger or a profiler."""
+    a = iter(args)
+    for x in a:
+        if x == "-":  # the script is stdin: what follows is its arguments
+            return None
+        if x.startswith("--"):  # a long option is no run of letters; one takes its value from the next word
+            if x == "--check-hash-based-pycs":
+                next(a, "")
+            continue
+        if not x.startswith("-"):  # the script
+            path = os.path.abspath(x)
+            name = os.path.basename(path)
+            if _test_script(name):
+                return "full"
+            return "tmp" if name == "run.py" and os.path.basename(os.path.dirname(path)) == "tests" else None
+        flags = x[1:]
+        for i, f in enumerate(flags):  # flags may be joined: -Im unittest, -munittest, -Werror
+            if f in "mcWX":
+                value = flags[i + 1:] or next(a, "")
+                if f == "c":
+                    return None
+                if f == "m":
+                    names = value.split(".")  # unittest.discover too, and a test module started by its name
+                    if value in _RUNS_ANOTHER:
+                        rest = list(a)
+                        return None if value == "coverage" and rest[:1] != ["run"] else _inner_mode(rest[value == "coverage":])
+                    return "full" if names[0] in ("unittest", "pytest") or _test_name(names[-1]) else None
+                break  # -W and -X: the value is theirs, the next argument is read as usual
+    return None
+
+
+def _private_tmp_keep(cwd, run=()):
+    """T-15762: the folders under /tmp that a private-/tmp run still sees: its TMPDIR, TMP, TEMP, where `sampo record` has it
+    write (debug.cmd_record), the folder it runs in and the run's other folders (_run_folders), when each lies under /tmp
+    (never /tmp itself). Each one is bound back over the private /tmp, and what is protected under it is read-only there too."""
+    # accepted: a TMPDIR that other runs share under /tmp comes back writable too, so a run can delete in it
+    out = [os.environ.get(k) for k in ("TMPDIR", "TMP", "TEMP", "FOREMAN_RECORD_OUT")] + [cwd, *run]
+    pool = f"/tmp/sampo-slots-{os.getuid()}"  # run.py's CPU slot pool where there is no runtime folder: shared, not private
+    if not os.path.isdir(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"):
+        try:
+            os.mkdir(pool, 0o700)  # the first run since a boot makes it: each fenced run would have one of its own
+        except OSError:
+            pass  # it is there, or can't be made
+    out.append(pool)
+    keep = []
+    for raw in out:
+        if not raw:
+            continue
+        p = os.path.realpath(os.path.expanduser(raw))
+        if p != "/tmp" and _under(p, "/tmp") and os.path.isdir(p) and p not in keep:
+            keep.append(p)
+    return keep
+
+
+def _private_tmp_read(interpreter, args, keep):
+    """T-15762: what a private-/tmp run may read of the real /tmp: each path there that its command line or PYTHONPATH names, a
+    Python file with the folder it is in (it imports what stands beside it), and the interpreter's own environment (a venv in a
+    scratch folder: the folder over its bin). bwrap's words: a read-only bind of each real path,
+    and a link where the run names it through one, so what is masked below the real path is masked by every name (a second bind
+    would show a login file there); never /tmp itself, nor what keep holds. An option's own --name=PATH is left out: it may be
+    a path the run is to make."""
+    real, links = [], {}
+    bin_ = os.path.dirname(os.path.abspath(interpreter))
+    own = bin_ if os.path.dirname(bin_) == "/tmp" else os.path.dirname(bin_)
+    for name in [own, *(a for a in args if not a.startswith("-"))] + (os.environ.get("PYTHONPATH") or "").split(os.pathsep):
+        at = os.path.abspath(name.partition("::")[0]) if name else ""  # pytest names a test as FILE::Class::test
+        for p in (at, os.path.realpath(at)) if at else ():  # a link of /tmp is a name the run uses too
+            if p.endswith(".py") and os.path.dirname(p) != "/tmp":
+                p = os.path.dirname(p)
+            to = os.path.realpath(p)
+            if to == "/tmp" or not _under(to, "/tmp") or not os.path.exists(to):
+                continue
+            real.append(to)
+            if p != to and _under(p, "/tmp"):
+                links[p] = to
+    # not below another one: it is seen there already, and bwrap can't make a path that a link of that folder leads away
+    held = [*keep, *real, *links]
+    first = lambda p: not any(q != p and _under(p, q) for q in held)  # noqa: E731
+    return ([x for to in dict.fromkeys(real) if to not in keep and first(to) for x in ("--ro-bind-try", to, to)]
+            + [x for p, to in links.items() if first(p) for x in ("--symlink", to, p)])
+
+
+def _shared_folders():
+    """T-15762: the folders outside home and /tmp where other programs keep what a test run could delete: the runtime folder
+    (sockets) and /var/tmp."""
+    return [f"/run/user/{os.getuid()}", "/var/tmp"]
+
+
+MANY = 2000  # T-15762: entries of one folder that are bound one by one; a command line and a start take no tens of thousands
+
+
+def _held_entries(folder):
+    """T-15762: what exists directly in folder, for a read-only bind of each: a mount point can't be removed or renamed and
+    a read-only one can't be emptied, while the folder still takes new entries. Over MANY: the folder itself, which then takes
+    none. Sockets still take connections. Left out:
+    what run.py writes there (the CPU slot pool every run shares, sampo-w with its remote workers' ssh control sockets), a
+    link (a bind lands on what it names), and in a sticky folder another user's entry (this user can't remove it)."""
+    out = []
+    try:
+        sticky = os.stat(folder).st_mode & stat.S_ISVTX
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.name in (f"sampo-slots-{os.getuid()}", "sampo-w") or e.is_symlink():
+                    continue
+                try:  # asked of every entry: gone since the listing, or a mount whose server died (bwrap would fail on it)
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                # no name left: an outer fence's bind of a file replaced since (~/.claude.json is rewritten by a rename).
+                # bwrap cannot bind it again, and there is nothing of it to remove
+                if st.st_nlink and (not sticky or st.st_uid == os.getuid()):
+                    out.append(e.path)
+    except OSError:
+        pass  # no such folder here
+    return out if len(out) <= MANY else [folder]
+
+
+def _links(folder):
+    """(path, target) of each link directly in folder."""
+    try:
+        with os.scandir(folder) as entries:
+            return [(e.path, os.readlink(e.path)) for e in entries if e.is_symlink()]
+    except OSError:
+        return []
+
+
+def _linked_folders(h):
+    """T-15762: the folders outside home that a link directly in home leads to (~/Documents on another disk): held read-only as the
+    rest of home is. Never one that holds home or /tmp: a bind of it would cover them."""
+    hs = homes(h)
+    found = {os.path.realpath(path) for hh in hs for path, _to in _links(hh)}
+    return sorted(d for d in found if os.path.isdir(d) and not any(_under(d, x) or _under(x, d) for x in (*hs, "/tmp", "/proc", "/dev")))
+
+
+# T-15762: where package tools keep what they fetch outside ~/.cache: a test that builds or installs writes there. Only the parts
+# that a tool fetches again, never its settings, logins or installed programs (~/.cargo/bin, ~/.m2/settings.xml, ~/go/bin)
+TOOL_STORES = (".npm", ".cargo/registry", ".cargo/git", ".m2/repository", ".gradle/caches", "go/pkg", ".bun/install/cache",
+               ".nuget/packages", ".local/share/pnpm/store")
+
+
+def _run_folders(h, cwd):
+    """T-15762: the folders a test run keeps writable under what it holds read-only: the folder it runs in, the top of the
+    repo or lane that folder is in, the cache folder and TOOL_STORES, and its temp folder when that lies in a held folder. The
+    rest of home, the other lanes and the projects stay read-only."""
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(h, ".cache")
+    lanes = os.path.join(h, ".claude", "foreman.lanes")
+    top = [os.path.dirname(p) for p in _walk_up(cwd, (".git",))[:1]]  # a lane has a .git file of its own
+    held = (*homes(h), *_shared_folders())
+    temps = [os.path.realpath(t) for t in map(os.environ.get, ("TMPDIR", "TMP", "TEMP")) if t]
+    stores = [os.path.realpath(os.path.join(hh, x)) for hh in homes(h) for x in TOOL_STORES]
+    stores = [p for p in stores if p.endswith(TOOL_STORES) or not any(_under(p, hh) for hh in homes(h))]  # a link into home leads anywhere
+    out = [cwd, *top, os.path.realpath(os.path.expanduser(cache)), *stores,
+           *(t for t in temps if any(t != x and _under(t, x) for x in held) or any(_under(t, x) for x in _linked_folders(h)))]
+    # never a held folder itself, the lanes folder, /tmp, or a folder above any of them: a run started there, or a cache
+    # named there. A bind of /tmp would put the real one back over the private one
+    return [w for w in out if not any(_under(x, w) for x in (*held, lanes, "/tmp"))]
+
+
 def probe(bwrap):
     """True when bubblewrap can build the same namespace here (user namespaces allowed). posix_spawn, not subprocess:
     the import alone is a visible share of a fenced run's extra milliseconds."""
@@ -718,18 +903,54 @@ def trusted_fd(path):
     return fd
 
 
-def argv_for(bwrap, real, args, h=None, cwd=None, exe=None):
+def argv_for(bwrap, real, args, h=None, cwd=None, exe=None, mode=None):
     cmd = [bwrap, *_bwrap_flags()]
     h = os.path.realpath(h or home())
     cwd = os.path.realpath(cwd or os.getcwd())
     leaves, parents, guards = guarded(h, cwd)
     depth = lambda p: p.count(os.sep)  # noqa: E731  (shallowest first everywhere: a deeper bind lands on top)
-    guards = sorted(guards, key=depth)
+    run = _run_folders(h, cwd) if mode else []
+    keep = _private_tmp_keep(cwd, run) if mode else []
+    if mode:
+        # T-15762: a test run gets its own /tmp. The real one, with the markers and sockets in it, is not visible to it; only
+        # its own temp folders and its working folder are bound back. A path of the real /tmp is no bind of it either.
+        # What its command line names there (a test script in a scratch folder) is read-only.
+        cmd += ["--tmpfs", "/tmp", *_private_tmp_read(real, args, keep)]
+        cmd += [x for k in keep for x in ("--bind", k, k)]
+        # a protected path of /tmp still counts when it is under a bound-back folder or holds one (its bind would lose the
+        # protection); /tmp itself never, as its bind would put the real one back
+        def seen(p):
+            return not _under(p, "/tmp") or any(_under(p, k) or (p != "/tmp" and _under(k, p)) for k in keep)
+        leaves, parents = [[p for p in xs if seen(p)] for xs in (leaves, parents)]
+        # a folder above a bound-back one is the private /tmp's own: bound as a guard, the real one would come back with all that
+        # lies beside the run's folder, and over its TMPDIR
+        guards = [g for g in guards if not _under(g, "/tmp") or any(_under(g, k) for k in keep)]
+    if mode == "full":  # T-15762: the rest of home is read-only; the folders the run writes are bound back writable below
+        if not os.environ.get("XDG_CACHE_HOME"):  # a fresh home: the run could not make its cache folder. Never one that the
+            try:  # environment names: this process is outside the fence, and the command chooses that name
+                os.mkdir(os.path.join(h, ".cache"), 0o700)
+            except OSError:
+                pass  # it is there, or can't be made
+        for hh in filter(os.path.isdir, homes(h)):  # bwrap refuses a bind of a folder that is not there
+            cmd += ["--ro-bind", hh, hh]
+    copied = []  # T-15762: homes the run gets a private copy of, as the folder listing goes
+    if mode == "tmp":  # a link can't be a mount point: a home that holds any gets an empty folder with the same links, so a
+        # removed or replaced one is the run's copy. Every other entry is bound into it below; what is new in it goes with the run
+        for hh in sorted(filter(seen, homes(h)), key=depth):
+            if links := _links(hh):
+                cmd += ["--tmpfs", hh] + [x for path, to in links for x in ("--symlink", to, path)]
+                copied.append(hh)
+    guards = sorted((g for g in guards if g not in copied), key=depth)  # a bind of such a home would bring its links back
     # A. the folders above each fixed path under home: writable mount points, so rename and replace refuse them. That holds below a
     # working folder too, though its writable bind (B2) covers these mounts: the kernel refuses the rename of a folder that is a
     # mount point anywhere in the namespace (EBUSY; test_fence.FenceLinks, the folder above a hook under projects)
     for g in guards:
-        cmd += ["--bind", g, g]
+        cmd += ["--ro-bind" if mode == "full" and not _under(g, "/tmp") else "--bind", g, g]  # in /tmp: one of the run's own, writable
+    if mode:  # T-15762: after A, which would cover them: what exists in the shared folders, and for run.py in the home too
+        # (full holds the home whole already). The run's own folders come back writable in B2, on top
+        folders = _shared_folders() + (homes(h) if mode == "tmp" else [])
+        for e in sorted([e for f in folders for e in _held_entries(f) if seen(e)] + _linked_folders(h), key=depth):
+            cmd += ["--ro-bind-try", e, e]  # try: an entry that goes meanwhile must not stop the run
     # B. the parent of each missing path: read-only, so nothing can be created in it. A bind made after a read-only one
     # is writable and a read-only bind is recursive, so the children that are not leaves and the guard folders under
     # it are bound writable again: the lanes, the projects and the memory folder under it keep working (T-13562)
@@ -737,6 +958,14 @@ def argv_for(bwrap, real, args, h=None, cwd=None, exe=None):
     # plugin, agent, command and CLAUDE.md folders included). Both in one order, shallowest first: a lane lands on its lanes
     # folder, and a parent inside a lane or the projects folder (a lane's own .claude, a hook link's folder) on top of that
     again = [w for w in _working_folders(h, cwd) if os.path.isdir(w) and any(d != w and _under(w, d) for d in parents)]
+    if mode:  # T-15762: only the run's own folders are writable under what a test run holds (not the working folders: a
+        # delete there takes every lane or the memory), and each only where a plain command writes it too: the command chooses
+        # its folder and its cache, and could name a hook or agent folder. Never a protected leaf, nor a parent itself (a new
+        # entry there would be a missing state path's creation)
+        def plain(w):  # the deepest bind of a plain command that holds w: writable (True) or not; none: the root's, writable
+            over = [(depth(d), False) for d in parents if _under(w, d)] + [(depth(a), True) for a in again if _under(w, a)]
+            return max(over, default=(0, True))[1]
+        again = [w for w in run if os.path.isdir(w) and w not in parents and plain(w) and not any(_under(w, x) for x in leaves)]
     for d, how in sorted([(d, "--ro-bind") for d in parents] + [(w, "--bind") for w in again], key=lambda x: (depth(x[0]), x[1] == "--bind")):
         cmd += [how, d, d]
     # C. every leaf last, read-only, shallowest first, so each one lands on top of what it sits in
@@ -780,15 +1009,21 @@ def _inherited_roots():
     return set()
 
 
+def _root_names():
+    """The system folders by name and by realpath: safe_root walks realpath ancestors, so a /home that links to a root-owned
+    /var/home is the folder a job sees, and the record must name it. The link is root's, so a user cannot make it."""
+    return tuple(dict.fromkeys(x for p in _ROOT_DIRS for x in (p, os.path.realpath(p)) if x.isascii()))  # the record is ASCII
+
+
 def root_parent(path, st):
     """Additional proof only for the system ancestors hidden inside the write fence."""
-    return (path in _ROOT_DIRS and st.st_uid == 65534 and stat.S_ISDIR(st.st_mode)
+    return (path in _root_names() and st.st_uid == 65534 and stat.S_ISDIR(st.st_mode)
             and not st.st_mode & 0o022 and _root_stamp(path, st) in _inherited_roots())
 
 
 def _root_data():
     rows = []
-    for path in _ROOT_DIRS:
+    for path in _root_names():
         try:
             st = os.lstat(path)
         except OSError:
@@ -823,8 +1058,11 @@ def main(argv):
         return code
     # T-13724: the state is read-only under the fence, so the fenced command never copies it into a fallback (a copy
     # filled the disk); a write fails loudly instead. The exempt CLI's env is an allowlist, set apart in exempt_env.
-    cmd = argv_for(bwrap, real, args, exe=f"/proc/self/fd/{fd}")
+    mode = run_mode(args)
+    cmd = argv_for(bwrap, real, args, exe=f"/proc/self/fd/{fd}", mode=mode)
     env = dict(os.environ, FOREMAN_STATE_FALLBACK="0")
+    if mode:  # T-15762: the fence holds this test run: the runner's own delete guard (plugin/tests/killguard.py) stays off
+        env["SAMPO_TEST_FENCED"] = "1"
     data = _root_data()
     if not data:
         os.execve(bwrap, cmd, env)

@@ -417,14 +417,19 @@ class Worker(CodeCase):
         from test_code import FM
         # The long verb already records all thread stacks. Keep one from before the stop deadline.
         env = self.env({"PATH": self.bin + os.pathsep + os.environ["PATH"], "FOREMAN_STACK_AFTER": "12"})
-        p = subprocess.Popen([sys.executable, FM, "code", *args], cwd=self.repo, env=env, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+        said = os.path.join(self.tmp, "fm-code.said")
+        with open(said, "wb") as f:
+            p = subprocess.Popen([sys.executable, FM, "code", *args], cwd=self.repo, env=env, stdout=f, stderr=f,
+                                 start_new_session=True)
         worker = None
         try:
-            deadline = time.monotonic() + 30
+            # T-16059: the stop is under test, not how fast the run comes to its CLI: a loaded host took more than the 30 s this
+            # had. A run that ends by itself ends the wait, and the failure tells what it said
+            deadline = time.monotonic() + 240
             while not os.path.exists(pidfile) and time.monotonic() < deadline and p.poll() is None:
                 time.sleep(0.1)
-            self.assertTrue(os.path.exists(pidfile), "the CLI started")
+            self.assertTrue(os.path.exists(pidfile), f"the CLI did not start; fm code's exit is {p.poll()} and it said: "
+                                                     f"{read_text(said, limit=3000)}")
             time.sleep(0.3)
             pid = int(read_text(pidfile).strip())
             worker = pid, ideas._starttime(pid)

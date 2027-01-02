@@ -610,6 +610,86 @@ class FindProve(ForemanTestCase):
         self.assertEqual(t["verdict"], "lead", t)  # a marker, not a raise: a swallowed error can't fake a proof
         self.assertIn('a test runs "unused"', t["evidence"])
 
+    def test_prover_self_test_passes_a_known_true_repro_and_rejects_a_known_false_one(self):
+        self.assertEqual(sprove.self_test(), (True, ""))
+
+    def test_prover_self_test_needs_no_python3_on_path(self):
+        from unittest import mock
+        # its repros run on the interpreter Sampo runs on: a host without a `python3` command still proves other stacks
+        with mock.patch.dict(os.environ, {"PATH": self.tmp}):
+            self.assertEqual(sprove.self_test(), (True, ""))
+
+    def test_prover_self_test_does_not_wait_in_the_cpu_queue(self):
+        from unittest import mock
+        from sampo import cli
+        full = contextlib.contextmanager(lambda **_: (yield None))  # every slot held: the wait ends with none
+        pool = argparse.Namespace(cpu_slot=full, slot_count=lambda: 1, fcntl=True, SLOT_ENV="SAMPO_SLOT")
+        # a busy machine's queue would spend the whole budget and refuse every proof
+        with mock.patch.dict(os.environ), mock.patch.object(cli, "_run_timing", return_value=pool):
+            os.environ.pop("SAMPO_SLOT", None)
+            os.environ.pop("FOREMAN_SLOT", None)
+            self.assertEqual(sprove.self_test(), (True, ""))
+
+    def test_prover_self_test_that_cannot_tell_its_repros_apart_fails_and_says_why(self):
+        from unittest import mock
+        # a stub that changes nothing makes a known-true repro a claim: the self-test must refuse, not pass
+        with mock.patch.object(sprove, "_no_part", return_value="stubbing answer to raise left it failing the same way"):
+            ok, why = sprove.self_test()
+        self.assertFalse(ok)
+        self.assertIn("self-test", why)
+        self.assertIn("left it failing the same way", why)
+
+    def test_prover_self_test_that_runs_out_of_time_refuses_instead_of_waiting(self):
+        from unittest import mock
+        with mock.patch.object(sprove.c, "run_command", return_value=(124, "")):  # every run is killed at its timeout
+            ok, why = sprove.self_test()
+        self.assertFalse(ok)
+        self.assertIn("ran out of time", why)
+
+    def test_prover_self_test_needs_the_green_command_seen_green(self):
+        from unittest import mock
+        run = sprove._repro
+        # a known-false run that timed out is "not proven" too, but it never showed that a green command is rejected
+        with mock.patch.object(sprove, "_repro", side_effect=lambda root, cmd, *a: ("lead", "it ran out of time", False)
+                               if "known_false" in cmd else run(root, cmd, *a)):
+            ok, why = sprove.self_test()
+        self.assertFalse(ok, why)
+        self.assertIn("it ran out of time", why)
+
+    def test_prover_self_test_refusal_keeps_code_running_proof_and_says_why(self):
+        from unittest import mock
+        root = self.proj()
+        why = "the prover's self-test could not tell a known-true repro from a known-false one"
+        self.assertEqual(sprove.gate(False), (False, ""))  # no yes: nothing to narrow, and no test is run
+        with mock.patch.object(sprove, "self_test", return_value=(False, why)) as st:
+            self.assertEqual(sprove.gate(True), (False, why))
+            self.assertEqual(st.call_count, 1)
+            found = find.find(root)
+            res = sprove.prove(root, found, run=False, refused=why)  # the gate's refusal, as _prove passes it on
+        untested = [t for t in res["tickets"] if t["kind"] == "untested"]
+        self.assertTrue(untested, res)
+        self.assertFalse([t for t in res["tickets"] if t["verdict"] == "proven"], res)
+        self.assertEqual(untested[0]["evidence"], why)
+        with mock.patch.object(sprove, "self_test", return_value=(True, "")):
+            self.assertEqual(sprove.gate(True), (True, ""))
+
+    def test_prover_self_test_narrows_every_code_running_mode_not_only_the_default_proof(self):
+        import argparse
+        import io
+        from unittest import mock
+        root = self.proj()
+        why = "the prover's self-test could not tell a known-true repro from a known-false one"
+        args = argparse.Namespace(yes_run=True)
+        # --docs, --migration, --release, --data and --steer all take their yes from _yes: a refused self-test must reach them
+        with mock.patch.object(sprove, "self_test", return_value=(False, why)), mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertFalse(sprove._yes(args, root))
+            self.assertEqual(sprove.migration(root, False)["why"], why)  # not "needs your yes": the yes was given
+        self.assertIn(why, err.getvalue())
+        with mock.patch.object(sprove, "self_test", return_value=(True, "")), mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertTrue(sprove._yes(args, root))
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn("--yes-run", sprove.no_run())  # a later gate that passes forgets the refusal
+
     def named(self):
         """A project whose suite runs `limit` but never at its edge, and whose `half` fails on an odd number."""
         self.fm("init")
@@ -1597,7 +1677,8 @@ class FindToolRung(ForemanTestCase):
         os.makedirs(self.bin)
         self.tree = os.path.join(self.tmp, "tree")
         write(self.tree, {"pyproject.toml": "[tool.ruff]\nfix = true\n", "app.py": "import os\n"})
-        self.stub("ruff", "printf '%s' '" + (self.RUFF % os.path.realpath(self.tree)) + "'\nexit 1")
+        # a tool reports paths under its own working folder, as ruff does: the checkout, or (T-3887) its shadow copy
+        self.stub("ruff", "cat <<'JSON' | sed \"s|TREE|$PWD|g\"\n" + (self.RUFF % "TREE") + "\nJSON\nexit 1")
         from unittest import mock
         patch = mock.patch.dict(os.environ, {"PATH": self.bin + os.pathsep + os.environ["PATH"], "STUBLOG": self.log,
                                              "GITHUB_TOKEN": "t0ps3cret", "CLAUDE_CODE_X": "1"})
@@ -1634,9 +1715,51 @@ class FindToolRung(ForemanTestCase):
         found, notes = find.ladder(self.tree, self.p)
         self.assertEqual([(f["finder"], f["file"], f["line"], f["kind"]) for f in found], [("tool:ruff", "app.py", 3, "bug")], notes)
         self.assertIn("F401", found[0]["says"])
-        (call,) = self.calls()  # one tool, fixed argv, no secrets, cwd the tree
+        (call,) = self.calls()  # one tool, fixed argv, no secrets, cwd a shadow copy of the tree, never the tree itself
         self.assertIn("ruff check --output-format json --no-cache --isolated", call)
-        self.assertIn(f"pwd={os.path.realpath(self.tree)} tok= cl=", call)
+        self.assertIn(" tok= cl=", call)
+        self.assertNotIn(f"pwd={os.path.realpath(self.tree)} ", call)
+
+    def test_shadow_copy_leaves_every_byte_of_the_checkout_and_keeps_tree_relative_paths(self):
+        sprove.remember(self.tree)
+        write(self.tree, {".git/HEAD": "ref: refs/heads/main\n", ".git/config": "[core]\n"})
+
+        def snap(root):  # every file's bytes under root, .git included
+            out = {}
+            for d, _, names in os.walk(root):
+                for n in names:
+                    with open(os.path.join(d, n), "rb") as fh:
+                        out[os.path.relpath(os.path.join(d, n), root)] = fh.read()
+            return out
+        self.stub("ruff", "echo written > written.txt\ncat <<'JSON' | sed \"s|TREE|$PWD|g\"\n" + (self.RUFF % "TREE")
+                  + "\nJSON\nexit 1")
+        before = snap(self.tree)
+        found, notes = find.ladder(self.tree, self.p)
+        self.assertEqual(snap(self.tree), before)  # the tool wrote into its copy, and the checkout is as it was
+        self.assertEqual([(f["finder"], f["file"], f["line"]) for f in found], [("tool:ruff", "app.py", 3)], notes)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_shadow_copy_says_how_many_tracked_files_it_left_out(self):
+        sprove.remember(self.tree)
+        subprocess.run(["git", "init", "-q", self.tree], check=True)
+        subprocess.run(["git", "-C", self.tree, "add", "-A"], check=True)
+        _, notes = find.ladder(self.tree, self.p)
+        self.assertFalse([n for n in notes if "left out" in n], notes)  # nothing tracked is missing: nothing to say
+        write(self.tree, {"internal/target/t.py": "import os\n", "venv/untracked.py": "x = 1\n"})
+        os.symlink("app.py", os.path.join(self.tree, "link.py"))
+        subprocess.run(["git", "-C", self.tree, "add", "internal", "link.py"], check=True)
+        _, notes = find.ladder(self.tree, self.p)
+        (note,) = [n for n in notes if "left out" in n]
+        self.assertIn("2 tracked file(s)", note)  # the untracked one is not counted
+        self.assertIn("internal/target/t.py", note)
+
+    def test_shadow_copy_that_cannot_be_made_runs_nothing_in_the_checkout(self):
+        sprove.remember(self.tree)
+        from unittest import mock
+        with mock.patch.object(sprove, "_copy", side_effect=OSError("no space left")):
+            found, notes = find.ladder(self.tree, self.p)
+        self.assertEqual((found, self.calls()), ([], []))  # no fallback to running in the checkout
+        self.assertTrue(any("ruff" in n and "copy" in n for n in notes), notes)
 
     def test_exam_sandbox_runs_without_trust(self):
         found, _ = find.ladder(self.tree, self.p, sandbox=True)
@@ -1803,8 +1926,8 @@ class FindToolRung(ForemanTestCase):
         write(self.tree, {"real.py": "x = 1\n"})
         os.symlink("real.py", os.path.join(self.tree, "link.py"))
         row = '{"filename": "%s/%s", "location": {"row": 1}, "code": "E", "message": "m"}'
-        body = ",".join(row % (os.path.realpath(self.tree), n) for n in ("real.py", "ghost.py", "link.py", "app.py"))
-        self.stub("ruff", f"printf '%s' '[{body}]'")
+        body = ",".join(row % ("TREE", n) for n in ("real.py", "ghost.py", "link.py", "app.py"))
+        self.stub("ruff", f"cat <<'JSON' | sed \"s|TREE|$PWD|g\"\n[{body}]\nJSON")  # paths under its folder: the shadow copy
         found, _ = find.ladder(self.tree, self.p)
         got = [f["file"] for f in find.scan(self.tree, extra=found)[1] if f["finder"] == "tool:ruff"]
         self.assertEqual(sorted(got), ["app.py", "real.py"])

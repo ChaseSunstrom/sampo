@@ -40,6 +40,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 from sampo import killsafe
+from sampo.base.infra import TEMP_VARS
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 BIN, SUM, SRC = "sampo-fast", "sampo-fast.sha256", "sampo-fast.src"
@@ -49,7 +50,9 @@ STAY = "the Python hook stays"
 BUILD_SECONDS = 1200
 PROBE_SECONDS = 60
 PROBE_TOTAL = 900
-VOLATILE = ("ts", "ms", "load", "fast", "guard_ms")  # test_fast_equiv's list: the lines both sides write, minus what varies
+# the lines both sides write, minus what varies (test_fast_equiv reads it here); ran_out: what a hook past 3.5 s skipped, by the clock alone
+VOLATILE = ("ts", "ms", "load", "fast", "guard_ms", "ran_out")
+ONE_SIDED = ("fast", "ran_out")  # the keys only one side may write
 CONFIG_NAMES = (".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain")
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 INDEX_DIR = re.compile(r"index\.crates\.io-[0-9a-f]{16}")  # the sparse index's folder name: a hash of its URL
@@ -273,7 +276,7 @@ def _marker_dirs(home, environ=None):
     uid = os.getuid()
     xdg = env.get("XDG_STATE_HOME") or os.path.join(home, ".local", "state")
     out = [os.path.join(xdg, "sampo"), os.path.join(xdg, "foreman")]
-    temps = [env[k] for k in ("TMPDIR", "TEMP", "TMP") if env.get(k, "").startswith("/")] + ["/tmp", "/var/tmp", "/usr/tmp"]
+    temps = [env[k] for k in TEMP_VARS if env.get(k, "").startswith("/")] + ["/tmp", "/var/tmp", "/usr/tmp"]
     for name in ("sampo", "foreman"):
         out += [os.path.join(t, f"{name}-state-{uid}") for t in temps]
     return out
@@ -690,7 +693,7 @@ def _tree(home):
                         with contextlib.suppress(ValueError):
                             row = comparable_event(json.loads(line))
                             fast = fast or row.get("fast") is True
-                            rows.append(([k for k in row if k != "fast"], {k: v for k, v in row.items() if k not in VOLATILE}))
+                            rows.append(([k for k in row if k not in ONE_SIDED], {k: v for k, v in row.items() if k not in VOLATILE}))
                 out[rel] = rows
     return out, fast
 
@@ -745,16 +748,20 @@ def probe(binary, plugin=None):
         for name, raw, native in rows:
             if time.monotonic() - t0 > PROBE_TOTAL:
                 return False, f"the probe ran past {PROBE_TOTAL} s"
-            for _ in (1, 2):  # T-5064: a first run can differ from a second (macOS's git shim fills a cache on its first call)
-                runs = []
+            # T-5064: a first run can differ from a second (macOS's git shim fills a cache on its first call). T-15613: a call
+            # over a second logs its stages, and later drops optional parts, on one side only: a slow pair is asked again
+            for n in range(5):
+                runs, slow = [], False
                 for cmd in ([hook, "PreToolUse"], [binary, "--hook", hook, "PreToolUse"]):
                     home = os.path.join(work, "home")  # one path for both: what they print and store may name it
                     shutil.rmtree(home, ignore_errors=True)
                     os.makedirs(os.path.join(home, "state", "sessions"))
+                    began = time.monotonic()
                     r = subprocess.run(cmd, input=raw, env=_probe_env(home, work), cwd=root, capture_output=True,
                                        timeout=PROBE_SECONDS)
+                    slow = slow or time.monotonic() - began >= 1
                     runs.append((r.returncode, r.stdout, r.stderr, *_tree(home)))
-                if runs[0][:4] == runs[1][:4]:
+                if runs[0][:4] == runs[1][:4] or n and not slow:
                     break
             (pc, po, pe, pt, pf), (nc, no, ne, nt, nf) = runs
             if pf:

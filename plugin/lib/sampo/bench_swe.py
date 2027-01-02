@@ -360,10 +360,13 @@ class DockerRun(smith.Run):
     def search(self, pattern, glob):
         return self.box.search(pattern, glob)
 
-    def edit(self, rel, old, new):
-        return self.box.edit(rel, old, new)
+    def edit(self, rel, old, new, *, exact=False):
+        return self.box.edit(rel, old, new)  # exact is what a patch asks for, and all the box ever does
 
-    def write(self, rel, content):
+    def write(self, rel, content, *, fresh=False):
+        path = self.box.rel(rel) if fresh else None  # a patch's new file is never written over one that is there
+        if path and self.box.exists(path):
+            return "refused: expected a new regular file"
         return self.box.write(rel, content)
 
     def run_cmd(self, cmd):

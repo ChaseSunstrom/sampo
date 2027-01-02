@@ -1,0 +1,37 @@
+{
+  "name": "junit-slowest",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the slowest test cases and suites by time across JUnit XML files (a folder, a glob or one file), with the total time of each file.",
+  "examples": [
+    "which tests are the slowest in the JUnit reports",
+    "the ten slowest test cases under reports",
+    "what takes the most time in the junit xml files",
+    "which test suite is slowest in reports/junit.xml",
+    "total test time per JUnit file in test-results",
+    "show the slow tests from the surefire output, the top 5",
+    "where does the CI test time go, by suite and by case"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "the JUnit XML files, relative to the worktree: a folder such as reports (its .xml files are read), a glob such as reports/*.xml, or one file; a dot (.) is refused, so use *.xml"
+      },
+      "top": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "default": 10,
+        "description": "how many slowest cases and suites to list"
+      }
+    }
+  },
+  "files": ["$path", "$path/*.xml"]
+}

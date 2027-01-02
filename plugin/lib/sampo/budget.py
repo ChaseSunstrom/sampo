@@ -1854,12 +1854,18 @@ def assumed_in(rows):
     return round(sum(e.get("assumed_usd") or 0 for e in rows), 4)
 
 
+# what one child may spend at most: one that runs out of time is booked at its whole cap. A $1,000 command cap booked $499.56 for one
+# reviewer on 2026-12-28 and closed the day at $7.46 spent; five of 9,319 reviews cost more than this, all on 2026-12-12
+CHILD_USD = 15.0
+SESSION_USD = 40.0  # the same for one builder or fixer session (lanepilot.fix_cap): of the last 40,000 rows none cost over $4
+
+
 def share(among=1, est=None):
     """The --max-budget-usd of one of `among` children that start together: its part of what this command's cap has left. A
     cap each would let them spend it several times over, and count it several times when they are killed at once. est: what a
     small child is expected to cost; it gets ten times that and never less than $1, so one that is killed is not counted as
-    the whole command."""
-    part = max(0.01, round((effective()[0]["run"] - RUN["usd"]) / max(1, among), 4))
+    the whole command. No child gets more than CHILD_USD, however high the command's cap is."""
+    part = max(0.01, round(min(CHILD_USD, (effective()[0]["run"] - RUN["usd"]) / max(1, among)), 4))
     return part if est is None else min(part, max(1.0, round(10 * est, 4)))
 
 
@@ -2736,9 +2742,12 @@ def _set_task_limits(p, args):
     import argparse
     import io
     from sampo import cli
+    refusal = "set task caps from the operator's shell, outside a worker or lane"
     if (c.headless() or p.lane or any(k in os.environ for k in (
             "FOREMAN_DRIVE_TASK", "SAMPO_DRIVE_TASK", "FOREMAN_LANE_CHILD", "SAMPO_LANE_CHILD"))):
-        raise cli.UsageError("set task caps from the operator's shell, outside a worker or lane")
+        raise cli.UsageError(refusal)
+    if why := c.runner_above():  # T-14024: unsetting the marks above does not make a runner's child the operator
+        raise cli.UsageError(f"{refusal}: {why}")
     update = {k: v for k, v in (("usd", args.task_usd), ("launches", args.task_launches)) if v is not None}
     if (args.action != "set" or (args.task_off and update)
             or any(getattr(args, k, None) is not None for k in

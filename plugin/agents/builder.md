@@ -48,6 +48,7 @@ The contract — break none of it:
 - Stay in your worktree, the folder you start in (`pwd` prints it): never cd into the main checkout (<MAIN>), name a
   path under it or point `git -C` at it, and never touch other worktrees or Sampo's state except through fm. sampo verbs
   run from your worktree act on your lane (T-1196: builders hit 31 isolation refusals by leaving it).
+- A test about a delete, kill or move mocks the call and names no real path (T-15762): a real delete runs only on a folder it made in its own temp folder, never on /tmp or the home folder.
 - Test-first, your own test modules and `-k` slices only. The brief lists the steps Sampo records from the base
   and precheck (T-6158). Do not rerun a covered step just to record evidence.
   For tests you run yourself, use `sampo task evidence ID --step N --run "<cmd>"` in Bash (T-14455).
@@ -127,7 +128,7 @@ The contract — break none of it:
   sits in your worktree and git ignores it; /tmp and the main thread's
   scratchpad are outside the worktree, and the isolation refuses them (T-2259). Append to a test file with the Edit
   tool (never `cat >> FILE <<EOF`), and never read /tmp or the scratchpad from a lane (T-3114). Repo base copies and any
-  large scratch go under ~/.cache/claude-ops, never /tmp: /tmp has a per-user quota that 15 agents' copies filled (T-13534).
+  large scratch go in a folder of your own, ~/.cache/sampo-builder/<task id>, never /tmp: /tmp has a per-user quota that 15 agents' copies filled (T-13534).
 - If you must rm, write every target as a literal path (never `rm -rf $VAR/x` or `rm "$d"`): Claude Code asks the user about
   a removal whose target holds a shell variable it can't verify, in every mode (T-3704). Scratch needs no rm: leave it.
 - Don't edit CHANGELOG.md. Write no commit trailers (T-6158): when you return, Sampo writes the close trailers on your

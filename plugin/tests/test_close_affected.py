@@ -422,9 +422,7 @@ class CloseSized(ForemanTestCase):
                            c.run_result(0, "Ran 1 test in 0.1s\nOK"), ran=True, step=1,
                            tree=c.worktree_id(lane.root), world=c.world(lane.root)[0])
             cli._close_affected(lane, b, {}, args)
-            deferred = c.ledger_events(self.p, ("close_affected",))[-1]["data"]
-            self.assertEqual(deferred["deferred"], "land gate")
-            self.assertFalse(deferred["reached_unrun"])
+            self.assertEqual(len(c.ledger_events(self.p, ("close_affected",))), 1, "T-15090: the refusal alone; a deferral leaves no mark")
 
     def test_reached_class_cannot_be_deferred_on_a_shape_pass_or_stale_reader_proof(self):
         tid = self.reached_task("python3 plugin/tests/run.py test_reader", data=True, stale=True)
@@ -512,9 +510,8 @@ class CloseSized(ForemanTestCase):
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(self.runs(), before, "nothing runs in the close: the land's gate runs it")
         self.assertIn("linked tests: deferred to the land's gate", out)
-        ev = c.ledger_events(self.p, ("close_affected",))[-1]["data"]
-        self.assertEqual(ev["deferred"], "land gate", ev)
-        self.assertIn("over the 1500 s limit", ev["sized"])
+        self.assertIn("over the 1500 s limit", out)
+        self.assertEqual(c.ledger_events(self.p, ("close_affected",)), [], "T-15090: nothing reads a mark of a deferral, so none is written")
 
     def test_a_lane_close_defers_only_when_the_merge_is_verified(self):
         # T-7702 review: deferring is safe only when a suite runs on the merge (lanes.pm_cmd); with none it refuses

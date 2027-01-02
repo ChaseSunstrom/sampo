@@ -436,8 +436,8 @@ def render_oversight(result):
 
 
 def _steer(p, t, result, ids):
-    """T-3836, --steer: a live session with recorded signals gets the check of each signal, once per session and signal a
-    day (a ledger row marks each); a suggested rule that recurs files as one open task per rule and week (the capture's
+    """T-3836, --steer: a live session with recorded signals gets one message with the check of each signal, once per session and
+    signal a day (a ledger row marks each); a suggested rule that recurs files as one open task per rule and week (the capture's
     key dedupes it). A session that has gone, or has no signals, gets nothing."""
     from sampo import bus, eco
     day = datetime.datetime.fromtimestamp(t).astimezone().date().isoformat()
@@ -450,10 +450,10 @@ def _steer(p, t, result, ids):
         sid = ids[row["number"] - 1]
         if sid not in live:
             continue
-        for signal in row["signals"]:
-            if (sid, signal) in marks or signal not in _OVERSIGHT_CHECKS:
-                continue
-            bus.send(sid, f"Sampo oversight: {_OVERSIGHT_CHECKS[signal]}", "steer", sender="oversight")
+        due = [x for x in row["signals"] if (sid, x) not in marks and x in _OVERSIGHT_CHECKS]
+        if due:  # T-15336: one message: each one wakes an idle session for a whole turn, and eight came in one tick
+            bus.send(sid, "Sampo oversight: " + " ".join(_OVERSIGHT_CHECKS[x] for x in due), "steer", sender="oversight")
+        for signal in due:
             c.log_event(p, "oversee_steer", data={"session": sid, "signal": signal, "day": day})
             marks.add((sid, signal))
             sent += 1
@@ -461,8 +461,8 @@ def _steer(p, t, result, ids):
     for rule in result["proposed_rules"]:  # capture_once takes the project lock itself (as tick's does)
         text = (f"Rule {rule['root']} recurred {rule['times']} times in a day of steers: {rule['rule']}. "
                 f"Check: {rule['check']}")
-        b, new = eco.capture_once(p, text, "FIX", "steer-recur", key=f"CONTEXT: oversee rule {rule['root']} {wk}")
-        if b is not None and new:  # an open task already holds this rule this week: nothing new filed
+        b, new = eco.small_finding(p, f"CONTEXT: oversee rule {rule['root']} {wk}", text, "steer-recur")
+        if new:  # the record holds this rule for this week: nothing new
             filed.append(b.id)
     return {"sent": sent, "filed": filed}
 

@@ -342,16 +342,49 @@ def _naming(raw):
     return found
 
 
+BRIEF_NAMES = "brief_names.json"  # T-15210: {"v": 1, "files": {task file: [mtime ns, size, [the K- ids its raw request names]]}}
+
+
 def _briefs_naming(p, briefs):
-    """{concern id: [task ids whose raw request names it]} over the briefs (loaded when not given)."""
-    out = {}
+    """{concern id: [task ids whose raw request names it]} over the briefs (loaded when not given). T-15210: a brief not
+    read yet (the index's stub) whose file kept its time and size answers from BRIEF_NAMES: a cache only. A file
+    written in the last two seconds is not kept (another write may leave both as they are)."""
+    path, now = os.path.join(p.dir, BRIEF_NAMES), time.time_ns()
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+        kept = got["files"] if got["v"] == 1 and isinstance(got["files"], dict) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        kept = {}
+    out, seen = {}, {}
     for b in (c.load_briefs(p) if briefs is None else briefs):
-        try:
-            raw = b.section("Raw request") or ""
-        except (AttributeError, TypeError):
-            continue
-        for cid in _naming(raw):
+        name = sig = None
+        if getattr(b, "_sections", "") is None and b.path:
+            try:
+                st = os.stat(b.path)
+                name, sig = os.path.basename(b.path), [st.st_mtime_ns, st.st_size]
+            except OSError:
+                pass
+        row = kept.get(name) if name else None
+        if isinstance(row, list) and len(row) == 3 and row[:2] == sig and isinstance(row[2], list) and all(isinstance(x, str) for x in row[2]):
+            ids = row[2]
+        else:
+            try:
+                ids = sorted(_naming(b.section("Raw request") or ""))
+            except (AttributeError, TypeError):
+                continue
+        if name and now - sig[0] > 2_000_000_000:
+            seen[name] = [*sig, ids]
+        for cid in ids:
             out.setdefault(cid, []).append(b.id)
+    files = {**kept, **seen}
+    if len(files) > 2 * len(seen) + 1000:  # a call with few briefs sees few: only the row of a file that is gone goes
+        with contextlib.suppress(OSError):
+            here = set(os.listdir(os.path.join(p.dir, "tasks")))
+            files = {k: v for k, v in files.items() if k in here}
+    if files != kept:
+        with contextlib.suppress(OSError):  # a read-only state folder just goes without the cache
+            c.write_atomic(path, json.dumps({"v": 1, "files": files}), durable=False)
     return out
 
 
@@ -2160,7 +2193,7 @@ def _capture(p, r, last_pass=None):
     # K-48E6EA: one self-filed task a day is the user's own setting. Past it goes only what they said just now about work that
     # was closed or sits in a stopped batch; every other repeat waits for a day's slot, listed (waiting)
     wish = (r["trigger"] == "closed" or bool(r.get("stuck_in"))) and _fresh(r, last_pass) and _by_the_user(p, r)
-    b, new = eco.capture_once(p, text, "FIX", "discovered", key=f"CONTEXT: {r['id']} reported again", **_CONCERN_FIX, wish=wish)
+    b, new = eco.capture_once(p, text, "FIX", "discovered", key=_concern_key(r), **_CONCERN_FIX, wish=wish)
     if b is None:
         return None, "deferred"
     if new:
@@ -2174,14 +2207,50 @@ def _capture(p, r, last_pass=None):
 
 def _prod_idle(p, idle, fix, r):
     """T-10279: the FIX filed for a concern said over a task nobody started is urgent (the runner takes it first), and
-    the idle task's log names it. The FIX can be the idle task itself (its own earlier filing, still untouched): then
-    only its priority is set."""
+    the idle task's log names it. The FIX can be the idle task itself (the concern's own FIX, joined): then only its
+    priority is set. True when the FIX is urgent (and named, when it is another task)."""
     if fix.priority != "urgent":
         if _edit_link(p, fix, lambda current: current.meta.update(priority="urgent")) is None:
-            return
+            return False
     if idle.id != fix.id:
         note = f"reported again on {r['when']} ({r['id']}) while still captured and untouched; {fix.id} is filed for it"
         _edit_link(p, idle, lambda current: current.append_log(note))
+    return True
+
+
+def _prod_linked_fix(p, fix, r):
+    """T-15626: a linked FIX that this concern did not file, captured and idle, is prodded urgent in the pass that sees
+    the repeat, and its log names the report once. No duplicate FIX is filed beside it. True when it is urgent and named."""
+    note = (f"reported again on {r['when']} ({r['id']}) while still captured and untouched: prodded urgent, as it is the "
+            f"FIX for this report")
+    if fix.priority == "urgent" and note in fix.section("Log"):
+        return True
+
+    def prod(current):
+        current.meta.update(priority="urgent")
+        current.append_log(note)
+    return _edit_link(p, fix, prod) is not None
+
+
+def _is_fix(b):
+    return str(b.type or "").upper() == "FIX"
+
+
+def _concern_key(r):
+    """The raw-request key of the FIX a concern files for itself (_capture): a later saying joins that FIX by it."""
+    return f"CONTEXT: {r['id']} reported again"
+
+
+def _own_fix(b, r):
+    return _concern_key(r) in b.section("Raw request")
+
+
+def _hold_note(p, b, r):
+    """T-15626: a repeat whose linked task is captured but held (owned, on a dependency, or in a live batch) names the
+    report in that task's log, once, in the pass that sees it. No FIX is filed and the task is not reprioritised."""
+    note = f"reported again on {r['when']} ({r['id']}) while captured and held, so it has not started"
+    if note not in b.section("Log"):
+        _edit_link(p, b, lambda current: current.append_log(note))
 
 
 def act(p, briefs=None, *, deferred=None, wake=None, failures=None, last_pass=None):
@@ -2221,11 +2290,20 @@ def act(p, briefs=None, *, deferred=None, wake=None, failures=None, last_pass=No
         else:
             idle = idle_link(r, refresh=True)
             if r["trigger"] in ("stale", "idle") and b is not None and b.status == "captured" and idle is None:
-                deferred.add(r["id"])  # an assigned capture is no reason to spend the day's only slot
+                if _is_fix(b):
+                    _hold_note(p, b, r)  # T-15626: named in its log now; an assigned capture is no reason to spend the slot
+                deferred.add(r["id"])
                 return
-            b, action = _capture(p, r, last_pass)
-            if idle is not None and b is not None:
-                _prod_idle(p, idle, b, r)
+            if idle is not None and _is_fix(idle) and not _own_fix(idle, r) and not c.batched(idle, by_id):
+                # T-15626: a linked FIX this concern did not file is the work for this report: prodded in this pass
+                # whatever today's slot holds, and no duplicate is filed beside it. A failed prod files nothing and is
+                # retried in a minute, as a raise or a reopen is. A member of a stopped batch cannot start, urgent or
+                # not: it gets a FIX of its own below.
+                b, action = (idle if _prod_linked_fix(p, idle, r) else None), "prodded"
+            else:
+                b, action = _capture(p, r, last_pass)
+                if idle is not None and b is not None:
+                    _prod_idle(p, idle, b, r)
         if b is None:  # T-10154: no repeat event before this concern actually has its own task
             deferred.add(r["id"])
             if action != "deferred" and wake is not None:
@@ -2592,15 +2670,42 @@ def _lane_diff(p, b):
             tip, where = b.meta.get("lane_branch") or f"foreman/{b.id}", main
         if not (base and tip and where):
             return None
-        if lane and not done:
-            names = c._git(where, "diff", "--name-only", "-z", "--no-renames", base, tip, timeout=60, fail=None)
-        else:  # T-14998: the branch's own commits; a trunk merge it took in brings trunk's files, which are not its edit
-            names = c._git(where, "log", "--first-parent", "--no-merges", "--format=", "--name-only", "-z",
-                           "--no-renames", f"{base}..{tip}", timeout=60, fail=None)
+        if not (lane and not done):
+            return _branch_files(where, base, tip)
+        names = c._git(where, "diff", "--name-only", "-z", "--no-renames", base, tip, timeout=60, fail=None)
     except Exception:
         _log_error("lane_diff")
         return None
     return None if names is None else [f for f in names.split("\0") if f]
+
+
+def _branch_files(where, base, tip):
+    """T-14998: the files the branch's own commits changed, base to tip (a trunk merge it took in brings trunk's files,
+    which are not its edit); None when git can't say."""
+    names = c._git(where, "log", "--first-parent", "--no-merges", "--format=", "--name-only", "-z",
+                   "--no-renames", f"{base}..{tip}", timeout=60, fail=None)
+    return None if names is None else [f for f in names.split("\0") if f]
+
+
+def _lane_branch(b):
+    """T-8024: the task's lane branch, the default name when lane_new recorded none; None for a task with no lane."""
+    return b.meta.get("lane_branch") or (f"foreman/{b.id}" if b.meta.get("lane") else None)
+
+
+def _unread_lane_files(p, b):
+    """T-14042: for a lane task whose diff can't be read (_lane_diff gave None; its folder or .git is gone or replaced):
+    the files its branch's own commits changed, read from the project's registered main checkout, since the caller's root
+    may be that broken lane. [] when it has no lane or git can't say."""
+    br = _lane_branch(b)
+    if not br:
+        return []
+    try:
+        main = c.read_meta(p).get("path") or p.root
+        base = b.meta.get("base") or c._git(main, "merge-base", "HEAD", br, timeout=10).strip()
+        return (_branch_files(main, base, br) or []) if base else []
+    except Exception:
+        _log_error("unread_lane_files")
+        return []
 
 
 _WATCH = "plugin/lib/sampo/watch.py"
@@ -2639,7 +2744,7 @@ def user_facing(p, b, *, meta=None, _own=...):
             _log_error("user_facing")
             touched = []
         literal = [s for s in scope if not (_terminal(s) and ("*" in s or "?" in s))]
-        files = list(dict.fromkeys(literal + touched + _scope_surfaces(p, scope, globs)))
+        files = list(dict.fromkeys(literal + touched + _scope_surfaces(p, scope, globs) + _unread_lane_files(p, b)))
     ui = set(c.ui_paths(files, p.root)) | {_WATCH}
     # The main tree can show a removed renderer. Also read added or modified JS in the lane
     # that supplied the working diff, where a new component may have no counterpart on main.
@@ -2867,18 +2972,69 @@ def _shot_both(path, out, phone=False):
         return NoShot(e)
 
 
+def _web_address(t):
+    """T-14042: whether a shot target is a web address (http or https), such as the URL a start command serves. One
+    that carries a user or password is not: the shot's command line is written into the brief. Nor is one that a shell reads
+    as more than one word: the gate reads that line back."""
+    import urllib.parse
+    if isinstance(t, str) and re.search(r"[\s;&|<>$`\\\"'()*]", t):
+        return False
+    try:
+        u = urllib.parse.urlsplit(t) if isinstance(t, str) else None
+    except ValueError:  # 'http://[::1': no address
+        return False
+    return bool(u and u.scheme in ("http", "https") and u.netloc and "@" not in u.netloc)
+
+
 def _mapped_page(p, f):
-    """T-14042: the trunk page a non-HTML UI file maps to: the project's meta visual_map, {glob: page}, matched on the file's
-    project path; None when no glob names it. Only a page is shot here: a showcase or a start command is not a target yet."""
+    """T-14042: the shot target a non-HTML UI file maps to: the project's meta visual_map, {glob: target}, matched on the
+    file's project path; None when no glob names it. A target is an HTML page of the project, or a web address its start
+    command serves (T-13094). Only those two are shot."""
     import fnmatch
     vm = (_proof_meta(p) or {}).get("visual_map")
     if not isinstance(vm, dict):
         return None
     for glob, page in sorted(vm.items()):
         if (isinstance(glob, str) and isinstance(page, str) and fnmatch.fnmatchcase(f, glob)
-                and page.lower().endswith((".html", ".htm"))):
+                and (page.lower().endswith((".html", ".htm")) or _web_address(page))):
             return page
     return None
+
+
+def _ui_targets(p, root, f):
+    """T-14042 (T-13026): the shot targets of a non-HTML UI file: its mapped target, else, for a stylesheet or script, the
+    trunk pages that link it (handclose._trunk_pages). [] when none does. A page that names a component or a terminal
+    screen's source only mentions it, so it is no target."""
+    from sampo import handclose
+    mapped = _mapped_page(p, f)
+    if mapped is not None:
+        return [mapped]
+    if not f.lower().endswith(handclose.PAGE_ASSETS):
+        return []
+    try:
+        return handclose._trunk_pages(root, [f])
+    except (c.PolicyError, OSError):  # git could not list the project's pages: no target, so the refusal stands
+        return []
+
+
+def _branch_out(tree, br):
+    """T-14042: True when `tree`'s HEAD does not hold the lane branch `br`, or git can't say (fail closed). False for no
+    branch, or one that is gone: lanes are deleted with -d, which keeps an unmerged one."""
+    if not br:
+        return False
+    there = c._git(tree, "rev-parse", "--verify", "-q", f"refs/heads/{br}", timeout=10, proc=True)
+    if there.returncode == 1:
+        return False
+    if there.returncode != 0:  # git can't say
+        return True
+    return not c._git(tree, "merge-base", "--is-ancestor", br, "HEAD", timeout=10, proc=True).returncode == 0  # 0 alone is a yes
+
+
+def _in_lane(p, b, here):
+    """T-14042: True when what a start command's URL serves is no proof of the task: its lane branch is not merged into
+    main, so the server may lack the change wherever the close runs, or `here` is a linked worktree, whose server may be
+    another checkout's. Decided from the task, so a lost lane folder or .git changes nothing."""
+    return _branch_out(c.read_meta(p).get("path") or p.root, _lane_branch(b)) or c.main_worktree(here) is not None
 
 
 def visual_proof(p, b, shoot=None, *, then=(), then_ac=(), _own=..., failed=None):
@@ -2893,17 +3049,33 @@ def visual_proof(p, b, shoot=None, *, then=(), then_ac=(), _own=..., failed=None
     from sampo import cli
     root = cli.task_root(p, b)
     here = os.path.realpath(root)
+    in_lane = _in_lane(p, b, here)
+    lane, br = b.meta.get("lane"), _lane_branch(b)
+    # T-14042: a page file is read from `root`: unless that is the task's lane, its HEAD must hold the lane's branch
+    lacks = not (lane and os.path.realpath(lane) == here) and _branch_out(here, br)
     pages = []
     for f in user_facing(p, b):
-        if not f.lower().endswith((".html", ".htm")):
-            f = _mapped_page(p, f)  # T-14042: a UI file the project maps (meta visual_map) is shot through its page
-            if f is None or not os.path.isfile(os.path.join(root, f)):
-                continue  # B-50: an unmapped stylesheet beside a changed page no longer stops the page's shot
-        path = os.path.join(root, f)
-        if os.path.commonpath([here, os.path.realpath(path)]) != here:
-            return []
-        if os.path.isfile(path) and f not in pages:  # a page shot once, however many files map to it
-            pages.append(f)
+        # T-14042: a UI file is shot through its mapped target or the trunk pages that name it; a page is its own target.
+        # B-50: a stylesheet no page shows does not stop the shot of a changed page beside it.
+        for t in [f] if f.lower().endswith((".html", ".htm")) else _ui_targets(p, root, f):
+            if _web_address(t):  # a start command's URL: the shot tool reads it, there is no file to check
+                if in_lane:  # whatever answers there may serve the main checkout: its picture is no proof of this lane's change
+                    if failed is not None:
+                        failed.append(f"{t} is not shot by itself for a lane: start this lane's own server there, then run "
+                                      f"sampo shot {t} --scheme both")
+                elif t not in pages:
+                    pages.append(t)
+                continue
+            if lacks:
+                if failed is not None:
+                    failed.append(f"{t} is not shot: {br} is not merged into {root}, so the page there does not hold this "
+                                  "change; shoot it from the task's lane, or close after the merge")
+                continue
+            path = os.path.join(root, t)
+            if os.path.commonpath([here, os.path.realpath(path)]) != here:
+                return []
+            if os.path.isfile(path) and t not in pages:  # a page shot once, however many files map to it
+                pages.append(t)
     steps = b.steps()
     if not pages or not steps:
         return []
@@ -2915,7 +3087,8 @@ def visual_proof(p, b, shoot=None, *, then=(), then_ac=(), _own=..., failed=None
         # Each shot clears its destination, even when two pages have the same basename.
         out = base if len(pages) == 1 else os.path.join(base, hashlib.sha1(os.fsencode(f)).hexdigest()[:12])
         phone = {"phone": True} if shoot is None and f == pages[0] else {}  # T-12270: the critic asks for one page on a phone
-        if not (got := (shoot or _shot_both)(os.path.join(root, f), out, **phone)):
+        target = f if _web_address(f) else os.path.join(root, f)
+        if not (got := (shoot or _shot_both)(target, out, **phone)):
             if failed is not None and getattr(got, "why", ""):
                 failed.append(f"{c.plain(f)} was shot for this close and failed: {got.why}")
             return []
@@ -2982,16 +3155,34 @@ def surface_gaps(p, b, then=(), then_ac=(), paths=True):
     return out
 
 
+def _unchanged_here(p, b):
+    """T-13842: a task whose kind delivers no code (RESEARCH and kinds.NAMES), with no lane and no change of its own, owes
+    no look: its scope names files it read. Any other main-checkout close is judged on its scope (T-12270). A lane's own
+    diff answers this for a lane task (_lane_diff). An edit the hooks saw counts even where git's diff does not show it
+    (an ignored file); git failing to list the change raises. A concern that was reported again still asks for its look, from
+    the shot and from the design critic."""
+    from sampo import cli, kinds
+    if b.type not in ("RESEARCH", *kinds.NAMES) or b.meta.get("lane") or b.meta.get("lane_branch") \
+            or _surface_steps(b) or c.task_touches(p, b.id):
+        return False
+    return cli._empty_change(p, b)
+
+
 def safe_gaps(p, b, then=(), then_ac=(), *, strict=False, auto_shot=False):
     """Log unreadable concerns checks. A strict close also requires a verdict."""
     try:
+        if _unchanged_here(p, b):
+            return []
         if auto_shot:
             # Automatic screenshots support only HTML. Without a page or an explicit step,
             # judge this lane diff once, including terminal renders and project surface globs.
             # After any shot attempt or uncertain diff, read everything again for the verdict.
+            from sampo import cli
             own = _lane_diff(p, b)
+            root = cli.task_root(p, b)
+            # T-14042: a UI file the map names, or a trunk page names, is a page to shoot, not a skip
             if own is not None and not any(f.lower().endswith((".html", ".htm")) or _mapped_page(p, f) for f in own) \
-                    and not _surface_steps(b):  # T-14042: a UI file the map names is a page to shoot, not a skip
+                    and not any(_ui_targets(p, root, f) for f in c.ui_paths(own, root)) and not _surface_steps(b):
                 return _paths_gap(p, b, then, then_ac, _own=own)
             failed = []
             visual_proof(p, b, then=then, then_ac=then_ac, _own=own, failed=failed)

@@ -1,0 +1,30 @@
+{
+  "name": "build-errors-summary",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Group the compiler and type-checker errors in a saved build log (gcc, clang, rustc, javac, tsc, go build, mypy) by file and error code, with each group's count, the log line of its first error and that error's message.",
+  "examples": [
+    "group the build errors in build.log by file and code",
+    "how many compile errors per file in the saved build output",
+    "summarise the tsc errors in build.log, by error code",
+    "which files failed to compile, from the log in ci-build.txt",
+    "count the rustc errors in the build log by error code",
+    "what are the mypy and gcc errors in this log, grouped",
+    "give me the first message of each build error in build.log"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "the saved build log, relative to the worktree: any UTF-8 text file holding the compiler output"
+      }
+    }
+  },
+  "files": ["$path"]
+}

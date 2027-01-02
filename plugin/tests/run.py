@@ -56,8 +56,8 @@ _STARTER = os.getppid() if __name__ == "__main__" else None
 HARNESS_ENV = set("""ABLATE PROFILE_INTERVAL AMBIENT_SYNC BENCH BENCH_SESSIONS CALLCARDS CALLS CARDS CGROUP CHECK_LOG CHROME CLAIMS_REMOTE CODE_ATTENDED
 DISK_FREE DOCKER DOCTOR_BENCH DOCTOR_BUILD FAULT_LANE GUARD_CASES HARNESS HOME HOOK_MODULES HOOK_ORIGIN HOOK_SLACK HOOK_STAGES HOST IDEAS_WARM IMAGE_TAG JEFF_HOME LANE_CHILD LEAD_SID MARATHON
 MCP_TIMEOUT NO_CARDS NO_LOCAL_MODELS NO_RIVAL NO_SESSION_LANES NOW ONEOFF PG_DIRS PILOT PILOT_ PILOT_CLAUDE PILOT_HEADLESS PILOT_LANE PILOT_VERB PLAN_TASK PLAYBOOKS PLAYWRIGHT PROJECT PY_CHILD
-RECORD_OUT RECORD_ROOT RELEASE_FM RIVAL_MARK SCOUT_CHANGELOG SCOUT_INSTALLED SCOUT_LATEST SCOUT_QUICK_ONLY SCRATCH_ROOT SECRETS SESSION_ID SKILLS
-CRATES_URL NATIVE_BIN NPM_URL PYPI_URL SKIP_TESTS SLOW_CLOSE_S SPEND_AS SPEND_TOWER STACK_AFTER STATE STATE_FALLBACK THREE TODAY TOWER_READONLY_EXAM WORKER_OF WORKER_SESSIONS WORKS
+RECORD_OUT RECORD_ROOT RELEASE_FM RETIRED_ENGINES_TESTED RIVAL_MARK SCOUT_CHANGELOG SCOUT_INSTALLED SCOUT_LATEST SCOUT_QUICK_ONLY SCRATCH_ROOT SECRETS SESSION_ID SKILLS
+CRATES_URL NATIVE_BIN NPM_URL PYPI_URL SKIP_TESTS SLOW_CLOSE_S SPEND_AS SPEND_TOWER STACK_AFTER STATE STATE_FALLBACK THREE TODAY TOWER_READONLY_EXAM WORKER_OF WORKER_SCRATCH WORKER_SESSIONS WORKS
 CARGO_ROOT GENESIS_SEALED""".split())  # the last two are host paths (the cargo-lanes home, the sealed answer-key folder), read as paths only
 CODE_DIRS = ("lib", "hooks", "bin")  # the folders of the plugin whose code runs
 _NEW_SWITCHES = {}
@@ -274,6 +274,7 @@ OPERATOR_SWITCHES.add("TEST_RUN_ID")  # T-4268: the check's id for its gate's re
 OPERATOR_SWITCHES.add("DIE_WITH_PARENT")  # T-5910: set on a local builder's child env so its whole run dies with the wrapper; a test never inherits it, a test of it sets its own
 OPERATOR_SWITCHES.add("RUN_ORIGIN")  # T-6006: who started this run (land, verify, ship, probe); a class's own run names its own
 OPERATOR_SWITCHES.add("CACHE_FULL")  # T-5482: a whole run skips its cached classes (the train and the behind verify set it); never a test's
+OPERATOR_SWITCHES.add("RESUME_TREE")  # T-16033: the strict check's tree, for its one run.py; a class or a nested run never gets it
 OPERATOR_SWITCHES.add("NO_LEAD")  # T-5771: the no-lead drill's switch (SAMPO_NO_LEAD=1); a drill test sets its own, a class never inherits it
 OPERATOR_SWITCHES.add("HOLD_JOBS")  # T-5465: how many lane holds run at once; the operator's knob, a test sets its own
 OPERATOR_SWITCHES.add("SHAPE_BATCH_WALL_S")  # T-5380: a shape batch's wall in seconds; the operator's, a test passes its own
@@ -1954,16 +1955,24 @@ def _write_file(path, data):
     _write_chunks(path, (data,))
 
 
-def _write_chunks(path, chunks):
+def _write_chunks(path, chunks, must=False):
+    """must (T-16033): the caller needs it on disk: synced before the rename, and a failure raises."""
     p = f"{path}.{os.getpid()}"
     try:
         with contextlib.suppress(OSError):
             os.unlink(p)  # a stale or planted one: O_EXCL below then never follows a symlink
         with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600), "wb") as f:
             f.writelines(chunks)
+            if must:
+                f.flush()
+                os.fsync(f.fileno())
         os.replace(p, path)  # atomic: a run beside this one reads the old file or the new, never half
     except OSError:
-        pass  # times only order the jobs, and the cache only saves reruns
+        if must:
+            with contextlib.suppress(OSError):
+                os.unlink(p)
+            raise
+        # else: times only order the jobs, and the cache only saves reruns
 
 
 def _write_json(path, d):
@@ -3418,6 +3427,54 @@ def whole_green(results, owner, ids, parts):
     remote = {owner(j) for j in REMOTE_RAN if j not in REMOTE_COVER}
     return {c: n for c, (ok, n) in ran.items()
             if ok and c not in remote and None not in cov[c] and n == size.get(c) == len(parts.get(c, ()))}, cov
+
+
+RESUME_TREE = "SAMPO_RESUME_TREE"  # T-16033: the git tree the strict check after a merge names (lanes._pm_first_run alone)
+RESUME_S, RESUME_KEEP_S = 24 * 3600, 60  # how long a cut run's passes stand, and how often a run writes them down
+
+
+class Resume:
+    """T-16033: the mark of the strict check of one tree, <cache>.cut: {tree, files, began, passed: {class: [tests, cpu,
+    workers]}}, written whole (a temp file renamed) before the first class starts and every RESUME_KEEP_S, so a killed run
+    loses its last minute at most. A run naming the same tree, on the same files (tree_id: every input a record can
+    hash), within RESUME_S of `began` takes these passes as its records (self.rows); any other run of the check, and a
+    mark with anything odd in it, starts a new one. The cache's records are never taken here, so no other run's green
+    gets in, and `began` and the passes are written by this machine's run alone."""
+
+    def __init__(self, cache, repo, tree, files):
+        self.path, self.repo, self.rows, self.said = cache + ".cut", repo, {}, False
+        self.head = {"tree": tree, "files": files, "began": time.time()}
+        try:
+            _git(repo, "diff", "--quiet", tree, "--")  # the tracked files are the tree that was named
+            with open(self.path, "rb") as f:
+                old = json.load(f)
+            if (old["tree"], old["files"]) == (tree, files) and 0 <= time.time() - old["began"] < RESUME_S:
+                rows = {}
+                for cid, (n, cpu, by) in old["passed"].items():
+                    if not (type(n) is int and n > 0 and type(by) is list and all(type(w) is str for w in by)
+                            and (cpu is None or len(cpu) in (2, 3) and all(type(x) in (int, float) for x in cpu))):
+                        raise ValueError("an odd row")
+                    rows[cid] = [None, n, [], cpu, False, by]  # a record's shape: _counted and the CPU gate read it
+                self.rows, self.head["began"] = rows, old["began"]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, subprocess.SubprocessError):
+            pass
+
+    def keep(self, rows):
+        """rows() -> {class: row} of every pass that stands now. Written only while the tracked files are still the tree;
+        a failure is said once a run, and costs a rerun, never the run."""
+        try:
+            _git(self.repo, "diff", "--quiet", self.head["tree"], "--")
+            passed = {c: [r[1], r[3] if len(r) > 3 else None, _by_workers(r)] for c, r in rows().items()}
+            data = json.dumps({**self.head, "passed": passed}).encode()
+            _write_chunks(self.path, (data,), must=True)  # a hard stop of the machine must not leave an empty mark
+        except Exception as e:
+            if not self.said:
+                self.said = True
+                sys.stderr.write(f"run.py: the cut-run mark was not written (T-16033): {repr(e)[:200]}\n")
+
+    def drop(self):
+        with contextlib.suppress(OSError):
+            os.remove(self.path)
 
 
 def class_cpu(results, owner):
@@ -5096,10 +5153,15 @@ SANDBOX = []  # T-3222: run.py --sandbox, once its job sandbox is known to work 
 COVER_PY = []  # T-3593: the venv python recording each class's reads (cover_python), when there is one
 
 
-def sandboxed(argv, tmp, env):
+def root_record_fd():
+    """T-14631: a fresh descriptor of the host's root-owner record for one class's sandbox, or None (in _run_sampo.py)."""
+    return sampo_helper().root_record_fd()
+
+
+def sandboxed(argv, tmp, env, record=None):
     """T-3222: argv and env for a class in Sampo's job sandbox: the repo read-only, only its own temp folder
     writable, no network, credential folders empty, secret variables gone."""
-    return sampo_helper().sandboxed(argv, tmp, env, HERE)  # T-9185: in _run_sampo.py (SANDBOX is set only with it)
+    return sampo_helper().sandboxed(argv, tmp, env, HERE, record)  # T-9185: in _run_sampo.py (SANDBOX is set only with it)
 
 
 WORKER_POOL = []  # T-11091: [the run's remote workers (sampo.workers.Pool)] while a big run has any, else empty
@@ -5435,6 +5497,9 @@ if os.environ.get('PYTHONDONTWRITEBYTECODE') == '1':
     if not m or re.search(r"(?m)^(?:Ran [0-9]+ tests?|FAILED|ERROR|FAIL)\b", err[:m.start()]):
         sys.stderr.write(f"run.py: {cid}: worker {lease.name} sent no clear passing summary: running it here\n")
         return None
+    if re.search(r"\bskipped=[1-9]", m.group()):  # T-15613: a test the box can't run says nothing, and a land refuses the
+        sys.stderr.write(f"run.py: {cid}: worker {lease.name} skipped a test: running it here\n")  # run as partial. A green
+        return None  # with none skipped here keeps the class off that box (Pool.remote_red), so it is sent there once
     REMOTE_BY[cid] = lease.name
     if reads is not None:  # T-11385
         REMOTE_COVER[cid], REMOTE_TRUST[cid] = reads, f"{lease.name}:{mark}"
@@ -5533,7 +5598,9 @@ def run_one(cid, k, timeout=480, deadline=None, small=False, joins=None, narrow=
         held = False
         began = time.monotonic()
         # T-3913: one queue budget across worker selection, busy-box retries and local slots.
-        wait_until = began + SMALL_WAIT if small else None
+        # T-15752: SMALL_WAIT for each minute the run has left, at least one: a busy host dropped tests of a run with 20 minutes to go.
+        share = max(1.0, (deadline - time.time()) / 60) if deadline is not None else 1.0
+        wait_until = began + SMALL_WAIT * share if small else None
         while not ENDED and (deadline is None or deadline - time.time() >= 1):
             poll = WORKER_POLL_S
             if wait_until is not None:
@@ -6219,7 +6286,7 @@ def _run_one(cid, k, timeout, deadline, slot):
     except OSError as e:  # T-3236: /tmp out of space or inodes fails this class by name, not the whole run
         return cid, 1, f"run.py: couldn't make the class's temp folder: {e}\n", 0, 0.0
     OWN_FOLDERS.add(tmp)
-    lock = None
+    lock = rec = None
     try:  # T-4728: an exception before the class runs (the lock, the env, the spawn) leaks neither the lock nor the folder
         lock = hold(tmp)  # a sweep from another run (or pid namespace) never takes a folder a class is running in
         argv, env = [sys.executable, "-X", "faulthandler", "-c", BOOT, "0" if SANDBOX else str(os.getpid()), "-q", cid,
@@ -6235,8 +6302,12 @@ def _run_one(cid, k, timeout, deadline, slot):
         if COVER_PY:  # T-3593: its processes append the repo files they read here, the venv's python first on PATH
             env["RUNPY_COVER"] = os.path.join(tmp, ".runcover")
             env["PATH"] = os.path.dirname(COVER_PY[0]) + os.pathsep + env.get("PATH", os.defpath)
+        # T-14631: a job sandbox (--sandbox) is a user namespace of its own, so it gets the host's root-owner record. A plain
+        # class runs where this run does: on the host ideas.safe_root reads the owners as they are, and in a fenced session
+        # the fence has put the same record there (SafeRootHere in test_fence.py covers it).
+        rec = root_record_fd() if SANDBOX else None
         if SANDBOX:  # its own pid namespace: it dies with bwrap (--die-with-parent), not by a parent pid check
-            argv, env = sandboxed(argv, tmp, env)
+            argv, env = sandboxed(argv, tmp, env, rec)
         # T-4758: its stderr goes to a file, not a pipe: a process the class leaves behind in its own session keeps the pipe
         # open, and without a subreaper (macOS) nothing ends it with the class, so the read of the pipe waited for the
         # class's whole timeout and, after the kill, for ever (RunSweeps took 1218 s there). A wait on the class itself ends
@@ -6247,12 +6318,18 @@ def _run_one(cid, k, timeout, deadline, slot):
             if p is None:
                 guard = env.get("RUNPY_GUARD_INDEX")
                 p = subprocess.Popen(argv, cwd=HERE, stdout=subprocess.DEVNULL, stderr=errf, stdin=subprocess.DEVNULL,
-                                     start_new_session=True, env=env, pass_fds=(int(guard),) if guard else ())
+                                     start_new_session=True, env=env,
+                                     pass_fds=((int(guard),) if guard else ()) + ((rec,) if rec is not None else ()))
         finally:
             errf.close()
+            if rec is not None:  # the child holds its own copy; bwrap read the record when it set up the job
+                os.close(rec)
+                rec = None
     except BaseException:
         if lock:
             lock.close()
+        if rec is not None:
+            os.close(rec)
         shutil.rmtree(tmp, ignore_errors=True)
         OWN_FOLDERS.discard(tmp)
         raise
@@ -6541,8 +6618,11 @@ def fixture_requirements(classes):
 
 def disk_refusal():
     """Check each filesystem used by the runner after sweeping abandoned scratch folders. Never create a cache here."""
+    fenced = any(os.environ.get(f"{p}_TEST_FENCED") for p in ("SAMPO", "FOREMAN"))
     for label, root in (("test scratch", tempfile.gettempdir()), ("test cache", _cache_base()), ("checkout", HERE)):
         path = os.path.abspath(root)
+        if fenced and path == "/tmp":  # T-15762: the fence's private /tmp is half the memory, no disk: 16 GB would read as full
+            continue
         while True:
             try:
                 free = shutil.disk_usage(path).free
@@ -6653,8 +6733,9 @@ def parse(argv=None):
     ap.add_argument("--timeout", type=int, default=480, metavar="S",
                     help="kill a test class still running after S seconds and fail it with its stack (T-1808)")
     ap.add_argument("--deadline", type=int, metavar="S",
-                    help="end the whole run after S seconds: running classes are killed with their stacks, unstarted "
-                         "ones fail (T-1809: set it below a CI job's cap, so the run names what was slow)")
+                    help="end the whole run after S seconds, waits for a CPU slot included: running classes are killed "
+                         "with their stacks, unstarted ones do not start; both count as not run, not as failed (T-1809: "
+                         "set it below a CI job's cap, so the run names what was slow)")
     ap.add_argument("--shard", metavar="K/N",
                     help="run only the Kth of N interleaved slices of the classes (T-1842: CI splits the suite "
                          "across N jobs; biggest-first order keeps the slices even)")
@@ -6906,8 +6987,10 @@ def _suite_run(a, started, gate=None):
     # T-3638: the post-merge verify alone sets SAMPO_CACHE_FULL=1 to let a run naming no modules skip too; taken out
     # of the environment here so no class or child run inherits it (ship and a plain full run never skip)
     incr = (_env(CACHE_FULL) or "0") != "0"
-    for k in (CACHE_FULL, "FOREMAN_" + CACHE_FULL[len("SAMPO_"):]):
+    resume_tree, resume = _env(RESUME_TREE) or "", None  # T-16033: read and taken out as CACHE_FULL is
+    for k in (CACHE_FULL, RESUME_TREE):
         os.environ.pop(k, None)
+        os.environ.pop("FOREMAN_" + k[len("SAMPO_"):], None)
     # T-6006: the land gate takes the same reuse as the verify's (its class ran green on the builder's tree at the same
     # closure: what it read, hashed); every off switch below applies to it, and so does the resample of the run itself
     # (sample_rate(incr): the land in a lane tree keeps the lane's 0%, the verify's full gate its 10%)
@@ -6936,8 +7019,15 @@ def _suite_run(a, started, gate=None):
         unit_memo = UnitMemo(cache + ".units", gen)
         value = values(*got[:2], unit_memo)
         rec, latest = _matching_records(todo, recs, value) if a.names or reuse else ({}, {})
+        # T-16033: the strict check alone: a whole run of the verify with no reuse of its own (-k never gets here)
+        if (re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", resume_tree) and origin == "verify"
+                and not (reuse or a.names or a.p or a.shard or skipped())):
+            resume = Resume(cache, got[0], resume_tree, tree_id(got[1]))
+            rec = {c: r for c, (r,) in _counted({c: [r] for c, r in resume.rows.items() if c in todo}).items()}
         hits = {c: r[1] for c, r in rec.items()}
-        drawn = {c for c in hits if random.random() < sample_rate(incr)}  # T-5588: none in a lane, unless the full gate
+        # T-5588: none in a lane, unless the full gate. None of a cut run's either: a red there would be a flake, and
+        # would be read as the cache's fault
+        drawn = set() if resume else {c for c in hits if random.random() < sample_rate(incr)}
         skip = {c: n for c, n in hits.items() if c not in drawn}
         if skip:  # T-6006: a green record is no word on inputs a run since found red: that class runs
             try:
@@ -6956,8 +7046,11 @@ def _suite_run(a, started, gate=None):
         todo = [c for c in todo if c not in skip]
         if (_env(NO_JOIN) or "0") == "0":  # T-4267: what a class would read, by its newest record, on this tree: its inputs' identity
             ident = {c: latest[c] if c in latest else digest(recs[c][0][2], value) for c in todo if recs.get(c)}
+        if resume:  # T-16033: on disk before the first class starts
+            resume.keep(lambda: {c: rec[c] for c in skip})
         if skip:
-            sys.stderr.write(f"run.py: skipped {len(skip)} classes green at the same code; "
+            sys.stderr.write(f"run.py: took {len(skip)} classes from the cut run of this tree: they passed there and are not "
+                             "run again\n" if resume else f"run.py: skipped {len(skip)} classes green at the same code; "
                              "FOREMAN_NO_TEST_CACHE=1 runs them\n")
             saved = sum(float(rec[c][3][0]) for c in skip if len(rec[c]) > 3 and rec[c][3])  # the cpu field is [CPU s, jobs]
             named = sorted(skip)  # T-6006: the second run of a class says it was reused, and for whom
@@ -7048,11 +7141,12 @@ def _suite_run(a, started, gate=None):
         WORKER_GATE[:] = [threading.BoundedSemaphore(max(1, a.j))]
     via = _imported_classes(a.names)  # T-14269: an import-only module's class child filters on the classes it imports
     child_filters = _by_module(p for n in a.names for p in via.get(n) or (n,))
-    # T-14607: a pooled short run has one SMALL_WAIT per job. Extra threads
-    # for potential remote slots can time out at WORKER_GATE behind this very
-    # run's local jobs when the workers are warming or decline the class.
-    # Queue the excess before admission. Each job still tries the workers,
-    # and time in the executor queue still costs the same suite deadline.
+    # T-14607: a pooled short run has one SMALL_WAIT per job for each minute it
+    # has left (T-15752). Extra threads for potential remote slots can time out
+    # at WORKER_GATE behind this very run's local jobs when the workers are
+    # warming or decline the class. Queue the excess before admission. Each job
+    # still tries the workers, and time in the executor queue still costs the
+    # same suite deadline.
     width = max(1, a.j) + (pool.capacity() if pool and not small else 0)
     if pool is None and not (small or narrow):
         width = _wide_slots(a.j)
@@ -7111,9 +7205,22 @@ def _suite_run(a, started, gate=None):
             return again
         if _env("FM_RUN_STOP_ON_RED") == "1":
             go = go_until_red
+
+        def greens(done):  # T-16033: the mark's rows of these results: whole_green's classes, shaped as records
+            by = {}
+            for j in set(REMOTE_RAN) & set(REMOTE_COVER):
+                by.setdefault(owner(j), set()).add(REMOTE_TRUST.get(j, ""))
+            cpu, new = class_cpu(done, owner), whole_green(done, owner, ids, parts)[0]
+            return {c: [None, n, [], cpu.get(c), False, sorted(by.get(c, ()))] for c, n in new.items()}
+
         futs = _submit_jobs(ex, go, todo, owner, head)
         if _env("FM_RUN_PROGRESS") == "1":  # T-4479: a held run (sampo check --hold) prints a line as each class finishes
             progress_lines(futs, owner, sys.stderr)
+        if resume:  # T-16033: the passes reach the disk while the run goes on: a killed run loses the last stretch only
+            left = {f for _, f in futs}
+            while left:
+                left = concurrent.futures.wait(left, timeout=RESUME_KEEP_S).not_done
+                resume.keep(lambda: {**{c: rec[c] for c in skip}, **greens([f.result() for _, f in futs if f.done()])})
         results = [f.result() for _, f in futs]
         if joins:
             theirs = joins.deferred()
@@ -7295,6 +7402,9 @@ def _suite_run(a, started, gate=None):
         print("\n".join(summary_notes(results, time.time() - t0, a.deadline)), flush=True)
     total = sum(r[3] for r in results)
     cached = f"; {sum(skip.values())} more green in the cache" if skip else ""  # T-3502: core._SOME_TESTS reads it
+    # T-16033: a pass of the cut run is this check's own, on this tree: the record counts it as run, and says how many
+    resumed = skip if resume else {}
+    cached += f" ({len(resumed)} classes taken from the cut run of this tree)" if resumed else ""
     partial_jobs = []
     partial = partial_note(results, partial_jobs)
     cached += partial
@@ -7303,13 +7413,18 @@ def _suite_run(a, started, gate=None):
     slow = slowest(results, 3)
     if TIMED_OUT:
         sys.stderr.write(f"\nrun.py: {timeout_note(timed_out())}\n")
+    if partial_jobs:  # T-15613: a land that refuses a partial run names these (fastmerge._selected)
+        sys.stderr.write(f"\nrun.py: not every test ran in: {', '.join(sorted(partial_jobs)[:20])}\n")
     if skipped():
-        sys.stderr.write(f"\nleft out (FOREMAN_SKIP_TESTS): {', '.join(sorted(skipped()))}")
+        sys.stderr.write(f"\nleft out (FOREMAN_SKIP_TESTS):{', '.join(sorted(skipped()))}")
     for cid, s, usual, why in cpu_red:  # T-3757: a red class like any other, so the train's probes narrow to it
         sys.stderr.write(f"\n==== {cid}\nrun.py: {_cost_failure(s, why)}"
                          + (f" ({usual:.1f} s)" if usual is not None else "") + "\n")
     # T-3936: a class the deadline cut is 'not run', never 'failed': the host was slow, nothing regressed
     real, stopped = split_failures(failed)
+    if resume:  # T-16033: the last word, after every rerun: a class red now, or over its CPU margin, is not kept
+        red_cpu = {c for c, *_ in cpu_red}
+        resume.keep(lambda: {c: r for c, r in {**{c: rec[c] for c in skip}, **greens(results)}.items() if c not in red_cpu})
     cut_off = {r[0] for r in stopped}
     names = [r[0] for r in real]
     failed_ids = set(names)
@@ -7343,14 +7458,15 @@ def _suite_run(a, started, gate=None):
                     "worktree": where[0], "tree": start_id, "tree_end": end_id, "run_id": run_id or "",
                     "argv": [shown(x) for x in sys.argv[1:]], "whole": entire,
                     "selection": "" if entire else shown(sel.strip()), "partial": bool(partial),
-                    "ok": run_ok(failed, cpu_red, total, skip, joined, ENDED), "ran": total,  # T-4446: joined is green
-                    "cached": sum(skip.values()), "joined": len(joined),  # T-5557: a run whose every class was joined is green
+                    "ok": run_ok(failed, cpu_red, total, skip, joined, ENDED), "ran": total + sum(resumed.values()),  # T-4446: joined is green
+                    "cached": sum(skip.values()) - sum(resumed.values()), "joined": len(joined),  # T-5557: a run whose every class was joined is green
+                    **({"resumed": len(resumed)} if resumed else {}),  # T-16033: classes of the cut run, in ran and classes
                     "n_failed": len(names), "n_not_run": len(stopped), "admission_s": round(admission_s, 3),
                     "n_admission_stop": len(queued),
                     **({"selected": len(picked), "of_tests": len(ids)} if a.k else {}),  # T-4342: K of M selected
                     **({"selection_key": key} if key and start_id and start_id == end_id else {}),  # T-6569
                     **slot_fields(t0, time.time()),
-                    "classes": len({owner(r[0]) for r in results}),  # T-4491: the deadline line says 'N of M classes ran'
+                    "classes": len({owner(r[0]) for r in results}) + len(resumed),  # T-4491: the deadline line says 'N of M classes ran'
                     "classes_failed": classes_failed,
                     "classes_not_run": len({owner(r[0]) for r in stopped}),
                     **record_failures(ents, names), **record_partials(partial_jobs),
@@ -7363,9 +7479,9 @@ def _suite_run(a, started, gate=None):
                     "spawns": spawns, "origin": origin, "cpu_s": round(spent, 2), "saved_cpu_s": round(saved, 2),  # T-6006
                     "reused": sorted(skip)[:NAMED_MAX * 8],
                     "routed_local": dict(sorted(ROUTED_LOCAL.items())[:NAMED_MAX * 8])}  # T-12429: browser classes that ran here, and why
-            if origin == "verify" and entire and made["ok"] and not (skip or joined or stopped or queued):
+            if origin == "verify" and entire and made["ok"] and not (len(skip) > len(resumed) or joined or stopped or queued):
                 with contextlib.suppress(Exception):  # no module proof means a fresh run at close
-                    made["verified_modules"] = verified_modules(results, owner)
+                    made["verified_modules"] = verified_modules(results + [(c, 0, "", n, 0.0) for c, n in resumed.items()], owner)
             if rtree:  # T-4269: what each red class read, so a later run on the same inputs knows it red; and the flaky ones
                 made["inputs"] = red_inputs([e["class"] for e in ents if not e.get("own")], real, owner,
                                             shared(*rtree[:2]), *rtree[:2], value)
@@ -7377,6 +7493,8 @@ def _suite_run(a, started, gate=None):
                 per_class_starts = class_spawns(owner)
             try:
                 record_run(where[1], {**made, "lines": record_lines(made)}, costs=costs, starts=per_class_starts)
+                if resume and not (stopped or ENDED or unconfirmed):
+                    resume.drop()  # T-16033: every class has run and the record says so: the next check starts over
             finally:  # T-4268: a failed receipt still consumed CPU. Keep both cost reports independent.
                 with contextlib.suppress(Exception):  # CPU telemetry can never take down a test run
                     if helper := sampo_helper():

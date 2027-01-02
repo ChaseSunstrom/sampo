@@ -6,6 +6,7 @@ import difflib
 import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import tokenize
@@ -22,6 +23,40 @@ def fail(msg):
 
 def emit(facts):
     sys.stdout.write(json.dumps(facts) + "\n")
+
+
+def time_limit(seconds, msg):
+    """Fail with msg once the card has run `seconds` more: the bound on a scan that has no other one."""
+    def over(signum, frame):
+        fail(msg)
+    signal.signal(signal.SIGALRM, over)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+
+
+def has_dtd(data):
+    """Whether these XML bytes declare a DTD, as the parser reads them: a <!DOCTYPE quoted in CDATA or a comment is text.
+    False for bytes it can't read; the caller's own parse reports those."""
+    from xml.parsers import expat
+
+    class Stop(Exception):
+        pass
+    found = []
+
+    def doctype(*_):
+        found.append(True)
+        raise Stop
+
+    def root(*_):
+        raise Stop  # a DTD can't come after the root element
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler, parser.StartElementHandler = doctype, root
+    try:
+        parser.Parse(data, True)
+    except Stop:
+        pass
+    except (expat.ExpatError, LookupError, ValueError):  # ValueError: an encoding of several bytes, which expat lacks
+        return False
+    return bool(found)
 
 
 def source(path):

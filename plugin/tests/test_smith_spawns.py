@@ -401,6 +401,19 @@ class LaneAnswers(GitAnswerCache):
         core.hold_tree()
         self.assertEqual(core.worktree_tree(self.repo), real)
 
+    def test_a_stretch_that_holds_a_tree_gives_back_what_was_held_before_it(self):  # T-16034: also when it raises
+        from sampo import core
+        self.addCleanup(core.hold_tree)
+        real = core.worktree_tree(self.repo)
+        with core.tree_held(self.repo, None):
+            self.assertEqual(core.worktree_tree(self.repo), real, "no tree: the files are read")
+        for before in (None, "a" * 40):
+            core.hold_tree(self.repo, before)
+            with self.assertRaises(ValueError), core.tree_held(self.repo, "b" * 40):
+                self.assertEqual(core.worktree_tree(self.repo), "b" * 40)
+                raise ValueError
+            self.assertEqual(core.worktree_tree(self.repo), before or real)
+
 
 if __name__ == "__main__":
     unittest.main()

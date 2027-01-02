@@ -1269,6 +1269,24 @@ class Mute(Ahead):
         self.assertEqual(next(r for r in self.rows() if r["id"] == "A-70")["how"], "captured")
         self.assertEqual(ahead.act_captures(self.p), [], "once")
 
+    def test_mute_a_muted_class_capture_still_files_one_task_per_row(self):
+        book_class(self.p, "unpushed", "R1", ["miss"] * ahead.PREC_N)
+        self.assertEqual(ahead.muted_keys(self.p), {("unpushed", "R1")})
+        for i in range(3):
+            book(self.p, f"A-8{i}", root="R1", kind="capture", what=f"answer question number {i} about the docs")
+        made = ahead.act_captures(self.p)
+        self.assertEqual(len(made), 3, "a muted class stops interrupting; each of its capture rows still files one task")
+        self.assertEqual(len({b.id for b in c.load_briefs(self.p) if b.meta.get("source") == "ahead"}), 3)
+        for i in range(3):
+            self.assertEqual(next(r for r in self.rows() if r["id"] == f"A-8{i}")["how"], "captured")
+        self.assertEqual(ahead.act_captures(self.p), [], "once: a second tick files none")
+
+    def test_mute_a_muted_class_capture_whose_probe_is_unconfirmed_files_nothing(self):
+        book_class(self.p, "unpushed", "R1", ["miss"] * ahead.PREC_N)
+        book(self.p, "A-85", root="R1", kind="capture", what="answer question about the docs", verdict="unchecked")
+        self.assertEqual(ahead.act_captures(self.p), [], "no evidence either way: a guess files nothing, muted or not")
+        self.assertEqual([b for b in c.load_briefs(self.p) if b.meta.get("source") == "ahead"], [])
+
     def test_mute_a_live_tell_is_not_captured(self):
         book(self.p, "A-70", root="R1", kind="tell", what="look at the push first")
         self.assertEqual(ahead.act_captures(self.p), [])

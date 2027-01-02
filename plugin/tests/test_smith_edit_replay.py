@@ -120,6 +120,7 @@ class Reader(unittest.TestCase):
         for text in (PATCH[:-3], PATCH + "\n" + PATCH, PATCH + "\nexplanation", PATCH.replace("a + b", "("),
                      PATCH.replace("calc.py", "../calc.py"), PATCH.replace("calc.py", ".git/config"),
                      PATCH.replace("calc.py", "/tmp/calc.py"), PATCH.replace("calc.py", ".env"),
+                     PATCH.replace("calc.py", ".GIT/hooks/pre-commit"), PATCH.replace("calc.py", "sub/.Git/config"),
                      "*** Begin Patch\n*** Add File: x\n+abc\n@@ end", "@@ file a\nbad\n@@ end",
                      "@@ file x\n+" + "a" * smith.PATCH_BYTES + "\n@@ end",
                      "*** Begin Patch\n*** Add File: calc.py\n+pass\n*** End Patch",

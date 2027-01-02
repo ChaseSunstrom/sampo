@@ -57,6 +57,80 @@ class Hunks(ForemanTestCase):
     def bisect(self, check, *extra):
         return self.fm("bisect", "--run", check, "--good", self.good, *extra)
 
+    def test_a_script_the_check_names_is_judged_as_each_commit_has_it(self):
+        # T-15737 (SECURITY): judged once, in the working tree, a script harmless today ran as an older commit had it
+        marker, keep = os.path.join(self.tmp, "old-ran"), os.path.join(self.home, "keep")
+        os.makedirs(keep)
+        self.write("calc.py", GOOD_CALC)
+        self.write("probe.sh", F_ONLY + "\n")
+        good = self.commit("a good start")
+        self.write("probe.sh", f"touch {marker}\nrm -rf ~/keep\n")  # ~ is this test's own home
+        self.commit("the script as it was for a while")
+        self.write("probe.sh", F_ONLY + "\n")
+        self.write("calc.py", BAD_CALC)
+        self.commit("f breaks")
+        res = self.fm("bisect", "--run", "bash probe.sh", "--good", good, check=False)
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("won't run the stored command", res.stdout + res.stderr)
+        self.assertFalse(os.path.exists(marker), "the older script ran")
+        self.assertTrue(os.path.isdir(keep))
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain").count("worktree "), 1, "the scratch worktree is gone")
+
+    def test_a_commit_that_cant_be_tested_is_skipped(self):  # exit 125, as git bisect run reads it
+        self.write("calc.py", GOOD_CALC)
+        good = self.commit("good again")
+        for i in range(4):  # the second can't be tested; the ones after it can, so git still names one commit
+            self.write("n.txt", f"step {i}\n")
+            if i == 1:
+                self.write("broken.txt", "x\n")
+            elif i == 2:
+                os.remove(os.path.join(self.repo, "broken.txt"))
+            self.commit(f"step {i}")
+        self.write("calc.py", BAD_CALC)
+        bad = self.commit("f breaks")
+        self.write("m.txt", "3\n")
+        self.commit("later")
+        out = self.fm("bisect", "--run", f"test ! -f broken.txt || exit 125; {F_ONLY}", "--good", good).stdout
+        self.assertIn(f"First bad commit: {bad[:10]}", out)
+
+    def test_a_commit_where_the_check_times_out_or_dies_is_never_blamed(self):
+        # T-15737: git bisect run stops at 128 and above; the one commit between the two ends gives no verdict, so none is named
+        self.write("calc.py", GOOD_CALC)
+        self.write("mode.sh", "true\n")
+        good = self.commit("a good start")
+        for mode in ("sleep 60", "exit 130", "kill -9 $$"):
+            with self.subTest(mode=mode):
+                git(self.repo, "reset", "-q", "--hard", good)
+                self.write("mode.sh", mode + "\n")
+                innocent = self.commit("only the machine's trouble")
+                self.write("mode.sh", "true\n")
+                self.write("calc.py", BAD_CALC)
+                self.commit("f breaks")
+                check = bisecthunk.command_predicate(self.project(), f'sh mode.sh || exit $?; {F_ONLY}')
+                with bisecthunk.scratch_worktree(self.repo, "HEAD", "t-") as wt:
+                    self.assertIsNone(bisecthunk.bisect_predicate(wt, check, good, git(self.repo, "rev-parse", "HEAD").strip(), 8))
+                # at the bad end it is no failure either, so the commit before it is not searched
+                with bisecthunk.scratch_worktree(self.repo, innocent, "t-") as wt:
+                    self.assertIsNone(check(wt, 2 if mode.startswith("sleep") else 30))
+                    self.assertIsNone(bisecthunk.bisect_predicate(wt, check, good, innocent, 2 if mode.startswith("sleep") else 30))
+
+    def test_a_refusal_on_one_reverted_tree_keeps_the_others(self):
+        # T-15737: the script the check names, as it was before the commit, is one the guard refuses
+        from sampo import core as c
+
+        def check(wt, timeout):
+            if read(os.path.join(wt, "other.py")) == GOOD_OTHER:
+                raise c.PolicyError("refused as it was")
+            return subprocess.run(["sh", "-c", F_ONLY], cwd=wt, capture_output=True, timeout=60).returncode == 0
+        found = bisecthunk.culprit_hunks(self.repo, self.bad, check, 30)
+        self.assertEqual([h["file"] for h in found["hunks"]], ["calc.py"])
+        self.assertEqual(found["refused"], 1)
+        self.assertIn("1 hunk(s) not tested: the guard refuses the check with them put back", bisecthunk.report(found))
+
+    def project(self):
+        from sampo import core as c
+        return c.find_project(self.repo)
+
     def checker(self):
         from pathlib import Path
         from sampo import callcards

@@ -18,7 +18,7 @@ from sampo.core import killsafe  # T-2023: imported on first kill (killsafe itse
 from sampo.core import subprocess  # T-2023: imported on first use
 from sampo.core import contextlib, shutil  # T-3577: these too
 
-CORE_NEEDED = 4  # the core.FOR_HOOKS this file was written for: both go up when this file starts to use a name core.py did not have
+CORE_NEEDED = 5  # the core.FOR_HOOKS this file was written for: both go up when this file starts to use a name core.py did not have
 if getattr(c, "FOR_HOOKS", None) != CORE_NEEDED:
     # A merge replaces the files one by one, and half a new library ended calls in a traceback. hooks/hook now takes the
     # committed library instead, or refuses the call with this sentence. (doctor._import_gone reads its first words.)
@@ -880,7 +880,7 @@ def _due_every(name, every):
     can't be written makes it due every time, as before."""
     path = os.path.join(c.state_dir(), name)
     try:
-        if time.time() - os.stat(path).st_mtime < every:
+        if 0 <= time.time() - os.stat(path).st_mtime < every:  # T-15593: a stamp in the future (clock set back) is due now
             return False
     except OSError:
         pass
@@ -2043,6 +2043,12 @@ def _session_start(pl, scope):
     if not os.environ.get("FOREMAN_WORKER_OF"):  # T-3928: what a restart nobody announced interrupted, in one line
         from sampo import recover
         reboot = recover.note(p)
+        try:  # T-15275: a tree stopped by a limit, a budget window or a crash goes on once it can (at most every 5 min),
+            from sampo import treerun  # and each unfinished tree says how it stands, one line each
+            if tree_lines := treerun.start_lines(p, _due_every("tree-resume.stamp", 300)):
+                reboot = (reboot + "\n" if reboot else "") + "\n".join(tree_lines)
+        except Exception:  # a tree that can't be read must never cost the session its start
+            log_error("SessionStart", _tb())
     # T-6342: the healed-file, reboot and resume lines are one post group after the tail, kept whole up to
     # POST_CAP; the tail takes what the group leaves of TAIL_CAP, so tail + group never exceed TAIL_CAP, and the core's
     # floor cannot push the total past the cap
@@ -6264,13 +6270,21 @@ def _hand_line(xs):
 _HAND_RANGE = c.lazy(r"""\bsed\s+-n\s+['"]?(\d{1,8})(?:,(\d{1,8}))?p['"]?\s+([\w./-]{1,120})(?=\s*(?:$|[;&|\n]))""")
 _HAND_DEF = c.lazy(r"""\b(?:grep|rg)\s[^|;&\n]*?['"^ ](?:def|class|fn|function)\s+([A-Za-z_]\w{0,80})\b[^|;&\n]*?\s([\w./-]{1,120})(?=\s*(?:$|[;&|\n]))""")
 
+_HAND_CD = c.lazy(r"""\s*cd\s+([\w./-]{1,200})\s*&&\s*""")
+
 
 def _hand_filled(name, cmd, cwd, root):
     """T-14504: the card call with this command's own files, lines and name filled in, or "" when they are not certain (26
     card calls had inputs the card refused). Only plain words are taken, and only a file that is there, named from the
-    project's root as the cards read it."""
+    project's root as the cards read it. One plain `cd DIR &&` at the start is where the rest runs (T-11374: most commands on a
+    worktree start so, and got no filled call); a DIR in another checkout is said again before the card."""
+    moved, lead = _HAND_CD.match(cmd), ""
+    if moved:
+        cwd, cmd = os.path.normpath(os.path.join(cwd, moved[1])), cmd[moved.end():]
     if name not in ("read-ranges", "def-body") or not root or re.search(r"\b(?:cd|pushd)\s", cmd):
         return ""
+    if moved and os.path.isabs(moved[1]) and (there := c.git_root(cwd)) and os.path.realpath(there) != os.path.realpath(root):
+        root, lead = there, f"cd {shlex.quote(there)} && "
 
     def inside(path):
         full = os.path.normpath(os.path.join(cwd, path))
@@ -6284,7 +6298,7 @@ def _hand_filled(name, cmd, cwd, root):
         got = [(inside(f), a, b or a) for a, b, f in _HAND_RANGE.findall(cmd)[:4]]
         inputs = {"files": list(dict.fromkeys(f for f, _, _ in got)),
                   "ranges": [f"{f}:{a}-{b}" for f, a, b in got]} if got and all(f for f, _, _ in got) else None
-    return f"sampo card call {name} --inputs '{json.dumps(inputs)}'" if inputs else ""
+    return f"{lead}sampo card call {name} --inputs '{json.dumps(inputs)}'" if inputs else ""
 
 
 def _card_hand_note(pl, p):
@@ -6867,7 +6881,7 @@ NAV_RUN = 3  # T-5592: single-read turns in a row before the lead is told to bat
 NAV_QUIET = 40  # T-5592: calls after a nav note with no nav note, whatever the calls are
 _NAV_SHELL = c.lazy(r"[;&|<>`\n]|\$\(")  # a compound, redirected or substituted Bash command is not a plain read
 _NAV_READ_VERBS = ("cat", "ls", "head", "tail", "grep", "rg")
-_NAV_FIND_ACTS = ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fls")
+_NAV_FIND_ACTS = ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-rm", "-fprint", "-fprintf", "-fls")
 
 
 def _read_call(tool, ti):
@@ -8743,6 +8757,25 @@ def _builder_stray_write(pl, cmd, cmd_cd):
     return None
 
 
+# the words anywhere in the command, not where a shell would read a verb: xargs, a variable or a brace can put them there.
+# A literal 'design:' text with --task counts whatever the program is called (a link, a copy). A text not readable here (--file, one
+# the shell fills in) counts when Sampo is named, or a word the shell completes stands before decide (plugin/bin/s* -p app decide)
+_DESIGN_DECISION = c.lazy(
+    r"\A(?=[\s\S]*\bdecide\b)(?:(?=[\s\S]*--t)(?=[\s\S]*design\s*:)|(?:(?=[\s\S]*--f)|(?=[\s\S]*--t)(?=[\s\S]*[$`*?{]))"
+    r"(?=[\s\S]*(?:\b(?:sampo|fm)\b|[$`*?\[{}'\"\\]\S{0,200}\s+(?:-\S{1,200}\s+(?:[^-\s]\S{0,200}\s+)?){0,8}decide\b)))")
+
+
+def _agent_design_decision(pl, cmd):
+    """T-15769: why a subagent's `sampo decide "design: …" --task ID` is refused, or None. Such a decision settles the design
+    check's dead end, and the agent may be the very builder whose work was refused. Its shell looks like the lead's to the CLI
+    (critic.decision_role); only this hook is told that an agent calls. A text the shell fills in counts too. No seal: it reads
+    the command, not a script the command runs; the decision stands in the ledger and the day's report for the user to see."""
+    if pl.get("agent_id") and "decide" in cmd and _DESIGN_DECISION.match(cmd):
+        return ("Sampo: a 'design:' decision for a task settles its design check, so only the lead or the user records it, never a "
+                "subagent (T-15769): put it in your report. Another decision is written with plain words, with no $ or *.")
+    return None
+
+
 def _builder_from_main(pl):
     """T-5776: the reason a builder's sampo focus or lane verb is refused, or None. A builder (its agent_type is a builder)
     whose cwd is the main checkout (its .git is a folder, not a linked worktree's file) would act on the main tree; the
@@ -8754,6 +8787,8 @@ def _builder_from_main(pl):
         if not isinstance(raw, str):
             return None
         cmd, cmd_cd = _guard_pair(raw)
+        if why := _agent_design_decision(pl, cmd):
+            return why
         if not (pl.get("agent_type") in c.ns_names("builder") or _BUILDER_ROLE.search(cmd)):
             return None  # T-6707 review: a builder is one by its agent type or by SAMPO_ROLE=builder in its own command;
             # checked first, so no verb pattern runs on the main thread's Bash calls
@@ -8893,12 +8928,22 @@ def _server_tool_denial(pl):
     never from a sensitive repo. A check that fails refuses."""
     tool = pl.get("tool_name")
     name = tool[len(MCP_PREFIX):] if isinstance(tool, str) and tool.startswith(MCP_PREFIX) else ""
-    if name not in ("connector_call", "do", "decide"):
+    if name not in ("connector_call", "do", "decide", "tree"):
         return None
     try:
         if name == "do":
             from sampo import mcp
             return f"Sampo: {mcp.DO_IN_BASH}." if c.unattended_worker() else None
+        if name == "tree":  # T-15274: run, resume and stop start and end paid work; the rest only read
+            from sampo import mcp
+            ti = pl.get("tool_input") if isinstance(pl.get("tool_input"), dict) else {}
+            if ti.get("action") not in mcp.TREE_STARTS:
+                return None
+            if c.unattended_worker():
+                return "Sampo: an unattended worker starts and stops no tree: the session that launched it does (sampo tree)."
+            p = c.find_project(_project_cwd(pl))
+            return ("Sampo: this repo is marked sensitive (sampo sensitive on), so a tree can't send it to a model."
+                    if ti.get("action") != "stop" and p and c.read_meta(p).get("sensitive") else None)
         p = c.find_project(_project_cwd(pl))
         if name == "decide":
             return ("Sampo: this repo is marked sensitive (sampo sensitive on), so decide can't send its prompt to a model."
@@ -9222,7 +9267,7 @@ def _pre_tool_use(raw):
             reason += _lead_worktree_hint(pl, p)
         long_cmd = str((pl.get("tool_input") or {}).get("command") or "") if tool == "Bash" else ""
         if len(long_cmd) > 160:  # T-0500: in a long command, quote the part that matched
-            reason += f"\nin: {c.redact(_window(long_cmd, block.detail))}"
+            reason += f"\nin: {_quoted_part(long_cmd, block.detail)}"
         if block.category == "brief" and p and not getattr(p, "lane", None) and not getattr(ctx, "lane", None):  # T-0409
             try:  # T-3519, T-3534: only the main checkout should suggest the global queue.
                 nxt = next(iter(c.work_queue(c.load_briefs(p))), None)
@@ -11120,7 +11165,7 @@ def _zero_read_loop(text, nesting=0, in_loop=False, stdin=None):
     saved, output = {}, ""
     for cmd in g._split(g._tokens(g._lines("\n".join(lines)))):
         prefix = []
-        argv, _ = g._strip_wrappers(cmd.argv, prefix)
+        argv, _ = g._strip_wrappers(cmd.argv, prefix, renamed := [])
         name = os.path.basename(argv[0]) if argv else ""
         args = argv[1:]
         if "while" in prefix or "until" in prefix or name == "for":
@@ -11162,6 +11207,8 @@ def _zero_read_loop(text, nesting=0, in_loop=False, stdin=None):
                 scripts.append(saved.get(os.path.normpath(path), ""))
         elif argv and saved:
             scripts.append(saved.get(os.path.normpath(argv[0]), ""))
+        if argv and (typed := g._typed_path(argv, renamed)) != argv[0]:  # ./gnuls may be a script saved above
+            scripts.append(saved.get(os.path.normpath(typed), ""))
         for script in scripts:
             result = _zero_read_loop(script, nesting + 1, bool(loops), cmd.stdin)
             if result:
@@ -11359,7 +11406,8 @@ def _rm_fix(arg, known, assigned, derived):
     name = m.group(2) or m.group(3)
     if name in derived:
         return ""
-    if not (_RM_A.match(arg) or (_RM_B.match(arg) and (name in ("TMPDIR", "TMP", "TEMP") or (
+    from sampo.base.infra import TEMP_VARS
+    if not (_RM_A.match(arg) or (_RM_B.match(arg) and (name in TEMP_VARS or (
             name not in assigned and not os.environ.get(name))))):
         return None
     if name in known:
@@ -11670,7 +11718,7 @@ def _state_env_ask(pl, guard=None, p=None):
         return None
     if guard is None:
         import fmguard as guard
-    names = guard.state_env_run(cmd, _cwd(pl))  # its own first scan, on the text the shell reads (quotes and backslashes gone)
+    names = guard.state_env_run(cmd, _cwd(pl), c.state_dir())  # its own first scan, on the text the shell reads (quotes and backslashes gone)
     try:
         _log_open_paths(names.passed)
     except Exception:  # noqa: BLE001 - a line that can't be written refuses nothing
@@ -12624,6 +12672,29 @@ def _repeat_streak(sid, category, target):
     return n
 
 
+_FILLER = frozenset("""after before code command draft each file from have here into like line loads name names only outside part path reads run
+    runs script task text that them then there these this through under what when where which with word words would write
+    writes""".split())  # words of a refusal's sentence that say nothing about which statement it means
+
+
+def _refused_statement(cmd, target):
+    """T-13999 (T-3772): where in a long command the refused part stands when the detail is a sentence, not a literal of the
+    command: the statement (split at ; && || | and newlines) that holds the most of the detail's words, the later one on a
+    tie; None when no statement shares a word with it, so the head is quoted as before."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z][\w.']{3,}", target)} - _FILLER
+    best, at = 0, None
+    for m in re.finditer(r"[^;&|\n]+", cmd):
+        got = len(words & {w.lower() for w in re.findall(r"[A-Za-z][\w.']{3,}", m.group(0))})
+        if got and got >= best:
+            best, at = got, m.start()
+    return at
+
+
+def _quoted_part(cmd, detail):
+    """T-13999: the part of a long command a refusal quotes, redacted before it is cut (a cut secret is not recognised)."""
+    return _window(c.redact_command(cmd), detail)
+
+
 def _window(cmd, detail, width=160):
     """T-0423: ~width chars of the command around where the block's target (the detail up to its first " (") or its
     variable first appears, so the event shows what tripped the guard; the head when nothing matches."""
@@ -12632,9 +12703,12 @@ def _window(cmd, detail, width=160):
     hit = target and (re.search(re.escape(target), cmd) or var and re.search(r"\$\{?" + var.group(1) + r"\b", cmd))
     tail = os.path.basename(target.rstrip("/")) if "/" in target else ""
     hit = hit or (len(tail) > 2 and re.search(re.escape(tail), cmd))  # T-0500: the guard names ~/x as /home/…/x
-    if len(cmd) <= width or not hit:
+    if len(cmd) <= width:
         return c.fit(cmd, width)
-    start = max(0, min(hit.start() - width // 3, len(cmd) - width + 2))
+    at = hit.start() if hit else _refused_statement(cmd, target)  # T-13999 (T-3772): a sentence detail is found by its words
+    if at is None:
+        return c.fit(cmd, width)
+    start = max(0, min(at - width // 3, len(cmd) - width + 2))
     end = start + width - 2
     return ("…" if start else "") + cmd[start:end] + ("…" if end < len(cmd) else "")
 
@@ -16303,6 +16377,14 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
             recovery = slanes.recovery_line(p, briefs, False, skip)  # T-3163: the short form (fm lane recover prints the launch)
             key = sorted(f"{t}:{v[0]}" for t, v in slanes.stop_causes(p, briefs).items() if v[0] != "no_report")
             key += [f"hand:{t}" for t, _ in slanes.hand_closes(briefs, skip)] + ([f"land:{land}"] if land else [])
+            if recovery and recovery == slanes.pm_stuck_line(p, kept=False):  # T-15933: nothing but merge records (one may wait
+                # for the user for weeks): keyed on them, never on the land, and the same ones are said once a day
+                key = [f"stuck:{x}" for x in sorted(set(re.findall(r"\bT-\d+ \([0-9a-f]{9}", recovery)))]
+                told = d.get("stuck_said") or {}
+                if told.get("key") == key and 0 <= now - told.get("at", 0) < 86_400:
+                    recovery = ""
+                elif saved:
+                    d["stuck_said"] = {"key": key, "at": now}
         except Exception:  # a lane that can't be read never traps or ends the drive
             recovery = ""
     if not recovery:
@@ -16525,6 +16607,10 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         if "train" in running and train:  # T-4692: one line says why nothing is focused
             jm = [". A train holds the checkout; waiting on it", ". A train holds the checkout"]
         if _headless() or d.get("count", 0) >= DRIVE_MAX or not saved:  # (the wait is still said on screen)
+            return None
+        # T-15268: nothing to start or plan while a launch would be refused for this machine's memory or load: the focused
+        # task's jobs are the work, and each offer cost the session a turn only to put the task back
+        if act and _admission_denial() is not None:
             return None
         offered = d.get("offered") or []
         made, st = set(d.get("made") or []), {b.id: b.status for b in briefs}  # T-2513: "id:status" offered this
@@ -16985,7 +17071,10 @@ def _drive_lane_tip(p, b):
 
 def _lane_ahead(p, b):
     """T-13507: whether the lane branch still exists with commits trunk lacks (work left). Asked only for a task trunk names
-    whose branch still exists, so the git read is rare: a merged batch's branch is normally deleted."""
+    whose branch still exists, so the git read is rare: a merged batch's branch is normally deleted. T-15430: a task that was
+    put back because part of it is missing has work left, whatever trunk names."""
+    if c.part_left(b):
+        return True
     tip = _drive_lane_tip(p, b)
     if tip is None:
         return True
@@ -18415,7 +18504,7 @@ def pre_skill_shell(pl):
         reason = (getattr(guard, "brief", None) or guard.message)(block, ctx)  # the Bash path's own wording (T-5647)
         cmd = ti.get("command") if isinstance(ti, dict) else None
         if isinstance(cmd, str) and len(cmd) > 160:  # T-0500: in a long command, quote the part that matched
-            reason += f"\nin: {c.redact(_window(cmd, block.detail))}"
+            reason += f"\nin: {_quoted_part(cmd, block.detail)}"
         if block.category == "brief" and p and not getattr(ctx, "lane", None):  # T-0409, as the Bash path does: the queue's next
             try:
                 nxt = next(iter(c.work_queue(c.load_briefs(p))), None)

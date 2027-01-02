@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import time
 import subprocess
@@ -45,7 +46,7 @@ class RoundTrip(_Mcp):
         self.assertEqual(names, {"state", "next", "recall", "research_list", "research_read", "task_show", "checks",
                                  "lib_suggest", "lib_search", "lib_show", "outline", "sym", "impact", "why", "fail",
                                  "logs", "data", "trace", "find", "exam_scorecard", "genesis_status", "goal", "triggers", "calibration", "which", "grants", "proof", "decide",
-                                 "profile", "do", "card_find", "card_show", "card_call", "batch", "out", "connector_call"})  # T-3923: the one-call routines; T-5603: cards; T-5132: card_show; K-395506: batch
+                                 "profile", "do", "card_find", "card_show", "card_call", "batch", "out", "connector_call", "tree"})  # T-3923: the one-call routines; T-5603: cards; T-5132: card_show; K-395506: batch; T-15274: tree
         for t in by[2]["result"]["tools"]:
             self.assertEqual(t["inputSchema"]["type"], "object")
         self.assertIn("Parse dates in the importer", by[3]["result"]["content"][0]["text"])
@@ -503,6 +504,20 @@ class McpReview(_Mcp):
         for m in out:
             self.assertTrue(m["result"]["isError"], m)
             self.assertIn("secret", _text(m))
+        for path in (".env", "a/.envrc", ".git/config", "x/id_dsa.pub", "k.PFX", ".git-credentials", "credentials.json", ".pypirc"):
+            self.assertTrue(mcp._SECRET.search(path), path)
+        for path in ("environment.py", "a/.github/x.yml", "key.py", "db.md", "my-credentials-guide.md", "data.db", "a/b.sqlite3"):
+            self.assertFalse(mcp._SECRET.search(path), path)
+
+    def test_the_data_tool_still_reads_a_database(self):  # T-15274: a tree's readers are denied databases, this tool is made for them
+        self.fm("init")
+        con = sqlite3.connect(os.path.join(self.repo, "app.db"))
+        con.execute("CREATE TABLE people (name TEXT)")
+        con.commit()
+        con.close()
+        out, _ = self.talk(self.call(1, "data", file="app.db"))
+        self.assertFalse(out[0]["result"].get("isError"), out)
+        self.assertIn("people", _text(out[0]))
 
 
 class GoalTool(_Mcp):

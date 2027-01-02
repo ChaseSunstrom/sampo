@@ -190,8 +190,9 @@ def jobs(p, warn=None):
         from sampo import release
         if release.clean_export_due(p, meta):
             out.append(("clean export", ["clean-export"], 0.0))
-    from sampo import moonscale
-    ready = moonscale.night_ready(p)  # T-2916: free: a local model answers; grow under the target, funnel while rows wait
+    from sampo import moonscale, rune
+    # T-15593: the moons are Genesis's (`sampo moons` is its moonshot verb), so none is queued while it is switched off
+    ready = () if rune.retired_off() else moonscale.night_ready(p)  # T-2916: free: a local model answers; grow under the target, funnel while rows wait
     if "grow" in ready:
         # Leave room within the job timeout for the last in-flight call and final grounding.
         hours = .9 * JOB_TIMEOUT / 3600
@@ -200,7 +201,7 @@ def jobs(p, warn=None):
         out.append(("moons held", ["moons", "held", "--sample", "10", "--local-only"], 0.0))
     if "funnel" in ready:
         out.append(("moons funnel", ["moons", "funnel", "--max-calls", "400", "--local-only"], 0.0))
-    if not meta.get("sensitive") and ("grow" in ready or moonscale.survivors(p)):
+    if not meta.get("sensitive") and not rune.retired_off() and ("grow" in ready or moonscale.survivors(p)):
         out.append(("moons ground", ["moons", "ground"], 0.0))
     from sampo import smallcards
     if not meta.get("sensitive") and moonscale._local(False) and smallcards.kept_count() < smallcards.KEEP:  # T-3105: free: cards
@@ -294,7 +295,8 @@ def jobs(p, warn=None):
         towers = None
         if warn is not None:
             warn.append(f"kalevala skipped: {type(e).__name__}: {e}")
-    if towers:  # T-3082: Kalevala's rounds run last, until the night's limit or a halt stops them
+    from sampo import rune
+    if towers and not rune.retired_off():  # T-3082: Kalevala's rounds run last, until the night's limit or a halt stops them; T-15275: none now
         out.append(("kalevala rounds", ["kalevala", "step"], 0.0))  # est 0: the night's own stop checks the limit each round
     return out
 
@@ -752,8 +754,8 @@ def _review_tasks(p, res):
 
 def _moon_fill(p, meta, seen, now):
     """Only the Sampo timer can detach a fill. Keep session and project opt-outs ahead of probes."""
-    from sampo import doctor, models, moonheld, moonscale, scout
-    if (os.environ.get("FOREMAN_NO_BACKGROUND") or os.environ.get("FOREMAN_NO_NET")
+    from sampo import doctor, models, moonheld, moonscale, rune, scout
+    if (rune.retired_off() or os.environ.get("FOREMAN_NO_BACKGROUND") or os.environ.get("FOREMAN_NO_NET")
             or meta.get("sensitive") or meta.get("paused")
             or c.panicked() or models.local_off() or not scout._is_home(p)):
         return None
@@ -1145,6 +1147,12 @@ def tick(p, fetch_ci=None):
         idle.maybe_night(p)
     except Exception as e:
         res["notes"].append(f"idle night: {type(e).__name__}")
+    try:  # T-15593: a tree stopped by a limit goes on from both triggers too, not at a session start alone
+        from sampo import treerun
+        if treerun.start_due(p):
+            res["tree"] = True
+    except Exception as e:
+        res["notes"].append(f"tree resume: {type(e).__name__}")
     return res
 
 

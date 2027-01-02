@@ -4,8 +4,10 @@ gives (no git, no processes). Hook, Parity and TodaysMisses come with their step
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
+import types
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -429,34 +431,38 @@ class GatherFacts(unittest.TestCase):  # T-14057: the six facts gather() read as
         self.assertNotIn("orphan-lanes", by_key(selfstate.compute(facts(orphan_lanes=0), NOW)))
 
 
-class TmpQuota(unittest.TestCase):  # T-13534: the claude-<uid> folder against the per-user /tmp quota
-    def test_a_folder_at_the_red_line_is_red_and_one_below_is_not(self):
-        quota = 4 * 1024 * 1024
-        with tempfile.TemporaryDirectory() as root:
-            for n in range(3):  # three 1 MiB files: 3/4 of the quota
-                with open(os.path.join(root, f"f{n}"), "wb") as f:
-                    f.write(b"x" * 1024 * 1024)
-            share = selfstate._tmp_share(root, quota)
-            self.assertGreaterEqual(share, 0.75)
-            self.assertLess(share, 0.80)
-            items = selfstate.compute(facts(tmp_share=share), NOW)
-            self.assertTrue(by_key(items)["tmp"]["red"])
-            self.assertIn("scratch", by_key(items)["tmp"]["fix"])
-            self.assertNotIn("claude-ops", by_key(items)["tmp"]["fix"], "no one machine's folder in the advice")
-            self.assertFalse(by_key(selfstate.compute(facts(tmp_share=0.5), NOW))["tmp"]["red"])
+class TmpQuota(unittest.TestCase):  # T-13534: what this user holds of a /tmp in memory, as the kernel says
+    def share(self, blocks=(100, 90), files=(100, 90), mine=None, tmpfs=True):
+        whole = types.SimpleNamespace(f_blocks=blocks[0], f_bavail=blocks[1], f_files=files[0], f_favail=files[1])
+        with mock.patch.object(selfstate, "_tmp_is_tmpfs", return_value=tmpfs), mock.patch.object(os, "statvfs", return_value=whole), \
+                mock.patch.object(selfstate, "_tmp_quota", return_value=mine):
+            return selfstate._tmp_share("/tmp")
+
+    def test_the_nearest_limit_counts_space_or_files_the_users_or_everybodys(self):
+        self.assertAlmostEqual(self.share(), 0.1)
+        self.assertAlmostEqual(self.share(mine=(5_400, 26_000, 70, 0)), 5.4 / 26)
+        self.assertAlmostEqual(self.share(files=(100, 5)), 0.95)
+        self.assertAlmostEqual(self.share(mine=(1, 100, 80, 100)), 0.8)
+        self.assertIsNone(self.share(tmpfs=False))
+
+    def test_red_from_three_quarters_and_no_line_where_it_is_unknown(self):
+        items = by_key(selfstate.compute(facts(tmp_share=0.75), NOW))
+        self.assertTrue(items["tmp"]["red"])
+        self.assertIn("scratch", items["tmp"]["fix"])
+        self.assertNotIn("claude-ops", items["tmp"]["fix"], "no one machine's folder in the advice")
+        self.assertFalse(by_key(selfstate.compute(facts(tmp_share=0.5), NOW))["tmp"]["red"])
+        self.assertNotIn("tmp", by_key(selfstate.compute(facts(tmp_share=None), NOW)))
+
+    @unittest.skipUnless(sys.platform == "linux", "the kernel's own count")
+    def test_the_kernel_is_asked_and_its_answer_has_four_numbers_or_none(self):
+        got = selfstate._tmp_quota("/tmp")
+        self.assertTrue(got is None or len(got) == 4 and all(isinstance(x, int) and x >= 0 for x in got), got)
 
     def test_the_quota_is_read_only_where_tmp_is_a_tmpfs(self):  # T-13534: a /tmp on disk has no per-user quota to be red against
         mounts = "tmpfs /tmp tmpfs rw 0 0\n/dev/sda1 / ext4 rw 0 0\n"
         with mock.patch("builtins.open", mock.mock_open(read_data=mounts)):
             self.assertTrue(selfstate._tmp_is_tmpfs("/tmp/claude-1000"))
             self.assertFalse(selfstate._tmp_is_tmpfs("/var/tmp/claude-1000"))
-
-    def test_a_missing_folder_is_empty_and_an_unreadable_one_is_unknown(self):
-        with tempfile.TemporaryDirectory() as root:
-            self.assertEqual(selfstate._tmp_share(os.path.join(root, "absent")), 0.0)
-            with mock.patch.object(os, "scandir", side_effect=OSError("denied")):
-                self.assertIsNone(selfstate._tmp_share(root))
-        self.assertNotIn("tmp", by_key(selfstate.compute(facts(tmp_share=None), NOW)))
 
 
 if __name__ == "__main__":

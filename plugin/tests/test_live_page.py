@@ -921,10 +921,33 @@ class Page(unittest.TestCase):
     def test_no_text_under_11px_in_the_network_view(self):
         self.text_floor((1440, 900), "modern", lambda g: bool(g.get("net")) and g["net"]["painted"], hash="#view=net")
 
+    @staticmethod
+    def plaque_marks(g):
+        """T-9062: where Jeff's towers and the plaque stand in one poll, once the stream is back on the last snapshot and
+        both are on the page; None before that (a snapshot still arriving moves the boxes)."""
+        if g.get("nodes", 0) <= 0 or not g.get("jeffbox") or not g.get("focusbox") or not Page.back(g):
+            return None
+        return tuple(g["jeffbox"]), tuple(g["focusbox"])
+
+    @staticmethod
+    def plaque_settled(polls):
+        """T-9062: the plaque is judged only when the last two polls agree on both boxes, each read after the stream came
+        back on the last snapshot. polls: every probe so far, oldest first."""
+        if len(polls) < 2:
+            return False
+        last, before = Page.plaque_marks(polls[-1]), Page.plaque_marks(polls[-2])
+        return last is not None and last == before
+
     def plaque_clear(self, size):  # T-3019: below 1400px the rail sits above the stage, and a shorter stage put the plaque on Jeff
-        got, errs = self.watch(size, True, lambda g: g.get("nodes", 0) > 0 and bool(g.get("jeffbox")) and bool(g.get("focusbox")),
-                               theme="forge", within=60)  # T-14228: the plaque is judged once its box is on the page too
+        polls = []  # T-14228, T-9062: judged once settled, not on the first poll that has both boxes
+
+        def judged(g):
+            polls.append(g)
+            return Page.plaque_settled(polls)
+
+        got, errs = self.watch(size, True, judged, theme="forge", within=60)
         where = f"at {size[0]}x{size[1]}"
+        self.assertTrue(Page.plaque_settled(polls), f"{where}: the stream never came back on the last snapshot with both boxes unchanged")
         self.assertEqual(errs, [], where)
         j, f = got["jeffbox"], got["focusbox"]
         self.assertTrue(j, f"{where}: the scene names no box for Jeff's towers")
@@ -1560,6 +1583,54 @@ class Page(unittest.TestCase):
         got, errs = self.watch((390, 844), False, lambda g: g.get("picks", 0) >= 3)
         self.assertEqual(errs, [])
         self.assertLessEqual(got["wide"], 390)
+
+
+class PlaqueJudged(unittest.TestCase):
+    """T-9062: no browser needed. The plaque is judged only once the stream is back on the last snapshot and both boxes
+    are unchanged across two polls; a poll that has both boxes but a stream still arriving is not a judgment."""
+
+    @staticmethod
+    def poll(jeff=(0, 0, 10, 10), focus=(100, 100, 150, 120), links=("live", "reconnecting", "live"), nodes=5):
+        return {"nodes": nodes, "jeffbox": list(jeff), "focusbox": list(focus) if focus else None, "links": list(links)}
+
+    def test_plaque_is_judged_only_once_settled(self):  # T-9062
+        clear, moved = self.poll(), self.poll(focus=(100, 130, 150, 150))
+        cold = self.poll(links=("live",))  # the stream has not dropped and come back yet
+        self.assertFalse(Page.plaque_settled([clear]), "one poll is no pair")
+        self.assertTrue(Page.plaque_settled([clear, self.poll()]), "two polls agree, stream back")
+        self.assertFalse(Page.plaque_settled([cold, cold]), "the stream must be back on the last snapshot")
+        self.assertFalse(Page.plaque_settled([clear, cold]), "a poll before the stream is back cannot pair with one after")
+        self.assertFalse(Page.plaque_settled([moved, clear]), "a box that moved between the polls is not settled")
+        self.assertTrue(Page.plaque_settled([moved, clear, self.poll()]), "settled once the last two agree")
+        self.assertFalse(Page.plaque_settled([clear, self.poll(focus=None)]), "a plaque not on the page is not judged")
+        self.assertFalse(Page.plaque_settled([clear, self.poll(nodes=0)]), "a stage with no nodes yet is not judged")
+
+    def test_plaque_clear_judges_the_settled_poll_not_an_early_overlap(self):  # T-9062: the wiring
+        overlapping = self.poll(focus=(0, 0, 30, 30), links=("live",))  # covers Jeff's towers while the page is still arriving
+        clear = self.poll()
+        polls = [overlapping, clear, self.poll()]
+
+        def watch(size, reduced, done, **kw):  # what Page.watch does: poll until done, else the last poll
+            for g in polls:
+                if done(g):
+                    return g, []
+            return polls[-1], []
+
+        self.watch = watch
+        Page.plaque_clear(self, (1366, 768))  # passes: the judged poll is the clear one
+
+    def test_plaque_clear_fails_when_the_boxes_never_settle(self):  # T-9062: failure case
+        polls = [self.poll(focus=(100, 100 + i, 150, 120 + i)) for i in range(4)]  # the plaque keeps moving
+
+        def watch(size, reduced, done, **kw):
+            for g in polls:
+                if done(g):
+                    return g, []
+            return polls[-1], []
+
+        self.watch = watch
+        with self.assertRaises(AssertionError):
+            Page.plaque_clear(self, (1366, 768))
 
 
 if __name__ == "__main__":

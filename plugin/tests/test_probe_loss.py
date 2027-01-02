@@ -25,7 +25,7 @@ class ScratchLossDetection(unittest.TestCase):
             self.assertFalse(lanes._tree_lost(kept))
         self.assertIn("_lost_check(", inspect.getsource(train._probe_once), "the probe checks its tree")
         self.assertIn("_lost_check(", inspect.getsource(train._base_red_once), "the base-red check reads its tree")
-        self.assertIn("_tree_lost(", inspect.getsource(lanes.pm_verify), "the ship verify tree is checked")
+        self.assertIn("_tree_lost(", inspect.getsource(lanes._pm_verify_claimed), "the ship verify tree is checked")
 
 
 class ProbeRerunsAnUnparsedRed(unittest.TestCase):

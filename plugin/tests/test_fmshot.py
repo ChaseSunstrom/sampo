@@ -285,9 +285,9 @@ class Unruly(StubCase):
                                   out=os.path.join(self.tmp, "o"), project=None, diff=None)
         env = {"FOREMAN_CHROME": self.stub, "STUB_LOG": self.log, "STUB_MODE": mode}
         out, code, start = io.StringIO(), 0, time.monotonic()
-        # T-3629: the answer deadlines stretch with the host's load (a stub browser starved of CPU missed 1 s on createTarget)
+        # T-3629: the answer deadlines stretch with the host's load (a stub browser starved of CPU missed 1 s on createTarget); the call scales CALL_S itself (T-16034)
         self.slack = busy = busy_factor()
-        with mock.patch.dict(os.environ, env), mock.patch.object(sshot, "CALL_S", busy), \
+        with mock.patch.dict(os.environ, env), mock.patch.object(sshot, "CALL_S", 1), \
                 mock.patch.object(sshot, "LOAD_S", busy), contextlib.redirect_stdout(out):
             try:
                 sshot.cmd_shot(args)

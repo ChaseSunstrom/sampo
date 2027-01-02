@@ -1455,6 +1455,9 @@ def cmd_lib(args):
     DRAFTS = os.path.join(c.state_dir(), "lib-drafts")  # T-1037: staged cards, not yet in the library
     if args.action == "source":
         return cmd_source(args)
+    if args.action == "grow":  # T-15256: a model of the user's own writes the missing cards
+        from sampo import libgrow
+        return libgrow.cmd(args)
     if args.action == "stats":  # T-1036: which cards reach Claude, from the ledger's card_injected events
         p = c.find_project(os.getcwd(), create=False) if not getattr(args, "project", None) else cli.resolve(args)
         counts, last, per_task, tasks = {}, {}, {}, {}

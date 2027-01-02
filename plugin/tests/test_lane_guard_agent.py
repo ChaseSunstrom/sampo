@@ -143,6 +143,18 @@ class LaneGuardAgent(LaneHelpers, ForemanTestCase):
         p = self.write(os.path.join(lane, "x.py"))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_an_edit_in_a_nested_worktree_the_lead_made_is_judged_by_the_leads_task(self):
+        # T-15700: the lead's shell stands in the checkout, so an edit in a worktree it made there is its own task's
+        path = os.path.join(self.repo, ".tmp", "wt-x")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "wt-x", path], check=True)
+        p = self.write(os.path.join(self.repo, "y.py"))
+        self.assertEqual(p.returncode, 2, "no task yet: " + p.stdout)
+        tid = self.planned("Lead's own work")
+        self.fm("focus", tid)
+        p = self.write(os.path.join(path, "x.py"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.active(self.repo), tid)
+
     # -- review round: what the exemption must not reach
 
     def focused(self, name="agent-x1y2", title="Focused lane"):

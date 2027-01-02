@@ -46,6 +46,18 @@ class Reach(ForemanTestCase):
         self.assertEqual(self.result("merge-to-boxes", "--max", "2")[0], 0)
         self.assertIn("median 1.0 min", self.fm("measure", "merge-to-boxes").stdout)
 
+    def test_a_miss_with_no_bound_is_no_verdict_so_exits_1_as_a_short_read_does(self):  # T-14946
+        self.log("box_live", 0, status="refused")
+        self.log("box_live", 15, status="updated")
+        code, got = self.result("merge-to-boxes")
+        self.assertEqual((code, got["misses"], got["count"]), (1, 1, 1))
+        self.assertIn("miss", got["verdict"])
+        self.log("reach_sessions", .01, error="OSError", told=0)
+        self.log("reach_sessions", 90, told=3)
+        code, got = self.result("merge-to-sessions")
+        self.assertEqual((code, got["misses"], got["count"]), (1, 1, 1))
+        self.assertIn("miss", got["verdict"])
+
     def test_refused_or_unreachable_is_a_miss_never_a_fast_delivery(self):
         for status in ("unreachable", "refused"):
             self.log("box_live", 0, status=status)
@@ -53,7 +65,7 @@ class Reach(ForemanTestCase):
         code, got = self.result("merge-to-boxes", "--max", "1")
         self.assertEqual((code, got["median_min"], got["count"], got["misses"]), (1, .25, 1, 2))
         self.assertIn("miss", got["verdict"])
-        text = self.fm("measure", "merge-to-boxes").stdout
+        text = self.fm("measure", "merge-to-boxes", check=False).stdout  # T-14946: misses are no verdict, so exit 1
         self.assertIn("2 miss", text)
         self.assertIn("median", text)
         self.log("reach_sessions", .01, error="OSError", told=0)

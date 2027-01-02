@@ -1463,12 +1463,12 @@ def _landed_day(p, tid, made):
     return None
 
 
-def gain(p, b, now=None):
+def gain(p, b, now=None, files=None):
     """The before/after of a pipeline task: {"before", "after", "files"} or None when the task touches no PIPELINE file. before
     is the GAIN_DAYS UTC days ahead of the day the task was made; after is that day to today. Each is {lanes, core_min_per_lane,
     first, last}: the recorded core-minutes per landed lane."""
     from sampo import infra, train  # train.PIPELINE_PATHS: the one list of pipeline paths (T-5735), not a copy here
-    files = [f for f in infra.touched(p, b) if train.touches_pipeline([f])]
+    files = [f for f in (infra.touched(p, b) if files is None else files) if train.touches_pipeline([f])]
     made = _epoch(b.meta.get("created"))
     if not files or made is None:
         return None
@@ -1804,7 +1804,7 @@ def cmd_measure(args):
         text = (f"{args.name}: median {med:.1f} min over {len(secs)} delivery event(s) in {window:g} day(s): {ver}"
                 if med is not None else ver)
         cli.out(args, {**base, key: None if med is None else round(med, 2), "verdict": ver}, text)
-        return int(bound and ver != "ok")
+        return int(bool(note) or (bound and ver != "ok"))  # T-14946: a verdict that says it is no verdict exits 1, bound or not, as the other path does
     if note:  # the read stopped short of the window: whatever it found is not a verdict
         med = _statistic(args.name, secs) / div if secs else None
         cli.out(args, {**base, key: None if med is None else round(med, 2), "verdict": note, "note": note}, note)

@@ -242,7 +242,99 @@ class Scratch(SampoTestCase):
         self.assertTrue(os.path.isdir(tree))
         keep.close()
 
+    # ---- T-15846: a tree's .git and lock are the word of whoever could write the tree
+
+    def gitdir(self, repo, name, back):
+        """<repo>/worktrees/<name>, whose gitdir file points at `back`."""
+        entry = os.path.join(repo, "worktrees", name)
+        os.makedirs(entry)
+        with open(os.path.join(entry, "gitdir"), "w") as f:
+            f.write(back + "\n")
+        return entry
+
+    def dead_tree(self, folder, entry=None, name="sampo-train-aaaaaaaa"):
+        """A tree in the project (or worker) folder whose owner is gone, its .git naming `entry`."""
+        tree = os.path.join(folder, name)
+        os.mkdir(tree, 0o700)
+        with open(tree + ".lock", "w") as f:
+            f.write("2147483646 0\n")
+        if entry:
+            with open(os.path.join(tree, ".git"), "w") as f:
+                f.write(f"gitdir: {entry}\n")
+        return tree
+
+    def bare(self, name):
+        path = os.path.join(self.tmp, name)
+        subprocess.run(["git", "init", "-q", "--bare", path], check=True, capture_output=True)
+        return path
+
+    def sweep_keeps(self, entry, tree):
+        """Sweep `tree`: it goes, `entry` stays, and no git is started on a git dir."""
+        real, ran = subprocess.run, []
+        with mock.patch.object(subprocess, "run", lambda argv, *a, **k: ran.append(argv) or real(argv, *a, **k)):
+            self.assertEqual(c.scratch_sweep(), [tree])
+        self.assertTrue(os.path.isdir(entry), "nothing of that git dir is touched")
+        self.assertFalse([a for a in ran if "--git-dir" in a or "prune" in a])
+
+    def test_a_tree_in_a_workers_folder_never_names_the_git_dir(self):  # even one that is right in every other way
+        self.fm("init")
+        folder = c.scratch_worker_folder(self.repo)
+        tree = os.path.join(folder, "sampo-train-aaaaaaaa")
+        entry = self.gitdir(os.path.join(self.repo, ".git"), "kept", os.path.join(tree, ".git"))
+        self.dead_tree(folder, entry)
+        self.sweep_keeps(entry, tree)
+
+    def test_a_git_dir_of_no_known_project_is_not_taken(self):
+        self.fm("init")
+        folder = c.scratch_root(self.repo)
+        tree = os.path.join(folder, "sampo-train-aaaaaaaa")
+        entry = self.gitdir(self.bare("planted"), "x", os.path.join(tree, ".git"))
+        self.dead_tree(folder, entry)
+        self.sweep_keeps(entry, tree)
+
+    def test_a_linked_worktrees_folder_is_not_followed(self):
+        self.fm("init")
+        folder, other = c.scratch_root(self.repo), self.bare("other")
+        tree = os.path.join(folder, "sampo-train-aaaaaaaa")
+        entry = self.gitdir(other, "x", os.path.join(tree, ".git"))
+        link = os.path.join(self.repo, ".git", "worktrees")
+        os.symlink(os.path.join(other, "worktrees"), link)
+        self.dead_tree(folder, os.path.join(link, "x"))
+        self.sweep_keeps(entry, tree)
+
+    def test_an_entry_that_points_elsewhere_stays(self):
+        self.fm("init")
+        folder = c.scratch_root(self.repo)
+        entry = self.gitdir(os.path.join(self.repo, ".git"), "another", os.path.join(self.tmp, "gone", ".git"))
+        tree = self.dead_tree(folder, entry)
+        self.sweep_keeps(entry, tree)
+
+    def test_a_linked_wt_folder_does_not_unregister_the_worktree_it_leads_to(self):
+        self.fm("init")
+        theirs = os.path.join(self.tmp, "theirs")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "--detach", theirs], check=True, capture_output=True)
+        tree = self.dead_tree(c.scratch_root(self.repo))
+        os.symlink(theirs, os.path.join(tree, "wt"))
+        self.sweep_keeps(os.path.join(self.repo, ".git", "worktrees", "theirs"), tree)
+
+    def test_a_fifo_for_a_lock_or_a_git_file_does_not_hang_the_sweep(self):
+        folder = c.scratch_root(self.proj)
+        locked, piped = (self.dead_tree(folder, name=f"sampo-train-{x * 8}") for x in "ab")
+        os.unlink(locked + ".lock")
+        for fifo in (locked + ".lock", os.path.join(piped, ".git"), os.path.join(folder, "orphan.lock")):
+            os.mkfifo(fifo)
+        os.utime(locked, (0, 0))
+        script = ("import sys\nsys.path.insert(0, sys.argv[1])\nfrom sampo import core as c\n"
+                  "assert c.lock_held(sys.argv[2]) is False\nassert c.lock_hold(sys.argv[2], blocking=False) is None\n"
+                  "c.scratch_sweep()\nprint('done')\n")
+        r = subprocess.run([sys.executable, "-c", script, LIB, locked + ".lock"], capture_output=True, text=True, timeout=30)
+        self.assertEqual((r.returncode, r.stdout), (0, "done\n"), r.stderr)
+        self.assertFalse(os.path.lexists(piped))
+        self.assertFalse(os.path.lexists(os.path.join(folder, "orphan.lock")))
+        self.assertTrue(os.path.isdir(locked), "a lock that is no file holds nobody's tree for the sweep")
+
     def test_a_registered_tree_is_unregistered_when_swept(self):
+        self.fm("init")  # a project Sampo knows: only its git dir is believed
         tree = c.scratch_tree("sampo-train-", self.repo)
         os.rmdir(tree)
         subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "--detach", tree], check=True, capture_output=True)

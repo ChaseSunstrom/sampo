@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 
 from helpers import CLEAN_READER, ForemanTestCase
 
@@ -56,6 +57,71 @@ class StatuslineUi(ForemanTestCase):
         odd = ANSI.sub("", self.run_line(extra={"effort": "high", "prompt_cache": {"hit_ratio": True}})[0])
         self.assertNotIn("high", odd)
         self.assertNotIn("cache", odd)
+
+    def test_a_level_that_is_no_text_or_a_ratio_outside_0_to_1_shows_nothing(self):  # T-5454: failure cases; nothing is guessed
+        plain = ANSI.sub("", self.run_line()[0])  # the same payload without either field: the line it must match
+        cached = ANSI.sub("", self.run_line(extra={"prompt_cache": {"hit_ratio": 0.93}})[0])
+        for effort in ({"level": 5}, {"level": "   "}, {"level": None}, {}):
+            with self.subTest(effort=effort):
+                line = ANSI.sub("", self.run_line(extra={"effort": effort, "prompt_cache": {"hit_ratio": 0.93}})[0])
+                self.assertEqual(line, cached)
+        for cache in ({"hit_ratio": 1.5}, {"hit_ratio": -0.1}, {"hit_ratio": float("nan")}, {"hit_ratio": "0.9"}):
+            with self.subTest(cache=cache):
+                line = ANSI.sub("", self.run_line(extra={"effort": {"level": 5}, "prompt_cache": cache})[0])
+                self.assertEqual(line, plain)
+
+    def test_the_cache_shows_its_ratio_while_warm_and_says_cold_once_expired(self):  # T-5454: the payload is a snapshot; its expires_at is not
+        now = time.time()
+        for said, shown in (({"warm": True, "expires_at": now + 600}, "93%"), ({"warm": True, "expires_at": now - 5}, "cold"),
+                            ({"warm": False, "expires_at": None}, "cold"), ({"warm": True}, "93%"), ({}, "93%"), ({"warm": "yes"}, "93%")):
+            with self.subTest(said=said):
+                raw = self.run_line(extra={"prompt_cache": {"hit_ratio": 0.93, **said}})[0]
+                self.assertEqual(re.search(r"cache (\S+)", ANSI.sub("", raw)).group(1), shown)
+                if shown == "cold":  # the one to act on: a colour that nothing else on the line has
+                    tone = re.search(r"(\x1b\[[0-9;]*m)cold", raw).group(1)
+                    self.assertEqual(raw.count(tone), 1, ascii(raw))
+        line = self.run_line(extra={"prompt_cache": {"hit_ratio": 0, "warm": False, "caching_observed": False}})[0]
+        self.assertNotIn("cache", ANSI.sub("", line), "a session with no caching has no ratio to show")
+        with open(os.path.join(self.home, "state", "sessions", "s-ui.json")) as f:
+            self.assertIsNone(json.load(f)["cache_hit_ratio"], "nor has sampo watch, which reads the snapshot")
+        line = self.run_line(extra={"prompt_cache": {"warm": False, "expires_at": None}})[0]  # cold needs no ratio to be said
+        self.assertIn("cache cold", ANSI.sub("", line))
+
+    def test_a_narrow_line_loses_effort_and_cache_before_the_cost(self):  # T-5454 review
+        extra = {"effort": {"level": "high"}, "prompt_cache": {"hit_ratio": 0.93}}
+        full = ANSI.sub("", self.run_line(columns="400", extra=extra)[0]).rstrip()
+        self.assertRegex(full, r"\$[\d.]+.*high  cache 93%$")
+        narrow = ANSI.sub("", self.run_line(columns=str(len(full) - 8), extra=extra)[0])
+        self.assertIn("$", narrow)
+        self.assertNotIn("cache 93%", narrow)
+
+    def test_no_outside_text_reaches_the_terminal_with_its_control_bytes(self):  # T-5454: payload, .git/HEAD and the brief alike
+        with open(os.path.join(self.repo, ".git", "HEAD"), "w") as f:
+            f.write("ref: refs/heads/br\x1b[2Janch\n")
+        self.fm("task", "new", "Odd step", "--type", "FIX", "--tier", "S", "--ac", "works :: true", "--step", "go\x1b[2Jing", "--focus")
+        out = "\n".join(self.run_line(columns="400", extra={"model": {"display_name": "Op\x1b]0;evil\x07us\u00a05"},
+                                                            "effort": {"level": "hi\x1b[2J\ufe0fgh"}}))
+        text = ANSI.sub("", out)  # what is left once the line's own colours are out
+        self.assertFalse([ch for ch in text if ch in "\x1b\x07\ufe0f"], ascii(text))
+        for shown in ("Op]0;evilus\u00a05", "br[2Janch", "hi[2Jgh"):
+            self.assertIn(shown, text)
+
+    def test_a_lone_surrogate_costs_neither_the_line_nor_the_snapshot(self):  # T-5454: a folder name that is no UTF-8 reads as one
+        text = ANSI.sub("", self.run_line(extra={"model": {"display_name": "Op\ud83dus"}, "effort": {"level": "hi\udc80gh"}})[0])
+        self.assertIn("Op?us", text)
+        self.assertIn("hi?gh", text)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "state", "sessions", "s-ui.json")))
+
+    def test_a_branch_name_that_is_no_utf_8_costs_neither_the_line_nor_the_snapshot(self):  # T-5454: git takes any byte in one
+        with open(os.path.join(self.repo, ".git", "HEAD"), "wb") as f:
+            f.write(b"ref: refs/heads/caf\xe9-bar\n")
+        self.assertIn("caf\ufffd-bar", ANSI.sub("", self.run_line()[0]))
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "state", "sessions", "s-ui.json")))
+        real = os.path.join(os.fsencode(self.home), b"git\xe9dir")  # a worktree's .git names its folder, which may hold any byte too
+        os.rename(os.path.join(self.repo, ".git"), real)
+        with open(os.path.join(self.repo, ".git"), "wb") as f:
+            f.write(b"gitdir: " + real + b"\n")
+        self.assertIn("caf\ufffd-bar", ANSI.sub("", self.run_line()[0]))
 
     def test_snapshot_carries_the_effort_level_for_fm_watch(self):  # T-5454: the snapshot keeps effort next to the cache ratio
         self.run_line(extra={"effort": {"level": "high"}, "prompt_cache": {"hit_ratio": 0.93}})

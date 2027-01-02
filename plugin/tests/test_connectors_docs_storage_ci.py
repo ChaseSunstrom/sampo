@@ -188,7 +188,7 @@ class DocsStorageCi(ForemanTestCase):
 
     def test_a_body_nested_too_deep_to_parse_is_returned_with_no_data(self):
         # json.loads raises RecursionError (not ValueError) on a deep nest: the answer must still come back, data None
-        deep = "[" * 100000 + "]" * 100000
+        deep = "[" * 5_000_000 + "]" * 5_000_000  # Python 3.14 follows the C stack: 100,000 parse on a large one
         answer = {"ok": True, "status": 200, "body": deep, "truncated": False}
         with mock.patch.object(registry.kind("http"), "call", return_value=answer):
             out = docs.over_http("get", "/pages/p1", None, dict(self.cfg), self.env)

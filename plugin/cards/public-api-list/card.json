@@ -1,0 +1,31 @@
+{
+  "name": "public-api-list",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the public declarations of each source file in a folder or glob (Python top-level names without an underscore, JS/TS exports, Go capitalised names, Rust pub items, Java, C#, Kotlin and Swift public members), each with its file, line, kind, name and signature.",
+  "examples": [
+    "what does the src package expose publicly",
+    "list the public functions and classes under lib",
+    "which names are exported from the JS files in web/src",
+    "public API of the Go package in pkg/store",
+    "what is public in the Rust crate under crates/core/src",
+    "list the public members of the Java files in app/src",
+    "show what each Swift file makes public"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to list, relative to the worktree: a folder such as src (its files), a glob such as src/*.py, or * for the whole tree"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

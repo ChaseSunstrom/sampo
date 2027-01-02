@@ -3006,7 +3006,9 @@ class CrashHeal(unittest.TestCase):
 
     def test_clean_checkout_avoids_python_stat_walk(self):
         before = self.git("ls-files", "-s")
-        with unittest.mock.patch.object(self.py, "_git", wraps=self.py._git) as calls:
+        # any filter in the config rightly needs the walk, and a machine with git-lfs installed has one
+        with unittest.mock.patch.object(self.py, "config_list", return_value=b"core.bare\0"), \
+                unittest.mock.patch.object(self.py, "_git", wraps=self.py._git) as calls:
             self.assertEqual(self.py.heal(self.root), ([], []))
         self.assertFalse(any("-s" in call.args or "ls-tree" in call.args for call in calls.call_args_list))
         self.assertEqual(self.git("ls-files", "-s"), before)
@@ -3245,8 +3247,8 @@ class FastPathCheck(_TmpDir):  # T-3608: the native sampo-fast binary on one doc
         # install.sh runs this exact file with -I, without the package or the script directory on sys.path.
         src = os.path.join(PLUGIN, "lib", "sampo")
         dest = os.path.join(self.plug, "lib", "sampo")
-        os.makedirs(dest)
-        for name in ("__init__.py", "fastbuild.py", "killsafe.py"):
+        os.makedirs(os.path.join(dest, "base"))
+        for name in ("__init__.py", "fastbuild.py", "killsafe.py", "base/__init__.py", "base/infra.py"):  # T-16034: and TEMP_VARS' file
             shutil.copyfile(os.path.join(src, name), os.path.join(dest, name))
         r = subprocess.run([sys.executable, "-I", os.path.join(dest, "fastbuild.py"), "--status"],
                            cwd=self.t, capture_output=True, text=True, timeout=30)

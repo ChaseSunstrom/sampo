@@ -9,7 +9,7 @@ from unittest import mock
 from test_guard import GuardCase, g
 
 HINT = "Run a shorter script (split it, or run the part you need directly): a shorter one is read in full."
-NUMBERS = re.compile(r"\((\d+) bytes, (\d+) lines; (\d+\.\d\d) s CPU spent against the budgets \S+ s, then \S+ s\)")
+NUMBERS = re.compile(r"\((\d+) bytes, (\d+) lines; (\d+\.\d\d) s CPU spent against the budgets \S+ s, then \S+ s;")
 
 
 class ScriptSizeRefusal(GuardCase):
@@ -50,8 +50,8 @@ class ScriptSizeRefusal(GuardCase):
         self.assertGreaterEqual(spent, 0.0)
         self.assertLess(spent, 5.0, r.detail)
         self.assertIn("(32000 bytes, 4000 lines; ", r.detail)
-        self.assertIn(" s CPU spent against the budgets 1e-06 s, then 1e-06 s), so it, or a script it runs, was not read "
-                      "to the end: split it into smaller scripts or run its steps as separate commands", r.detail)
+        self.assertIn(" s CPU spent against the budgets 1e-06 s, then 1e-06 s; it, or a script it runs, was not read "
+                      "to the end): split it into smaller scripts or run its steps as separate commands", r.detail)
 
     def test_the_refusal_gets_the_shorter_script_hint(self):
         r, _p = self.refused("echo hi\n" * 4000)

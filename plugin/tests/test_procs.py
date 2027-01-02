@@ -50,11 +50,17 @@ class Loops(ForemanTestCase):
         self.record("land")  # a runner that execs itself keeps its pid: its new image says so again
         self.assertEqual(procs.stale(self.repo), [])
 
-    def test_an_ended_loop_or_a_reused_pid_is_dropped(self):
+    def test_a_read_only_lists_and_never_removes_a_record(self):
         ended = subprocess.Popen(["true"])
         ended.wait()
         self.record("pilot", pid=ended.pid)
-        self.assertEqual((procs.live(), self.files()), ([], []))
+        self.assertEqual(len(self.files()), 1)
+        self.assertEqual(procs.live(), [])
+        self.assertEqual(len(self.files()), 1, "a read leaves the record of a loop it cannot see: only record() clears them")
+
+    def test_a_new_loop_clears_the_ended_and_unreadable_records(self):
+        ended = subprocess.Popen(["true"])
+        ended.wait()
         self.record("pilot", pid=ended.pid)
         self.record("runner")
         self.assertEqual(len(self.files()), 1, "a new loop clears the ended ones: the folder does not grow")
@@ -63,11 +69,13 @@ class Loops(ForemanTestCase):
             rec = json.load(f)
         with open(path, "w") as f:
             json.dump({**rec, "ticks": rec["ticks"] + 1}, f)
-        self.assertEqual((procs.live(), self.files()), ([], []))
+        self.assertEqual((procs.live(), len(self.files())), ([], 1), "a reused pid is not listed, and a read keeps the file")
         for text in ("", "[1]", '{"pid": "x"}'):
             with open(path, "w") as f:
                 f.write(text)
-            self.assertEqual((procs.live(), self.files()), ([], []), text)
+            self.assertEqual((procs.live(), len(self.files())), ([], 1), text)
+        self.record("land")
+        self.assertEqual(self.files(), [f"loop-land-{os.getpid()}.json"], "the next record clears what cannot be read")
 
     def test_only_a_loop_that_loaded_a_changed_module_is_told_to_restart_for_it(self):
         rows = [self.record("pilot", "a"), self.record("land", "b"), {**self.record("verify", "a"), "commit": "f" * 40}]
@@ -105,7 +113,7 @@ class Loops(ForemanTestCase):
         self.assertEqual(procs.record("land", root=self.tmp), {}, "no git there")
 
     def test_each_loop_records_itself(self):
-        for name, file in (("runner", "serve"), ("land", "train"), ("verify", "lanes"), ("pilot", "lanepilot")):
+        for name, file in (("runner", "serve"), ("land", "train"), ("verify", "lanes"), ("pilot", "lanepilot"), ("live", "live")):
             with open(os.path.join(LIB, file + ".py")) as f:
                 self.assertEqual(len(re.findall(rf'procs\.record\("{name}"\)', f.read())), 1, name)
 

@@ -154,11 +154,47 @@ def _shots(p, tid):
     return cli.design_shots(p, b) if b is not None else []
 
 
+PAGE_ASSETS = (".css", ".js", ".mjs", ".cjs")  # what an HTML page links and a browser shows
+# what makes a browser load a file into the page: <link href>, <script src>, a style's @import and url(), and a script's
+# import and from "…". An <a href> only offers it
+_LINK = re.compile(r"""(?:<link\b[^>]{0,500}?\shref\s*=\s*|<script\b[^>]{0,500}?\ssrc\s*=\s*|@import\s+(?!url\()|\burl\(\s*"""
+                   r"""|(?<![@\w])import\s*\(?\s*(?=["'])|\bfrom\s*(?=["']))"""
+                   r"""(?:"([^"]*)"|'([^']*)'|([^\s"'<>)]+))""", re.I)
+_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+
+
+def _links_to(text, page, f, main=None):
+    """T-14042: whether the HTML `text` of the repo path `page` loads the repo path f (_LINK, outside comments): a link that
+    leads to it from the page's folder, or from a site root that holds it (/css/a.css). Another folder's file of the same
+    name is another file, and a name in prose is no link. With the checkout `main`, a rooted link to no file of it is a
+    server's mount (/static/live.js), read as the file of that name beside the page."""
+    import posixpath
+    import urllib.parse
+    for m in _LINK.finditer(_COMMENT.sub("", text)):
+        try:
+            u = urllib.parse.urlsplit(next(g for g in m.groups() if g is not None).strip())
+        except ValueError:
+            continue
+        to = urllib.parse.unquote(u.path)
+        if u.scheme or u.netloc or not to:
+            continue
+        root = posixpath.dirname(page)
+        roots = [root]
+        while to.startswith("/") and root:  # a site's root is the page's folder or one above it
+            roots.append(root := posixpath.dirname(root))
+        leads = [posixpath.normpath(posixpath.join(r, to.lstrip("/"))) for r in roots]
+        if main and to.startswith("/") and not any(os.path.isfile(os.path.join(main, x)) for x in leads if not x.startswith("..")):
+            leads = [posixpath.join(posixpath.dirname(page), posixpath.basename(to))]
+        if f in leads:
+            return True
+    return False
+
+
 def _trunk_pages(main, files, mapped=None):
     """The trunk pages that show the task's user-facing files (repo paths, at most TRUNK_PAGES): an HTML file is its own
-    page; any other file (a stylesheet, a script) is shown by the HTML pages of trunk that name its file name as a whole
-    token. mapped(f), when given, names the page the project declares for f (meta visual_map, T-13004), which is then its
-    page. A path that resolves (a symlink included) outside the repo is never read or shot."""
+    page; a stylesheet or a script is shown by the HTML pages of trunk that link it (_links_to), any other file by those that
+    name its file name as a whole token. mapped(f), when given, names the page the project declares for f (meta visual_map,
+    T-13004), which is then its page. A path that resolves (a symlink included) outside the repo is never read or shot."""
     root = os.path.realpath(main)
 
     def inside(f):
@@ -174,9 +210,10 @@ def _trunk_pages(main, files, mapped=None):
     if mapped:
         files = list(dict.fromkeys(shown(f) for f in files if f))
     pages = [f for f in files if inside(f) and f.lower().endswith((".html", ".htm")) and os.path.isfile(os.path.join(main, f))]
-    named = [re.compile(r"(?<![\w.-])" + re.escape(os.path.basename(f)) + r"(?![\w.-])")
-             for f in files if inside(f) and f not in pages]
-    if not named:
+    others = [os.path.normpath(f) for f in files if inside(f) and f not in pages]
+    linked = [f for f in others if f.lower().endswith(PAGE_ASSETS)]
+    named = [re.compile(r"(?<![\w.-])" + re.escape(os.path.basename(f)) + r"(?![\w.-])") for f in others if f not in linked]
+    if not others:
         return pages[:TRUNK_PAGES]
     listed = c.git_paths(c._git(main, "ls-files", "-z", "--", "*.html", "*.htm", timeout=60, fail=None))
     if listed is None:  # decides which pages are shot: unreadable refuses, never "no trunk page names the file"
@@ -191,7 +228,7 @@ def _trunk_pages(main, files, mapped=None):
                 text = h.read(TRUNK_READ)
         except OSError:
             continue
-        if any(rx.search(text) for rx in named):
+        if any(rx.search(text) for rx in named) or any(_links_to(text, f, x, main) for x in linked):
             pages.append(f)
     return pages
 
@@ -221,10 +258,14 @@ def _trunk_shots(p, main, tid, tip=None):
     if b is None or not b.steps():
         return [], "the task has no step to record a run on"
     files = concerns.user_facing(p, b)
-    pages = _trunk_pages(main, files, lambda f: concerns._mapped_page(p, f))
+    # T-13094: a file whose mapped target is a web address is shot there, as a builder's close does (concerns.visual_proof)
+    # and an HTML file is its own page there too, whatever a glob says of it
+    at = {f: t for f in files if not f.lower().endswith((".html", ".htm")) and concerns._web_address(t := concerns._mapped_page(p, f))}
+    local = _trunk_pages(main, [f for f in files if f not in at], lambda f: concerns._mapped_page(p, f))
+    pages = [*dict.fromkeys(at.values()), *local][:TRUNK_PAGES]
     if not pages:
-        return [], "no page of trunk shows this task's UI files: nothing the closer can shoot"
-    why = _unshootable(main, files, pages, tip)
+        return [], "no page of trunk shows this task's UI files: nothing the closer can shoot (visual_map in the project's meta.json names a file's page or address)"
+    why = _unshootable(main, files, local, tip)
     if why:
         return [], why
     shots = []
@@ -233,7 +274,8 @@ def _trunk_shots(p, main, tid, tip=None):
         out = os.path.join(p.dir, SHOTS, tid, hashlib.sha1(f.encode()).hexdigest()[:12])  # not a list: a folder name from a digest
         # T-14764: only the validated pair belongs to this invocation. Filesystem mtimes can
         # precede the wall-clock start and a directory walk can pick up unrelated frames.
-        views = concerns._shot_both(os.path.join(main, f), out, **({} if shots else {"phone": True}))  # T-12270: the first on a phone too
+        target = f if concerns._web_address(f) else os.path.join(main, f)
+        views = concerns._shot_both(target, out, **({} if shots else {"phone": True}))  # T-12270: the first on a phone too
         if not views:
             said = getattr(views, "why", "") or f"no browser, no start command, a crash, or a layout fault: sampo shot {f} names it"
             return [], f"{f} could not be shot light and dark ({said})"
@@ -786,7 +828,8 @@ def _fill(p, main, tid, why):
     # and not the diff's text alone. With none, no headless review can look, and a sensitive task's adversary or security
     # group is a verdict a cheap model must not stand in for (models advise, proof decides): those are not filled, the close
     # keeps them missing, and _stuck files one FIX for them (T-6187 review)
-    lenses = [LENS] if any(r in why for r in AUDIT_REASONS) else []
+    # T-13231: the intent group named alone is that same lens: it was left open for the lead though the closer's review answers it
+    lenses = [LENS] if any(r in why for r in AUDIT_REASONS) or LENS in LENS_MISSING.findall(why) else []
     # T-11475: a merged UI task with no run on the real surface gets the closer's own look at trunk's pages (shot light and
     # dark, recorded as the run); the design lens then reads those shots. A page that cannot be shot is the closer's FIX.
     trunk, surface_lead = _trunk_shots(p, main, tid, tip) if SURFACE in why else ([], "")

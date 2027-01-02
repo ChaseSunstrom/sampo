@@ -1,0 +1,43 @@
+{
+  "name": "test-durations-diff",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Compare the per-test durations of two JUnit XML runs and list the largest slowdowns and speedups in seconds, with each test's time in both runs.",
+  "examples": [
+    "which tests got slower between the old and new JUnit runs",
+    "compare test times in old.xml and new.xml, the top 5",
+    "what got faster since the last CI run",
+    "biggest test slowdowns between these two reports",
+    "diff the test durations of baseline.xml against current.xml",
+    "which tests sped up after the change, and by how much"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["a", "b"],
+    "properties": {
+      "a": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "the JUnit XML report of the older run or baseline, relative to the worktree"
+      },
+      "b": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "the JUnit XML report of the newer run, relative to the worktree"
+      },
+      "top": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "default": 10,
+        "description": "how many slowdowns and how many speedups to list"
+      }
+    }
+  },
+  "files": ["$a", "$b"]
+}

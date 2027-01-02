@@ -1,0 +1,223 @@
+[
+  {
+    "name": "usual: an AWS key id, a password assignment and a private key header, each with file, line and pattern; a binary file is set aside",
+    "files": {
+      "config.py": "AWS = \"AKIAIOSFODNN7EXAMPLE\"\npassword = \"hunter2hunter2xyz\"\n",
+      "deploy.txt": "-----BEGIN RSA PRIVATE\u0020KEY-----\nbody\n",
+      "img.bin": "\u0000\u0001 AKIAIOSFODNN7EXAMPLE"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"scanned\": 2, \"skipped_binary\": 1",
+      "{\"file\": \"config.py\", \"line\": 1, \"pattern\": \"aws-access-key-id\", \"masked\": \"AKIA...(20 chars)\"}",
+      "{\"file\": \"config.py\", \"line\": 2, \"pattern\": \"password-or-token-assignment\", \"masked\": \"hunt...(17 chars)\"}",
+      "{\"file\": \"deploy.txt\", \"line\": 1, \"pattern\": \"private-key-header\", \"masked\": \"\"}",
+      "\"omitted_hits\": 0"
+    ],
+    "facts_lacks": [
+      "hunter2hunter2xyz",
+      "AKIAIOSFODNN7EXAMPLE"
+    ]
+  },
+  {
+    "name": "empty: a file with no key-shaped text gives no hits and counts as scanned",
+    "files": {
+      "clean.txt": "nothing to see\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"hits\": []",
+      "\"scanned\": 1, \"skipped_binary\": 0",
+      "\"omitted_hits\": 0"
+    ]
+  },
+  {
+    "name": "wrong: a glob that names no file is one clear line",
+    "files": {
+      "a.txt": "x\n"
+    },
+    "inputs": {
+      "root": "nope/*"
+    },
+    "expect": "generator_failed",
+    "error_has": [
+      "matches no file here"
+    ]
+  },
+  {
+    "name": "wrong: a folder that leaves the worktree is refused",
+    "files": {
+      "a.txt": "x\n"
+    },
+    "inputs": {
+      "root": "../outside"
+    },
+    "expect": "bad_input",
+    "error_has": [
+      "is outside the worktree"
+    ]
+  },
+  {
+    "name": "trap: a substring inside a longer word is no key, and a token ends at the line's end with no newline and a CRLF before it",
+    "files": {
+      "my notes/café.txt": "XAKIAIOSFODNN7EXAMPLE\r\nlast = \"ghp\u005faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
+    },
+    "inputs": {
+      "root": "my notes/*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"scanned\": 1",
+      "\"hits\": [{\"file\": \"my notes/caf\\u00e9.txt\", \"line\": 2, \"pattern\": \"github-token\", \"masked\": \"ghp_...(40 chars)\"}]"
+    ],
+    "facts_lacks": [
+      "ghp_aaaaaaaa",
+      "\"pattern\": \"aws-access-key-id\""
+    ]
+  },
+  {
+    "name": "trap: a call assigned to a token or secret name is no value, and a quoted value ends where its quote does",
+    "files": {
+      "calls.py": "token = _session_path(p)\nsecret = _secret_note(x)\napi_k\u0065y = 'zz-test-4f9a7c2e'\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"scanned\": 1",
+      "{\"file\": \"calls.py\", \"line\": 3, \"pattern\": \"password-or-token-assignment\""
+    ],
+    "facts_lacks": [
+      "_session_path",
+      "_secret_note"
+    ]
+  },
+  {
+    "name": "usual: a name with a prefix or suffix (DB_PASSWORD, AWS_SECRET_ACCESS_KEY, client_secret) is a secret assignment too",
+    "files": {
+      "settings.py": "DB_PASS\u0057ORD = 'correct-horse-9'\nAWS_S\u0045CRET_ACCESS_KEY = \"wJalrXUtnFEMI/K7MDENG\"\nclient_s\u0065cret: abcdefghijklmnop\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "{\"file\": \"settings.py\", \"line\": 1, \"pattern\": \"password-or-token-assignment\", \"masked\": \"...(15 chars)\"}",
+      "{\"file\": \"settings.py\", \"line\": 2, \"pattern\": \"password-or-token-assignment\", \"masked\": \"wJal...(21 chars)\"}",
+      "{\"file\": \"settings.py\", \"line\": 3, \"pattern\": \"password-or-token-assignment\", \"masked\": \"abcd...(16 chars)\"}"
+    ],
+    "facts_lacks": [
+      "correct-horse-9",
+      "wJalrXUtnFEMI",
+      "abcdefghijklmnop"
+    ]
+  },
+  {
+    "name": "usual: a secret past column 4000 of a long line is still found, the line is not cut short",
+    "files": {
+      "long.txt": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx password = \"hunter2hunter2xyz\"\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "{\"file\": \"long.txt\", \"line\": 1, \"pattern\": \"password-or-token-assignment\", \"masked\": \"hunt...(17 chars)\"}"
+    ],
+    "facts_lacks": [
+      "hunter2hunter2xyz"
+    ]
+  },
+  {
+    "name": "trap: a longer word that merely contains a keyword (tokenizer) is no secret assignment",
+    "files": {
+      "lexer.py": "tokenizer = \"abcdefghijklmnop\"\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"scanned\": 1",
+      "\"hits\": []"
+    ],
+    "facts_lacks": [
+      "abcdefghijklmnop"
+    ]
+  },
+  {
+    "name": "trap: a long run of keyword= pairs ends in bounded time; its value is reported at 512 characters, not read as a run",
+    "files": {
+      "pairs.txt": "token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=token=(\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"scanned\": 1",
+      "\"pattern\": \"password-or-token-assignment\"",
+      "\"masked\": \"toke...(512 chars)\""
+    ],
+    "facts_lacks": []
+  },
+  {
+    "name": "usual: a secret value longer than 512 characters is still reported, at its first 512",
+    "files": {
+      "big.py": "API_KEY = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "{\"file\": \"big.py\", \"line\": 1, \"pattern\": \"password-or-token-assignment\", \"masked\": \"AAAA...(512 chars)\"}"
+    ],
+    "facts_lacks": [
+      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    ]
+  },
+  {
+    "name": "usual: a value with punctuation is seen, and one under 16 characters shows its length and nothing of itself",
+    "files": {
+      "app.py": "pass\u0077ord = \"hunter2!xyz\"\ndb_pass\u0077ord = 'p@ss&w0rd.#$%12'\n",
+      "settings.ini": "SEC\u0052ET=ab!cd&ef.gh@ij#12\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "{\"file\": \"app.py\", \"line\": 1, \"pattern\": \"password-or-token-assignment\", \"masked\": \"...(11 chars)\"}",
+      "{\"file\": \"app.py\", \"line\": 2, \"pattern\": \"password-or-token-assignment\", \"masked\": \"...(15 chars)\"}",
+      "{\"file\": \"settings.ini\", \"line\": 1, \"pattern\": \"password-or-token-assignment\", \"masked\": \"ab!c...(17 chars)\"}"
+    ],
+    "facts_lacks": [
+      "hunt",
+      "p@ss",
+      "ef.gh"
+    ]
+  },
+  {
+    "name": "trap: a call, an attribute, a placeholder, a URL with no password and a type hint are no values",
+    "files": {
+      "calls.py": "tok\u0065n = self.get_token_value()\napi_k\u0065y = settings.API_KEY_VALUE\npass\u0077ord = \"${DB_PASSWORD}\"\ntok\u0065n_url = \"https://auth.example.com/oauth/token\"\npass\u0077ord: Optional[str] = None\nsec\u0072et = os.environ[\"APP_SECRET\"]\npass\u0077ord = \"{{ vault_password }}\"\n"
+    },
+    "inputs": {
+      "root": "*"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"scanned\": 1",
+      "\"hits\": []"
+    ],
+    "facts_lacks": []
+  }
+]

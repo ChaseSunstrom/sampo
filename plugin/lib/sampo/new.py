@@ -112,11 +112,9 @@ def _runnable(path, run):
     real = os.path.realpath(path)
     if run or real.startswith(os.path.realpath(smithtui.extensions_dir()) + os.sep):
         return None
-    d = os.path.dirname(real)
-    while not os.path.exists(os.path.join(d, ".git")):
-        if os.path.dirname(d) == d:
-            return None
-        d = os.path.dirname(d)
+    d = c.git_root(os.path.dirname(real))
+    if d is None:
+        return None
     return (f"it sits in the project at {d}, and checking a panel runs it: a project's files never run as you "
             f"unless you say so (fm new check PATH --run)")
 

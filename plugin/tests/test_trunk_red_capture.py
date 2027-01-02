@@ -345,6 +345,14 @@ class KeyHash(ForemanTestCase):
 class OwnerMeta(_TrunkRepo):
     """T-7746: lanes._pm_trunk_red and train._fix_open find a task by meta trunk_red (the sorted classes)."""
 
+    def test_the_title_key_and_its_short_head_come_from_one_helper(self):  # T-14969
+        from sampo import lanes
+        many = [f"test_mod{i:02d}.Case" for i in range(9)]
+        self.assertEqual(lanes.trunk_red_key(many), "Trunk red: " + ", ".join(many))
+        self.assertEqual(lanes.trunk_red_key(many, 8), "Trunk red: " + c.joinmore(many, 8), "a ninth says N left out")
+        long = "x" * 150
+        self.assertEqual(lanes.trunk_red_key([long]), "Trunk red: " + c.fit(long, 100), "a class name is cut at 100")
+
     def test_trunk_red_meta_is_the_sorted_set_for_a_new_capture(self):
         unsorted = ["test_map.Tree", "test_docs.Agents"]
         b, new = self.capture(classes=unsorted)

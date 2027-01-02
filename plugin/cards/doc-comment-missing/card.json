@@ -1,0 +1,31 @@
+{
+  "name": "doc-comment-missing",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the public functions, classes and exports of the source files in a folder or glob that have no doc comment directly above them, with file, line, kind and name, counted per language (Python docstrings, JSDoc in JS and TS, godoc in Go, /// in Rust, Javadoc in Java).",
+  "examples": [
+    "which public functions in src have no docstring",
+    "list the exported JS and TS functions and classes without a JSDoc block",
+    "what in the Go package has no doc comment above it",
+    "find the undocumented pub items in the Rust crate",
+    "which public Java classes and methods are missing Javadoc",
+    "show every public name in lib that has no doc comment, per language",
+    "how many public declarations here lack documentation, file by file"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the source files to check, relative to the worktree: a folder such as src (its files, nested ones too), a glob such as src/*.py, or * for the whole tree; a glob of . is refused, so name * for the whole tree"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

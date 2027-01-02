@@ -262,6 +262,18 @@ class Owner(ForemanTestCase):
         self.assertIn("the user's: only they do", text)
         self.assertTrue(text.startswith("paused (sampo pause): nothing unattended starts"))  # callers read the lead
 
+    def test_a_pause_off_that_finds_no_flag_logs_no_pause_off(self):  # T-15227: a moved state's off lifts nothing
+        held = {"by": "user", "session": "", "at": "2026-12-27T00:00:00Z", "hard": False}
+        with mock.patch.object(c, "pause_info", return_value=held), mock.patch.object(c, "_log_pause") as log:
+            c.set_panic(False)  # no PANIC flag in this state: the real pause sits in the other state
+        log.assert_not_called()
+
+    def test_a_pause_off_that_removes_the_flag_still_logs_it(self):
+        c.set_panic(True)
+        with mock.patch.object(c, "_log_pause") as log:
+            c.set_panic(False)
+        self.assertEqual(log.call_args[0][0], "pause_off")
+
 
 class GuardReadsTheFlag(GuardCase):
     """The guard reads the flag file itself (no import of the CLI) and fails closed."""

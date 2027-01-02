@@ -9,7 +9,7 @@ watched job (lane land, lane train, lane verify, check, ship) past FACTOR x its 
 runs of MIN_RUN_S or more in HISTORY_DAYS days; none under MIN_ROWS rows) and OVER_S over it is stopped by pid AND start
 ticks (never a reused pid, this process or one above it) once it stands still, a verify queue whose oldest pending record
 is QUEUE_S old with no green pm_done in that time is named and, once its runner has not moved for STALL_S (a record judged, a new one taken,
-or a ship's yield sum growing: a wait of up to ship_life is progress), its runner stopped (typical or not). A runner that
+CPU its process tree used (T-16041), or a ship's yield sum growing: a wait of up to ship_life is progress), its runner stopped (typical or not). A runner that
 moves is progress and is left alone, killable or not; unwatched time (a tick gap past GAP_S: a suspend, a clock jump) adds
 no stall (T-10744). Each stop logs a `job_overrun` row, files
 one urgent FIX (a repeat of the kind joins it, the third stop of a day only raises it) and shows in the drive's Next line
@@ -19,7 +19,8 @@ lock and was still working, and a grandchild lived on with the lock. So a job pa
 PROGRESS_S without progress (its output file changed, or its process tree used CPU: _look). Waits it was seen in (_waiting)
 don't count toward the limit, and a machine busier than its typical run's raises it (_slower). A job that keeps moving is
 named, with the command that stops it, and the second time (SAY_S on) it is on the kind's FIX; one that stands still for
-STALL_S is stopped even while it waits. A stop ends the whole tree (_end) but for the ship and the detached helpers of a
+STALL_S is stopped. A wait (a file lock, a queue slot) is no hang: it is stopped only past WAIT_S of waiting, and its line
+says what it waited for. A stop ends the whole tree (_end) but for the ship and the detached helpers of a
 land (_apart). A host without /proc shows none of this: there a job past its limit is stopped at once.
 A `sampo run` or `sampo night` is open-ended by design and never stopped."""
 import contextlib
@@ -35,6 +36,7 @@ FACTOR, OVER_S = 3, 600  # past FACTOR x typical, and this many seconds over it 
 HISTORY, HISTORY_DAYS, MIN_ROWS, MIN_RUN_S = 20, 7, 3, 60  # a run under MIN_RUN_S is a no-op pass, not what a job takes
 QUEUE_S = 24 * 3600  # the oldest pending record's wait, and the green a verify queue must show within
 STALL_S = 4 * 3600  # T-10744: a verify runner whose record and settled count hold this long is stalled; a unit ran 3.5 h
+WAIT_S = 2 * STALL_S  # T-15144: a wait (a file lock, a queue slot) is no hang; it ends its job only past this much waiting
 PROGRESS_S = 600  # T-15144: a job past its limit is stopped once this long passed without a sign of progress
 MOVE_SHARE, MOVE_S = 0.02, 1.0  # CPU its tree must use to have moved: this share of the time since the last sign, 1 s at least
 GAP_S = 3600  # A longer gap breaks continuous observation.
@@ -215,19 +217,30 @@ def _stalled(st, pm, now, run):
     settled records and the ships' yield sum are as they were when first seen. A runner that settles or moves on is
     making progress, however old the queue is (the 2026-12-10 case: 1228 pending, a new runner verifying a different
     record each cycle, killed every hour anyway); one waiting out a ship (its yield sum growing, a wait of up to
-    ship_life) is waiting, not hung (T-6169). Keeps `queue_seen`: the key, the time of the last look under it and the
-    stall watched so far. Missing observations and a replacement claim reset the window. Pending records
+    ship_life) is waiting, not hung (T-6169). T-16041: and one whose process tree used CPU since the last look works, as any
+    other job's does (_look): a full suite on trunk's HEAD runs for hours with no record of its own, and two were thrown
+    away for it on 2027-01-01. Keeps `queue_seen`: the key, the time of the last look under it, the stall watched so far, and
+    the time and the tree's CPU its use is counted from: the last sign of work, or PROGRESS_S ago at most, so that an idle
+    stretch raises no bar for what comes after it. It looks once in QUEUE_SCAN_S. Missing observations, an entry with no CPU in
+    it and a replacement claim reset the window. Pending records
     have no pid and even a running record can still describe the previous worker."""
     key = [*run, pm.get("sha"), pm.get("pid"), pm.get("settled"), pm.get("yielded")]
     seen = st.get("queue_seen")
+    if isinstance(seen, dict) and seen.get("key") == key and None not in (_num(seen.get("last")), _num(seen.get("cpu")), _num(seen.get("stall"))) \
+            and 0 <= now - seen["last"] < QUEUE_SCAN_S:
+        return STALL_S <= seen["stall"]
+    table = _procs()
+    cpu = sum(table[x][5] for x in _tree(table, {run[0]: run[1]})) / os.sysconf("SC_CLK_TCK")
+    new = {"key": key, "last": now, "moved": now, "cpu": cpu, "stall": 0}
     if isinstance(seen, dict) and seen.get("key") == key:
-        last, stall = _num(seen.get("last")), _num(seen.get("stall"))
-        if last is not None and stall is not None and 0 <= stall <= STALL_S and 0 <= now - last <= GAP_S:
-            stall = min(STALL_S, stall + now - last)
-            st["queue_seen"] = {"key": key, "last": now, "stall": stall}
-            return stall >= STALL_S
-    st["queue_seen"] = {"key": key, "last": now, "stall": 0}
-    return False
+        last, moved, base, stall = (_num(seen.get(k)) for k in ("last", "moved", "cpu", "stall"))
+        if None not in (last, moved, base, stall) and 0 <= stall <= STALL_S and 0 <= now - last <= GAP_S \
+                and cpu - base < max(MOVE_S, MOVE_SHARE * (now - moved)):
+            new["stall"] = min(STALL_S, stall + now - last)
+            if now - moved < PROGRESS_S:  # a process that left the tree took its CPU along: counted from what is left
+                new.update(moved=moved, cpu=min(base, cpu))
+    st["queue_seen"] = new
+    return new["stall"] >= STALL_S
 
 
 def _runner(p):
@@ -377,10 +390,10 @@ def _look(w, j, now, table, waiters):
         w.update(since=now, cpu=cpu, out=out, idle=0, still=0, moved=now)
     else:
         step = min(dt, PROGRESS_S / 2)
-        w["still"] += step
-        if blocked and w.get("blocked"):
+        if blocked and w.get("blocked"):  # T-15144: a wait is no hang: it counts toward WAIT_S, not STALL_S
             w["waited"] += dt
         else:
+            w["still"] += step
             w["idle"] += step
         if now - w["since"] >= PROGRESS_S / 2:  # a job that starts to work again is measured from about then
             w.update(since=now, cpu=cpu)
@@ -679,12 +692,16 @@ def tick(p, now=None):
                         break
                     w = fresh  # None: no /proc, so the old rule
                 net = ran - (w["waited"] if w else 0)
-                hung = bool(w and w["still"] >= STALL_S and past(ran, limit))  # the end of a wait that nothing will answer
-                if not hung and not (past(net, limit) and (not w or w["idle"] >= PROGRESS_S)):
+                hung = bool(w and w["still"] >= STALL_S and past(ran, limit))  # no output and no CPU for STALL_S: a hang
+                waited_out = bool(w and w["waited"] >= WAIT_S and past(ran, limit))  # T-15144: a wait past its own bound
+                if not hung and not waited_out and not (past(net, limit) and (not w or w["idle"] >= PROGRESS_S)):
                     break
             else:
                 counted = f", {_dur(w['waited'])} of waiting not counted" if w and w["waited"] >= 60 and not hung else ""
-                out.append(_stop(p, st, now, j["kind"], j["pid"], j["ticks"], ran, t, why(ran if hung else net, t) + counted,
+                said = why(ran if hung else net, t) + counted
+                if waited_out and not hung:  # T-15144: the line says what it waited for, and its bound
+                    said = why(net, t) + f"; waited {_dur(w['waited'])} for a file lock or a queue slot, past its bound of {_dur(WAIT_S)}"
+                out.append(_stop(p, st, now, j["kind"], j["pid"], j["ticks"], ran, t, said,
                                  j.get("cwd"), j.get("id"), observed_stall=(w["still"] if hung else w["idle"]) if w else None))
                 watch.pop(key, None)
                 continue

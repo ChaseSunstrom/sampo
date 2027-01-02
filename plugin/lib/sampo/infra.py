@@ -229,6 +229,7 @@ def infra(root, allowed=False, p=None, only=None, budget=None):
     throwaway copy of root; the environment is Sampo's minimal one (no credentials), HOME the copy's folder; the
     tool runs under `unshare -r -n` (no network) when that works unprivileged here, plain when it doesn't."""
     from sampo import find
+    from sampo import prove
     root = os.path.realpath(root)
     env, end = find._tool_env(root), time.monotonic() + (INFRA_T if budget is None else budget)
     units, rows, held, net = {}, [], [], []
@@ -266,8 +267,8 @@ def infra(root, allowed=False, p=None, only=None, budget=None):
             if not os.path.isdir(os.path.join(root, d, ".terraform")) or os.path.islink(os.path.join(root, d, ".terraform")):
                 return "unproven", "the folder isn't initialised (terraform init downloads providers: run it yourself first)"
             if not allowed:
-                return "unproven", ("terraform validate loads the folder's own provider plugins, the tree's code: "
-                                    "fm prove --yes-run PATH says yes to the tree")
+                return "unproven", prove.no_run("terraform validate loads the folder's own provider plugins, the tree's "
+                                                "code: fm prove --yes-run PATH says yes to the tree")
         if name in ("helm", "compose"):
             try:
                 with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
@@ -347,20 +348,27 @@ def cmd_infra(args, root):
     if args.yes_run:
         prove.keep(root)
     p = c.find_project(os.getcwd())
-    r = infra(root, args.yes_run or prove.trusted(root) or prove._lane_trusted(p, root), p=p)
+    allowed, why = prove.gate(args.yes_run or prove.trusted(root) or prove._lane_trusted(p, root))  # T-3887: the self-test narrows it
+    if why:
+        print(f"fm prove --infra: {why}", file=sys.stderr)
+    r = infra(root, allowed, p=p)
     from sampo import cli
     cli.out(args, r, "\n".join(render(r)))
     return BAD[r["verdict"]]
 
 
-def for_task(p, b, say=print):
+def for_task(p, b, say=print, files=None):
     """(code, text) for fm task finish, or None: the infra files the task touched, proved. A missing validator is said
     (and filed once as a capability-miss), never installed; all-unproven records no run. A failing file refuses the close
     (text: every file's line, the failing ones first-class in the refusal)."""
     from sampo import prove
-    files = touched(p, b)
-    r = infra(p.root, prove.trusted(p.root) or prove._lane_trusted(p, p.root), p=p, only=files, budget=FINISH_T) \
-        if files else None
+    files = touched(p, b) if files is None else files
+    r = None
+    if files:
+        allowed, why = prove.gate(prove.trusted(p.root) or prove._lane_trusted(p, p.root))  # T-3887: the self-test narrows it
+        if why:
+            say(f"infra: {why}")
+        r = infra(p.root, allowed, p=p, only=files, budget=FINISH_T)
     if not r or not r["files"]:
         return None
     lines = render(r)

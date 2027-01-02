@@ -143,8 +143,9 @@ def check(p):
         if not r["author"]:
             problems.append(f"{where}: no Tier line naming one of {', '.join(TIERS)} (the author's tier)")
         if "reviewer" in r["f"].get("tier", "").lower():
-            problems.append(f"{where}: a reviewer tier typed into the file counts for nothing; fm genesis moonshot rate "
-                            "records it")
+            from sampo import rune
+            problems.append(f"{where}: a reviewer tier typed into the file counts for nothing"
+                            + ("" if rune.retired_off() else "; fm genesis moonshot rate records it"))  # T-15593
         miss = [x for x in LINES if not r["f"].get(x.lower())]
         if miss:
             problems.append(f"{where}: no {', '.join(miss)} line")
@@ -200,8 +201,9 @@ def floor(p, upto=None):
     for k in (k for k in gens if k > CAMPAIGN_FROM):  # gen 3's seed came before the steer; every later one carries it
         seed = rune._doc(d, f"gen-{k}/seed.md")
         if seed is not None and "- Campaign (MOONSHOT.md part A" not in seed:
-            out.append(f"gen-{k}/seed.md: its Moonshot section doesn't carry the campaign (fm genesis seed {k} writes "
-                       "it; fm genesis moonshot prints the lines)")
+            out.append(f"gen-{k}/seed.md: its Moonshot section doesn't carry the campaign ("  # T-15593: no seed verb when off
+                       + ("" if rune.retired_off() else f"fm genesis seed {k} writes it; ")
+                       + "fm genesis moonshot prints the lines)")
     last = max(gens, default=0) - 1 if upto is None else upto  # check: the closed ones; the sweep: its own too
     for k in (k for k in gens if CAMPAIGN_FROM <= k <= last):
         doc = rune._doc(d, f"gen-{k}/mission-moonshot.md") or ""

@@ -1,0 +1,514 @@
+{
+  "date": "2026-12-27",
+  "model": "qwen4-35b, on a server its user owns",
+  "runs": {
+    "development_first": {
+      "worker": "5dfd70ed2d",
+      "note": "cases 1, 2 and 10 ran on an older client without streaming; case 5 was run again after a proxy dropped a call",
+      "cases": [
+        {
+          "case": 1,
+          "task": "alignment",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 494.1,
+          "input_tokens": 9349,
+          "output_tokens": 29023
+        },
+        {
+          "case": 2,
+          "task": "alignment",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 5,
+          "seconds": 571.5,
+          "input_tokens": 21036,
+          "output_tokens": 31138
+        },
+        {
+          "case": 3,
+          "task": "alignment",
+          "mode": "example",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 7,
+          "seconds": 857.2,
+          "input_tokens": 34779,
+          "output_tokens": 45070
+        },
+        {
+          "case": 4,
+          "task": "interval",
+          "mode": "example",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 10,
+          "seconds": 1159.3,
+          "input_tokens": 104642,
+          "output_tokens": 58427
+        },
+        {
+          "case": 5,
+          "task": "wrap",
+          "mode": "example",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 6,
+          "seconds": 1028.1,
+          "input_tokens": 33314,
+          "output_tokens": 53335
+        },
+        {
+          "case": 6,
+          "task": "alignment",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 4,
+          "seconds": 674.9,
+          "input_tokens": 15528,
+          "output_tokens": 35032
+        },
+        {
+          "case": 7,
+          "task": "grouping",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 4,
+          "seconds": 966.2,
+          "input_tokens": 16634,
+          "output_tokens": 50587
+        },
+        {
+          "case": 8,
+          "task": "numbering",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 217.2,
+          "input_tokens": 9391,
+          "output_tokens": 10612
+        },
+        {
+          "case": 9,
+          "task": "filenames",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 6,
+          "seconds": 740.7,
+          "input_tokens": 29852,
+          "output_tokens": 35763
+        },
+        {
+          "case": 10,
+          "task": "names",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 4,
+          "seconds": 152.7,
+          "input_tokens": 13143,
+          "output_tokens": 7778
+        },
+        {
+          "case": 11,
+          "task": "prices",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 4,
+          "seconds": 511.5,
+          "input_tokens": 14495,
+          "output_tokens": 26682
+        },
+        {
+          "case": 12,
+          "task": "ini",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 5,
+          "seconds": 750.6,
+          "input_tokens": 25897,
+          "output_tokens": 39639
+        },
+        {
+          "case": 13,
+          "task": "taxround",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 536.9,
+          "input_tokens": 9505,
+          "output_tokens": 26822
+        },
+        {
+          "case": 14,
+          "task": "lexer",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 13,
+          "seconds": 1264.8,
+          "input_tokens": 97266,
+          "output_tokens": 64005
+        }
+      ]
+    },
+    "development_frozen": {
+      "worker": "cf95cb1536",
+      "cases": [
+        {
+          "case": 1,
+          "task": "alignment",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 258.9,
+          "input_tokens": 11660,
+          "output_tokens": 13634
+        },
+        {
+          "case": 2,
+          "task": "alignment",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 4,
+          "seconds": 358.9,
+          "input_tokens": 17041,
+          "output_tokens": 18729
+        },
+        {
+          "case": 3,
+          "task": "alignment",
+          "mode": "example",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 368.6,
+          "input_tokens": 11905,
+          "output_tokens": 18320
+        },
+        {
+          "case": 4,
+          "task": "interval",
+          "mode": "example",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 6,
+          "seconds": 498.4,
+          "input_tokens": 45948,
+          "output_tokens": 26611
+        },
+        {
+          "case": 5,
+          "task": "wrap",
+          "mode": "example",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 4,
+          "seconds": 842.6,
+          "input_tokens": 17798,
+          "output_tokens": 43521
+        },
+        {
+          "case": 6,
+          "task": "alignment",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 389.5,
+          "input_tokens": 11177,
+          "output_tokens": 14370
+        },
+        {
+          "case": 7,
+          "task": "grouping",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 4,
+          "seconds": 723.5,
+          "input_tokens": 19726,
+          "output_tokens": 19145
+        },
+        {
+          "case": 8,
+          "task": "numbering",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 2,
+          "seconds": 109.7,
+          "input_tokens": 6287,
+          "output_tokens": 6269
+        },
+        {
+          "case": 9,
+          "task": "filenames",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 6,
+          "seconds": 292.5,
+          "input_tokens": 29268,
+          "output_tokens": 16830
+        },
+        {
+          "case": 10,
+          "task": "names",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 84.4,
+          "input_tokens": 10074,
+          "output_tokens": 4184
+        },
+        {
+          "case": 11,
+          "task": "prices",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 4,
+          "seconds": 486.1,
+          "input_tokens": 16076,
+          "output_tokens": 24939
+        },
+        {
+          "case": 12,
+          "task": "ini",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 561.9,
+          "input_tokens": 13716,
+          "output_tokens": 17559
+        },
+        {
+          "case": 13,
+          "task": "taxround",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 230.5,
+          "input_tokens": 12001,
+          "output_tokens": 12758
+        },
+        {
+          "case": 14,
+          "task": "lexer",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 622.7,
+          "input_tokens": 10730,
+          "output_tokens": 33000
+        }
+      ]
+    },
+    "unseen": {
+      "worker": "367a576e1e",
+      "note": "scored once, after all twelve answers were saved",
+      "cases": [
+        {
+          "case": 1,
+          "task": "expiry",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 246.7,
+          "input_tokens": 3955,
+          "output_tokens": 11580
+        },
+        {
+          "case": 2,
+          "task": "journals",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 441.7,
+          "input_tokens": 6494,
+          "output_tokens": 23020
+        },
+        {
+          "case": 3,
+          "task": "sealed",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 1109.0,
+          "input_tokens": 1232,
+          "output_tokens": 56905
+        },
+        {
+          "case": 4,
+          "task": "inventory",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 5,
+          "seconds": 648.6,
+          "input_tokens": 7888,
+          "output_tokens": 42012
+        },
+        {
+          "case": 5,
+          "task": "backfill",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 323.4,
+          "input_tokens": 1718,
+          "output_tokens": 15818
+        },
+        {
+          "case": 6,
+          "task": "singlepass",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 2,
+          "seconds": 260.9,
+          "input_tokens": 825,
+          "output_tokens": 13146
+        },
+        {
+          "case": 7,
+          "task": "grid",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 2,
+          "seconds": 428.3,
+          "input_tokens": 907,
+          "output_tokens": 21463
+        },
+        {
+          "case": 8,
+          "task": "episodes",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 523.3,
+          "input_tokens": 1385,
+          "output_tokens": 27759
+        },
+        {
+          "case": 9,
+          "task": "masks",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 5,
+          "seconds": 567.7,
+          "input_tokens": 147116,
+          "output_tokens": 28777
+        },
+        {
+          "case": 10,
+          "task": "symbols",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 3,
+          "seconds": 408.3,
+          "input_tokens": 83043,
+          "output_tokens": 20233
+        },
+        {
+          "case": 11,
+          "task": "frames",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 2,
+          "seconds": 517.1,
+          "input_tokens": 53617,
+          "output_tokens": 27090
+        },
+        {
+          "case": 12,
+          "task": "activity",
+          "mode": "request",
+          "terminal": "verified",
+          "passed": true,
+          "calls": 5,
+          "seconds": 506.8,
+          "input_tokens": 141251,
+          "output_tokens": 28032
+        }
+      ]
+    }
+  },
+  "smaller_model": {
+    "model": "gpt-oss:20b, one consumer graphics card",
+    "worker": "d2f544d949",
+    "note": "stopped by the clock after four of fourteen cases",
+    "cases": [
+      {
+        "case": 1,
+        "task": "alignment",
+        "mode": "request",
+        "terminal": "verified",
+        "passed": true,
+        "calls": 6,
+        "seconds": 1237.0,
+        "input_tokens": 21408,
+        "output_tokens": 49612
+      },
+      {
+        "case": 2,
+        "task": "alignment",
+        "mode": "request",
+        "terminal": "verified",
+        "passed": true,
+        "calls": 6,
+        "seconds": 560.8,
+        "input_tokens": 21408,
+        "output_tokens": 49612
+      },
+      {
+        "case": 3,
+        "task": "alignment",
+        "mode": "example",
+        "terminal": "exhausted",
+        "passed": true,
+        "calls": 11,
+        "seconds": 887.3,
+        "input_tokens": 37761,
+        "output_tokens": 103295
+      },
+      {
+        "case": 4,
+        "task": "interval",
+        "mode": "example",
+        "terminal": "verified",
+        "passed": true,
+        "calls": 16,
+        "seconds": 912.4,
+        "input_tokens": 100311,
+        "output_tokens": 107292
+      }
+    ]
+  }
+}

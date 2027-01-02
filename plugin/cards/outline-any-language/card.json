@@ -1,0 +1,30 @@
+{
+  "name": "outline-any-language",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Outline one source file in Python, JS/TS, Java, C#, Kotlin, Go, Rust or Swift: its types, methods and functions, each with its kind, name, line span, nesting level and signature, found by declaration patterns chosen from the file extension.",
+  "examples": [
+    "outline Order.java: its classes, constructors and methods with line spans",
+    "what types and functions does this Go file declare, and where does each end",
+    "list the structs, traits and fns in lib.rs with their line ranges",
+    "outline the Kotlin file and show which functions sit inside which class",
+    "give me the classes and methods of Service.cs with their signatures",
+    "what is in app.ts by declaration, with start and end lines",
+    "outline this Swift file before I open it"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "one source file relative to the worktree: .py, .pyi, .js, .jsx, .mjs, .cjs, .ts, .tsx, .java, .cs, .kt, .kts, .go, .rs or .swift"
+      }
+    }
+  },
+  "files": ["$path"]
+}

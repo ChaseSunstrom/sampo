@@ -1,0 +1,39 @@
+{
+  "name": "tree-compare",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Compare two folders of the worktree by relative path and SHA-256 content hash, listing the files present on one side only and the files whose bytes differ, with the count of identical files and the cache or VCS names skipped.",
+  "examples": ["compare two folders and list the files that differ", "which files are only in one of these two folders", "compare two directories by the hash of each file", "which files are missing from the copy of this folder", 
+    "which files differ between build and build-old",
+    "compare the dist folder with the snapshot folder by content",
+    "what is only in fixtures/v2 and not in fixtures/v1",
+    "are these two directories identical, file by file",
+    "list the files whose bytes differ between vendor/a and vendor/b",
+    "which files does the backup folder lack compared with src",
+    "diff the two copies by hash, leaving out node_modules and __pycache__"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["a", "b"],
+    "properties": {
+      "a": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 200,
+        "pattern": "(?!\\.(?:/|$))[^/]+(?:/[^/]+)*",
+        "description": "the first folder, relative to the worktree (dir1 or docs/api); its files are compared under the same relative paths as b's"
+      },
+      "b": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 200,
+        "pattern": "(?!\\.(?:/|$))[^/]+(?:/[^/]+)*",
+        "description": "the second folder, relative to the worktree (dir2 or docs/api-old)"
+      }
+    }
+  },
+  "files": ["$a/*", "$b/*"]
+}

@@ -1198,6 +1198,28 @@ class ReviewRounds(Base):
         self.assertEqual(self.rounds("T-9001", trees=("", "aaa")), 1.0, "an empty tree names no tip; T-9003 never landed")
 
 
+class FirstReviewCleanRate(Base):  # T-15451: a lane sent back once is not a first-review clean lane
+    """The printed first-review clean rate counts a lane clean only when its one review round was an approval: a
+    changes_asked on its prepped tree (review_rounds is 1 there) must not read as clean. A lane approved on its one prep is."""
+
+    def clean(self, *rows):
+        from types import SimpleNamespace
+        from sampo import lanes
+        for kind, tree in rows:
+            c.log_event(self.p, kind, task="T-1", data={"tree": tree})
+        with mock.patch.object(c, "load_briefs", return_value=[SimpleNamespace(id="T-1", status="done")]):
+            return lanes.clean_rate(self.p, 7)
+
+    def test_t15451_a_lane_sent_back_on_its_prepped_tree_is_not_clean(self):
+        self.assertEqual(self.clean(("audit_prepped", "aaa"), ("changes_asked", "aaa")), (0, 1))
+
+    def test_t15451_a_lane_sent_back_and_then_re_prepped_is_not_clean(self):  # failure case: a second round stays not clean
+        self.assertEqual(self.clean(("audit_prepped", "aaa"), ("changes_asked", "aaa"), ("audit_prepped", "bbb")), (0, 1))
+
+    def test_t15451_a_lane_approved_on_its_one_prep_is_clean(self):  # control: the rate still counts a clean first review
+        self.assertEqual(self.clean(("audit_prepped", "aaa")), (1, 1))
+
+
 class CorruptLedgerLines(ForemanTestCase):  # T-6511: a hand-edited or torn ledger line must not crash the gates report
     def setUp(self):
         super().setUp()

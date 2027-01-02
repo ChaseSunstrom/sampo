@@ -178,10 +178,28 @@ def read_meminfo():
         return ""
 
 
+CONTAINER_MAX = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")  # a machine itself has no limit there
+
+
+def container_ram_gb():
+    """The memory a container may use in GB, or None where there is no limit: /proc/meminfo shows the whole machine in there."""
+    for path in CONTAINER_MAX:
+        try:
+            with open(path, encoding="ascii", errors="replace") as f:
+                said = f.read(64).strip()
+        except OSError:
+            continue
+        return int(said) / 1024 ** 3 if said.isdecimal() else None
+    return None
+
+
 def probe_ram_gb():
-    """MemTotal in GB, or None."""
+    """The machine's memory in GB, or a container's limit when that is less; None when it can't be read."""
     m = re.search(r"^MemTotal:\s+(\d+)\s*kB", read_meminfo(), re.M)
-    return int(m.group(1)) / 1024 / 1024 if m else None
+    if not m:
+        return None
+    whole, limit = int(m.group(1)) / 1024 / 1024, container_ram_gb()
+    return min(whole, limit) if limit else whole
 
 
 def given(flag, v, default=None, zero_ok=False):

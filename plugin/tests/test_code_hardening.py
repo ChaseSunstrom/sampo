@@ -3,6 +3,7 @@ endpoints (and names resolving to one) are refused; a server's odd usage counts 
 that loads more than the guard is stopped; a read from inside a worker never creates a project."""
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -13,7 +14,7 @@ import types
 import unittest
 from unittest import mock
 
-from helpers import ForemanTestCase, git_repo
+from helpers import ForemanTestCase, git_repo, read_text
 from test_code import CodeCase
 from sampo import core
 from sampo import smith
@@ -189,6 +190,65 @@ class MetadataEndpoints(unittest.TestCase):
         gate.set()
 
 
+class StartInFlight(unittest.TestCase):
+    """T-16059: on a busy machine a lane's start outlives the hook's own wait. The refusal that says so asks for the call
+    again, and sampo code took it as the guard's last word: the run ended before its worker started."""
+    def asked(self, *answers, ends=None):
+        """(what Run.guard says, how often the hook was asked, the seconds it took): the hook gives the answers in turn, then
+        the last one again. Time passes by the sleeps alone, from 100 on."""
+        run, clock, calls, self.told = smith.Run.__new__(smith.Run), [100.0], [], []
+        run.ends = ends
+        run.emit = lambda event, text, **_: self.told.append(text)
+
+        def hook(event, tool, tool_input):
+            calls.append((event, tool, tool_input))
+            why = answers[min(len(calls), len(answers)) - 1]
+            out = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": why}} if why else {}
+            return types.SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
+        run.hook = hook
+        with mock.patch.object(smith.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(smith.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)):
+            why = run.guard("Bash", {"command": "python3 test_calc.py"})
+        self.assertEqual(set(map(repr, calls)), {repr(("PreToolUse", "Bash", {"command": "python3 test_calc.py"}))})
+        return why, len(calls), clock[0] - 100.0
+
+    def test_a_start_that_is_still_in_flight_is_waited_for(self):
+        from sampo import hooks
+        flight = hooks._in_flight_refusal("T-0001")
+        self.assertEqual(self.asked(flight, flight, None)[:2], (None, 3))
+        self.assertEqual(len(self.told), 1, "the run says once what it waits for")
+        self.assertEqual(self.asked(flight, "Ward: blocked")[:2], ("Ward: blocked", 2), "the answer after it is the guard's")
+
+    def test_each_refusal_that_asks_for_the_call_again_is_known(self):
+        """The hook has three: the start it left running, one that another call holds, and one that has no record yet."""
+        source = read_text(os.path.join(os.path.dirname(smith.__file__), "hooks.py"))
+        words = [x.replace("{tid}", "T-0001") for x in re.findall(r'f"(Sampo: the lane\'s start [^"]*)"', source)]
+        again = [x for x in words if "nothing was focused yet" in x]
+        self.assertGreaterEqual(len(again), 3, words)
+        for why in words:  # one that could not run is the hook's answer: it stands
+            self.assertEqual(self.asked(why, None)[:2], (None, 2) if why in again else (why, 1), why)
+
+    def test_the_wait_ends_with_the_runs_own_deadline(self):
+        from sampo import hooks
+        flight = hooks._in_flight_refusal("T-0001")
+        why, _, waited = self.asked(flight, ends=130.0)
+        self.assertEqual(why, flight)
+        self.assertLessEqual(waited, 30)
+
+    def test_a_start_that_never_ends_is_refused_after_a_bounded_wait(self):
+        from sampo import hooks
+        flight = hooks._in_flight_refusal("T-0001")
+        why, _, waited = self.asked(flight)
+        self.assertEqual(why, flight)
+        self.assertGreaterEqual(waited, 60)
+        self.assertLessEqual(waited, smith.START_WAIT + 5)
+
+    def test_any_other_refusal_stands_at_once(self):
+        from sampo import hooks
+        for why in ("Ward: blocked", "Ward: blocked: " + hooks._in_flight_refusal("T-0001")):  # a quoted one is no start
+            self.assertEqual(self.asked(why, None), (why, 1, 0.0))
+
+
 class OddUsage(ForemanTestCase):
     def test_string_or_null_counts_count_as_zero(self):
         run = smith.Run(types.SimpleNamespace(), self.repo, self.tmp)
@@ -300,7 +360,7 @@ class BareGitCalls(unittest.TestCase):
     """T-14016: git runs through core.hardened_git (HARDEN_GIT, the config's drivers, no caller GIT_*). The bare
     `["git", ...]` calls that predate it are counted here as a ceiling: a new one raises the count and fails."""
 
-    BARE_CEILING = 164  # the count now; lower it as a site moves onto core.git_argv or hardened_git, never raise it
+    BARE_CEILING = 159  # the count now (T-16054: without the lookups of a key named git, cfg["git"]); lower it as a site moves onto core.git_argv or hardened_git, never raise it
 
     def test_no_new_bare_git_call_appears_in_lib_sampo(self):
         import glob
@@ -309,7 +369,7 @@ class BareGitCalls(unittest.TestCase):
         found = 0
         for path in glob.glob(os.path.join(root, "*.py")):
             with open(path, encoding="utf-8") as f:
-                found += len(re.findall(r'\["git"', f.read()))
+                found += len(re.findall(r'(?<![\w)\]])\["git"', f.read()))
         self.assertLessEqual(found, self.BARE_CEILING, "a new bare git call: run it through core.hardened_git")
 
     def planted(self):
@@ -391,7 +451,9 @@ class BareGitCalls(unittest.TestCase):
         with open(os.path.join(other, ".gitattributes"), "w", encoding="utf-8") as f:
             f.write("*.py\tfilter=a\u00a0b\n")  # git splits at a tab and a space alone
         self.assertIn("which the git config defines", lanepilot._driver_problem(other, scan))
-        with mock.patch.object(core, "_config_keys", return_value=None):
+        # past what this process remembers: a machine with git-lfs installed has listed this config already
+        with mock.patch.dict(core._DRIVERS, clear=True), mock.patch.object(core, "_LISTED", [None]), \
+                mock.patch.object(core, "_config_keys", return_value=None):
             self.assertIn("couldn't list git's filter drivers", bench._safe_git(repo, "status").stderr)
 
     def test_a_config_that_prints_past_the_cap_is_cut_and_its_git_is_killed(self):

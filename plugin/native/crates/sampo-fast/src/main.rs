@@ -118,7 +118,7 @@ const MIRRORS: [(&str, &str); 49] = [
     ("core.state_dir", "432ed86e6ffa"), // Python budgets the copy only after the unwritable default defers below
     ("core.foreman_home", "ba2f19682ef6"),
     ("core.state_fallbacks", "ec57b57bbbae"),
-    ("core.gettempdir", "c30d095e6f0f"),
+    ("core.gettempdir", "c93619f09745"),
     ("core._marker_default", "cb40c01d2be1"),
     ("core._private", "7cfbfb951235"),
     ("core._writable", "3b299266b366"),

@@ -1222,14 +1222,16 @@ def _ts_rung(root, p=None):
 def ladder(root, p=None, sandbox=False):
     """(findings, notes): the tool rung, then the tree-sitter rung, over root. Tools run nothing unless fmprove.trusted(root)
     or sandbox (a caller's argument: an exam's throwaway render; no file in a tree and no environment variable can set it);
-    the tree-sitter rung only parses, so it needs no trust. Findings are tool:NAME and ts:RULE leads; a selected tool not
-    on PATH is captured once under the capability-miss key (project p, if any)."""
+    the tree-sitter rung only parses, so it needs no trust. Each tool runs in a shadow copy of root (T-3887: prove's copy,
+    which drops .git, symlinks and build folders; a note counts the tracked files that leaves unanalyzed), so a write of
+    its leaves the checkout as it was; a copy that can't be made runs no tool. Findings are tool:NAME and ts:RULE leads; a selected tool not on PATH is captured once under the
+    capability-miss key (project p, if any)."""
     from sampo import prove
     root = os.path.realpath(root)  # trust is judged on the resolved path, and the tools run there
     ts, tnotes = _ts_rung(root, p)
     if not (sandbox or prove.trusted(root)):
         return ts, ["tool rung skipped: not a trusted tree (fm prove --yes-run PATH says yes to one)"] + tnotes
-    env, found, notes = _tool_env(root), [], tnotes
+    env, found, notes, left = _tool_env(root), [], tnotes, None
     for t in TOOLS:
         if not any(stat.S_ISREG(st.st_mode) for m in t["selects"] if (st := _lstat(os.path.join(root, m)))):
             continue
@@ -1247,7 +1249,18 @@ def ladder(root, p=None, sandbox=False):
         argv = (exe,) + t["argv"][1:]
         if name == "go" and (st := _lstat(os.path.join(root, "vendor", "modules.txt"))) and stat.S_ISREG(st.st_mode):
             argv = argv[:2] + ("-mod=vendor",) + argv[2:]
-        out, err, rc, why = _run_tool(argv, root, env)
+        try:  # T-3887: the analyzer writes into its own copy of the tree, so a write of its never reaches the checkout
+            tmp, dst = prove._copy(root)
+        except (OSError, shutil.Error) as ex:
+            notes.append(f"tool:{t['name']}: not run: its copy of the tree could not be made ({type(ex).__name__})")
+            continue
+        copy = os.path.realpath(dst)  # its findings name files under the copy: read them back as tree-relative
+        if left is None:  # asked of the fresh copy, before a tool writes into it
+            left = _left_out(root, dst)
+        try:
+            out, err, rc, why = _run_tool(argv, dst, env)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         # A rejected path on stderr must not reappear as a different, printable name in the failure note.
         line = next((x for x in err.split("\n") if x.strip()), "").removesuffix("\r")
         first = c.fit(line, 120) if _plain_name(line) else "[non-printable diagnostic omitted]"
@@ -1257,8 +1270,8 @@ def ladder(root, p=None, sandbox=False):
             continue
         try:
             text = (out, err)[t["stream"]]
-            rows = (_parse_ruff(text, root) if t["parse"] == "ruff" else _parse_sarif(text, root) if t["parse"] == "sarif"
-                    else _parse_lines(text, t["parse"], root))
+            rows = (_parse_ruff(text, copy) if t["parse"] == "ruff" else _parse_sarif(text, copy) if t["parse"] == "sarif"
+                    else _parse_lines(text, t["parse"], copy))
         except (ValueError, AttributeError, TypeError, RecursionError) as ex:
             notes.append(f"tool:{t['name']}: output not understood ({type(ex).__name__}); exit {rc}; stderr: {first}")
             continue
@@ -1266,7 +1279,22 @@ def ladder(root, p=None, sandbox=False):
             notes.append(f"tool:{t['name']}: exit {rc} with {len(rows)} finding(s); stderr: {first}")
         found += [_found("tool:" + t["name"], t["kind"], rel, line, "", c.fit(c.plain(says), 200))
                   for rel, line, says in rows[:500]]
+    if left:
+        notes.append(f"tool rung: {len(left)} tracked file(s) left out of the analyzers' copy, so not analyzed (it drops "
+                     f"symlinks and anything named {', '.join(sorted(prove.SKIP))}): "
+                     + c.joinmore([x for x in left if _plain_name(x)], 3))
     return found + ts, notes
+
+
+def _left_out(root, copy):
+    """T-3887: the tracked files of root that copy lacks: prove's _copy drops symlinks and build folders by name, whatever
+    they hold (a source package named target, say). [] when git lists none."""
+    try:
+        ls = _git(root, "ls-files", "-z")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [rel for rel in map(os.fsdecode, (ls or b"").split(b"\0"))
+            if rel and os.path.lexists(os.path.join(root, rel)) and not os.path.lexists(os.path.join(copy, rel))]
 
 
 def _lstat(path):

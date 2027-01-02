@@ -196,8 +196,14 @@ def _url_ok(url):
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname
-        parts.port  # T-14015: a port that is not a number ("-p") would reach ssh as an option; urlsplit raises on it
+        parts.port  # urlsplit raises on a port that does not cast to an int and on one out of range
     except ValueError:
+        return False
+    # T-14015 / T-11310: a port that is not all digits ("-p", "-0", "+1") would reach ssh as an option. Checked as text,
+    # so the answer does not depend on how urlsplit parses a port on a given Python.
+    hostport = parts.netloc.rpartition("@")[2]
+    port_text = "" if hostport.endswith("]") or ":" not in hostport else hostport.rpartition(":")[2]
+    if port_text and not port_text.isdigit():
         return False
     # every authority part and the path are checked: ssh reads "user@host" as one option when the user starts with "-"
     userinfo = parts.netloc.rpartition("@")[0]

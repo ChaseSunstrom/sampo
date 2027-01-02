@@ -1,0 +1,30 @@
+{
+  "name": "imports-unused-any",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the imported names of one JS/TS, Java, Kotlin, Go, Rust or C# file that its code never uses again, the removable imports, with each one's line and module, and say which imports could not be judged from the file alone (wildcards, namespaces, side-effect and blank imports).",
+  "examples": ["which imports of this TypeScript file does its code never use", "unused imports in this Java file", "find the using lines this C# file never uses", "which imports can I delete from this Kotlin file", 
+    "which imports in app.ts are never used",
+    "is anything in Order.java imported and not used",
+    "find the unused imports in handler.go",
+    "list the removable use lines of lib.rs",
+    "which Kotlin imports can I delete",
+    "unused usings in Service.cs",
+    "check the imports of this React component for names it never uses"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "one JS, TS, JSX or TSX, Java, Kotlin, Go, Rust or C# source file relative to the worktree"
+      }
+    }
+  },
+  "files": ["$path"]
+}

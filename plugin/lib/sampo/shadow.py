@@ -1064,7 +1064,7 @@ def run(tid, lane_dir, tier, verify, server, rev="HEAD", out=None, who=LOCAL_MOD
             return None, "skipped: no child env"
         available = until - time.monotonic()
         clone = os.path.join(os.path.dirname(wt), CLONE)  # the guard's replay runs in a main checkout: the same project
-        if not seeded or available <= 0 or not _check_child(clone if os.path.isdir(clone) else wt, env, timeout=min(60, available)):
+        if not seeded or available <= 0 or not _check_child(clone if os.path.isdir(clone) else wt, env, timeout=min(c.load_scaled(60), available)):  # T-16034: niced, it waits for every other process
             _drop(lane_dir, wt, home)
             return None, "skipped: guard replay failed" if seeded else "skipped: project seed missing"
         deadline = int(until - time.monotonic())

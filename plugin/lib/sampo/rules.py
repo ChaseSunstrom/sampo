@@ -33,7 +33,6 @@ NOT_A_RULE = {
     "test_rename_scan.FM_ONLY_FILES": "the three files whose fm-only regexes are judged by matching: fixed by the test",
     "test_rename_scan.FM_ONLY_OK": "the reviewed fm-only comparisons: each entry names its own line",
     "test_rename_scan.OLD_NS_ALLOWED": "the reviewed old-namespace lines, each with its reason",
-    "test_fast_equiv.VOLATILE": "the answer fields two runs may differ in: the comparison's own vocabulary",
     "test_fast_equiv.OS_ADDED": "the environment names an OS adds: the comparison's own vocabulary",
     "test_fast_equiv.SPAWN_KEYS": "host overrides cleared by native parity fixtures to exercise the default spawn limits",
 }

@@ -338,6 +338,33 @@ class UnfinishedJudge(unittest.TestCase):
         return fastmerge._judged(None, "main", "base", [(self.lane, "tip")], "check {tests}", self.refused,
                                  shapes=shapes)
 
+    def test_a_wide_check_gets_time_for_its_files_once(self):
+        # T-15210: 37 test files need 45 to 58 minutes on a busy host; 20 cut five merge tries, which had no red of their own
+        import contextvars
+        left = []
+
+        def run(*args):
+            left.append(fastmerge._judge_remaining())
+            return 0, ""
+
+        def judged(files):
+            self.tests = [f"test_{n}.py" for n in range(files)]
+            fastmerge._JUDGE_END.set(time.monotonic() + fastmerge.JUDGE_SECONDS)
+            self.judge()
+        self.run_merged.side_effect = run
+        with mock.patch.object(self, "judge", lambda: fastmerge._judged(None, "main", "base", [(self.lane, "tip")], "check {tests}",
+                                                                        self.refused, shapes=False)):
+            with mock.patch.object(c, "load_factor", return_value=1.0):
+                for files in (3, 37):
+                    contextvars.copy_context().run(judged, files)
+            quiet = list(left)
+            with mock.patch.object(c, "load_factor", side_effect=lambda cap=9: min(cap, 9)):  # T-15531: 8 files were cut twice at load 55
+                contextvars.copy_context().run(judged, 3)
+        self.assertAlmostEqual(quiet[0], fastmerge.JUDGE_SECONDS, delta=30)
+        self.assertAlmostEqual(quiet[-1], fastmerge.JUDGE_SECONDS + 27 * fastmerge.JUDGE_PER_FILE, delta=30)
+        self.assertGreater(quiet[-1], 3500)
+        self.assertAlmostEqual(left[-1], 3 * fastmerge.JUDGE_SECONDS, delta=30)
+
     def test_mixed_failed_and_not_run_cannot_be_forgiven_as_an_inherited_red(self):
         self.run_trunk.return_value = (1, self.red)
         with self.assertRaisesRegex(c.PolicyError, "test_x.First.*test_x.Middle"):
@@ -698,6 +725,13 @@ class FastMerge(FastBase):
         self.assertIn("probe", seen, "trunk's side runs fresh")
         self.assertIn("land", seen, "the merged side reuses as the gate does")
 
+    def test_a_refusal_for_a_partial_run_names_the_skipped_classes(self):  # T-15613
+        out = "\nrun.py: not every test ran in: test_a.Picky\nRan 3 tests in 0.1s\n\nOK (3 tests; skipped=1)\n"
+        with self.assertRaises(c.PolicyError) as got:
+            fastmerge._selected("python3 plugin/tests/run.py", ["test_a.py", "test_b.py"], (0, out))
+        self.assertIn("skipped or partial tests in test_a.Picky", str(got.exception))
+        self.assertNotIn("test_b", str(got.exception))
+
     def test_a_selected_runner_that_collected_nothing_cannot_land_or_blame_a_lane(self):
         self.grant()
         a = self.lane(1, "test_a.py", TEST.format("A", "True"))
@@ -764,7 +798,7 @@ class FastMerge(FastBase):
             if kw.get("origin") == "probe":
                 return 0, ""
             return 1, "FAIL: test_it (test_old.Old.test_it)\n"
-        with mock.patch.object(fastmerge, "JUDGE_SECONDS", 90, create=True), \
+        with mock.patch.object(fastmerge, "JUDGE_SECONDS", 90, create=True), mock.patch.object(c, "load_factor", return_value=1.0), \
                 mock.patch.object(c, "run_command", run), mock.patch.object(c, "load_scaled", return_value=3600):
             got = self.now(a)
         self.assertEqual(got["merged"], [])
@@ -782,7 +816,7 @@ class FastMerge(FastBase):
             time.sleep(0.2)
             return 0, ""
         with mock.patch.object(fastmerge, "JUDGE_SECONDS", 0.1, create=True), \
-                mock.patch.object(fastmerge, "_run", late), \
+                mock.patch.object(c, "load_factor", return_value=1.0), mock.patch.object(fastmerge, "_run", late), \
                 mock.patch.object(fastmerge, "_blame", side_effect=AssertionError("no lane is probed")):
             with self.assertRaisesRegex(c.PolicyError, "deadline"):
                 self.now(a)
@@ -1733,6 +1767,19 @@ class DefaultQuickPath(FastBase):
 
     def test_a_quiet_quick_land_keeps_parallel_probes(self):
         self._probe_count(1, 1)
+
+    def test_a_busy_explicit_merge_judges_the_merged_tree_first_too(self):
+        # T-15210: both sides of a 37-module check ran at once on a loaded host, and neither ended in the 20 minutes they share
+        self.grant()
+        a = self.lane(1, "test_old.py", TEST.format("Old", "True"))
+        with mock.patch.object(c, "load_factor", return_value=2), \
+                mock.patch.object(fastmerge, "_interaction", return_value=(["test_old.py"], {})), \
+                mock.patch.object(fastmerge, "_run", wraps=fastmerge._run) as merged, \
+                mock.patch.object(fastmerge, "_run_trunk", wraps=fastmerge._run_trunk) as trunk:
+            got = self.now(a)
+        self.assertEqual(got["merged"], [a], got)
+        self.assertEqual(merged.call_count, 1)
+        trunk.assert_not_called()
 
     def test_a_busy_red_needs_a_fresh_verdict_on_the_failed_module(self):
         self.trunk_red()

@@ -1,0 +1,31 @@
+{
+  "name": "undeclared-deps",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the third-party modules that the source files of a scope import but no manifest in that scope declares (pyproject.toml, requirements*.txt, package.json, go.mod, Gemfile, Cargo.toml), each with its module, the importing file and the line of its first import; a language with no manifest in scope is not judged, and the facts say so.",
+  "examples": [
+    "which imports in this repo are missing from package.json",
+    "what Python modules does the code use that pyproject.toml does not declare",
+    "undeclared gems: what does the Ruby code require that the Gemfile lacks",
+    "third-party Go imports that go.mod does not list",
+    "which crates does the Rust code use without a Cargo.toml entry",
+    "list the imports nobody declared as dependencies, with the file that imports each",
+    "is any module imported in src that no requirements file or manifest names"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to read, relative to the worktree: * for the whole tree (the manifests sit at the top), a folder such as src (its files, with no manifest unless one is in it), or a glob such as src/*.py; a manifest outside the scope is not read"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

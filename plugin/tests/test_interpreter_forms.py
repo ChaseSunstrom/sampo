@@ -74,7 +74,14 @@ class HiddenImports(GuardCase):
         put("m1.py", "import near\n")
         put("near.py", self.HIDDEN[0])  # go imports m1, which imports it
         self.assertIsNotNone(self.bash(f"python3 {go}"))
+        os.utime(os.path.join(folder, "near.py"), (1, 1))  # read afresh, with no time left: T-15244, it passed on a slow machine
+        with mock.patch.object(g, "_HIDDEN_CPU", 0):
+            self.assertIn("than the guard can read in time", str(self.bash(f"python3 {go}")))  # near.py is loaded and still unread
         put("near.py", "print(1)\n")
+        solo = put("solo.py", "exec('y = ' + '1')\n")
+        with mock.patch.object(g, "_HIDDEN_CPU", 0):  # no time to read what it joins: refused, and the guess is not kept
+            self.assertIsNotNone(self.bash(f"python3 {solo}"))
+        self.assertIsNone(self.bash(f"python3 {solo}"))
         put("test_x.py", self.HIDDEN[1])
         self.assertIsNone(self.bash(f"python3 {go}"))
         self.assertIsNotNone(self.bash(f"cd {folder} && python3 -m pytest"))

@@ -704,16 +704,18 @@ PATHS = re.compile(r"(^|/)(migrations?|migrate)/|\.(up|down)\.sql$|(^|/)alembic\
                    r"(^|/)prisma/schema\.prisma$")
 
 
-def for_task(p, b, say=print):
+def for_task(p, b, say=print, files=None):
     """(code, text) for fm task finish, or None: the migrations the task touched, proved in a trusted tree. An untrusted
     tree and an unproven run are said, never a failure and never evidence."""
     from sampo import infra
     from sampo import prove
-    if not any(PATHS.search(f) for f in infra.touched(p, b)):
+    if not any(PATHS.search(f) for f in (infra.touched(p, b) if files is None else files)):
         return None
-    if not (prove.trusted(p.root) or prove._lane_trusted(p, p.root)):
-        say(prove.words("migration: this task touched migration files; proving them runs the tree's own tool, so it needs "
-                        "your yes once per tree: fm prove --migration PATH --yes-run"))
+    allowed, why = prove.gate(prove.trusted(p.root) or prove._lane_trusted(p, p.root))  # T-3887: the self-test narrows it
+    if not allowed:
+        say(f"migration: {why}" if why else prove.words(
+            "migration: this task touched migration files; proving them runs the tree's own tool, so it needs your yes "
+            "once per tree: fm prove --migration PATH --yes-run"))
         return None
     r = prove.migration(p.root, True, limit=FINISH_T)
     line = f"{r['verdict']}: {r['why']}"

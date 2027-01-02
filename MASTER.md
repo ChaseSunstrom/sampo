@@ -132,14 +132,22 @@ One line per module, so two changes to different modules never touch the same li
 - `sampo/change.py` (`sampo spec "<wish>" --module M`: a one-line wish as a red unittest… [→ files-lib-1](docs/map/files-lib-1.md)
 - `sampo/ci.py` (T-1052: `sampo ci-watch`, the branch's latest GitHub Actions run polled… [→ files-lib-1](docs/map/files-lib-1.md)
 - `sampo/claude.py` (`sampo claude`: every Claude Code session on the device from its… [→ files-lib-1](docs/map/files-lib-1.md)
-- `sampo/smith.py` (T-1212: `sampo smith`, Sampo's loop run by the harness on any… [→ files-lib-1](docs/map/files-lib-1.md)
-- `sampo/smithbench.py` (T-1215: `sampo smith bench`, a model or worker CLI graded as a… [→ files-lib-1](docs/map/files-lib-1.md)
-- `sampo/smithboard.py` (T-3699, `sampo/smithboard`: the live page's Board in `sampo smith tui`… [→ files-lib-1](docs/map/files-lib-1.md)
-- `sampo/benchtb.py` (T-3747: `sampo bench tbench --model P [--n 20] [--category C] [--only IDS] [--tasks DIR]`… [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/smith.py` (`sampo smith`) [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/sealed.py` (`sampo sealed`) [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/leadexam.py` [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/artexam.py` [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/papersexam.py` [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/planexam.py` [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/reviewexam.py` [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/libgrow.py` [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/smith_context.py` [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/smithbench.py` (`sampo smith bench`) [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/smithboard.py` (`sampo smith tui`) [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/benchtb.py` (`sampo bench tbench`) [→ files-lib-1](docs/map/files-lib-1.md)
 - `sampo/smithmod.py`… [→ files-lib-1](docs/map/files-lib-1.md)
-- `sampo/smithterm.py` (T-1300: the terminal under `sampo smith tui` without curses: ANSI… [→ files-lib-1](docs/map/files-lib-1.md)
-- `sampo/smithtui.py` (T-1283: `sampo smith tui`, sampo smith's terminal UI, drawn only… [→ files-lib-1](docs/map/files-lib-1.md)
-- `sampo/contract.py` (T-1158: `sampo contract`, how long and how much an unattended run… [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/smithterm.py` (the terminal under `sampo smith tui`) [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/smithtui.py` (`sampo smith tui`) [→ files-lib-1](docs/map/files-lib-1.md)
+- `sampo/contract.py` (`sampo contract`) [→ files-lib-1](docs/map/files-lib-1.md)
 - `sampo/core.py` (state, briefs, queue, intake, ledger, locks, audits; T-2015… [→ files-lib-5](docs/map/files-lib-5.md)
 - `sampo/cost.py` (`sampo burden`: Sampo's own cost per session and version from the… [→ files-lib-5](docs/map/files-lib-5.md)
 - `sampo/cpu.py` (T-3592: `sampo cpu`, this session's CPU from its cgroup by kind; the 10% goal self-check… [→ files-lib-5](docs/map/files-lib-5.md)
@@ -287,7 +295,7 @@ One line per module, so two changes to different modules never touch the same li
 - `sampo/plugins.py` (`sampo plugins`: marketplace search, conflict check) [→ files-lib-12](docs/map/files-lib-12.md)
 - `sampo/pluginmove.py` (T-3707: `sampo migrate plugins [--dry-run] [--undo]`, ids ending @foreman → sampo@sampo… [→ files-lib-12](docs/map/files-lib-12.md)
 - `sampo/pr.py` (T-2430: sampo pr train runs sampo.selfgate.gate on each PR head after its… [→ files-lib-12](docs/map/files-lib-12.md)
-- `sampo/problems.py` (T-12731: counts the failure kinds the run and land print; a chronic kind files one owned task) [→ files-lib-12](docs/map/files-lib-12.md)
+- `sampo/problems.py` (T-12731: counts the failures run and land print; a chronic one files a task) [→ files-lib-12](docs/map/files-lib-12.md)
 - `sampo/procs.py` `sampo procs --stale` names the long-lived loops that still run old code [→ files-lib-12](docs/map/files-lib-12.md)
 - `sampo/prove.py`… [→ files-lib-12](docs/map/files-lib-12.md)
 - `sampo/py.py` (T-0368: below Python 3.12.7, sampo and the statusline re-exec and the… [→ files-lib-12](docs/map/files-lib-12.md)
@@ -499,7 +507,7 @@ One line per module, so two changes to different modules never touch the same li
 - `sampo/toolcompress.py` (T-6123: a long tool result shrunk before a local model reads it) [→ files-lib-11](docs/map/files-lib-11.md)
 - `sampo/toolshells.py` (T-9121: `sampo orphans`, the tool shells a dead session left) [→ files-lib-11](docs/map/files-lib-11.md)
 - `sampo/ledgerreplay.py` (T-10729: `sampo ledger-replay`, the ledger's decisions replayed dry) [→ files-lib-9](docs/map/files-lib-9.md)
-- `sampo/genledger.py` (T-3891: the Genesis obligation ledger: gen-0's MUST, NEVER and DONE-WHEN lines graded per ID) [→ files-lib-9](docs/map/files-lib-9.md)
+- `sampo/genledger.py` (T-3891: the Genesis ledger: gen-0's MUST, NEVER and DONE-WHEN lines, graded) [→ files-lib-9](docs/map/files-lib-9.md)
 - `sampo/wired.py` (T-5016, T-5236: `sampo wired`, unwired functions and verbs no default path names… [→ files-lib-8](docs/map/files-lib-8.md)
 - `sampo/lanedrive.py` (`sampo lane mode lead|pilot`, `sampo lane drive [--land IDS --why READ]`) [→ files-lib-8](docs/map/files-lib-8.md)
 - `sampo/batchland.py` (T-13445: `sampo lane land-batch ID [--run]`, dry run unless --run) [→ files-lib-8](docs/map/files-lib-8.md)
@@ -512,6 +520,7 @@ One line per module, so two changes to different modules never touch the same li
 - `sampo/reach.py` (T-5197, `sampo/reach.py`: `needs(root, a, b)` sorts a diff into now, reload, restart… [→ files-lib-6](docs/map/files-lib-6.md)
 - `sampo/worksgallery.py` (T-3111: `sampo works pick`; the works gallery by type, picks and vetoes as ranks…) [→ files-lib-4](docs/map/files-lib-4.md)
 - `sampo/instructions.py` `sampo instructions` (T-14456). [Details](docs/map/files-lib-10.md)
+- `sampo/treerun.py` (`sampo tree`: a TREE in one call, here or over ssh) [→ files-lib-8](docs/map/files-lib-8.md)
 
 ### mods/, site/ and demo/
 
@@ -567,7 +576,7 @@ Precedence: your current message > project CLAUDE.md and rules > `rules/sampo.md
 
 ## 7. Integrations
 
-[Integration guide](docs/map/guide-1.md) (T-8233) and [agent platform survey](docs/map/guide-1.md#general-purpose-agents-and-integration-platforms) (T-10490). `sampo next` suggests up to three installed skills for the task stage ([ops-1](docs/map/ops-1.md), T-0205).
+[Integration guide](docs/map/guide-1.md) (T-8233) and [agent platform survey](docs/map/guide-1.md#general-purpose-agents-and-integration-platforms) (T-10490). `sampo next` suggests installed skills ([ops-1](docs/map/ops-1.md)).
 
 ## 8. Relationship to BUILD_PROMPT.md and the repo
 
@@ -581,7 +590,7 @@ The notes below are grouped; each group folds. `sampo outline MASTER.md` lists t
 |---|---|---|
 | [Dev loop and install](#dev-loop-and-install) | Edit, reload, test; the shell, time travel, MCP, plugin workflows, integrations, install and health checks, plugins, Claude Code and portability notes | 16 |
 | [Tasks, batches and backlog](#tasks-batches-and-backlog) | Porcelain for people, batches, capture nudges, inbox and backlog tools, waits, many ids at once, tours, away and todo, queue preview and ranking | 19 |
-| [Lanes and builders](#lanes-and-builders) | Linked worktrees, defect classes, merge-prone files, changed text still found elsewhere, stalled and dropped builders, claims, racing builders, cut-off lane repair, overlapping lanes, accepted lanes checked as one batched candidate (T-4528), local builders (T-5884), parked lanes resumed by the queue runner (T-7110) | 14 |
+| [Lanes and builders](#lanes-and-builders) | Linked worktrees, defect classes, merge-prone files, leftover text, stalled and dropped builders, claims, racing builders, cut-off lane repair, overlapping lanes, batched lane checks (T-4528), local builders (T-5884), parked lanes resumed by the queue runner (T-7110) | 14 |
 | [Evidence, gates and verification](#evidence-gates-and-verification) | Evidence, gate runs and reuse, affected tests, close gates, hunk proofs, audits, second reads, test claims, print-mode holds, recurring failures, run records, known red first | 23 |
 | [Guard and security](#guard-and-security) | The guard's reads, scripts, oracle, mutation and ratchets; credentials, stored commands, install checks, approvals, outbound, sandbox | 19 |
 | [Hooks, notes and steering](#hooks-notes-and-steering) | What the hooks say and when: steering as data, session map, tripwires, write validators, outside text, breakers, postures | 11 |

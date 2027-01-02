@@ -492,6 +492,28 @@ class SparseLane(unittest.TestCase):  # T-14700: a lane checked out without LANE
         self.assertTrue(os.path.isfile(os.path.join(self.lane, "site", "index.html")))
         self.assertEqual(self.git("status", "--short"), "")
 
+    def test_the_gate_passes_only_the_left_out_entries_that_match_the_fork_point(self):  # T-15154
+        b = self.brief(["src/x.py"])
+        b.meta["base"] = self.git("rev-parse", "HEAD", cwd=self.repo).strip()
+        with mock.patch.object(slanes, "LANE_OMIT", (".sampo/tasks", ".sampo/archive", "site")):
+            self.assertTrue(slanes._lane_sparse(self.lane, slanes.lane_omit(b)))
+            self.assertEqual(train._dirty_lane(self.lane, task=b), "", "the folders the lane leaves out are its clean state")
+            self.assertIn("hides", train._dirty_lane(self.lane), "without its task no hidden entry passes")
+            named = self.brief([".sampo/tasks/t1.md"])  # a scope naming the folder keeps it checked out: its hidden entry is refused
+            named.meta["base"] = b.meta["base"]
+            self.assertIn(".sampo/tasks/t1.md", train._dirty_lane(self.lane, task=named))
+            path = os.path.join(self.lane, ".sampo", "tasks", "t1.md")
+            self.git("update-index", "--no-skip-worktree", "--", ".sampo/tasks/t1.md")
+            os.makedirs(os.path.dirname(path), exist_ok=True)  # the sparse lane never wrote the folder
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("edited\n")
+            self.git("add", "--", ".sampo/tasks/t1.md")
+            self.git("commit", "-qm", "a change to the omitted folder")
+            self.git("update-index", "--skip-worktree", "--", ".sampo/tasks/t1.md")
+            os.remove(path)
+            self.assertIn(".sampo/tasks/t1.md", train._dirty_lane(self.lane, task=b),
+                          "a commit that changed the omitted file and hid it is not the fork's blob: refused")
+
 
 class SyncStops(unittest.TestCase):  # T-13905: a sync that dies mid-merge leaves no MERGE_HEAD; --all goes on past a stop
     def setUp(self):
@@ -1730,8 +1752,9 @@ class Lanes(ForemanTestCase):
         self.assertNotIn(f"foreman/{done}", self.git("branch", "--list", "foreman/T-*"))
 
     def test_conflict_brief_resolves_from_where_the_main_session_stands(self):
-        # T-2208: `git -C <lane> ...` from the main checkout is refused (the guard reads the cwd): message the builder,
-        # or cd into the worktree as its own command first
+        # T-2208: `git -C <lane> ...` from the main checkout is refused (the guard reads the cwd): message the builder, or
+        # step into the worktree. T-15700: in the same command, since the lead's shell is back in the checkout at the next
+        # one: a `cd` alone and then `git commit -am` would commit in the main checkout
         from sampo import lanes as slanes
         tid = self.new("Clash", self.repo, focus=False)
         path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
@@ -1740,8 +1763,11 @@ class Lanes(ForemanTestCase):
         text = read_text(out)
         self.assertNotIn("git -C", text)
         self.assertIn("SendMessage", text)
-        self.assertIn(f"cd {path}\n", text)
-        self.assertIn("as its own command", text)
+        self.assertNotIn(f"cd {path}\n", text)
+        for step in (f"cd {path} && git merge main", f'cd {path} && git commit -am "Merge main into foreman/{tid}"'):
+            self.assertIn(f"`{step}`", text)
+            r = self.hook("PreToolUse", {"tool_name": "Bash", "cwd": self.repo, "tool_input": {"command": step}})
+            self.assertEqual(r.returncode, 0, step + r.stdout + r.stderr)  # the guard lets the lead run it from the checkout
         self.assertIn("fm lane merge " + tid, text)
 
     def test_rm_waits_for_an_open_conflict_unless_the_task_is_dropped(self):
@@ -9317,6 +9343,236 @@ class RecoverAfterStop(ForemanTestCase):
                 self.assertIn("the lane changed since", r.stdout + r.stderr, "named as a return the lane moved past")
 
 
+class ReturnedNoReport(RecoverAfterStop):
+    """T-15447: a returned in-process builder whose lane holds a commit is the lane pilot's, so recover must not tell the
+    user to 'review its branch' (recover_apply hands such a return to the pilot and launches nothing for it). A builder
+    that never returned keeps the review line. Temporary repos only."""
+    locals().update({n: None for n in dir(RecoverAfterStop) if n.startswith("test_")})  # only the base's setUp
+
+    def test_t15447_a_returned_builder_with_a_commit_is_not_told_to_review_its_branch(self):
+        import types
+        from sampo import lanes as slanes, pilotsig
+        tid, path = self.returned_builder(committed=True)
+        p = c.find_project(self.repo)
+        args = types.SimpleNamespace(agent_stopped=False, json=False, force=False)
+        for off, has, not_has in ((False, "lane pilot has the return", "review its branch"),
+                                  (True, "review its branch", "lane pilot")):  # T-15594: the pilot off, so the lead reviews it
+            with self.subTest(pilot_off=off), mock.patch.object(pilotsig, "_off", return_value=off), \
+                    mock.patch.dict(os.environ, {"FM_STALL_CACHE_S": "0"}), self.assertRaises(c.PolicyError) as e:
+                slanes.recover(p, c.find_brief(p, tid), self.repo, args)
+            self.assertIn(has, str(e.exception))
+            self.assertNotIn(not_has, str(e.exception))
+
+    def test_t15447_a_builder_that_never_returned_keeps_the_review_line(self):  # failure case: the other path is unchanged
+        import time
+        tid, path = self.stopped_builder(wip="done.py")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.iso(time.time() - 600)
+        c.save_brief(p, b)
+        self.git("add", "-A", cwd=path)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "built"], check=True,
+                       env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00"})
+        r = self.fm("lane", "recover", tid, env={"FM_STALL_CACHE_S": "0"}, check=False)
+        self.assertIn("review its branch", r.stdout + r.stderr)
+        self.assertNotIn("lane pilot", r.stdout + r.stderr)
+
+    def recover_text(self, tid):
+        """`sampo recover`'s lines for a report that offers `tid`, when recover_apply has nothing of its own to do for it
+        (a returned lane the pilot's sweep already took)."""
+        import types
+        from sampo import cli, lanes as slanes, recover
+        p = c.find_project(self.repo)
+        rep = {"restarted": [], "left": [], "merges": [], "locks": [], "leases": 0, "snapshots": [], "relaunch": [tid],
+               "fsync": False, "loss": None}
+        with mock.patch.object(cli, "resolve", lambda a: p), mock.patch.object(recover, "recover", lambda p: dict(rep)), \
+                mock.patch.object(recover, "loss_lines", lambda loss: []), \
+                mock.patch.object(slanes, "recover_apply", lambda p, main: []), \
+                mock.patch.object(cli, "out", lambda a, data, text: text), \
+                mock.patch.dict(os.environ, {"FM_STALL_CACHE_S": "0"}):
+            return recover.cmd_recover(types.SimpleNamespace(release=None, json=False))
+
+    def test_t15447_the_relaunch_hint_leaves_a_returned_builder_to_the_lane_pilot(self):
+        from sampo import pilotsig
+        tid, path = self.returned_builder(committed=True)
+        with mock.patch.object(pilotsig, "_off", return_value=False):  # the suite keeps it off: no background starts
+            text = self.recover_text(tid)
+        self.assertNotIn("builders to relaunch", text, "`lane recover --all` launches nothing for a returned no_report lane")
+        self.assertIn(f"left to the lane pilot: {tid}", text)
+
+    def test_t15594_the_hints_name_a_command_that_works(self):
+        from sampo import pilotsig
+        tid, path = self.returned_builder(committed=True)
+        with mock.patch.object(pilotsig, "_off", return_value=True):  # the pilot off: nobody sweeps the return
+            text = self.recover_text(tid)
+        self.assertNotIn("left to the lane pilot", text)
+        self.assertIn(f"no lane pilot takes them: {tid} (review the branch, then sampo lane merge {tid})", text)
+        tid, path = self.stopped_builder(wip="done.py")  # its process is gone, no return on record: `lane recover ID` refuses it
+        self.git("add", "-A", cwd=path)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "built"], check=True,
+                       env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00"})
+        text = self.recover_text(tid)
+        self.assertIn(f"not yet handed over: {tid} (sampo recover, from the main checkout, hands them over)", text)
+        # the command it names does it, and the one it named before (lane recover --all) leaves the lane as it is
+        from sampo import train
+        p = c.find_project(self.repo)
+        self.fm("lane", "recover", "--all", check=False)
+        self.assertFalse(c.find_brief(p, tid).meta.get("builder_returned"), "lane recover --all hands nothing over")
+        with mock.patch.object(slanes, "_apply_hold", lambda p: None), mock.patch.object(train, "_start_pilot_sweep", lambda *a, **k: True):
+            did = dict(slanes.recover_apply(p, self.repo))
+        self.assertIn(tid, did)
+        self.assertTrue(c.find_brief(p, tid).meta.get("builder_returned"), did)
+
+    def test_t15594_a_lane_with_changes_asked_at_its_tip_needs_a_fix_not_another_review(self):
+        import types
+        from sampo import pilotsig, recover, train
+        tid, path = self.returned_builder(committed=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta.update(changes_asked="lane-pilot", pilot_tip=train._lane_tip(self.repo, b))
+        c.save_brief(p, b)
+        args = types.SimpleNamespace(agent_stopped=False, json=False, force=False)
+        for off in (False, True):  # whoever reviews it, this tip is read and a merge of it would be refused
+            with self.subTest(pilot_off=off), mock.patch.object(pilotsig, "_off", return_value=off), \
+                    mock.patch.dict(os.environ, {"FM_STALL_CACHE_S": "0"}):
+                self.assertFalse(slanes._pilot_takes_return(p, c.find_brief(p, tid)))
+                with self.assertRaises(c.PolicyError) as e:
+                    slanes.recover(p, c.find_brief(p, tid), self.repo, args)
+                for has in ("the lane needs a fix", f"lane fixes {tid}"):
+                    self.assertIn(has, str(e.exception))
+                for no in ("lane pilot has the return", "review its branch", "lane merge"):
+                    self.assertNotIn(no, str(e.exception))
+                text = self.recover_text(tid)
+                self.assertIn(f"they need a fix: {tid} (sampo lane fixes {tid})", text)
+                for no in ("left to the lane pilot", "no lane pilot takes them", "builders to relaunch"):
+                    self.assertNotIn(no, text)
+        for returned, said in ((True, "left: no commit since"), (False, "marked as returned with no commit since")):
+            b = c.find_brief(p, tid)
+            if not returned:
+                b.meta.pop("builder_returned")
+                b.meta["builder_proc"] = "gone"
+                c.save_brief(p, b)
+            with self.subTest(returned=returned), mock.patch.object(slanes, "_apply_hold", lambda p: None), \
+                    mock.patch.object(slanes, "stop_causes", lambda *a, **k: {tid: ("no_report", "")}), \
+                    mock.patch.object(train, "_start_pilot_sweep", lambda *a, **k: True):
+                did = dict(slanes.recover_apply(p, self.repo))[tid]
+                self.assertTrue(did.startswith(said), did)
+                self.assertIn(f"lane fixes {tid}", did)
+        self.git("commit", "-q", "--allow-empty", "-m", "the fix", cwd=path)
+        with mock.patch.object(pilotsig, "_off", return_value=False):
+            self.assertTrue(slanes._pilot_takes_return(p, c.find_brief(p, tid)), "a fix is committed: the pilot reads the new tip")
+
+    def test_t15447_the_relaunch_hint_still_offers_a_returned_builder_with_uncommitted_work(self):  # failure case
+        tid, path = self.returned_builder()
+        text = self.recover_text(tid)
+        self.assertIn(f"builders to relaunch: {tid}", text)
+        self.assertNotIn("left to the lane pilot", text)
+
+
+class HeadlessEscalation(ForemanTestCase):  # T-15463: the pilot's escalation names a command that works for a headless lane
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_t15594_a_blocked_escalation_with_no_lane_names_the_unblock_and_the_focus(self):
+        tid = first(self.fm("task", "new", "x", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["pilot_escalated"] = "made no commit"  # no builder agent on record: `lane fixes` would refuse this lane
+        c.save_brief(p, b)
+        self.fm("task", "block", tid, "waiting for a new finding")
+        text = self.fm("next").stdout
+        self.assertIn(f"{tid} escalated by the lane pilot", text)
+        self.assertIn(f"by hand: sampo task unblock {tid} once its block is settled, then sampo focus {tid}", text)
+        self.assertNotIn(f"sampo lane fixes {tid}", text, "fixes refuses a lane with no builder agent")
+        self.assertNotIn(f"sampo lane resume {tid}", text, "resume refuses a person's block, and a task with no lane")
+        self.assertNotEqual(self.fm("lane", "resume", tid, check=False).returncode, 0)
+        self.fm("task", "unblock", tid)
+        self.fm("focus", tid)
+        self.assertEqual(c.find_brief(p, tid).status, "active")
+
+
+class ResumeSymbolWait(unittest.TestCase):  # T-15472: a big child's resume runs the symbol wait before it resets the task
+    def waits(self, have, sym):
+        from sampo import big
+        b = SimpleNamespace(id="T-1", meta={}, status="active")
+        patches = [mock.patch.object(big, "anchor", return_value=SimpleNamespace(id="T-0")),
+                   mock.patch.object(big, "unmet", return_value=[]),
+                   mock.patch.object(big, "branch", return_value={"tip": "b" * 40, "branch": "big/T-0"}),
+                   mock.patch.object(slanes, "_ref_ok", return_value=have),
+                   mock.patch.object(slanes, "_kept_branch", return_value=""),
+                   mock.patch.object(slanes, "_cited_held_refusal"),
+                   mock.patch.object(slanes, "cited_missing", return_value=([], [])),
+                   mock.patch.object(slanes, "symbol_held", return_value=sym)]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            return slanes._resume_waits(SimpleNamespace(dir="/x", root="/x"), b, "/main")
+
+    def test_t15472_a_big_child_whose_symbol_an_unlanded_lane_defines_is_refused_before_the_reset(self):
+        with self.assertRaises(c.PolicyError) as e:
+            self.waits(have=False, sym=[("helper", "T-9")])
+        self.assertIn("uses `helper`", str(e.exception))
+        self.assertIn("T-9", str(e.exception))
+
+    def test_t15472_a_lane_with_its_branch_resumes_past_the_symbol_wait(self):  # failure case of the refusal: the branch is kept
+        self.assertIsNone(self.waits(have=True, sym=[("helper", "T-9")]))
+
+    def test_t15472_a_big_child_with_no_symbol_wait_resumes(self):  # control
+        self.assertIsNone(self.waits(have=False, sym=[]))
+
+
+class LaneTreeFailsClosed(unittest.TestCase):  # T-15458: a git status that can't be read is no clean tree
+    def fake(self, status_rc=0, status_out=""):
+        def git(wt, *args, timeout=120, **kw):
+            if args[0] == "status":
+                return subprocess.CompletedProcess(args, status_rc, status_out, "")
+            if args in (("rev-parse", "HEAD"), ("rev-parse", "--verify", "-q", "foreman/T-1^{commit}")):
+                return subprocess.CompletedProcess(args, 0, "a" * 40 + "\n", "")
+            return subprocess.CompletedProcess(args, 0, "t" * 40 + "\n", "")  # HEAD^{tree}
+        return mock.patch.object(slanes, "_git", git)
+
+    def test_t15458_a_timed_out_status_is_no_clean_tree(self):  # failure case: the tip matches, the status timed out
+        with self.fake(status_rc=124):
+            self.assertIsNone(slanes._lane_tree("/lane", "foreman/T-1"))
+
+    def test_t15458_a_failed_status_is_no_clean_tree(self):
+        with self.fake(status_rc=128):
+            self.assertIsNone(slanes._lane_tree("/lane", "foreman/T-1"))
+
+    def test_t15458_a_dirty_tree_is_no_clean_tree(self):
+        with self.fake(status_out=" M f.py\n"):
+            self.assertIsNone(slanes._lane_tree("/lane", "foreman/T-1"))
+
+    def test_t15458_a_clean_tree_on_the_branch_tip_gives_its_tree(self):  # control: the fail-closed branch is not over-broad
+        with self.fake():
+            self.assertEqual(slanes._lane_tree("/lane", "foreman/T-1"), "t" * 40)
+
+
+class BlockedRecover(RecoverAfterStop):
+    """T-15449: recover on a blocked lane that still has its lane and builder on record names the unblock, not 'has no lane';
+    a blocked task with no lane keeps the bare refusal. Temporary repos only."""
+    locals().update({n: None for n in dir(RecoverAfterStop) if n.startswith("test_")})  # only the base's setUp
+
+    def test_t15449_a_blocked_lane_with_a_builder_on_record_names_the_unblock(self):
+        tid, path = self.returned_builder()
+        self.fm("task", "block", tid, "held for a test")
+        r = self.fm("lane", "recover", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("has no lane", r.stdout + r.stderr)
+        self.assertIn(f"fm task unblock {tid}", r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(path), "the kept lane is left as it was")
+
+    def test_t15449_a_blocked_task_with_no_lane_still_says_it_has_none(self):  # failure case: no lane, same refusal as before
+        tid = first(self.fm("task", "new", "Plain", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                            "--step", "edit plain.py", "--json").stdout)["id"]
+        self.fm("task", "block", tid, "held for a test")
+        r = self.fm("lane", "recover", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("has no builder to recover", r.stdout + r.stderr)  # the earlier refusal: no lane, no builder
+        self.assertNotIn("is kept with its builder", r.stdout + r.stderr)
+
+
 class ReturnedUnheld(RecoverAfterStop):
     """T-6548: the work after a return was the lane pilot's fix round (pilot_done_for is that return) and the pilot holds
     the lane no more: its leftovers are the cause, read at once; a dead fix round no longer leaves the lane 'may be
@@ -12246,6 +12502,165 @@ class PostMergeVerify(ForemanTestCase):
         self.assertTrue(os.path.exists(os.path.join(self.repo, "bad.txt")), "nothing was reverted")
         self.assertEqual(len(c.ledger_events(self.p, ["postmerge_ended"])), 1, "the oldest, whose claim the probe held, is the one named")
         self.assertTrue(c.ledger_events(self.p, ["postmerge_ended"]))
+
+    def ends(self):
+        return [e["data"] for e in c.ledger_events(self.p, ["postmerge_ended", "postmerge_unrunnable"])]
+
+    def test_every_end_without_a_verdict_leaves_one_row_with_its_reason_and_its_length(self):  # T-16030
+        ended = slanes._PmEnded("host pressure interrupted verification: short of memory, at every reading for 60 s")
+        cases = [(c.VerifyInterrupted(143), "got SIGTERM"), (c.VerifyInterrupted(129), "got SIGHUP"), (ended, "for 60 s"),
+                 (slanes.VerifyDisk("the disk is full"), "disk is full"), (RuntimeError("boom"), "RuntimeError: boom")]
+        shas = [self.land("a")]
+        for probe in (False, True):  # one merge: its own verify; two: the probe at HEAD that holds the oldest one's claim
+            if probe:
+                shas.append(self.land("b"))
+            for end, words in cases:
+                with self.subTest(probe=probe, end=repr(end)):
+                    before = len(self.ends())
+                    self.assertEqual(self.state(shas[0]), "pending", "the end before gave it back")
+                    with unittest.mock.patch.object(slanes, "_pm_first_run", side_effect=end), \
+                            unittest.mock.patch.object(slanes, "pm_spawn"), \
+                            unittest.mock.patch("sampo.recover._scope", return_value="run-p1.scope"), \
+                            contextlib.suppress(RuntimeError, c.VerifyInterrupted, slanes.VerifyDisk):
+                        slanes.pm_run(self.p, self.repo)
+                    rows = self.ends()[before:]
+                    self.assertEqual(len(rows), 1, rows)
+                    self.assertEqual((rows[0]["sha"], rows[0]["result"], rows[0]["head"]), (shas[0], "no_verdict", shas[-1]))
+                    self.assertIn(words, rows[0]["why"])
+                    self.assertIsInstance(rows[0]["ran_s"], int)
+                    if isinstance(end, c.VerifyInterrupted):
+                        self.assertIn("run-p1.scope", rows[0]["why"], "whose stop took the verifier along")
+
+    def test_each_other_end_says_why_and_how_long_in_the_row_it_has(self):  # T-16030: one table over the ends that come from elsewhere
+        sha, real = self.land("a"), slanes._git
+        lanes, patch = slanes, unittest.mock.patch.object
+
+        def no_tree(root, *a, **kw):
+            return subprocess.CompletedProcess(a, 1, "", "") if a[:2] == ("worktree", "add") else real(root, *a, **kw)
+
+        def moves(*a, **kw):  # the record changes while its conflict is settled
+            real_set(self.p, sha, note="changed meanwhile")
+            return 0, ""
+        real_set, stop, conflict = lanes.pm_set, c.VerifyInterrupted(143), {"state": "conflict", "classes": ["test_x.Y"], "settle_head": ""}
+        run, settle = (lambda: lanes.pm_verify(self.p, self.repo, sha)), (lambda: lanes._pm_settle(self.p, self.repo, sha))
+        self.enterContext(unittest.mock.patch.dict(os.environ, FM_POSTMERGE_RERUN="again {classes}"))
+        dead = {"state": "running", "pid": 2 ** 22 + 1, "ticks": 1, "run_at": sha, "claimed_at": time.time() - 90}
+        table = [  # the end, the record before it, what makes it, the call, its event, words of its reason, the state after it
+            ("out of time", {}, [patch(lanes, "_pm_first_run", return_value=(124, ""))], run, "timeout", "in its time", "pending"),
+            ("a rerun out of time", {}, [patch(lanes, "_pm_first_run", side_effect=lanes._PmTimedOut("alone: no end"))], run, "timeout", "alone: no end", "pending"),
+            ("no worktree", {}, [patch(lanes, "_git", side_effect=no_tree)], run, "unrunnable", "scratch worktree", "pending"),
+            ("no rebuild", {}, [patch(lanes, "_pm_replay", return_value=([], "git: index.lock"))], run, "unrunnable", "index.lock", "pending"),
+            ("a known red", {}, [patch(lanes, "_pm_uncached_due", return_value=True), patch(lanes, "_pm_known_rerun", return_value=(1, "FAIL")),
+                                 patch(lanes, "_pm_known_hold_past", return_value=False), patch(lanes, "_pm_known_stands", return_value=True)],
+             run, "ended", "known to be red", "pending"),
+            ("killed outright", dead, [], lambda: lanes._pm_claim(self.p, sha), "stuck", "killed outright", "running"),
+            ("a stop after the run", {}, [patch(lanes, "_pm_suite_receipt", side_effect=stop)], run, "ended", "SIGTERM", "pending"),
+            ("a crash after the run", {}, [patch(lanes, "_pm_suite_receipt", side_effect=RuntimeError("boom"))], run, "ended", "boom", "pending"),
+            ("a stop in a settle", conflict, [patch(lanes, "_pm_cmd_at", side_effect=c.VerifyInterrupted(143))], settle, "ended", "SIGTERM", "conflict"),
+            ("a crash in a settle", conflict, [patch(lanes, "_pm_cmd_at", side_effect=RuntimeError("boom"))], settle, "ended", "boom", "conflict"),
+            ("a lost tree in a settle", conflict, [patch(lanes, "_pm_cmd_at", side_effect=c.PolicyError("tree gone"))], settle, "ended", "tree gone", "conflict"),
+            ("a settle out of time", conflict, [patch(lanes, "_pm_cmd_at", return_value=None)], settle, "ended", "in its time", "conflict"),
+            ("a settle overtaken", conflict, [patch(lanes, "_pm_cmd_at", side_effect=moves)], settle, "ended", "while it was settled", "conflict")]
+        for name, before, made, call, event, words, after in table:
+            with self.subTest(name), contextlib.ExitStack() as stack:
+                real_set(self.p, sha, **{"state": "pending", "tries": 0, "build_tries": 0, "holds": 0, **before})
+                seen = len(c.ledger_events(self.p, ["postmerge_" + event]))
+                for x in made:
+                    stack.enter_context(x)
+                with contextlib.suppress(c.VerifyInterrupted, RuntimeError):
+                    call()
+                rows = [e["data"] for e in c.ledger_events(self.p, ["postmerge_" + event])][seen:]
+                self.assertEqual([(r["sha"], r["result"]) for r in rows], [(sha, "no_verdict")], rows)
+                self.assertIn(words, rows[0]["why"])
+                self.assertGreaterEqual(rows[0]["ran_s"], 90 if before is dead else 0)
+                self.assertEqual(self.state(sha), after)
+
+    def test_a_probe_of_two_merges_out_of_time_says_so_before_each_is_checked_alone(self):  # T-16030: not a strict project
+        a, b = self.land("a"), self.land("b")
+        with unittest.mock.patch.object(slanes, "_pm_first_run", return_value=(124, "")):
+            slanes.pm_run(self.p, self.repo)
+        probe = [r for r in self.ends() if r["head"] == b and r["sha"] == a]
+        self.assertEqual([r["result"] for r in probe], ["no_verdict"], self.ends())
+        self.assertIn("in its time", probe[0]["why"])
+        self.assertIn("ran_s", probe[0])
+
+    def test_a_crash_after_the_verdict_keeps_the_verdict_in_its_row(self):  # T-16030
+        for code, out, state, late in ((0, "OK", "green", "_pm_publish"), (1, "FAIL: test_x (test_mod.Cls.test_x)", "red", "_pm_keep")):
+            sha = self.land(state)
+            with self.subTest(state), unittest.mock.patch.object(slanes, "_pm_first_run", return_value=(code, out)), \
+                    unittest.mock.patch.object(slanes, "_pm_judge", return_value=(["test_mod.Cls"], [], [], [], [], []) if code else ([], [], [], [], [], [])), \
+                    unittest.mock.patch.object(slanes, late, side_effect=RuntimeError("the note")), self.assertRaises(RuntimeError):
+                slanes.pm_verify(self.p, self.repo, sha)
+            row = self.ends()[-1]
+            self.assertEqual((row["sha"], row["result"], row["after_verdict"], self.state(sha)), (sha, state, True, state))
+            self.assertIn("the note", row["why"])
+            slanes.pm_set(self.p, sha, state="settled")  # out of the next one's way
+
+    def test_a_stop_outside_a_command_unwinds_too_and_leaves_its_row(self):  # T-16030: a wait for memory is no command
+        sha = self.land("a")
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, sig, signal.signal(sig, signal.SIG_DFL))
+
+            def waits(*a, **kw):
+                os.kill(os.getpid(), sig)
+                time.sleep(5)
+            for where, told in (("_pm_first_run", sha), ("_pm_yield_wait", "")):  # with the claim held, and before any claim
+                with self.subTest(sig=sig, where=where):
+                    before = len(self.ends())
+                    with unittest.mock.patch.object(slanes, where, side_effect=waits), self.assertRaises(c.VerifyInterrupted):
+                        slanes.pm_run(self.p, self.repo)
+                    self.assertEqual([(r["sha"], r["result"]) for r in self.ends()[before:]], [(told, "no_verdict")])
+                    self.assertIn(sig.name, self.ends()[-1]["why"])
+                    self.assertEqual(self.state(sha), "pending", "given back, not left running under a dead process")
+
+    def test_a_red_run_whose_record_was_taken_keeps_its_first_failures_in_the_row(self):  # T-16030
+        sha, real = self.land("a"), slanes.pm_set
+
+        def red(p, wt, sha, cmd, limit, first, **kw):
+            first.update(first_run_id="r1", first_failures=["test_x.Y.test_z: AssertionError"])
+            return 1, "FAIL: test_z (test_x.Y.test_z)\nFAILED (failures=1)"
+
+        def taken(p, sha, **kw):
+            return None if "first_failures" in kw else real(p, sha, **kw)
+        with unittest.mock.patch.object(slanes, "_pm_first_run", side_effect=red), \
+                unittest.mock.patch.object(slanes, "_pm_judge", return_value=(["test_x.Y"], [], [], [], [], [])), \
+                unittest.mock.patch.object(slanes, "pm_set", side_effect=taken):
+            slanes.pm_run(self.p, self.repo)
+        rows = [r for r in self.ends() if r.get("first_failures")]
+        self.assertEqual([(r["sha"], r["result"], r["first_failures"]) for r in rows],
+                         [(sha, "no_verdict", ["test_x.Y.test_z: AssertionError"])])
+        self.assertIn("another process", rows[0]["why"])
+
+    def test_a_pass_waits_for_memory_before_it_claims_and_says_when_it_gives_up(self):  # T-16030
+        sha, now = self.land("a"), [1000.0]
+        for readings, runs in ((["short of memory"] * 3, 1), (["short of memory"] * 99, 0)):
+            left = list(readings)
+            with self.subTest(runs=runs), unittest.mock.patch.object(slanes, "_pm_strict_landing", return_value=True), \
+                    unittest.mock.patch.object(slanes, "_pm_app_busy", return_value=None), \
+                    unittest.mock.patch.object(c, "_memory_short", side_effect=lambda **_: left.pop(0) if left else None), \
+                    unittest.mock.patch.object(slanes.time, "monotonic", side_effect=lambda: now[0]), \
+                    unittest.mock.patch.object(slanes.time, "sleep", side_effect=lambda s: now.__setitem__(0, now[0] + s)), \
+                    unittest.mock.patch.object(slanes, "_pm_yield_wait", side_effect=c.PolicyError("reached")) as went, \
+                    contextlib.suppress(c.PolicyError):
+                slanes.pm_run(self.p, self.repo)
+            self.assertEqual(went.call_count, runs)
+        last = self.ends()[-1]
+        self.assertEqual((last["sha"], last["waiting"], last["result"]), (sha, True, "no_verdict"))
+        self.assertIn("for 60 s", last["why"])
+
+    def test_a_record_taken_over_or_a_lost_tree_leaves_the_same_row(self):  # T-16030
+        sha = self.land("a")
+        with unittest.mock.patch.object(slanes, "_pm_first_run", side_effect=slanes._PmEnded("ended from outside")), \
+                unittest.mock.patch.object(slanes, "_pm_release", return_value=None):
+            slanes.pm_run(self.p, self.repo)
+        self.assertEqual([(r["why"], r["taken"]) for r in self.ends()], [("ended from outside", True)])
+        slanes.pm_set(self.p, sha, state="pending")
+        os.environ["FM_POSTMERGE_CMD"] = self.EATEN
+        slanes.pm_run(self.p, self.repo)
+        lost = self.ends()[1:]
+        self.assertEqual([(r["sha"], r["result"]) for r in lost], [(sha, "no_verdict")] * len(lost))
+        self.assertTrue(lost)
+        self.assertIn("ran_s", lost[0])
 
     def test_a_verify_a_ship_keeps_ending_never_reaches_unverified_and_is_never_red(self):  # T-6032
         os.environ["FM_POSTMERGE_CMD"] = self.ENDED
@@ -26734,6 +27149,54 @@ class HandCloseSurface(unittest.TestCase):  # T-11475: a merged UI task's real-s
         self.git("commit", "-q", "-m", "game")
         self.assertEqual(handclose._trunk_pages(self.main, ["site/app.js"]), [], "app.js is not myapp.js")
 
+    def test_a_page_that_links_another_stylesheet_of_the_same_name_does_not_show_this_one(self):  # T-14042 review
+        from sampo import handclose
+        self.assertEqual(handclose._trunk_pages(self.main, ["app/style.css"]), [], "site/index.html links site/style.css")
+        self.assertEqual(handclose._trunk_pages(self.main, ["site/style.css"]), ["site/index.html"])
+
+    def test_every_form_a_page_links_a_file_in_is_read(self):  # T-14042 review
+        from sampo import handclose
+        for i, link in enumerate(('<link href="../css/a.css?v=3" rel=stylesheet>', "<link href=../css/a.css rel=stylesheet>",
+                                  "<style>@import '../css/a.css';</style>", "<style>@import url(../css/a.css);</style>",
+                                  '<script type="module">import { x } from "../css/a.css"</script>',
+                                  "<script type=module>import '../css/a.css'; await import(`x`)</script>",
+                                  '<script>import("../css/a.css")</script>',
+                                  '<link rel="stylesheet" href="/css/a.css">', '<link href="./../css/a.css#x">')):
+            self.assertTrue(handclose._links_to(link, "site/index.html", "css/a.css"), link)
+            self.assertFalse(handclose._links_to(link, "site/index.html", "site/a.css"), link)
+        for link in ('<link href="https://cdn.example/css/a.css">', '<link href="//cdn.example/css/a.css">',
+                     "<p>css/a.css is the stylesheet</p>", '<link href="http://[::1/css/a.css">',
+                     '<!-- <link href="css/a.css" rel=stylesheet> -->', '<a href="css/a.css">the file</a>'):  # neither loads it
+            self.assertFalse(handclose._links_to(link, "index.html", "css/a.css"), link)
+        self.assertTrue(handclose._links_to('<script type="module" src="js/a.mjs"></script>', "index.html", "js/a.mjs"))
+        mount = '<script src="/static/style.css"></script>'  # a folder the server maps, not one of the repo
+        self.assertTrue(handclose._links_to(mount, "site/index.html", "site/style.css", self.main))
+        self.assertFalse(handclose._links_to(mount, "site/index.html", "app/style.css", self.main))
+        self.assertFalse(handclose._links_to('<link href="/site/style.css">', "site/index.html", "site/sub/style.css", self.main))
+
+    def test_a_changed_page_is_its_own_page_though_a_glob_maps_its_folder_to_an_address(self):  # T-14042 review
+        from sampo import cli, concerns, handclose
+        b = _SurfaceBrief()
+        with mock.patch.object(concerns, "user_facing", return_value=["site/about.html"]), \
+                mock.patch.object(concerns, "_mapped_page", return_value="http://127.0.0.1:8765/"), \
+                mock.patch.object(concerns, "_shot_both", return_value=["/s/viewport.png"]) as shot, \
+                mock.patch.object(cli, "mutate", side_effect=lambda p, tid, fn, *a, **k: fn(b)), \
+                mock.patch.object(c, "find_brief", return_value=b):
+            handclose._trunk_shots(self.p, self.main, "T-1")
+        self.assertEqual([x.args[0] for x in shot.call_args_list], [os.path.join(self.main, "site/about.html")])
+
+    def test_a_file_shown_at_a_start_commands_address_is_shot_there(self):  # T-13094: the merged task's own close
+        from sampo import cli, concerns, handclose
+        url, b = "http://127.0.0.1:8765/", _SurfaceBrief()
+        with mock.patch.object(concerns, "user_facing", return_value=["app/other.css", "site/style.css"]), \
+                mock.patch.object(concerns, "_mapped_page", side_effect=lambda p, f: url if f == "app/other.css" else None), \
+                mock.patch.object(concerns, "_shot_both", return_value=["/s/viewport.png"]) as shot, \
+                mock.patch.object(cli, "mutate", side_effect=lambda p, tid, fn, *a, **k: fn(b)), \
+                mock.patch.object(c, "find_brief", return_value=b):
+            shots, why = handclose._trunk_shots(self.p, self.main, "T-1")
+        self.assertEqual((why, len(shots)), ("", 2))
+        self.assertEqual([x.args[0] for x in shot.call_args_list], [url, os.path.join(self.main, "site/index.html")])
+
     def test_two_pages_named_alike_are_shot_into_their_own_folders(self):  # review: shot.py clears a folder's last frames
         from sampo import cli, concerns, handclose
         os.makedirs(os.path.join(self.main, "site", "a"))
@@ -33863,9 +34326,11 @@ class LandMutationReport(ForemanTestCase):  # T-10462: the land's mutation check
         self.addCleanup(shutil.rmtree, tmp, True)
         self.write_tree(tmp, self.STRONG)
 
+        slower = busy_factor()  # T-16034: under load Python's own start used up the time, before the first mutant
+
         def slow(names):
-            return [sys.executable, "-c", "import time; time.sleep(0.3)"]
-        rep = slanes.mutation_survivors(tmp, self.FUNCS, slow, seconds=0.5)
+            return [sys.executable, "-c", f"import time; time.sleep({0.3 * slower})"]
+        rep = slanes.mutation_survivors(tmp, self.FUNCS, slow, seconds=1.1 * slower)
         self.assertTrue(rep["stopped"], rep)
         self.assertGreater(rep["tried"], 0, rep)
         self.assertLess(rep["tried"], rep["total"], rep)
@@ -34001,6 +34466,333 @@ class InterpreterWriteBypasses(unittest.TestCase):  # T-8351: interpreter writes
         for cmd in ("HOME_DIR=$HOME php -r 'file_put_contents(\"out.txt\", \"x\");'",):
             with self.subTest(cmd=cmd):
                 self.assertNotIn("confine", self.cats(cmd))
+
+
+class KLeavesOutReached(unittest.TestCase):  # T-15420: a -k verify that leaves out a class the brief's scope reaches is refused
+    MODULE = (
+        "import unittest\n\n\n"
+        "class Reaches(unittest.TestCase):\n"          # names the scope's stem (lanes) in its body
+        "    def test_one(self):\n        assert lanes\n\n\n"
+        "class Unrelated(unittest.TestCase):\n"
+        "    def test_two(self):\n        assert 1\n"
+    )
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.root, "plugin", "tests"))
+        with open(os.path.join(self.root, "plugin", "tests", "test_mod.py"), "w", encoding="utf-8") as f:
+            f.write(self.MODULE)
+        self.scope = ["plugin/lib/sampo/lanes.py"]
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_a_module_one_diff_hides_stays_hidden_when_a_later_one_shows_lines(self):  # T-15595: a landed task's diffs, joined
+        text = ("diff --git a/plugin/tests/test_mod.py b/plugin/tests/test_mod.py\n--- a/plugin/tests/test_mod.py\n"
+                "+++ b/plugin/tests/test_mod.py\n@@ -1 +1 @@\n-import unittest\n+import unittest  # x\n")
+        hidden = "diff --git a/plugin/tests/test_mod.py b/plugin/tests/test_mod.py\nBinary files a/plugin/tests/test_mod.py and b/plugin/tests/test_mod.py differ\n"
+        self.assertEqual(c._changed_test_hunks(hidden + text), {"test_mod": None})
+        self.assertEqual(c._changed_test_hunks(text + hidden), {"test_mod": None})
+        self.assertEqual(len(c._changed_test_hunks(text + text)["test_mod"]), 2)
+
+    def problems(self, cmd, scope=None):
+        return c.k_leaves_out_reached(cmd, self.scope if scope is None else scope, self.root)
+
+    def test_a_k_that_leaves_out_the_reached_class_is_named(self):  # the failure case: -k picks Unrelated, Reaches goes unrun
+        got = self.problems("python3 plugin/tests/run.py test_mod -k Unrelated")
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("test_mod.Reaches", got[0])
+        self.assertIn("lanes", got[0])
+
+    def test_a_k_that_selects_the_reached_class_passes(self):
+        self.assertEqual(self.problems("python3 plugin/tests/run.py test_mod -k Reaches"), [])
+
+    def test_a_k_naming_a_method_of_the_reached_class_passes(self):  # -k matches the test id, not only the class name
+        self.assertEqual(self.problems("python3 plugin/tests/run.py test_mod -k test_one"), [])
+
+    def test_a_quoted_k_is_still_read(self):  # the shell drops the quotes: run.py gets the same pattern
+        for q in ("'Unrelated'", '"Unrelated"'):
+            self.assertEqual(len(self.problems(f"python3 plugin/tests/run.py test_mod -k {q}")), 1, q)
+
+    def test_an_attached_or_equals_k_is_read_as_the_same_filter(self):  # T-15595: argparse reads -kX and -k=X as -k X
+        for k in ("-kUnrelated", "-k=Unrelated", "-k'Unrelated'", '-k"Unrelated"', '"-kUnrelated"', "'-k=Unrelated'", '"-k" Unrelated',
+                  "-k Unre'lated'"):
+            with self.subTest(k=k):
+                got = self.problems(f"python3 plugin/tests/run.py test_mod {k}")
+                self.assertEqual(len(got), 1, got)
+                self.assertIn("test_mod.Reaches", got[0])
+
+    def test_only_one_literal_command_is_read(self):  # T-15595: shell signs, a second line and an open quote are the runner's
+        for cmd in ("test_mod -k Unrelated; true", "test_mod -k Unrelated | tail", "test_mod -k $K", "test_mod -k 'Unrelated",
+                    "test_mod -k Unrelated\nrm x", "test_mod -k Unrel\\ated", "test_mod -k 'a b'", "test_mod -k", "test_mod --load=x -k Unrelated", ""):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(tuple(map(tuple, c._runner_selectors("python3 plugin/tests/run.py " + cmd))), ((), ()))
+        self.assertEqual(tuple(map(tuple, c._runner_selectors("python3 plugin/tests/run.py test_mod.A -j4 --load=4 --whole -k X -kY"))),
+                         (("test_mod.A",), ("X", "Y")))
+
+    def changed(self, new, *cmds, red=()):
+        """k_leaves_out_changed for test_mod.py going from MODULE to `new`, as git's diff says it."""
+        path = os.path.join(self.root, "plugin", "tests", "test_mod.py")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(self.MODULE)
+        for args in (("init", "-q"), ("add", "-A"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", "--allow-empty")):
+            subprocess.run(["git", "-C", self.root, *args], check=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(new)
+        diff = subprocess.run(["git", "-C", self.root, "diff"], check=True, capture_output=True, text=True).stdout
+        self.assertIn("+++ b/plugin/tests/test_mod.py", diff)
+        return c.k_leaves_out_changed(["python3 plugin/tests/run.py " + x if x.startswith(("test_", "-")) else x for x in cmds], diff, self.root, red)
+
+    def test_a_class_the_change_edits_has_to_be_run_by_some_criterion(self):  # T-15595
+        new = self.MODULE.replace("assert lanes", "assert lanes.x")
+        got = self.changed(new, "test_mod -k Unrelated", "test_other")
+        self.assertEqual([cmd for cmd, _ in got], ["python3 plugin/tests/run.py test_mod -k Unrelated"])
+        self.assertIn("leaves out 1 test class(es) this change edits, and no other criterion runs them: test_mod.Reaches:", got[0][1])
+        for more in ("test_mod", "test_mod.Reaches", "test_mod.Reaches.test_one", "test_mod -k test_one", "test_mod -k Reaches"):
+            with self.subTest(more=more):
+                self.assertEqual(self.changed(new, "test_mod -k Unrelated", more), [])
+        self.assertEqual(self.changed(new, "test_mod -k Unrelated", "cd x && python3 plugin/tests/run.py test_mod"), [], "a call it can't read")
+        self.assertEqual(len(self.changed(new, "test_mod -k Unrelated", "cd x && python3 plugin/tests/run.py test_model")), 1, "another module")
+        self.assertEqual(self.changed(new, "test_mod -k Unrelated", red=["Unrelated"]), [], "the class a train showed red")
+        self.assertEqual(self.changed(new, "test_mod.Unrelated"), [], "no -k: the author named the class")
+        for whole in ("python3 plugin/tests/run.py", "-j4", "-k Reaches", "cd x && python3 plugin/tests/run.py",
+                      "python3 -m unittest discover -s plugin/tests", "python3 -m unittest test_mod"):
+            with self.subTest(whole=whole):  # no module named: the whole suite, or what -k picks out of all of it
+                self.assertEqual(self.changed(new, "test_mod -k Unrelated", whole), [])
+        for other in ("grep -q Reaches plugin/tests/test_mod.py", "-k Unrelated", "python3 -m unittest test_other"):
+            with self.subTest(other=other):  # names the file and runs nothing, picks another class, runs another module
+                self.assertEqual(len(self.changed(new, "test_mod -k Unrelated", other)), 1)
+
+    def test_only_an_edited_class_with_tests_counts(self):  # T-15595
+        m = self.MODULE
+        for why, new in (("the picked class", m.replace("assert 1", "assert 2")),
+                         ("a helper at the end", m + "\n\ndef helper():\n    return 1\n"),
+                         ("an import", "import os\n" + m),
+                         ("a class with no test of its own", m + "\n\nclass Base(unittest.TestCase):\n    def setUp(self):\n        pass\n"),
+                         ("a class taken out", m.replace(m[m.index("class Reaches"):m.index("class Unrelated")], ""))):
+            with self.subTest(why=why):
+                self.assertEqual(self.changed(new, "test_mod -k Unrelated"), [])
+        for why, new, cls in (("a line put in", m.replace("        assert lanes\n", "        x = 1\n        assert lanes\n"), "Reaches"),
+                              ("a decorator", m.replace("class Reaches", "@unittest.skip('later')\nclass Reaches"), "Reaches"),
+                              ("a new class", m + "\n\nclass New(unittest.TestCase):\n    def test_three(self):\n        assert 3\n", "New")):
+            with self.subTest(why=why):
+                got = self.changed(new, "test_mod -k Unrelated")
+                self.assertEqual(len(got), 1, got)
+                self.assertIn(f"test_mod.{cls}:", got[0][1])
+        longer = m.replace("        assert lanes\n", "        assert lanes\n        assert lanes.x\n\n    def test_more(self):\n        assert 5\n")
+        for why, new in (("its last lines", m), ("a line in the middle", longer.replace("        assert lanes\n", "")),
+                         ("its decorator", longer)):  # T-15595: what is taken out is read by the old side's lines
+            was = longer.replace("class Reaches", "@unittest.skip('later')\nclass Reaches") if why == "its decorator" else longer
+            with self.subTest(taken_out=why), mock.patch.object(self, "MODULE", was):
+                got = self.changed(new, "test_mod -k Unrelated")
+                self.assertEqual(len(got), 1, got)
+                self.assertIn("test_mod.Reaches:", got[0][1])
+
+    def test_a_change_that_does_not_fit_the_file_is_said_and_names_no_class(self):  # T-15595: a later commit moved the lines
+        new = self.MODULE.replace("assert 1", "assert 2")
+        self.assertEqual(self.changed(new, "test_mod -k Unrelated"), [])
+        diff = "diff --git a/plugin/tests/test_mod.py b/plugin/tests/test_mod.py\n--- a/plugin/tests/test_mod.py\n+++ b/plugin/tests/test_mod.py\n"
+        cmd = "python3 plugin/tests/run.py test_mod -k Unrelated"
+        for why, body in (("another text", "@@ -2,1 +2,1 @@\n-old\n+not there\n"), ("cut short", "@@ -1,3 +1,4 @@\n import unittest\n+x\n"),
+                          ("a header inside a line", "@@ -1,1 +1,2 @@\n import unittest\n+x = 1\ndiff --git a/x b/x\n")):
+            with self.subTest(why=why):
+                unsure = []
+                self.assertEqual(c.k_leaves_out_changed([cmd], diff + body, self.root, unsure=unsure), [], "no class is named on a guess")
+                self.assertEqual([x for x, _ in unsure], [cmd])
+                self.assertIn("doesn't fit the file as it is now", unsure[0][1])
+
+    def test_a_name_taken_from_the_scopes_module_reaches_it(self):  # T-15595: merge_lane() is lanes.py, though no class spells lanes
+        with open(os.path.join(self.root, "plugin", "tests", "test_from.py"), "w", encoding="utf-8") as f:
+            f.write("import unittest\nfrom helpers import Case\nfrom sampo.lanes import merge_lane\n\n\n"
+                    "class Uses(Case):\n    def test_x(self):\n        merge_lane(1)\n\n\n"
+                    'class Says(Case):\n    def test_y(self):\n        assert "merge_lane is named in prose"\n\n\n'
+                    "class Picked(Case):\n    def test_z(self):\n        assert 1\n")
+        got = self.problems("python3 plugin/tests/run.py test_from -k Picked")
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("leaves out 1 class(es)", got[0])
+        self.assertIn("test_from.Uses", got[0])
+        self.assertEqual(self.problems("python3 plugin/tests/run.py test_from -k Picked", ["plugin/tests/helpers.py"]), [],
+                         "the base class of every test is no reach")
+
+    def test_a_changed_test_module_leaves_none_of_its_classes_out(self):  # T-15595: its own file is in scope, so its classes are reached
+        got = self.problems("python3 plugin/tests/run.py test_mod -k Unrelated", ["plugin/tests/test_mod.py"])
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("test_mod.Reaches", got[0])
+        self.assertIn("test_mod", got[0])
+
+    def test_an_import_alias_of_the_scope_stem_names_its_class(self):  # T-15595: `lanes as slanes` reaches lanes.py too
+        with open(os.path.join(self.root, "plugin", "tests", "test_alias.py"), "w", encoding="utf-8") as f:
+            f.write("import unittest\nfrom sampo import lanes as slanes\n\n\n"
+                    "class CapTip(unittest.TestCase):\n    def test_x(self):\n        assert slanes.x\n\n\n"
+                    "class Other(unittest.TestCase):\n    def test_y(self):\n        assert 1\n")
+        got = self.problems("python3 plugin/tests/run.py test_alias -k Other")
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("test_alias.CapTip", got[0])
+
+    def test_prose_that_reads_like_an_import_makes_no_alias(self):  # T-15595: only an import statement renames a stem
+        with open(os.path.join(self.root, "plugin", "tests", "test_prose.py"), "w", encoding="utf-8") as f:
+            f.write('"""Holds the lanes as the accept does."""\nimport unittest\n\n\n'
+                    "class Picked(unittest.TestCase):\n    def test_x(self):\n        assert 1\n\n\n"
+                    'class Other(unittest.TestCase):\n    def test_y(self):\n        assert "the"\n')
+        self.assertEqual(self.problems("python3 plugin/tests/run.py test_prose -k Picked"), [])
+
+    def test_many_left_out_classes_are_one_line_per_module(self):  # T-15595: a big changed module must not flood the finish
+        with open(os.path.join(self.root, "plugin", "tests", "test_many.py"), "w", encoding="utf-8") as f:
+            f.write("import unittest\n" + "".join(
+                f"\n\nclass C{i:02}(unittest.TestCase):\n    def test_x(self):\n        assert 1\n" for i in range(40)))
+        got = self.problems("python3 plugin/tests/run.py test_many -k C00", ["plugin/tests/test_many.py"])
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("39 class(es)", got[0])
+        self.assertIn("test_many.C01", got[0])
+        self.assertNotIn("test_many.C39", got[0])
+        self.assertIn("34 more", got[0])
+
+    def test_runner_options_in_any_spelling_do_not_hide_the_k(self):  # T-15595: argparse accepts these, so the gate reads them
+        for opts in ("-j4", "-j=4", "--timeout=600", "--deadline=600", "--sandbox", "--whole", "--load 4", "--load=4"):
+            with self.subTest(opts=opts):
+                got = self.problems(f"python3 plugin/tests/run.py test_mod {opts} -k Unrelated")
+                self.assertEqual(len(got), 1, got)
+
+    def test_a_run_of_the_whole_module_passes(self):  # no -k: nothing is left out
+        self.assertEqual(self.problems("python3 plugin/tests/run.py test_mod"), [])
+
+    def test_a_scope_that_reaches_no_class_passes(self):
+        self.assertEqual(self.problems("python3 plugin/tests/run.py test_mod -k Unrelated", ["docs/readme.md"]), [])
+
+    def test_a_shell_wrapped_or_dotted_command_is_left_to_the_other_checks(self):
+        self.assertEqual(self.problems("python3 plugin/tests/run.py test_mod.Unrelated -k Unrelated"), [])
+        self.assertEqual(self.problems("true && python3 plugin/tests/run.py test_mod -k Unrelated"), [])
+
+    def test_verify_gaps_leaves_a_narrow_k_to_the_finish(self):  # a gap there makes the step's evidence inconclusive for good
+        class Brief:
+            meta = {"scope": ["plugin/lib/sampo/lanes.py"]}
+
+            def verify_cmds(self):
+                return [(1, "python3 plugin/tests/run.py test_mod -k Unrelated")]
+        self.assertFalse([g for g in c.verify_gaps(Brief(), self.root) if "leaves out" in g])
+
+
+class KLeavesOutReachedClose(ForemanTestCase):  # T-15420: task finish itself refuses the -k verify, whoever wrote the work
+    def test_the_verify_the_harness_files_for_a_red_class_is_not_refused(self):
+        # T-15595: eco.trunk_red_plan files `run.py test_x -k test_x.Class` with test_x.py in the scope: that -k names
+        # the class that is red, and a refused verify reads inconclusive on every run, so the task could never be green
+        from sampo import cli, eco
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"))
+        for name, text in (("test_mod.py", KLeavesOutReached.MODULE), ("run.py", "raise SystemExit(0)\n")):
+            with open(os.path.join(self.repo, "plugin", "tests", name), "w", encoding="utf-8") as f:
+                f.write(text)
+        self.fm("init", check=False)
+        p = c.find_project(self.repo)
+        classes = ["test_mod.Reaches", "test_mod.Unrelated"]  # one criterion each, and each -k leaves out the other
+        b, _ = eco.trunk_red_file(p, "Trunk red: two classes\n\nred.", "Trunk red: " + classes[0], classes)
+        self.assertIn("plugin/tests/test_mod.py", b.meta["scope"])
+        self.assertEqual([cmd.split(" -k ")[1] for _, cmd in b.verify_cmds()], classes)
+        self.assertEqual(c.verify_gaps(b, self.repo), [])
+        self.assertEqual(cli._k_gaps(p, b), [])
+        b.meta["plan_verify"] = ["python3 plugin/tests/run.py test_mod -k test_one"]  # a builder's return keeps no -k note as a gap
+        self.assertEqual(c.verify_gaps(b, self.repo), [], "a narrow -k is no step that can never be green")
+
+    def test_a_change_git_gives_no_diff_of_is_refused_and_says_so(self):  # T-15595: unread is not passed as covered
+        from sampo import cli
+        self.fm("init", check=False)
+        p = c.find_project(self.repo)
+        b = SimpleNamespace(id="T-1", meta={"base": "a" * 40, "scope": [], "lane": self.repo},
+                            verify_cmds=lambda: [(1, "python3 plugin/tests/run.py test_mod -k Unrelated"), (2, "true")])
+        with mock.patch.object(cli, "_task_view", return_value=({}, [], [], None)):
+            got = cli._k_gaps(p, b)
+            self.assertEqual(len(got), 1, got)
+            self.assertIn("AC1: ", str(got[0]))
+            self.assertIn("git gave no diff of the change", str(got[0]))
+            b.meta["lane"] = self.tmp  # judged from the main checkout: one line
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(cli._k_gaps(p, b), [])
+            self.assertIn("sampo: note: T-1 AC1: git gave no diff of the change", err.getvalue())
+            b.meta["lane"] = self.repo
+            b.meta.pop("base")  # never focused: there is no start to compare with, as for the other gates
+            self.assertEqual(cli._k_gaps(p, b), [])
+
+    def finish(self, tid, at=None):
+        """(the refusal lines, the note lines) about a -k that `task finish --dry` says in folder at (default: the main checkout)."""
+        got = self.fm("task", "finish", tid, "--dry", "--audit", "self check", check=False, cwd=at)
+        said = [x for x in (got.stdout + got.stderr).splitlines() if "leaves out" in x]
+        return [x for x in said if "sampo: note:" not in x], [x for x in said if "sampo: note:" in x]
+
+    def narrow(self, lane=True):
+        """(task id, the folder it is worked in, test_mod.py there): a task whose one criterion runs Unrelated alone."""
+        path = os.path.join(self.repo, "plugin", "tests", "test_mod.py")
+        os.makedirs(os.path.dirname(path))
+        for name, text in (("test_mod.py", KLeavesOutReached.MODULE), ("run.py", "raise SystemExit(0)\n")):
+            with open(os.path.join(os.path.dirname(path), name), "w", encoding="utf-8") as f:
+                f.write(text)
+        self.fm("init", check=False)
+        self.commit(self.repo, "the module")
+        verify = "python3 plugin/tests/run.py test_mod -k Unrelated"
+        tid = first(self.fm("task", "new", "Narrow verify", "--type", "FEATURE", "--tier", "S", "--ac", f"ok :: {verify}",
+                            "--step", "s", "--scope", "plugin/lib/sampo/lanes.py,plugin/tests/test_mod.py", "--json").stdout)["id"]
+        at = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"] if lane else self.repo
+        self.fm("focus", tid, cwd=at)
+        return tid, at, os.path.join(at, "plugin", "tests", "test_mod.py")
+
+    def commit(self, at, msg):
+        for args in (("add", "-A"), ("commit", "-qm", msg)):
+            subprocess.run(["git", "-C", at, *args], check=True)
+
+    def write(self, path, text):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_in_the_main_checkout_another_tasks_edit_is_a_note(self):  # T-15595: the diff there holds every commit since the start
+        tid, at, path = self.narrow(lane=False)
+        self.write(path, KLeavesOutReached.MODULE.replace("assert lanes", "assert lanes.x"))
+        self.commit(at, "another task's work")
+        refused, noted = self.finish(tid)
+        self.assertEqual(refused, [])
+        self.assertEqual(len(noted), 1, noted)
+        self.assertIn("test_mod.Reaches", noted[0])
+
+    def test_after_the_merge_a_later_commit_makes_it_a_note(self):  # T-15595: lines moved since, and every class read as edited
+        tid, at, path = self.narrow()
+        self.write(path, KLeavesOutReached.MODULE.replace("assert lanes", "assert lanes.x"))
+        self.commit(at, "the lane's work")
+        self.assertTrue(self.finish(tid, at)[0], "at its own tip, before its merge, it is refused")
+        subprocess.run(["git", "-C", self.repo, "merge", "-q", "--no-ff", "-m", "merge", f"foreman/{tid}"], check=True)
+        main = os.path.join(self.repo, "plugin", "tests", "test_mod.py")
+        self.write(main, "import os\nimport sys\n" + KLeavesOutReached.MODULE.replace("assert 1", "assert 3"))
+        self.commit(self.repo, "later work by another task")
+        refused, noted = self.finish(tid)
+        self.assertEqual(refused, [])
+        self.assertLessEqual(len(noted), 1, noted)
+
+    def test_task_finish_refuses_only_a_class_the_change_edits(self):
+        tid, at, path = self.narrow()
+        refused, noted = self.finish(tid, at)
+        self.assertEqual(refused, [], "a class that only names the scope is a note (217 open tasks had one on 1 January)")
+        self.assertEqual(len(noted), 1, noted)
+        self.assertIn("test_mod.Reaches", noted[0])
+        self.write(path, KLeavesOutReached.MODULE.replace("assert lanes", "assert lanes.x"))
+        for k in ("-k Unrelated", "-kUnrelated", "-k=Unrelated", "-k'Unrelated'", '"-kUnrelated"'):  # every spelling
+            with self.subTest(k=k):
+                self.fm("task", "ac", tid, "edit", "1", "--verify", f"python3 plugin/tests/run.py test_mod {k}", cwd=at)
+                refused, noted = self.finish(tid, at)
+                self.assertTrue(refused and "test_mod.Reaches" in refused[0], refused)
+                self.assertEqual(noted, [], "refused is not noted too")
+        for key, value in (("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("color.diff", "always"), ("diff.external", "true")):
+            with self.subTest(config=key):  # T-15595: the user's own git settings don't blind the refusal
+                subprocess.run(["git", "-C", self.repo, "config", key, value], check=True)
+                refused, _ = self.finish(tid, at)
+                subprocess.run(["git", "-C", self.repo, "config", "--unset", key], check=True)
+                self.assertTrue(refused and "test_mod.Reaches" in refused[0], refused)
+        attributes = os.path.join(at, ".gitattributes")
+        for line in ("*.py -diff\n", "*.py diff=quiet\n"):  # the change's own file can hide it: no text shown, or a driver's
+            with self.subTest(attributes=line):
+                subprocess.run(["git", "-C", self.repo, "config", "diff.quiet.textconv", "true"], check=True)
+                self.write(attributes, line)
+                refused, _ = self.finish(tid, at)
+                os.remove(attributes)
+                self.assertTrue(refused and "test_mod.Reaches" in refused[0], refused)
+        self.fm("task", "ac", tid, "add", "the changed class :: python3 plugin/tests/run.py test_mod.Reaches", cwd=at)
+        self.assertEqual(self.finish(tid, at)[0], [], "another criterion runs the class")
 
 
 if __name__ == "__main__":

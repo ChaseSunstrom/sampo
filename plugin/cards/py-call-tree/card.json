@@ -1,0 +1,44 @@
+{
+  "name": "py-call-tree",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Print the call tree of one Python function or method, following only calls to functions and methods the same file defines, down to a given depth, with each call's line; a call to a name the file does not define is marked external and a recursive call is marked as one.",
+  "examples": ["show the call tree of this Python function", "which functions does this function call, and what do those call", "trace the calls below a method in the same file", "print the call chain under this function, two levels deep", 
+    "what does main call in app.py, two levels down",
+    "print the call tree of Store.get in store.py",
+    "which helpers does process_order reach in orders.py",
+    "trace the calls from run in cli.py, one level only",
+    "show what the function parse calls in this file and what those call",
+    "the call chain under handle_request, with line numbers",
+    "does load_config call anything that calls back into it"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path", "fn"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "a Python source file relative to the worktree (.py or .pyi)"
+      },
+      "fn": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "pattern": "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*",
+        "description": "the function or method to root the tree at: a name such as main, or Class.method for a method"
+      },
+      "depth": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 6,
+        "default": 2,
+        "description": "how many levels of calls to show below the root (1: the root's own calls)"
+      }
+    }
+  },
+  "files": ["$path"]
+}

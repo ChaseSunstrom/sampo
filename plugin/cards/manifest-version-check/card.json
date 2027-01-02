@@ -1,0 +1,31 @@
+{
+  "name": "manifest-version-check",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Read the version each manifest under a folder or glob declares (package.json, pyproject.toml, Cargo.toml, setup.cfg, pom.xml, build.gradle, Chart.yaml and top-level __version__ strings in Python files), each with its file and line, and say whether they all agree; a manifest with no version or one that won't parse is listed apart.",
+  "examples": ["check that every manifest declares the same version", "do package.json and pyproject.toml declare the same version", "which manifest declares another version than the rest", "are the version numbers in the manifests consistent", 
+    "do the version numbers in the package and pyproject files match",
+    "is the version the same in every manifest of this repo",
+    "which manifests disagree about the release version",
+    "list each manifest's version and flag any mismatch",
+    "what version does Cargo.toml, pom.xml and Chart.yaml each declare",
+    "check the version strings across the project files before I tag",
+    "are the __version__ values in the Python packages consistent"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the folder or glob to search, relative to the worktree: a folder such as services/api (its files are searched), or * for the whole tree; a dot (.) is refused, so use *"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

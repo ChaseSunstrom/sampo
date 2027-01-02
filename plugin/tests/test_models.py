@@ -1,6 +1,7 @@
 """T-1211: fmmodels, the stdlib model client for fm code. Every request goes to an in-process fake server; no test
 reaches the real network."""
 import http.server
+import io
 import json
 import os
 import socket
@@ -10,6 +11,7 @@ import time
 import types
 import unittest
 import unittest.mock
+import urllib.error
 
 import helpers  # noqa: F401  (puts plugin/lib on sys.path)
 from sampo import models as m
@@ -1024,6 +1026,32 @@ class NoteCallWhere(unittest.TestCase):  # T-3017
             env.update(SAMPO_CALLS=os.path.join(d, "parent.jsonl"), FOREMAN_HOME=os.path.join(d, "home"))
             out = subprocess.run([sys.executable, "-c", code, lib], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(out.stdout.strip().splitlines()[-1], os.path.join(d, "parent.jsonl"), out.stderr[-500:])
+
+
+class Circles(unittest.TestCase):
+    """T-15253: Qwen 4 can think "OK. Making the call." until its room is gone. The stream is left there, and the work goes on."""
+    def whole(self, thought, **end):
+        parts = [dict(delta=dict(reasoning=thought[i:i + 40])) for i in range(0, len(thought), 40)] + [
+            dict(delta=dict(end), finish_reason="stop")]
+        self.stream = io.BytesIO(b"".join(b"data: " + json.dumps(dict(choices=[x])).encode() + b"\n" for x in parts) + b"data: [DONE]\n")
+        self.stream.read1 = lambda n, read=self.stream.read: read(min(n, 2000))
+        return json.loads(m._whole(self.stream, 60))["choices"][0]
+
+    def test_a_thought_that_goes_round_is_ended_and_keeps_what_was_thought_before(self):
+        real = "\n".join(f"file{n}.py calls helper_{n * 7 % 31} with {n * n} rows." for n in range(120))
+        got = self.whole(real + "\n\nOK.\n\nMaking the call.\n\nLet me do it.\n\nI'm making the call now." * 900, content="done")
+        self.assertEqual((got["finish_reason"], got["message"]["content"]), ("length", ""))
+        self.assertTrue(got["message"]["reasoning"].startswith(real[:-1900]))  # a piece of it may stand in the end that is cut short
+        self.assertLess(got["message"]["reasoning"].count("Let me do it."), 60)
+        self.assertLess(len(got["message"]["reasoning"]), len(real) + 4500)
+        self.assertGreater(len(self.stream.read()), 100_000, "the rest of the stream is not waited for")
+
+    def test_a_long_thought_and_a_repetitive_answer_are_left_alone(self):
+        import random
+        words = open(m.__file__, encoding="utf-8").read().split()
+        thought = " ".join(random.Random(4).choices(words, k=6000))
+        got = self.whole(thought, content="| a | b |\n" * 2000)
+        self.assertEqual((got["finish_reason"], got["message"]["reasoning"], len(got["message"]["content"])), ("stop", thought, 20000))
 
 
 class ExtractJson(unittest.TestCase):
@@ -2391,6 +2419,55 @@ class BusyWaitLedger(Base):  # T-10447: every call that sleeps on a 429 or a 5xx
         self.log.side_effect = None
         m._note_wait("http://h:8/x?key=SECRET", [(429, 1.0)])
         self.assertEqual(self.log.call_args.kwargs["data"]["endpoint"], "http://h:8/x")
+
+
+class _Opened:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, n):
+        return self.body
+
+
+class RetryRoom(Base):  # T-15066: one deadline over all attempts of a call, inside the time its caller gave
+    def test_a_5xx_is_not_retried_when_the_next_try_would_end_past_the_callers_time(self):
+        calls = []
+
+        class Slow:  # each try takes 0.3 s and answers 500: the caller's room is 1 s
+            def open(self, req, timeout=None):
+                calls.append(timeout)
+                time.sleep(0.3)
+                raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, io.BytesIO(b"down"))
+        waits = []
+        t0 = time.monotonic()
+        with self.assertRaises(m.ModelError) as cm:
+            m._send_retrying("http://127.0.0.1:9/v1", {"model": "m"}, {}, 1.0, "", waits, Slow())
+        took = time.monotonic() - t0
+        self.assertEqual(cm.exception.status, 500)
+        self.assertEqual(len(calls), 1, "a 1 s backoff after 0.3 s and a 1 s try would end past the room: no retry")
+        self.assertEqual(waits, [])
+        self.assertLess(took, 1.0, "the whole call stays inside the caller's time")
+
+    def test_a_5xx_retry_that_fits_the_callers_time_still_happens_and_the_tries_share_it(self):
+        calls = []
+
+        class Once:  # the first try answers 500 at once; the second answers the reply
+            def open(self, req, timeout=None):
+                calls.append(timeout)
+                if len(calls) == 1:
+                    raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, io.BytesIO(b"down"))
+                return _Opened(b'{"choices": []}')
+        waits = []
+        self.assertEqual(m._send_retrying("http://127.0.0.1:9/v1", {"model": "m"}, {}, 10.0, "", waits, Once()), {"choices": []})
+        self.assertEqual(waits, [(500, 1.0)])
+        self.assertEqual(len(calls), 2)
+        self.assertLessEqual(calls[1], calls[0], "the second try gets what is left of the room, not a fresh one")
 
 
 from helpers import ForemanTestCase  # noqa: E402  (the verb's tests need a project)

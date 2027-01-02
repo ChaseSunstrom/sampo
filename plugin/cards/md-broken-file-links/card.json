@@ -1,0 +1,31 @@
+{
+  "name": "md-broken-file-links",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the relative file links and image paths of the Markdown files in a folder or glob whose target file is missing, each with its file, line and target as written, and count the links left unjudged because their target lies outside that folder.",
+  "examples": [
+    "which links in the docs folder point at files that are gone",
+    "are there any broken image paths in the markdown under docs",
+    "check every relative link in the README and the docs for a missing target",
+    "list the dead file links in docs/*.md with their line numbers",
+    "which images does the documentation reference that do not exist",
+    "any Markdown link to a file that was moved or deleted in this repo",
+    "find the broken local links before I publish the docs"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the Markdown files to check, relative to the worktree: a folder such as docs (its files, nested ones too), a glob such as docs/*.md, or * for the whole tree; a glob of . is refused, so name * for the whole tree"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

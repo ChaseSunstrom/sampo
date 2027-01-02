@@ -1,0 +1,31 @@
+{
+  "name": "imports-list-any",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List every import, include, require, use or using line of one source file in Python, JS/TS, Go, Rust, Java, Kotlin, C-family, C#, Ruby, PHP or Swift, each with its line, form and module.",
+  "examples": ["list the imports of this file with their line numbers", "what does this Go file import, line by line", "show the import statements of this source file, with line numbers", "which modules does this file import or require", "list every use line of this Rust file", 
+    "what does src/app.ts import, with line numbers",
+    "list the requires and imports in this Ruby file",
+    "which modules does handler.go pull in",
+    "show the using lines of Service.cs",
+    "what does lib.rs use, and where",
+    "every #include in this C file",
+    "the import statements of models.py, with where each one sits",
+    "list the imports of Main.kt"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["path"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "one source file relative to the worktree"
+      }
+    }
+  },
+  "files": ["$path"]
+}

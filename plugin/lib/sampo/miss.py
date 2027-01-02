@@ -111,6 +111,14 @@ def _gates_run_pytest(p):
     return m is None or any("pytest" in g for g in m.get("gates") or [])
 
 
+def _stands(p, b, tip):
+    """T-15847: whether what an accept set aside at `tip` still counts: the lane is accepted at that tip and has no commit
+    since (its folder's HEAD). Accepted_tip alone would not do: it keeps the old tip until the next accept."""
+    lane = b.meta.get("lane")
+    return tip == b.meta.get("accepted_tip") and (not lane or not os.path.isdir(lane)
+                                                  or c._git(lane, "rev-parse", "HEAD", fresh=True).strip() == tip)
+
+
 def open_misses(p, b):
     """[{name, cmd, kind, key, ts}], the newest miss of each command logged on this task that nothing has resolved."""
     evs = [e for e in c.ledger_events(p, KINDS, since=str(b.meta.get("created") or "")) if e.get("task") == b.id]
@@ -160,7 +168,8 @@ def open_misses(p, b):
         for e in evs[i + 1:]:
             x, ev = _data(e), e.get("event")
             if ev == "miss_resolved":
-                done = done or x.get("name") == name and x.get("key") in accepted
+                done = done or (x.get("name") == name and x.get("key") in accepted
+                                and (not x.get("tip") or _stands(p, b, x["tip"])))
             elif ev == "tool_proved":
                 done = done or x.get("name") == name
             elif ev == "fix_paired":
@@ -188,14 +197,14 @@ def on_pass(p, b, sid, cmd):
         c.log_event(p, "miss_resolved", task=b.id, session=sid, data={"name": m["name"], "key": m["key"]})
 
 
-def gaps(p, b):
-    """One line per open miss, for the refusal fm task finish and fm task done give. `fm task finish --run CMD` is
-    refused before it runs, so the way to run the command green is fm task evidence."""
+def gaps(p, b, misses=None):
+    """One line per open miss (or per one of `misses`), for the refusal fm task finish and fm task done give. `fm task
+    finish --run CMD` is refused before it runs, so the way to run the command green is fm task evidence."""
     return [f"capability miss: `{m['name']}` (ran `{c.defang(c.plain(m['cmd']))}`) is unresolved; find it "
             f"(fm which \"{m['name']}\"), or build and test it (fm new tool NAME), then run the command green with "
             f"fm task evidence {b.id} --step N --run '<the command>' (or queue the grant, fm ask {b.id} plugin, with a "
             f"fallback step that passes); only a later passing run closes it, no flag, typed line or file does; "
-            f"fm task block {b.id} \"<why>\" is the way out" for m in open_misses(p, b)]
+            f"fm task block {b.id} \"<why>\" is the way out" for m in (open_misses(p, b) if misses is None else misses)]
 
 
 def safe_gaps(p, b, *, strict=False):
@@ -230,15 +239,27 @@ def invoked(name, *texts):
     return any(re.search(pat, t or "") for t in texts)
 
 
-def set_aside(p, b, sid, texts, why):
+def detours(p, b, cmds, lines=None):
+    """The open misses that are only a tool tried and gone on without: none of these commands names it. With `lines` (what a
+    lane adds, T-15847), none of those names it either, a module's package counts as its name, and the run that missed it has
+    to name it itself: `python3 -c 'import numpy'` tried numpy, while a `make test` that finds no jq needs it. Read only."""
+    def tried(m):
+        names = {m["name"], m["name"].split(".")[0] if lines is not None and m["kind"] == "module" else m["name"]}
+        return not any(invoked(n, *cmds, *(lines or ())) for n in names) and (
+            lines is None or any(invoked(n, m["cmd"]) for n in names))
+    return [m for m in open_misses(p, b) if tried(m)]
+
+
+def set_aside(p, b, sid, texts, why, *, lines=None, tip=""):
     """T-4593: fm code's close sets aside the open misses whose tool none of these commands (the criteria's verifies,
     the keep check) invokes: a tool the run tried and went on without needs nothing resolved. Logged as `miss_resolved`
-    with the reason, the gate's own record, so the audit trail shows it. The names set aside, once each."""
+    with the reason, the gate's own record, so the audit trail shows it. The names set aside, once each. T-15847: a lane's
+    accept does the same, reads the lines the lane adds too (train._lane_texts) and names the tip it read: the record
+    counts while the lane is accepted at that tip, so a later round that needs the tool is asked again."""
     names = []
-    for m in open_misses(p, b):
-        if invoked(m["name"], *texts):
-            continue
-        c.log_event(p, "miss_resolved", task=b.id, session=sid, data={"name": m["name"], "key": m["key"], "why": why})
+    for m in detours(p, b, texts, lines):
+        c.log_event(p, "miss_resolved", task=b.id, session=sid,
+                    data={"name": m["name"], "key": m["key"], "why": why, **({"tip": tip} if tip else {})})
         if m["name"] not in names:
             names.append(m["name"])
     return names

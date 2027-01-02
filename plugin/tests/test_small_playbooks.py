@@ -94,6 +94,20 @@ class SmallBatch(ForemanTestCase):
         self.assertIn("1 of 2 variants kept", note)
         self.assertIn("Set a lock_timeout", self.sc.variant_for("fix/migration", "gpu-q"))
 
+    def test_a_card_whose_own_code_raises_is_its_row_error_and_the_batch_goes_on(self):  # T-15004
+        real = self.sc.variant
+
+        def broken(p, name, profile):
+            if name == FIX:
+                raise RuntimeError("the card's code broke")
+            return real(p, name, profile)
+        with mock.patch.object(self.sc, "variant", side_effect=broken):
+            r = self.sc.batch(self.p, "gpu-q", names=[FIX, "references/zz/missing.md"])
+        self.assertEqual(r["tried"], 2, "the batch went on past the card that raised")
+        self.assertFalse(r["rows"][0]["kept"])
+        self.assertIn("RuntimeError: the card's code broke", r["rows"][0]["why"])
+        self.assertTrue(r["rows"][1]["why"], "the next playbook still gets its row")
+
     def test_a_variant_that_lifts_less_is_not_kept_and_the_note_says_so(self):
         self.variant = WEAK
         r = self.sc.batch(self.p, "gpu-q", names=[FIX])

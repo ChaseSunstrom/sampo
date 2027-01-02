@@ -49,3 +49,4 @@ bundletool build-apks --bundle=app/build/outputs/bundle/release/app-release.aab 
 - [ ] Mapping and symbol files are uploaded.
 - [ ] Permissions, target SDK and the Data safety form are consistent.
 - [ ] Rollout is staged with a stop condition.
+- [ ] The update screen shows the installed `versionName`, the newest version on the feed and a waiting-for-Android state, and a phone check of "check for updates" finds and installs the newest build.

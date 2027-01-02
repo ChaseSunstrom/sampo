@@ -10,7 +10,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, read_text
 
 from sampo import breaker
 from sampo import core as c
@@ -338,7 +338,8 @@ class Deadline(Base):
                 self.quick(stage, 4, breaker.MIN_RUNS - 2)
                 self.assertEqual(breaker.limit_s(self.p, stage), breaker.DEFAULT_S[stage], "one run too few")
                 self.quick(stage, 4, 1)
-                self.assertEqual(breaker.limit_s(self.p, stage), breaker.FACTOR * 4, "enough runs to know its p90")
+                own = breaker.DEFAULT_S[stage] if stage == "review" else breaker.FACTOR * 4  # T-15532: refused reviews are quick too
+                self.assertEqual(breaker.limit_s(self.p, stage), own, "enough runs to know its p90")
 
     def test_Deadline_a_long_first_run_lengthens_it_at_once(self):  # T-14758: only a cut below the default waits for more runs
         self.quick("land", 1700, 1)
@@ -520,10 +521,10 @@ class Deadline(Base):
 
     def test_Deadline_a_review_that_ran_nothing_is_no_sample_of_its_stage(self):
         # T-7047 review: a review answered wholly from the verdict cache logs a few ms; it must not set the review's p90
-        for secs in (100, 110, 120, 130, 140, 150, 160, 170, 180, 190):
+        for secs in range(1000, 2000, 100):
             c.log_event(self.p, "stage_timed", data={"stage": "review", "secs": secs, "stopped": False, "ran": True})
         c.log_event(self.p, "stage_timed", data={"stage": "review", "secs": 0.004, "stopped": False, "ran": False})
-        self.assertEqual(breaker.limit_s(self.p, "review"), 2 * 180)  # nearest-rank p90 of ten runs is the ninth: 180
+        self.assertEqual(breaker.limit_s(self.p, "review"), 2 * 1800)  # nearest-rank p90 of ten runs is the ninth: 1800
 
     def test_Deadline_a_stage_opened_without_a_run_is_not_sampled(self):
         with breaker.stage(self.p, "review", tid="T-0001", ran=False):
@@ -563,8 +564,10 @@ class Deadline(Base):
 class HookBreaker(ForemanTestCase):
     """T-0087: the hook breaker (hooks.py), which is kept beside the lane breakers of T-7047."""
     def log_lines(self):
+        from sampo import doctor
         path = os.path.join(self.home, "state", "logs", "hooks.log")
-        return open(path).read().count("\n") if os.path.exists(path) else 0
+        # T-16034: the stage clock's line about a slow call is no error, and a loaded host writes one
+        return sum(not doctor._HOOK_TIMING.match(x) for x in read_text(path).splitlines()) if os.path.exists(path) else 0
 
     def bad(self, event):
         """A hook whose handler fails: a planted fault (a sitecustomize), since malformed input is a refusal that never

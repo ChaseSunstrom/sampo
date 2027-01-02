@@ -32,6 +32,9 @@ FM = os.path.join(PLUGIN, "bin", "fm")
 HOOK = os.path.join(PLUGIN, "hooks", "hook")
 FM_TRUSTING = os.path.join(PLUGIN, "tests", "fixtures", "fm_trusting.py")  # T-2282: bin/fm with a test home as the user's
 HOOK_TRUSTING = os.path.join(PLUGIN, "tests", "fixtures", "hook_trusting.py")  # T-5378: hooks/hook, no consent reader failing closed
+# T-15275: Kalevala and Genesis are switched off for users (sampo/rune.retired_off). Their own tests drive the verbs the switch
+# refuses, so the suite sets the seam here, for every test and every sampo it starts; test_tree checks the switch itself
+os.environ.setdefault("SAMPO_RETIRED_ENGINES_TESTED", "1")
 RELAY = "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:4]).returncode)"
 # T-5870: a lane worker of the runner closes nothing (cli.refuse_headless_landing). A stub worker that ends with a close stands in
 # for the lead there too, so that one step runs without the marks of a lane worker (core.BUILDER_MARKS).
@@ -601,8 +604,9 @@ def anim_time(stamps, since=None, cap=0.1):
 def devtools(browser, url, profile, init, media, at, expr, timeout=60, until=None):
     """Open `url` in a headless Chromium driven over --remote-debugging-pipe (it reads fd 3 and writes fd 4,
     NUL-separated JSON: no websocket, stdlib only), `init` run before any page script and `media` emulated; `expr`
-    evaluated at each of `at` seconds of real time, stopping early once `until(values so far)` holds (T-1728). The
-    values, in order (None where expr threw); the browser is killed either way. `timeout` is past the last of `at`."""
+    evaluated at each of `at` seconds of real time (each at least its gap after the answer before it), stopping early once
+    `until(values so far)` holds (T-1728). The values, in order (None where expr threw); the browser is killed either way.
+    `timeout` is past the last of `at`."""
     import fcntl
     import select
     import signal
@@ -650,17 +654,18 @@ def devtools(browser, url, profile, init, media, at, expr, timeout=60, until=Non
                 return got.get("result", {})
 
     try:
-        start = time.monotonic()
         sid = call("Target.attachToTarget", targetId=call("Target.createTarget", url="about:blank")["targetId"],
                    flatten=True)["sessionId"]
         call("Page.enable", sid)
         call("Page.addScriptToEvaluateOnNewDocument", sid, source=init)
         call("Emulation.setEmulatedMedia", sid, features=[{"name": k, "value": v} for k, v in media])
         call("Page.navigate", sid, url=url)
-        got = []
+        got, last, prev = [], time.monotonic(), 0
         for s in at:
-            time.sleep(max(0.0, s - (time.monotonic() - start)))
+            # counted from the last answer: a browser that starts late on a loaded machine would otherwise answer two looks at once
+            time.sleep(max(0.0, s - prev - (time.monotonic() - last)))
             got.append(call("Runtime.evaluate", sid, expression=expr, returnByValue=True)["result"].get("value"))
+            last, prev = time.monotonic(), s
             if until and until(got):
                 break
         return got
@@ -1130,7 +1135,7 @@ class SampoTestCase(unittest.TestCase):
                          env=dict(env or {}, FOREMAN_NO_PROMPT_MAC="", FOREMAN_DRIVE_TASK="", FOREMAN_WORKER_OF="",
                                   CLAUDE_CODE_ENTRYPOINT=""), flags=[])
 
-    def hook(self, event, payload, env=None, timeout=10, flags=None, nested=False):
+    def hook(self, event, payload, env=None, timeout=30, flags=None, nested=False):  # T-15213: a hang guard; 10 s was passed on a hosted runner
         e = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_HOOK_SLACK=str(busy_factor()),  # T-3366
                  FOREMAN_NO_PROMPT_MAC="1")  # T-4844: a hook process in a test never opens the account's real MAC key
         if hasattr(self, "tmp"):  # T-4845: it checks steers with the test's key; a bare case (no setUp) keeps the env's

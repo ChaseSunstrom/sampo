@@ -529,7 +529,7 @@ class OwnReview(GuardCase):
 
     def test_the_lane_that_wrote_the_code_does_not_certify_it(self):
         ids = ("Code id: " + "a" * 64, "Code id: " + "b" * 64)
-        for r in (self.edit(*ids), self.edit("a" * 64, "b" * 64), self.edit("aaaa", "bbbb", replace_all=True), self.edit("nothing found\n", "nothing found\n- 2026-12-23 (T-2): fine.\n"),
+        for r in (self.edit(*ids), self.edit("# Factory\n", "# Factory\n\nHub code id: " + "b" * 64 + "\n"), self.edit("a" * 64, "b" * 64), self.edit("aaaa", "bbbb", replace_all=True), self.edit("nothing found\n", "nothing found\n- 2026-12-23 (T-2): fine.\n"),
                   self.edit("nothing found", "two lows found"), self.edit("## Re-stamps", "## Older"), self.edit(ids[0] + "\n", ""), self.edit("- 2026-12-01", "- 2026-12-02"),
                   g.check("Write", {"file_path": self.page, "content": self.PAGE.replace("a" * 64, "b" * 64)}, self.here()), g.check("Write", {"file_path": self.page}, self.here()),
                   g.check("MultiEdit", {"file_path": "docs/factory-security.md", "edits": [{"old_string": "loopback", "new_string": "::1"}, {"old_string": "a" * 64, "new_string": "b" * 64}]}, self.here())):
@@ -544,12 +544,13 @@ class OwnReview(GuardCase):
                 self.assertBlocked(g.check("Bash", {"command": cmd}, self.here()), "confine", cmd)
 
     def test_a_patch_is_read_wherever_it_comes_from(self):
-        for name, line in (("own.patch", "Code id: b"), ("other.patch", "The hub listens on ::1.")):
+        for name, line in (("own.patch", "Code id: b"), ("hub.patch", "Hub code id: b"), ("other.patch", "The hub listens on ::1.")):
             with open(os.path.join(self.repo, name), "w", encoding="utf-8") as f:
                 f.write(f"--- a/docs/factory-security.md\n+++ b/docs/factory-security.md\n@@ -3 +3 @@\n-x\n+{line}\n")
         for cmd in ("git apply {}", "git apply < {}", "cat {} | git apply", "patch -p1 < {}", "patch -p1 -i {}", "git apply --index -- ./{}"):
             with self.subTest(cmd=cmd):
-                self.assertBlocked(g.check("Bash", {"command": cmd.format("own.patch")}, self.here()), "confine", cmd)
+                for own in ("own.patch", "hub.patch"):
+                    self.assertBlocked(g.check("Bash", {"command": cmd.format(own)}, self.here()), "confine", cmd)
                 self.assertIsNone(g.check("Bash", {"command": cmd.format("other.patch")}, self.here()), cmd)
         with mock.patch.object(g.os.path, "getsize", return_value=1 << 25):
             self.assertBlocked(g.check("Bash", {"command": "git apply other.patch"}, self.here()), "confine", "a patch nobody looks through")

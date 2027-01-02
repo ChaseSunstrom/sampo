@@ -6908,6 +6908,21 @@ def cmd_exam(args):
         if action == "long":  # T-2258: the long-horizon tier
             from sampo import long
             return long.cmd(p, args)
+        if action == "lead":  # T-15253: a model as the lead of several workers
+            from sampo import leadexam
+            return leadexam.cmd(p, args)
+        if action == "art":  # T-15254: a model as a designer
+            from sampo import artexam
+            return artexam.cmd(p, args)
+        if action == "review":  # T-15429: a model as a reviewer
+            from sampo import reviewexam
+            return reviewexam.cmd(p, args)
+        if action == "papers":  # T-15513: a model that finds things out and writes them down
+            from sampo import papersexam
+            return papersexam.cmd(p, args)
+        if action == "plan":  # T-15519: a model as a planner
+            from sampo import planexam
+            return planexam.cmd(p, args)
         if action == "models":  # T-2887: sampo louhi models run|show, the decision and embedding arms
             if getattr(args, "verdict", None) is not None and not getattr(args, "verifier", False):  # T-8992
                 raise cli.UsageError("--verdict needs --verifier (sampo exam models --verifier --verdict ID)")

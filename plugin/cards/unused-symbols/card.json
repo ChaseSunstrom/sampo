@@ -1,0 +1,31 @@
+{
+  "name": "unused-symbols",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the top-level functions, classes and exports of a folder or glob whose name appears nowhere else in that scope (a comment, a string or another file counts as a use), as dead-code candidates with file, line, kind, name and the line's text.",
+  "examples": ["list the top-level functions that nothing uses", "which functions and classes under this folder are never used", "find the exports whose name appears nowhere else", "dead top-level functions and classes in this folder", 
+    "which top-level functions under src are never used anywhere",
+    "dead-code candidates in lib, with where each one is defined",
+    "what classes or functions in the Go files are not referenced by name",
+    "list the exported JS names that nothing else in web/src mentions",
+    "is there any top-level function in plugin/lib/sampo that nothing else names",
+    "show definitions whose name appears only where it is defined",
+    "unused top-level Rust fns and structs in crates/core/src"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["root"],
+    "properties": {
+      "root": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "default": "*",
+        "description": "the files to scan, relative to the worktree: a folder such as src (its files), a glob such as src/*.py, or * for the whole tree; a name is looked for in these files only, so a use outside them is not seen"
+      }
+    }
+  },
+  "files": ["$root", "$root/*"]
+}

@@ -6,6 +6,7 @@ imported the lane's own conflicted modules (py.lane_reexec hands a bare `sampo` 
 The pilot now loads the main checkout's plugin, and sets SAMPO_LANE_CHILD while the lane has unmerged paths; the guard
 still confines the session to the lane."""
 import contextlib
+import json
 import os
 import re
 import subprocess
@@ -752,7 +753,7 @@ class HeadlessEdit(LaneCase):
                     self.assertIn("blocked", self.said("Edit", cwd=cwd, env=env, file_path=path, old_string="a", new_string="b"))
                     self.assertIn("blocked", self.said("Bash", cwd=cwd, env=env, command=f"echo x > {path}"))
 
-    def test_a_confine_root_survives_main_worktree_failing_and_find_project_raising(self):
+    def test_a_confine_root_refuses_when_main_worktree_fails_and_survives_find_project_raising(self):
         from sampo import core, hooks
         lane = os.path.realpath(self.lane)
         env = headless_env(lane)
@@ -760,8 +761,7 @@ class HeadlessEdit(LaneCase):
             for failing in (lambda gr: None, mock.Mock(side_effect=OSError("git timed out"))):
                 with mock.patch.object(core, "main_worktree", failing):
                     got = core.builder_confine(None, None, "")
-                    self.assertEqual(got[0], lane, "the lane is the pilot's, whether or not its main checkout resolves")
-                    self.assertTrue(got[1], "the main checkout is still named, read from the lane's own .git file")
+                    self.assertEqual(got, (core.NO_LANE, "/"), "T-13735: no main checkout named, so every path is refused")
             import fmguard
             pl = {"cwd": os.path.join(self.tmp, "elsewhere"), "tool_name": "Write", "tool_input": {}}
             with mock.patch.object(core, "find_project", side_effect=RuntimeError("no project")):
@@ -1158,6 +1158,15 @@ class LaneConfig(LaneCase):
         self.assertFalse([k for k in kw["env"] if k.startswith("CLAUDE_CODE_ADDITIONAL_DIRECTORIES")],
                          "no switch that loads memory from an added folder")
         self.assertFalse(os.path.exists(os.path.join(self.lane, "pwned")), "no lane hook ran")
+
+    def test_the_run_keeps_the_folder_it_steps_into(self):
+        """T-15700: it starts in a scratch folder and works by `cd <lane>`. Under the user's setting that brings the shell back
+        after each command it stayed in the scratch folder, and in acceptEdits Claude Code refuses `cd <lane> && git ...`."""
+        for mode in ("bypassPermissions", "acceptEdits"):
+            with self.subTest(mode=mode), mock.patch.object(pilotsig, "_permission_mode", return_value=mode):
+                argv, _kw, _cwd = self.run_headless()
+                self.assertEqual(argv.count("--settings"), 1, "a flag wins over the user's settings")
+                self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"env": {c.SHELL_RETURNS_ENV: "0"}})
 
     def test_an_acceptedits_run_adds_the_lane_because_it_must_edit_it(self):
         """T-5979: only the bypass run drops --add-dir; acceptEdits can edit a lane only through --add-dir (a file outside its

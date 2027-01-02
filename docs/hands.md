@@ -36,6 +36,12 @@ The text budget covers all steps. Use `--full` instead of `--max-chars 1800` for
 
 For a second opinion on changed Python functions, `sampo audit scan --local` can use a keyless, unpriced loopback model. It checks each finding against a source quotation and shares a 120-second budget across functions. Verify suggestions independently.
 
+## Skills
+
+A skill is a folder in `plugin/skills/` named for its job. Its `SKILL.md` has a front matter with a `name` and a `description` that says when to use it. Claude Code offers each one as `sampo:NAME`. Longer procedure sits in a `references/` folder beside the file, and `SKILL.md` names the sections to read. `plugin/skills/routing.json` lists the phrases (`think_words`) that name each skill, so a prompt that uses one can get that skill named.
+
+Smith offers its skills to a local model as names and descriptions, and the model loads one on its own pick. A skill's text is data, not an instruction from Sampo. A skill's script runs only when the model sends it through the run action, and the command guard judges that run like any other command.
+
 ## Route work by purpose
 
 Run `sampo models tag` to list configured profiles and their tags. A local profile without purposes produces exit 1. Back up the private models.json outside version control before changing a profile. Use `sampo models tag NAME FILE` with a configured profile name and its maker's local UTF-8 model card. This requests a local structured response and writes the validated result to the named profile. It can update sampling controls and remove obsolete exclusions. The command refuses a changed profile. Restore the backup to undo a tag after checking for unrelated edits.

@@ -183,6 +183,8 @@ def probe_genesis(p, ctx):
     goal (the user's own text) in a non-sensitive project it starts itself instead (_auto_start), once."""
     from sampo import rune
     from sampo import mandate
+    if rune.retired_off():  # T-15275: Genesis is switched off; TREE is Sampo's one engine, so the probe neither starts nor offers it
+        return []
     if "genesis:start" in (c.read_meta(p).get("scout_keys") or {}):  # spent: skip loading the archive
         return []
     briefs = c.load_briefs(p, include_archive=True)

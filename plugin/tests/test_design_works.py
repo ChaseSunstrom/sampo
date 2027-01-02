@@ -54,7 +54,7 @@ class TextRatio(unittest.TestCase):
     def test_a_one_level_raster_difference_isnt_read_as_faint_text(self):
         class Shot:
             def __init__(self, words):
-                self.rgba = b"".join(w.to_bytes(4, sys.byteorder) for w in words)
+                self.width, self.rgba = len(words), b"".join(w.to_bytes(4, sys.byteorder) for w in words)
         white, black, grey = works._word("#ffffff"), works._word("#000000"), works._word("#a9b1c0")
         noise = works._word("#aab1c0")  # the bar's own grey, one level off where the tiles rasterised apart
         with_text = [black] * 40 + [noise] * 30 + [white] * 30
@@ -66,7 +66,7 @@ class TextRatio(unittest.TestCase):
     def test_a_small_low_contrast_label_beside_large_good_text_is_judged(self):  # T-14199: it was dropped
         class Shot:
             def __init__(self, words):
-                self.rgba = b"".join(w.to_bytes(4, sys.byteorder) for w in words)
+                self.width, self.rgba = len(words), b"".join(w.to_bytes(4, sys.byteorder) for w in words)
         white, black = works._word("#ffffff"), works._word("#000000")
         panel, label = works._word("#1d3557"), works._word("#243650")  # a 6-pixel label, barely off its panel
         with_words = [black] * 60 + [white] * 20 + [label] * 6
@@ -74,6 +74,43 @@ class TextRatio(unittest.TestCase):
         ratio = works._text_ratio(with_words, without)
         self.assertLess(ratio, 1.5, ratio)  # the good text alone reads 21:1
         self.assertGreater(works._text_ratio([black] * 60 + [white] * 20, Shot([white] * 80)), 20)
+
+    @staticmethod
+    def page(*blocks, width=60, height=12, ground="#ffffff"):
+        """(with text, without) for a page of one ground and `blocks` of text: (x, y, w, h, colour or its columns)."""
+        words = [works._word(ground)] * (width * height)
+        for x, y, w, h, colour in blocks:
+            for row in range(y, y + h):
+                for col in range(w):
+                    words[row * width + x + col] = works._word(colour if isinstance(colour, str) else colour[col])
+        without = types.SimpleNamespace(width=width, rgba=works._word(ground).to_bytes(4, sys.byteorder) * (width * height))
+        return words, without
+
+    def test_a_faint_label_beside_black_text_on_one_ground_is_judged(self):  # T-3196
+        # by colour alone the grey lies between the ground and the black, so it read as the black's antialiasing
+        black, faint = (2, 2, 12, 8, "#000000"), (30, 2, 12, 8, "#c8c8c8")
+        self.assertGreater(works._text_ratio(*self.page(black)), 20)
+        ratio = works._text_ratio(*self.page(black, faint))
+        self.assertLess(ratio, works.TEXT_BAR)
+        self.assertAlmostEqual(ratio, works._text_ratio(*self.page(faint)), 2, "the faint label's own ratio")
+        below = works._text_ratio(*self.page((2, 0, 40, 4, "#000000"), (2, 8, 12, 4, "#c8c8c8")))
+        self.assertLess(below, works.TEXT_BAR, "a faint line under a black one")
+        # the row's end is not the next row's start: black at one edge doesn't speak for faint at the other
+        edges = works._text_ratio(*self.page((52, 2, 8, 8, "#000000"), (0, 3, 8, 8, "#c8c8c8")))
+        self.assertLess(edges, works.TEXT_BAR, "a faint label at the other end of the rows")
+
+    def test_the_antialiased_edge_of_a_black_glyph_is_no_faint_label(self):  # T-3196's other side
+        edge = ["#c8c8c8", "#808080", "#000000", "#000000", "#808080", "#c8c8c8"]
+        self.assertGreater(works._text_ratio(*self.page((4, 1, 6, 10, edge), (30, 1, 6, 10, edge))), 20)
+
+    def test_a_good_colour_short_of_full_ink_is_no_faint_label(self):  # 14 of 16 kit demos failed when each glyph was judged
+        black, muted = (2, 1, 12, 8, "#000000"), "#8c949b"  # 3.1:1: #59636e, 6.1:1, at 70% of its ink
+        self.assertGreater(works._text_ratio(*self.page(black, (30, 1, 6, 8, muted))), 20, "a thin word")
+        for name, w, h in (("dash", 13, 2), ("bar", 2, 10), ("dot", 3, 3)):
+            with self.subTest(name):  # half a pixel's ink on each side is all these ever show
+                self.assertGreater(works._text_ratio(*self.page(black, (30, 1, w, h, "#acb1b6"))), 20)
+        speck = [(30, 1, 4, 1, "#acb1b6"), (30, 2, 1, 3, "#acb1b6")]  # 4 px wide and tall, but 7 pixels in all
+        self.assertGreater(works._text_ratio(*self.page(black, *speck)), 20, "a speck is no word")
 
 
 class StaticGates(unittest.TestCase):
@@ -516,6 +553,18 @@ class Rendered(ForemanTestCase):
         self.assertRegex(r.stdout, r"1 of 2 works passed")
         shots = sorted(os.listdir(os.path.join(self.tmp, "renders")))
         self.assertEqual(shots, ["card-dark.png", "card-light.png", "faint-dark.png", "faint-light.png"])
+
+    def test_a_faint_caption_beside_black_text_fails_and_a_muted_one_passes(self):  # T-3196
+        def card(fill):
+            rows = "".join(f'<text x="20" y="{60 + 24 * i}" font-size="12" font-family="sans-serif" fill="{fill}">{t}</text>'
+                           for i, t in enumerate(("Updated 2 hours ago", "Paid \u2014 3 | 1 \u00b7 done - i l \u2013 a / 7")))
+            return f'<svg {NS} viewBox="0 0 640 240"><rect width="640" height="240" rx="12" fill="#ffffff"/>' \
+                   f'<text x="20" y="32" font-size="16" font-family="sans-serif" fill="#000000">Weekly report, week 51</text>' \
+                   f'{rows}</svg>'
+        got = self.check(("faint.svg", card("#b0b0b0")), ("muted.svg", card("#59636e")))
+        self.assertEqual(failed(got["faint.svg"]), ["contrast"], json.dumps(got["faint.svg"], indent=1))
+        self.assertRegex(gates(got["faint.svg"])["contrast"]["got"], r"^[12]\.\d+:1")
+        self.assertIs(gates(got["muted.svg"])["contrast"]["ok"], True, json.dumps(got["muted.svg"], indent=1))
 
     def test_a_document_figure_renders_near_its_size_and_is_told_apart_by_its_text(self):  # T-3247
         def doc(word):

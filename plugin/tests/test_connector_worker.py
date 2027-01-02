@@ -21,7 +21,8 @@ READS = {"state", "next", "profile", "recall", "research_list", "research_read",
          "batch"}  # refuses every tool below by name
 WRITES = {"connector_call": "sends", "do": "runs a routine's verbs", "decide": "sends its prompt to a model and books it",
           "task_new": "writes", "task_log": "writes", "task_set": "writes, grants", "task_ac": "writes", "task_evidence": "runs",
-          "task_finish": "runs", "capture": "writes", "intake": "writes", "lane": "writes"}
+          "task_finish": "runs", "capture": "writes", "intake": "writes", "lane": "writes",
+          "tree": "starts and stops a paid job (its status, plan and list only read)"}
 
 
 class EveryTool(ForemanTestCase):

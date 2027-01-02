@@ -14,7 +14,6 @@
  "test_claude.py": 1,
  "test_cli.py": 5,
  "test_cli_speed.py": 1,
- "test_close_gates.py": 1,
  "test_code.py": 1,
  "test_code_tui.py": 3,
  "test_code_worker.py": 2,
@@ -113,5 +112,5 @@
  "test_verifying.py": 1,
  "test_wait_deadline.py": 1,
  "test_ward_head.py": 1,
- "test_workers.py": 2
+ "test_workers.py": 1
 }

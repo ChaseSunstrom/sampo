@@ -9,8 +9,9 @@ headless runs):
   read_cc / read_code / read_headless        what each harness can read of its own context: the statusline's snapshot (or
                                              the transcript's last usage row), `sampo code`'s conversation against its
                                              room, a headless run's transcript
-  sinks                                      Claude Code: sink_tmux (typed into the pane, after tmuxpane.claude_here and a
-                                             strict screen check) or sink_line (the Stop hook prints it); `sampo code`:
+  sinks                                      Claude Code: sink_tmux (typed into the pane, after tmuxpane.ready: the pane is
+                                             Claude Code's and its screen idle) or sink_line (the Stop hook prints it,
+                                             when the pane is not Claude Code's); `sampo code`:
                                              code_tick (its own sight/trim already cuts old results: the keeper adds the
                                              journal row); headless: headless_row (the decision as a ledger row, nothing
                                              typed or printed)
@@ -298,20 +299,24 @@ def _pass(p, now, dry, only_sid, print_ok, tmux_ok, sdir, names, rows, cache_gat
             continue
         pane = snap.get("tmux_pane")
         pane = pane if tmuxpane.valid(pane) else None
-        usable, why_not = (False, "no tmux pane") if not (pane and tmux_ok) else tmuxpane.claude_here(pane, snap)
+        # T-10194: the one shared check (tmuxpane.ready) decides whether typing is safe. A refusal on a pane that is not
+        # Claude Code's own (or with no pane) is printed by the Stop hook; a refusal on Claude Code's pane (typed text, a
+        # dialog, a running turn) is only skipped, never printed.
+        # T-14201: the same ready call reports whether the pane is Claude Code's (seen), so a refusal needs no second look.
+        # A ready that reports nothing counts as Claude Code's: the skip is the safe side.
+        seen = {}
+        usable, why_not = (False, "no tmux pane") if not (pane and tmux_ok) else tmuxpane.ready(pane, snap, seen=seen)
         if not usable:
-            if not print_ok:
+            if not print_ok or (pane and tmux_ok and seen.get("claude", True)):
                 row["why"] = why_not
                 continue
             sink_line(row, why_not, q)
             how = "print"
         else:
-            state = tmuxpane.state(pane, strict=True)
-            if state != "idle":
-                row["why"] = {"gone": "no pane", "foreign": "not a Claude Code screen"}.get(state, state)
-                continue
             row.update(action="would send" if dry else "sent", why="", line=compact_text(q))
             how = "tmux"
+            # ponytail: ready and the send are two tmux calls, so a keystroke typed between them lands first. tmux has no
+            # atomic check-then-type; the window is a few milliseconds. Ceiling accepted: a lock tmux does not offer.
             if not dry and not sink_tmux(pane, row["line"]):
                 row.update(action="skipped", why="tmux failed")
                 row.pop("line", None)

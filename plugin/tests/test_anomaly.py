@@ -5,12 +5,13 @@ window files nothing."""
 import json
 import os
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 from helpers import ForemanTestCase
 
 from sampo import anomaly
-from sampo import core as c
+from sampo import core as c, eco
 
 DAY = 86400
 MIDNIGHT = int(time.time()) // DAY * DAY  # the start of today (UTC): a test's "today" events sit just after it
@@ -86,6 +87,24 @@ class Anomalies(Ledger):
         self.put("grant_refused", 0, 0)
         self.flush()
         self.assertEqual(self.found(), {}, "a signal that went quiet is not a spike")
+
+    def pause_then_busy(self, paused):  # T-15266: busy history, then `paused` days of one heartbeat, then a busy today
+        for d in range(paused + 1, paused + 11):
+            self.put("task_done", d, 40)
+            self.put("prompt", d, 60)
+        for d in range(1, paused + 1):
+            self.put("heartbeat", d, 1)
+        self.put("task_done", 0, 40)
+        self.put("prompt", 0, 60)
+        self.flush()
+
+    def test_ten_busy_ten_paused_and_one_busy_day_flags_nothing(self):  # T-15266: the brief's case
+        self.pause_then_busy(10)
+        self.assertEqual(self.found(), {})
+
+    def test_a_longer_pause_does_not_make_the_returning_busy_day_a_spike(self):  # T-15266: most days paused, median 0
+        self.pause_then_busy(15)
+        self.assertEqual(self.found(), {}, "paused days are no history: a busy day after them is the usual one")
 
     def test_a_ledger_too_young_for_a_baseline_says_nothing(self):
         self.history("grant_refused", 10, days=anomaly.MIN_DAYS - 2)
@@ -196,14 +215,16 @@ class Tick(Ledger):
         self.flush()
 
     def tasks(self):
-        return [b for b in c.load_briefs(self.p) if b.meta.get("trigger") == "anomaly"]
+        """The recorded anomalies (T-15386), each with the id of the one task that points at the record."""
+        point = [b.id for b in c.load_briefs(self.p) if eco.SMALL_KEY in b.section("Raw request")]
+        return [SimpleNamespace(id=point[0], title=row["text"].splitlines()[0], section=lambda _, text=row["text"]: text)
+                for row in eco.small_rows(self.p) if row["trigger"] == "anomaly"]
 
     def test_tick_files_the_deviation_as_one_discovered_capture(self):
         self.spike()
         got = anomaly.tick(self.p, MIDNIGHT + 43200)
         (b,) = self.tasks()
         self.assertEqual(got["captured"], [b.id])
-        self.assertEqual(b.meta.get("source"), "discovered")
         self.assertIn("grant_refused", b.title)
         self.assertIn("80", b.section("Raw request"))
 

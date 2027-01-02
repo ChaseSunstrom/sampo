@@ -132,6 +132,196 @@ class PmSettle(ForemanTestCase):
                 self.assertNotIn("settle_head", row)
                 self.assertNotIn("settled:", c.find_brief(self.p, self.tid).section("Log"))
 
+    def owing(self, check="test -f bad.txt"):
+        """T-9983's shape: a merge in conflict over a red check, which names no test class."""
+        sha = self.land("bad.txt", "fixed\n")
+        self.fm("check", "add", check)
+        slanes.pm_set(self.p, sha, state="conflict", classes=["check: " + check], behind_red=check)
+        return sha
+
+    def settle(self, sha, *answers, moves=0):
+        """One pass, each run answered in turn; trunk moves on during the first `moves` runs. (settled, [(commit, command, its keywords)])."""
+        left, ran = list(answers), []
+
+        def run(main, head, cmd, **kw):
+            ran.append((head, cmd, kw))
+            if len(ran) <= moves:
+                self.git("commit", "--allow-empty", "-qm", "concurrent change")
+            return left.pop(0)
+        with unittest.mock.patch.object(slanes, "_pm_strict_landing", return_value=True), \
+                unittest.mock.patch.object(slanes, "pm_cmd", return_value="the whole suite"), \
+                unittest.mock.patch.object(slanes, "_pm_cmd_at", side_effect=run):
+            got = slanes._pm_settle(self.p, self.repo, sha)
+        self.assertEqual(left, [], "every answer was asked for")
+        return got, ran
+
+    def why(self):
+        return c.ledger_events(self.p, ["postmerge_ended"])[-1]["data"]["why"]
+
+    def test_a_green_suite_of_hours_stands_though_trunk_moved_on_meanwhile(self):  # T-16055
+        check = "test -f bad.txt"
+        sha = self.owing(check)
+        head = self.git("rev-parse", "HEAD")
+        got, ran = self.settle(sha, (0, ""), (0, ""), moves=1)
+        self.assertEqual((got, [x[:2] for x in ran]), (False, [(head, "the whole suite"), (head, check)]))
+        self.assertIs(ran[0][2]["whole"], self.p, "sized, cut and gone on with as the check after a merge")
+        self.assertNotIn("whole", ran[1][2])
+        row = self.rec(sha)
+        self.assertEqual((row["state"], row["suite_green"], row.get("settle_head")), ("conflict", head, None))
+        self.assertIn(f"its whole suite is green on {head[:9]}", self.why())
+        newer = self.git("rev-parse", "HEAD")
+        got, ran = self.settle(sha, (1, "slow"))  # the check alone; red on a busy machine, so the next HEAD asks it again
+        self.assertEqual((got, [x[:2] for x in ran]), (False, [(newer, check)]))
+        row = self.rec(sha)
+        self.assertEqual((row["state"], row["suite_green"], row["settle_head"]), ("conflict", head, newer))
+        self.assertEqual(self.settle(sha), (False, []), "once per HEAD")
+        newest = self.land("newest.txt")
+        got, ran = self.settle(sha, (0, ""))
+        self.assertEqual((got, [x[:2] for x in ran]), (True, [(newest, check)]))
+        self.assertEqual(self.rec(sha)["state"], "settled")
+        self.assertIn(f"settled: its checks pass on {newest[:9]}, its whole suite on {head[:9]};", c.find_brief(self.p, self.tid).section("Log"))
+
+    def test_a_record_that_owes_no_check_settles_on_the_suite_that_was_green(self):  # T-16055
+        sha = self.land("a.txt")
+        slanes.pm_set(self.p, sha, state="conflict", classes=[])
+        self.assertFalse(self.settle(sha, (0, ""), moves=1)[0], "trunk moved: no write on a HEAD nobody looked at")
+        self.assertEqual(self.settle(sha), (True, []), "nothing is left to run")
+        self.assertEqual(self.rec(sha)["state"], "settled")
+
+    def test_the_reds_of_a_suite_are_told_though_trunk_moved_on(self):  # T-16055
+        sha = self.owing()
+        head = self.git("rev-parse", "HEAD")
+        red = "FAIL: test_it (test_other.Check.test_it)\n  failed class: test_other.Check\n"
+        self.assertFalse(self.settle(sha, (1, red), (1, red), (1, red), moves=1)[0])  # the suite, and its red class alone twice
+        self.assertIn(f"red on {head[:9]}", self.why())
+        self.assertNotIn("settle_head", self.rec(sha))
+        self.assertFalse(self.rec(sha).get("suite_green"))
+
+    def test_a_suite_green_on_a_commit_trunk_lost_answers_nothing(self):  # T-16055
+        sha = self.owing()
+        self.git("commit", "--allow-empty", "-qm", "gone soon")
+        self.assertFalse(self.settle(sha, (0, ""), (1, ""))[0])
+        self.assertEqual(self.rec(sha)["suite_green"], self.git("rev-parse", "HEAD"))
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual([x[1] for x in self.settle(sha, (0, ""), (0, ""))[1]], ["the whole suite", "test -f bad.txt"])
+
+    def test_a_suite_green_before_this_red_answers_nothing(self):  # T-16055: the record was verified again in between
+        sha = self.owing()
+        slanes.pm_set(self.p, sha, suite_green=self.git("rev-parse", "HEAD"), suite_at=OLD)
+        self.assertEqual([x[1] for x in self.settle(sha, (0, ""), (0, ""))[1]], ["the whole suite", "test -f bad.txt"])
+
+    def test_a_suite_that_was_cut_is_gone_on_with_and_not_for_ever(self):  # T-16055
+        sha = self.owing()
+        head = self.git("rev-parse", "HEAD")
+        for n in range(1, slanes.SETTLE_TRIES):
+            self.assertFalse(self.settle(sha, None)[0])
+            self.assertNotIn("settle_head", self.rec(sha), "not stamped: the next pass goes on with this tree")
+            self.assertIn(f"did not end on {head[:9]}, try {n} of {slanes.SETTLE_TRIES}", self.why())
+        self.assertFalse(self.settle(sha, None)[0])
+        self.assertEqual(self.rec(sha)["settle_head"], head, "the last try: this HEAD is left alone")
+        self.git("commit", "--allow-empty", "-qm", "newer")
+        self.assertFalse(self.settle(sha, None)[0])
+        self.assertEqual(self.rec(sha)["suite_short"]["n"], 1, "a new HEAD has its own tries")
+
+    def test_a_record_with_classes_that_owes_the_suite_runs_it_the_same_way(self):  # T-16055: the second place a whole suite starts
+        sha = self.land("a.txt")
+        slanes.pm_set(self.p, sha, state="conflict", classes=["m.A"], owed_suite=True)
+        head = self.git("rev-parse", "HEAD")
+        got, ran = self.settle(sha, (0, ""), (0, ""), moves=2)
+        self.assertEqual((got, [("whole" in x[2]) for x in ran]), (False, [False, True]), "its classes first, then the suite")
+        self.assertEqual(self.rec(sha)["suite_green"], head)
+        newer = self.git("rev-parse", "HEAD")
+        self.git("reset", "-q", "--hard", head + "~1")  # trunk lost the commit: the suite is owed again, not its classes alone
+        self.assertEqual(["whole" in x[2] for x in self.settle(sha, (0, ""), None)[1]], [False, True])
+        self.git("reset", "-q", "--hard", newer)
+        self.assertEqual(self.settle(sha), (True, []))
+        self.assertIn(f"settled: the full suite pass on {head[:9]};", c.find_brief(self.p, self.tid).section("Log"), "the commit it ran on")
+
+    @staticmethod
+    def alone(main, classes):
+        return "alone " + " ".join(classes) if classes else ""
+
+    @staticmethod
+    def red(*classes, tail=""):
+        """What the runner says at the end of a run with these red classes."""
+        return 1, "".join(f"\n  failed class: {k}" for k in classes) + f"\nFAILED ({len(classes)} classes)\n{tail}"
+
+    def test_a_class_red_in_the_suite_and_green_alone_is_a_flake(self):
+        """T-16082: on 2 January 16 of 7,208 classes were red beside other work and green alone, and the record stayed."""
+        check = "test -f bad.txt"
+        sha = self.owing(check)
+        head = self.git("rev-parse", "HEAD")
+        with unittest.mock.patch.object(slanes, "pm_rerun_cmd", side_effect=self.alone):
+            got, ran = self.settle(sha, self.red("m.A", "m.B"), (0, ""), (0, ""))
+        self.assertTrue(got)
+        self.assertEqual([x[1] for x in ran], ["the whole suite", "SAMPO_NO_TEST_CACHE=1 SAMPO_NO_JOIN=1 alone m.A m.B", check])
+        self.assertEqual({x[0] for x in ran}, {head}, "on the same commit")
+        self.assertEqual(self.rec(sha)["state"], "settled")
+        row = c.ledger_events(self.p, ["postmerge_flakes"])[-1]["data"]
+        self.assertEqual((row["classes"], row["red"]), (["m.A", "m.B"], []))
+
+    def test_a_class_that_stays_red_alone_keeps_the_record_and_its_name(self):  # T-16082
+        sha = self.owing()
+        with unittest.mock.patch.object(slanes, "pm_rerun_cmd", side_effect=self.alone):
+            got, ran = self.settle(sha, self.red("m.A", "m.B"), self.red("m.B"), self.red("m.B", tail="its own words"))
+        self.assertFalse(got)
+        self.assertEqual([x[1].rpartition("alone ")[2] for x in ran], ["the whole suite", "m.A m.B", "m.B"], "twice at most")
+        row = self.rec(sha)
+        self.assertEqual((row["state"], row["settle_red"], row.get("suite_green")), ("conflict", ["m.B"], None))
+        self.assertIn("its own words", row["settle_tail"])
+        self.assertEqual(c.ledger_events(self.p, ["postmerge_flakes"])[-1]["data"]["classes"], ["m.A"])
+
+    def test_a_rerun_that_proves_nothing_leaves_the_suite_red(self):  # T-16082
+        many = [f"m.K{i}" for i in range(slanes.SETTLE_ALONE + 1)]
+        for why, answers, asked in (("red for something else", (self.red("m.A"), (1, "Killed")), 2),
+                                    ("no worktree", (self.red("m.A"), None), 2),
+                                    ("no test ran", (self.red("m.A"), (0, "run.py: no test matches m.A")), 2),
+                                    ("too many for a busy machine", (self.red(*many),), 1)):
+            with self.subTest(why=why), unittest.mock.patch.object(slanes, "pm_rerun_cmd", return_value="alone"):
+                sha = self.owing()
+                got, ran = self.settle(sha, *answers)
+                self.assertEqual((got, len(ran)), (False, asked))
+                row = self.rec(sha)
+                self.assertEqual((row["state"], len(row["settle_red"])), ("conflict", len(many) if asked == 1 else 1))
+                self.assertFalse(row.get("suite_green"))
+
+    def test_the_suite_that_a_narrow_green_still_owes_has_its_reds_run_alone_too(self):  # T-16082: the second place
+        sha = self.land("a.txt")
+        slanes.pm_set(self.p, sha, state="conflict", classes=["m.A"], owed_suite=True)
+        with unittest.mock.patch.object(slanes, "pm_rerun_cmd", side_effect=self.alone):
+            got, ran = self.settle(sha, (0, ""), self.red("m.C"), (0, ""))
+        self.assertEqual((got, [x[1].rpartition("alone ")[2] for x in ran]), (True, ["m.A", "the whole suite", "m.C"]))
+
+    def test_with_strict_landing_no_settle_takes_a_cached_class(self):  # T-16055: a cached suite is no run that can be gone on with
+        sha = self.owing()
+        for strict in (True, False):
+            slanes.pm_set(self.p, sha, state="conflict", suite_green="", settle_head="")
+            with self.subTest(strict=strict), unittest.mock.patch.object(slanes, "_pm_strict_landing", return_value=strict), \
+                    unittest.mock.patch.object(slanes, "_pm_cmd_at", return_value=(1, "")), \
+                    unittest.mock.patch.object(slanes, "pm_cmd", return_value="the suite") as made:
+                slanes._pm_settle(self.p, self.repo, sha)
+                self.assertEqual(made.call_args_list[0].kwargs.get("uncached"), strict)
+
+    def test_a_record_that_changed_during_the_suite_keeps_its_new_question(self):  # T-16055
+        sha = self.owing()
+
+        def changed(*a, **kw):
+            slanes.pm_set(self.p, sha, classes=["m.B"])
+            return 0, ""
+        with unittest.mock.patch.object(slanes, "_pm_strict_landing", return_value=True), \
+                unittest.mock.patch.object(slanes, "_pm_cmd_at", side_effect=changed) as ran:
+            self.assertFalse(slanes._pm_settle(self.p, self.repo, sha))
+        self.assertEqual((ran.call_count, self.rec(sha)["state"], self.rec(sha).get("suite_green")), (1, "conflict", None))
+
+    def test_the_whole_suite_of_a_settle_runs_as_the_check_after_a_merge_does(self):  # T-16055
+        sha = self.land("a.txt")
+        with unittest.mock.patch.object(slanes, "_pm_first_run", return_value=(0, "fine")) as ran, \
+                unittest.mock.patch.object(c, "run_command", side_effect=AssertionError("run another way")):
+            self.assertEqual(slanes._pm_cmd_at(self.repo, sha, "the suite", limit=3600, whole=self.p), (0, "fine"))
+            self.assertEqual((ran.call_args.args[0], *ran.call_args.args[2:5]), (self.p, sha, "the suite", 3600))
+            ran.return_value = 124, "incomplete verification: cut"
+            self.assertIsNone(slanes._pm_cmd_at(self.repo, sha, "the suite", limit=3600, whole=self.p), "a cut run is no verdict")
+
     def test_single_conflict_retry_never_loads_the_entire_backlog(self):
         sha = self.land("a.txt")
         slanes.pm_set(self.p, sha, state="conflict", classes=["m.A"])
